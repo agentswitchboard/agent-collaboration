@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Requirements</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Central execution model: Requirements</h1>
+<p><strong>What central runs, when, and where, so that a Durable Object can hibernate with every Router still connected.</strong> Request/response work runs in the handler that received it. Work that must survive is a stored row, never memory. The only timer is the object's one stored alarm, set for the next real due time. Cleanup never blocks work. One engine core runs on Tokio and on Cloudflare workers-rs.</p>
+<p>Status: <strong>revision 2 (2026-11-07), rewritten for WebSocket hibernation after your review.</strong> Design 2 no longer depends on design 1: long multi-step operations keep today's engine until design 1 replaces it, behind one seam (U6).</p>
+
+<h2 id="why">Why</h2>
+<p>Central today sends most websocket effects through one alarm-driven job engine: Welcome, schema publication, notice delivery, mail reports and status publication, push and removal. That engine runs after cleanup, in a shared scan, 8 at a time. On 2026-11-05 a cleanup error stopped every job for Sunclaw for 26 hours. Then a stale alarm in the past blocked every new wake. Both ends reported healthy. Evidence: <code>tmp/2026-11-06-central-execution-inventory.md</code> (24 production job kinds; §7 lists the shared failure points) and <code>tmp/2026-11-06-sunclaw-incident.html</code>.</p>
+<p>Revision 1 of this design fixed the job engine but kept work in memory: a cadence clock, a per-connection window, and requests waiting for a reply. Your review: "if you never let the ws hibernate it's bad." A hibernating object loses its memory, and a pending timer or wait stops it from hibernating at all. Today's code already holds one such wait: holder replies in <code>holder_reply_hub.rs</code>, with a <code>setTimeout</code> deadline in <code>reply_deadline.rs</code>.</p>
+
+<h2 id="who-is-affected">Who is affected</h2>
+<table><thead><tr><th>Class</th><th>Job</th><th>Pain today</th></tr></thead><tbody>
+<tr><td>Machines (Routers)</td><td>Connect, get welcomed, exchange mail and notices, get answers</td><td>A short request waits behind, or dies with, unrelated jobs and cleanup</td></tr>
+<tr><td>Owner and operators</td><td>Know the fleet is moving; find what is stuck; keep Cloudflare cost flat when idle</td><td>Silent freezes; nothing shows which work is waiting or why; an object that never sleeps costs duration all day</td></tr>
+<tr><td>Central developers (agents)</td><td>Add a request type without learning a job engine; get the same behavior on Tokio and Cloudflare</td><td>Every effect is a job kind with retries and a journal; Tokio and Cloudflare shells each carry their own timer and socket logic</td></tr>
+</tbody></table>
+
+<h2 id="owner-words-authority">Your words (authority)</h2>
+<p>2026-11-06:</p>
+<ul>
+<li>"im stunned, at what is going on and why we needed jobs for every single request from websockets system so everything is a task?"</li>
+<li>"fucking steps are for durable long running workflows"</li>
+<li>"its a fucking event loop" / "there's already an event loop man you dont need a fucking alarm system to trigger more requests"</li>
+<li>"alarms must always be armed but then every tick is a request its gonna be thousands of requests. on top of the websocket"</li>
+<li>Review of the boundary page: "things should be done at a cadence. since its websocket we can also check to see if any work needs to be done and move out the alarm"; "all work is in try catch or that doesnt fail and logs"</li>
+<li>Rules saved that night: alarms only for genuinely time-based events, set for the next due item, replaced when stale, never an idle tick; cleanup never blocks work; health visible.</li>
+</ul>
+<p>2026-11-07:</p>
+<ul>
+<li>"no this is off if you never let the ws hibernate its bad … we need to talk about this … what we need to change and how the ws request and work needs to change"</li>
+<li>"Retries and expiry run up to 30 s late. why would they be late, you would try in the websocket no? its a event loop"</li>
+<li>"how are you retrying? what is your retry mechanism" / "how you make sure this doesnt flood"</li>
+<li>"i dont think changes to 1 need to work on 2"</li>
+<li>"2 needs to be fully designed, but also verified or reviewed with an independent new opus and sol to make sure that its structured in a way that is systematic, makes sense and engine works with both tokio and durable object workers-rs"</li>
+</ul>
+<p>Standing: one async core on Tokio and Cloudflare (2026-10-16). Every new database or table goes through you in design (2026-11-06).</p>
+
+<h2 id="requirement-rows">Requirement rows</h2>
+<table><thead><tr><th>ID</th><th>Need</th><th>Authority</th></tr></thead><tbody>
+<tr id="u1"><td>U1</td><td>A request from a machine (Hello, status, query, ack, preview, Copy read/write, forward, notice append, session end, mail submit) is handled and answered in the handler that received it, not queued as a job</td><td>2026-11-06</td></tr>
+<tr id="u2"><td>U2</td><td>Work a message causes runs in that message's handler. Nothing uses an alarm to make a request another event already caused</td><td>2026-11-06</td></tr>
+<tr id="u3"><td>U3</td><td>Time-based work (expiry, retry times, lease renewal, retention) runs at a cadence, batched. Any frame or alarm that wakes the object also runs whatever is due and moves the alarm out; a call from another object only moves the alarm to now, so its answer isn't delayed. The alarm is only the fallback for a quiet object, set for the next real due time. A stale alarm is replaced. With nothing due, there is no alarm</td><td>2026-11-06 review; 2026-11-07</td></tr>
+<tr id="u4"><td>U4</td><td>Every unit of work (a request, a delivery, a due item, a cleanup pass) is isolated: its failure is caught, logged and reported, and never stops other work or the alarm</td><td>2026-11-06 review</td></tr>
+<tr id="u5"><td>U5</td><td>Work that must survive a crash, a dropped connection or an eviction (mail custody and delivery, the report to the sender, status publication, required notices, claim settlement) is a stored owed row that is resent on reconnect or when its answer is late, without flooding the receiver</td><td>inventory §7; 2026-11-07 ("how you make sure this doesnt flood")</td></tr>
+<tr id="u6"><td>U6</td><td>Long multi-step operations (registration, import, retire, holder change and cancel, writer seed, snapshot install) stay on today's durable-steps engine until design 1 replaces it. Design 2 gives them one seam (their next due time feeds the same alarm) and changes nothing else about them</td><td>2026-11-06; 2026-11-07 ("changes to 1 don't need to work on 2")</td></tr>
+<tr id="u7"><td>U7</td><td>An operator can see, per machine and per object, what is waiting, since when, and the last error. A frozen object can't look healthy</td><td>2026-11-06 ("health visible")</td></tr>
+<tr id="u8"><td>U8</td><td>One engine core, unchanged, runs on Tokio and on Cloudflare workers-rs. The shells only adapt storage, alarm, sockets, clock and object calls</td><td>2026-10-16; 2026-11-07</td></tr>
+<tr id="u9"><td>U9</td><td>A Durable Object can hibernate whenever no event is running, with its Router sockets still connected. Nothing it needs lives only in memory; no timer or wait outlives the event or request that started it; keepalive traffic doesn't wake it. An eviction between any two events loses nothing</td><td>2026-11-07</td></tr>
+</tbody></table>
+
+<h2 id="goal-boundary">Goal boundary</h2>
+<ul>
+<li><strong>In:</strong> every central entry point (websocket open, frames, close, object calls, admin calls, alarms) and every current job kind. For each: what runs, when, where its state lives, and what changes. The engine core and its platform contract on both shells. Hibernation. Retries, flow control and order. Health. Cutover.</li>
+<li><strong>Kept as stored owed rows, not jobs:</strong> mail custody, delivery and report; status publication; required control notices; claim settlement; directory-summary follow-ups; session end.</li>
+<li><strong>Applies to:</strong> D1's Fleet object per organization and Copy object per project, and the agent-fleet-sync library, on Tokio and Cloudflare.</li>
+<li><strong>Seam with design 1:</strong> the durable-steps engine stays for the long operations in U6. Its next due time is one more input to the alarm.</li>
+<li><strong>Coordinates with:</strong> design 3 (local storage) for the Router-side rows; D2 (paused), whose report and status jobs are replaced here.</li>
+<li><strong>Protected:</strong> the Router↔central wire protocol. Any addition is brought to you.</li>
+<li><strong>Non-goals:</strong> a general job queue; periodic ticks; new storage engines; changing the long operations themselves.</li>
+</ul>
+
+<h2 id="open-gaps">Open</h2>
+<ul>
+<li>Mail order: must mail arrive in send order per sender and recipient? The two-Mac test delivered exactly once but out of order. Your decision, on the <a href="decisions.html">decisions page</a>.</li>
+<li>The cadence interval and the backoff numbers are proposals for you to accept.</li>
+<li>Stored production job rows need a one-time conversion at cutover. That changes stored data: your decision.</li>
+</ul>
+</ex-document>
+</body>
+</html>

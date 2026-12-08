@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M2 Work Log &amp; Decisions — Central &amp; Mac (2 December 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="2026-12-02-m2-worklog-full-account.html"><strong>Full Record &amp; Traces (15 snapshot entries, 4 Traces)</strong></a> &middot; <a href="2026-12-01-initiative-worklog-and-decisions.html">1 Dec Initiative Log</a> &middot; <a href="../milestones.html#M2">M2 Scope</a> &middot; <a href="../index.html">Initiative Home</a></p>
+
+    <h1>M2 Work Log &amp; Status &mdash; Autonomous Agents &amp; Approvals</h1>
+    <p><strong>Date:</strong> 2 December 2026 &middot; <strong>Cutoff:</strong> 07:05 EST (<code>origin/main</code> at <code>8cf7b4682</code>, workspace <code>v0.1.179</code>) &middot; <strong>Sources:</strong> 🦁 M2 Lead receipts under <code>tmp/m2-*</code>, <code>git</code> history on <code>agentswitchboard/agent-collaboration</code>, Switchboard thread <code>01a22f16</code>, and <a href="../milestones.html#M2"><code>milestones.html</code></a>.</p>
+
+    <ex-callout title="M2 snapshot as of 07:05 EST" tone="note" icon="rocket">
+      <p><strong>9 M2 PRs are merged on <code>main</code></strong> (<code>#488</code>&ndash;<code>#494</code>, <code>#496</code>, <code>#497</code>), <strong>3 slices are actively clearing</strong> (PR <code>#498</code> CI, Central <code>O2</code> Verifier, Schedules <code>F-1</code> fix), and <strong>3 owner decisions are parked</strong>. Limits: running production Macs stay on <code>v0.1.176</code> with zero deploys or Router restarts; <code>agent-collaboration wake</code> and <code>schedule</code> CLI/MCP surfaces are not wired yet; merged PR receipts are separate from formal deliverable acceptance.</p>
+    </ex-callout>
+
+    <ex-section id="decide" title="For you to decide" tone="question" icon="user"></ex-section>
+    <ex-section id="done-next" title="What's done / what's next" tone="note"></ex-section>
+    <ex-section id="changed-why" title="What changed and why" tone="decision"></ex-section>
+    <ex-section id="verified-missed" title="What was verified, and what was missed" tone="note" icon="test-tube"></ex-section>
+
+    <!-- ==================== 1. FOR YOU TO DECIDE ==================== -->
+
+    <ex-section-item section="decide" id="decide-keep-warm">
+      <h4><a href="2026-12-02-m2-worklog-full-account.html#entry-d-keep-warm">Which FleetPermission should gate keep-warm configuration RPCs?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks wakes/DEL-02 Slice 2a</ex-badge>
+      </div>
+      <p>Mac wake handoff plus 4 keep-warm RPCs and CLI are built on parked branch <code>m2/wakes-del-02-slice-2a</code> (<code>91b07900f</code>). The Lead recommends Option A: reuse <code>machine:setTokenLifetime</code> with fresh 2FA rather than minting a new <code>organization:configureKeepWarm</code> permission or splitting keep-warm out.</p>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#entry-d-keep-warm">Full decision record</a> &middot; Related: <a href="#item-parked-and-remaining">Remaining M2 deliverables</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide" id="decide-board-m1">
+      <h4><a href="2026-12-02-m2-worklog-full-account.html#entry-d-board-m1">How should callers identify a deliverable dependency to remove it (board-tools M-1)?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks board-tools/DEL-05 closure</ex-badge>
+      </div>
+      <p>All 14 remaining board write tools are built on <code>m2/board-tools-del-05-slice-2-pr</code> (<code>1c2230fe4</code>), but Central mints <code>dependency_id</code> without returning it on <code>AddDependency</code> or <code>ItemView::Deliverable</code> while <code>RemoveDependency</code> requires it. The Lead recommends Option A: expose <code>dependency_id</code> on both surfaces (Option B removes by <code>{ blocking, blocked }</code>).</p>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#entry-d-board-m1">Full decision record</a> &middot; <a href="2026-12-02-m2-worklog-full-account.html#entry-rev-board-s2">Sol Review M-1 receipt</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide" id="decide-sessions-pr4b">
+      <h4><a href="../projects/2026-11-sessions/session-persistence-step-2.html">Which Mac table should hold sessions/DEL-16 PR 4b state?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks sessions/DEL-16 PR 4b &amp; DEL-03</ex-badge>
+      </div>
+      <p>Central D57 lifecycle landed in PR <code>#491</code> (<code>7dbb84f29</code>). Mac-side PR 4b and downstream <code>sessions/DEL-03</code> (<code>DROP TABLE access_actor_identities</code>) wait on your pick in <code>session-persistence-step-2.html</code> between a new <code>sessions</code> table and columns on <code>provider_session_records</code>.</p>
+      <p><a href="../projects/2026-11-sessions/session-persistence-step-2.html">Open decision page</a> &middot; <a href="2026-12-02-m2-worklog-full-account.html#entry-d-sessions-pr4b">Decision record</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 2. WHAT'S DONE / WHAT'S NEXT ==================== -->
+
+    <ex-section-item section="done-next" id="item-merged-prs">
+      <h4>Merged on main: 9 M2 pull requests landed</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">9 PRs merged</ex-badge>
+        <ex-badge tone="note">Workspace v0.1.179</ex-badge>
+      </div>
+      <p>Every PR below passed 🔬 Opus Verifier, 🔎 OpenAI Sol independent review, 11/11 GitHub CI checks, and explicit 4-receipt approval from 🦁 Initiative Lead before squash-merge.</p>
+      <div class="ex-table-scroll" data-width="canvas">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">PR</th>
+              <th scope="col">Main SHA</th>
+              <th scope="col">Deliverable &amp; scope</th>
+              <th scope="col">Deliverable state</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>#488</strong></td>
+              <td><code>62286940b</code></td>
+              <td>Manifest v3 order-independent refusal + central login browser UX (<code>v0.1.178</code>)</td>
+              <td><ex-badge tone="done">Released v0.1.178</ex-badge></td>
+            </tr>
+            <tr>
+              <td><strong>#489</strong></td>
+              <td><code>45f43fc07</code></td>
+              <td>Five-deliverable test hardening across sessions, wakes, schedules, approvals, link-calls</td>
+              <td><ex-badge tone="done">Merged</ex-badge></td>
+            </tr>
+            <tr>
+              <td><strong>#490</strong></td>
+              <td><code>9e4e9e3fe</code></td>
+              <td><code>people-without-relay/DEL-21</code>: machine list + workspace allowance RPCs &amp; CLI (<code>v0.1.179</code>)</td>
+              <td><ex-badge tone="done">Merged (v0.1.179)</ex-badge></td>
+            </tr>
+            <tr>
+              <td><strong>#491</strong></td>
+              <td><code>7dbb84f29</code></td>
+              <td><code>sessions/DEL-16</code> PR 4a: Central D57 lifecycle, mig <code>0017</code>, R50 Option A&prime;, zero tombstones</td>
+              <td><ex-badge tone="note">PR 4b pending</ex-badge></td>
+            </tr>
+            <tr>
+              <td><strong>#492</strong></td>
+              <td><code>9219be91e</code></td>
+              <td><code>wakes/DEL-02</code> Slice 1: Central wake offers, 24h expiry, Mac wake admission, mig <code>0018</code>, D99 core</td>
+              <td><ex-badge tone="note">In progress</ex-badge></td>
+            </tr>
+            <tr>
+              <td><strong>#493</strong></td>
+              <td><code>df9862014</code></td>
+              <td><code>approvals/DEL-03</code> V3 Case 5: <code>96/96</code> groups / <code>364/364</code> guard-removal witness suite</td>
+              <td><ex-badge tone="done">Merged</ex-badge></td>
+            </tr>
+            <tr>
+              <td><strong>#494</strong></td>
+              <td><code>710d0a60d</code></td>
+              <td><code>board-tools/DEL-05</code> Slice 1: first 8 board write tools on <code>/mcp/workspace</code></td>
+              <td><ex-badge tone="note">Slice 2 parked</ex-badge></td>
+            </tr>
+            <tr>
+              <td><strong>#496</strong></td>
+              <td><code>94d8c09aa</code></td>
+              <td><code>wakes/DEL-02</code> Slice 2b: <code>jiff 1</code> timezone cutover behind single embedded <code>jiff-tzdb 1.0.0</code></td>
+              <td><ex-badge tone="note">In progress</ex-badge></td>
+            </tr>
+            <tr>
+              <td><strong>#497</strong></td>
+              <td><code>8cf7b4682</code></td>
+              <td><code>wakes/DEL-02</code> Slice 2c: S4a pure wake &amp; delivery rules, machines, Hegel proofs</td>
+              <td><ex-badge tone="note">In progress</ex-badge></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#entry-merged-list">Merged SHA &amp; receipt index</a> &middot; <a href="#ver-pr497">PR #497 verification row</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next" id="item-active-pipeline">
+      <h4>In flight now: 3 M2 slices clearing toward merge</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="note">3 active tracks</ex-badge>
+      </div>
+      <p>These three branches require no owner input and are running in parallel across GitHub CI, 🔬 Opus Verifier, and 🐒 Opus Implementer.</p>
+      <ex-flow id="active-m2-flow" cols="3" data-width="canvas">
+        <ex-card id="flow-pr498" title="PR #498 · notices/DEL-01 Slice 1" tone="note" icon="git-branch" tag="CI running">
+          <p>Active: <code>77089246e</code> pushed after fixing <code>custody_arrival.rs:339</code> and Sol Low #1. Waiting on CI run <code>46877321976</code>, then Initiative Lead merge gate.</p>
+        </ex-card>
+        <ex-card id="flow-o2" title="m2/notices-central-o2 · Slice 2" tone="note" icon="test-tube" tag="Verifier Run 19">
+          <p>Active: <code>81e7b6817</code> closed Sol High #1 + 2 Mediums on Tokio &amp; Workerd. In Verifier Run 19 now, then Sol review &rarr; PR #499.</p>
+        </ex-card>
+        <ex-card id="flow-notices-close" title="notices/DEL-01 deliverable ready" tone="planned" icon="bell" tag="Next milestone">
+          <p>Planned: closes <code>notices/DEL-01</code> (cadence + Mac fairness + Central O2 isolation) once both slices merge.</p>
+        </ex-card>
+        <ex-card id="flow-sched-s1" title="m2/schedules-run-machine · Slice 1" tone="note" icon="code" tag="R2 F-1 fix">
+          <p>Active: 🐒 Implementer fixing Verifier <code>F-1</code> (CO3 downtime past <code>ends_at</code>) + <code>N-6</code> on <code>38340362c</code> &rarr; Verifier &rarr; Sol &rarr; PR #500.</p>
+        </ex-card>
+        <ex-card id="flow-sched-s2" title="schedules-and-runs/DEL-02 Slice 2" tone="planned" icon="terminal" tag="Unblocked next">
+          <p>Planned: Central <code>automation_schedule_runs</code> persistence + <code>/mcp/coordination</code> &amp; CLI <code>schedule</code> commands.</p>
+        </ex-card>
+        <ex-card id="flow-wakes-d8" title="wakes/DEL-02 S4a persistence &amp; CLI" tone="planned" icon="clock" tag="Unblocked next">
+          <p>Planned: S4a <code>d8</code>&ndash;<code>d10</code> Central wake persistence, RPCs, and <code>agent-collaboration wake</code> CLI/MCP commands.</p>
+        </ex-card>
+        <ex-arrow from="flow-pr498" to="flow-notices-close" label="Slice 1"></ex-arrow>
+        <ex-arrow from="flow-o2" to="flow-notices-close" label="Slice 2 (O2)"></ex-arrow>
+        <ex-arrow from="flow-sched-s1" to="flow-sched-s2" label="feeds Slice 2"></ex-arrow>
+      </ex-flow>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#trace-notices-slice-1">Notices Slice 1 Trace</a> &middot; <a href="2026-12-02-m2-worklog-full-account.html#trace-notices-slice-2">Notices Slice 2 Trace</a> &middot; <a href="2026-12-02-m2-worklog-full-account.html#trace-schedules-slice-1">Schedules Slice 1 Trace</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next" id="item-parked-and-remaining">
+      <h4>Why wake/schedule CLI says &ldquo;not available&rdquo; &amp; full M2 deliverable map</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="note">Prod Macs on v0.1.176</ex-badge>
+      </div>
+      <p>Installed Homebrew binaries on your Macs remain on <code>v0.1.176</code> (no production Router restart without explicit command), and Central-backed <code>wake</code> and <code>schedule</code> CLI/MCP commands are later slices of <code>wakes/DEL-02</code> and <code>schedules-and-runs/DEL-02</code>. The Router also splits MCP across <code>/mcp/session</code>, <code>/mcp/coordination</code>, and <code>/mcp/workspace</code> rather than one combined path.</p>
+      <div class="ex-table-scroll" data-width="canvas">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">M2 area</th>
+              <th scope="col">Stage</th>
+              <th scope="col">Current reality &amp; next step</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>approvals/DEL-01, DEL-02</code></td>
+              <td><ex-badge tone="done">Accepted</ex-badge></td>
+              <td>Shared types and lifecycle machine accepted.</td>
+            </tr>
+            <tr>
+              <td><code>people-without-relay/DEL-21</code></td>
+              <td><ex-badge tone="done">Merged v0.1.179</ex-badge></td>
+              <td>PR #490 landed; Homebrew <code>v0.1.179</code> published; live Central deploy awaits owner grant.</td>
+            </tr>
+            <tr>
+              <td><code>sessions/DEL-01</code>, <code>wakes/DEL-01</code>, <code>schedules-and-runs/DEL-01</code>, <code>approvals/DEL-03..04</code>, <code>link-calls/DEL-13</code></td>
+              <td><ex-badge tone="done">Hardened on main</ex-badge></td>
+              <td>PR #489 (5-deliverable hardening) and PR #493 (<code>V3</code> Case 5 <code>96/96</code> witness) merged on <code>main</code>; formal Demistify acceptance tracking stays with Initiative Lead.</td>
+            </tr>
+            <tr>
+              <td><code>notices/DEL-01</code></td>
+              <td><ex-badge tone="note">2 slices clearing</ex-badge></td>
+              <td>PR #498 in CI (<code>77089246e</code>); Slice 2 (<code>81e7b6817</code>) in Verifier Run 19.</td>
+            </tr>
+            <tr>
+              <td><code>wakes/DEL-02</code></td>
+              <td><ex-badge tone="note">3 of 5 slices merged</ex-badge></td>
+              <td>Slices 1, 2b, 2c merged; Slice 2a parked on <a href="#decide-keep-warm">keep-warm decision</a>; S4a persistence/RPC/CLI next.</td>
+            </tr>
+            <tr>
+              <td><code>schedules-and-runs/DEL-02</code></td>
+              <td><ex-badge tone="note">Slice 1 fixing F-1</ex-badge></td>
+              <td>Pure S4b machines in R2 fix; Central run-log persistence + CLI/MCP <code>schedule</code> tools next.</td>
+            </tr>
+            <tr>
+              <td><code>board-tools/DEL-05</code></td>
+              <td><ex-badge tone="question">Slice 2 parked</ex-badge></td>
+              <td>Slice 1 merged (#494); Slice 2 (<code>1c2230fe4</code>, 14 tools) waits on <a href="#decide-board-m1">M-1 wire decision</a>.</td>
+            </tr>
+            <tr>
+              <td><code>sessions/DEL-16</code> &amp; <code>DEL-03</code></td>
+              <td><ex-badge tone="question">PR 4b parked</ex-badge></td>
+              <td>PR 4a merged (#491); PR 4b and <code>DEL-03</code> wait on <a href="#decide-sessions-pr4b">Mac table decision</a>.</td>
+            </tr>
+            <tr>
+              <td><code>approvals/DEL-06, 08, 12, 14</code> &amp; <code>workspace-collaboration/DEL-01..02</code></td>
+              <td><ex-badge>Queued</ex-badge></td>
+              <td>Start after upstream sessions, notices, wakes, and schedules slices clear.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#entry-m2-ledger">Full M2 ledger &amp; CLI gap note</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 3. WHAT CHANGED AND WHY ==================== -->
+
+    <ex-section-item section="changed-why" id="change-central-o2">
+      <h4>Central O2 per-window isolation hardened after Sol Review #15</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="decision">Sol Review #15 &rarr; R2 fix</ex-badge>
+      </div>
+      <ex-flow id="flow-o2-before-after" cols="2" data-width="canvas">
+        <ex-card id="o2-before" title="Before (6d6de050f)" tone="note" icon="bug">
+          <p>Recorded state: one bad <code>engine_due_entries</code> row failed the whole decoded list before <code>OneAtATime</code>; late failures could insert orphan attempts after window deletion; every drain ran an org-wide empty-window sweep.</p>
+        </ex-card>
+        <ex-card id="o2-after" title="After (81e7b6817)" tone="note" icon="shield-check">
+          <p>Implemented (in Verifier Run 19): per-row due decoding on Tokio and Cloudflare DO isolates unreadable rows per window; attempt upserts guard on live due entry; empty-window cleanup scopes to that drain's cancellations.</p>
+        </ex-card>
+        <ex-arrow from="o2-before" to="o2-after" label="Sol #15 repair"></ex-arrow>
+      </ex-flow>
+      <p><strong>Who &amp; authority:</strong> 🔎 OpenAI Sol (<code>01a2356f</code>) caught <code>1H/2M/1L</code>; 🐒 Opus Implementer (<code>a11574fb</code>) repaired all three High/Medium defects and also caught Cloudflare DO returning integers past <code>2^53</code> as non-integers. <strong>Intentional omission (Low #4):</strong> Implementer declined to add a pre-0019 data backfill or upgrade test, citing <code>AGENTS.md</code> (&ldquo;A migration has only to apply to an empty store&rdquo;); 🦁 M2 Lead upheld this rule. <strong>Cost:</strong> an in-place populated staging upgrade across <code>0019</code> would need an explicit owner exception. <strong>Depends on it:</strong> <code>notices/DEL-01</code> Slice 2.</p>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#trace-notices-slice-2">Notices Slice 2 Trace</a> &middot; <a href="2026-12-02-m2-worklog-full-account.html#entry-o2-low4-rule">Empty-store rule call</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why" id="change-notices-s1">
+      <h4>Mac notice fairness, per-row settlement, and CI empty-notice fixture repair</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">Repaired at 77089246e</ex-badge>
+      </div>
+      <ex-flow id="flow-s1-before-after" cols="2" data-width="canvas">
+        <ex-card id="s1-before" title="Before (602cc15e7 &amp; ecac58ec8)" tone="note" icon="bug">
+          <p>Recorded state: a stalled direct recipient could consume the whole mark before board notices ran; one pruned row could strand a batch settlement; <code>custody_arrival.rs:339</code> sent empty <code>MessageBody::Notice { items: [] }</code> and hung CI for 300s.</p>
+        </ex-card>
+        <ex-card id="s1-after" title="After (77089246e)" tone="done" icon="shield-check">
+          <p>Completed on PR #498 (CI re-running): direct/board passes split the mark halfway and flip order each mark; <code>settle_board_notice_handoffs</code> settles row by row; <code>custody_arrival.rs:339</code> uses a valid item (<code>0.31s</code>) and <code>board_notice_case.rs</code> polls durable settlement.</p>
+        </ex-card>
+        <ex-arrow from="s1-before" to="s1-after" label="R3 + CI fix"></ex-arrow>
+      </ex-flow>
+      <p><strong>Who &amp; authority:</strong> Sol Reviews R2 &amp; #17 plus GitHub CI shard <code>1/4</code> exposed these defects; 🦁 Lead directed fixes under the settled <code>notices/DEL-01</code> O2 contract; 🐒 Implementer built and red-checked each fix. <strong>Cost:</strong> extra store helper and a fresh PR #498 CI pass. <strong>Depends on it:</strong> PR #498 merge.</p>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#trace-notices-slice-1">Notices Slice 1 Trace</a> &middot; <a href="#ver-pr498-ci">PR #498 CI verification row</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why" id="change-wakes-cycle-and-sched-f1">
+      <h4>S4a wake module-cycle removal &amp; S4b schedules CO3 downtime bug caught</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">S4a merged (#497)</ex-badge>
+        <ex-badge tone="note">S4b F-1 in repair</ex-badge>
+      </div>
+      <p><strong>S4a cycle fix (<code>285b8a20c</code>):</strong> 🔎 Sol R2 caught a module cycle between <code>s4a_delivery_machine</code> and <code>s4a_delivery_rearm</code>. Moving <code>RearmApproval</code> into <code>s4a_delivery_machine.rs</code> with <code>pub(crate)</code> fields restored a one-way dependency and passed <code>module_cycles_do_not_grow</code> (<code>1/1</code>). Authority: existing <code>AGENTS.md</code> module-cycle ratchet.</p>
+      <p><strong>S4b <code>CO3</code> bug (<code>F-1</code> on <code>38340362c</code>):</strong> 🔬 Verifier Run 18 caught <code>s4b_schedule_machine.rs::due()</code> checking <code>ends_at.allows(occurrence)</code> without checking <code>ends_at.allows(context.now)</code>, allowing a late catch-up run after downtime crosses <code>ends_at</code>. 🦁 Lead ruled this a blocking <code>CO3</code> violation (authority: <code>schedules-and-runs/design.ts</code> V2 Case 4) and dispatched 🐒 Implementer on R2 repair plus exhaustive transition-pair checks (<code>N-6</code>).</p>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#trace-wakes-s4a">Wakes S4a Trace</a> &middot; <a href="2026-12-02-m2-worklog-full-account.html#trace-schedules-slice-1">Schedules Slice 1 Trace</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why" id="change-governance-assumptions">
+      <h4>Governance rules &amp; relied-on assumptions</h4>
+      <p><strong>Non-Neon Sidekick staffing (Owner Row #23 waiver):</strong> M2 runs with 🐒 Claude Opus Implementer (<code>a11574fb</code>), separate 🔬 Claude Opus Verifier (<code>10dcc878</code>), and 🔎 OpenAI <code>gpt-6.2-sol high</code> Reviewer (<code>01a2356f</code>) with zero Antigravity/Neon helpers. Authority: explicit owner Row #23 waiver; verified by Initiative Lead on every PR merge gate. Cost: Implementer and Verifier share Claude lineage, mitigated by independent OpenAI Sol review.</p>
+      <p><strong>Per-PR merge gate &amp; 25-min cache-warm wake:</strong> No PR squash-merges without 4-receipt approval from 🦁 Initiative Lead on thread <code>01a22f16</code>; <code>task-2380</code> keeps M2 moving every 25 minutes until done. Authority: owner instructions in chat.</p>
+      <p><strong>Open relied-on assumptions (unsettled):</strong> (1) A schedule run stuck in <code>Starting</code> has no alarm in Slice 1 and relies on Slice 2's driver adding a start deadline (<code>N-1</code>); (2) <code>PreviousRun::NotEnded</code> vs spec &ldquo;still Running&rdquo; policy awaits Slice 2 driver wiring (<code>N-2</code>); (3) Central re-offering a lost notice over an already-open link remains unproven outside Slice 1 (<code>N-3</code>); (4) live staging, production Central deploy, and production Mac cutover remain unexecuted.</p>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#entry-gov-waiver">Governance &amp; assumptions records</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 4. WHAT WAS VERIFIED, AND WHAT WAS MISSED ==================== -->
+
+    <ex-section-item section="verified-missed" id="item-verification-table">
+      <h4>Verification &amp; review ledger across active M2 work</h4>
+      <div class="ex-table-scroll" data-width="canvas" data-layout="verification">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Status</th>
+              <th scope="col">Claim</th>
+              <th scope="col">Result and limit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr id="ver-pr497">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">PR #497 · <code>wakes/DEL-02</code> Slice 2c (S4a pure rules &amp; machines)</th>
+              <td>
+                <p>Target: <code>285b8a20c</code> (merged to <code>main</code> at <code>8cf7b4682</code>).</p>
+                <p>Result: Verifier Run 16 PASS (<code>155/155</code> tests, <code>wasm32</code>, clippy, <code>125/125</code> arch, <code>1/1</code> module-cycle ratchet, fmt, <code>4,691</code> files); Sol Review #16 CLEAR (<code>0C/0H/0M/1L</code>); GitHub CI <code>46866947134</code> <code>11/11</code> green.</p>
+                <p>Limit: pure rules only; persistence, RPCs, CLI, host delivery, and staging remain open (<a href="2026-12-02-m2-worklog-full-account.html#trace-wakes-s4a">Wakes S4a Trace</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-pr498-r3">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">PR #498 · <code>notices/DEL-01</code> Slice 1 Verifier R3 &amp; Sol Review #17</th>
+              <td>
+                <p>Target: <code>ecac58ec8</code> (<code>m2/notices-del-01</code>).</p>
+                <p>Result: Verifier Run 17 PASS (<code>282/282</code> store+custody, <code>8/8</code> &times; 3 <code>joined_board_stack</code>, <code>125/125</code> arch, <code>1/1</code> module-cycle ratchet, clippy, fmt, <code>4,696</code> files, sqlx); Sol Review #17 CLEAR (<code>0C/0H/0M/1L</code>).</p>
+                <p>Limit: Verifier ran targeted suites, not <code>switchboard-central-link-test</code>; Central O2 lives in Slice 2 (<a href="2026-12-02-m2-worklog-full-account.html#trace-notices-slice-1">Notices Slice 1 Trace</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-pr498-ci">
+              <td><ex-badge tone="risk">Failed</ex-badge></td>
+              <th scope="row">PR #498 · GitHub CI run <code>46869058326</code> &rarr; repaired at <code>77089246e</code></th>
+              <td>
+                <p>Target: <code>ecac58ec8</code> on CI <code>46869058326</code>; repaired commit <code>77089246e</code> now running CI <code>46877321976</code>.</p>
+                <p>Result: 10/11 jobs passed; shard <code>1/4</code> timed out 1 of 2,241 tests (<code>custody_stop_waits_for_an_in_progress_inbox_commit</code>). At <code>77089246e</code>, Implementer reported <code>69/69</code> <code>switchboard-central-link-test</code> (<code>0.31s</code>), <code>282/282</code> store+custody, <code>8/8</code> &times; 2 joined stack.</p>
+                <p>Limit: <code>77089246e</code> full 11-job CI result pending on run <code>46877321976</code>; not yet independently re-verified (<a href="2026-12-02-m2-worklog-full-account.html#entry-pr498-ci-fix">CI fix entry</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-o2-r1">
+              <td><ex-badge tone="risk">Failed</ex-badge></td>
+              <th scope="row"><code>notices/DEL-01</code> Slice 2 R1 Sol Review #15 &rarr; R2 in Verifier</th>
+              <td>
+                <p>Target: R1 <code>6d6de050f</code> (Sol Review #15); R2 repair <code>81e7b6817</code> currently in Verifier Run 19.</p>
+                <p>Result: Sol #15 requested changes (<code>0C/1H/2M/1L</code>). At <code>81e7b6817</code>, Implementer reported <code>109/109</code> core, <code>672/672</code> Tokio, <code>656/656</code> + <code>71/71</code> sequential Workerd, <code>1/1</code> module-cycle ratchet, sqlx clean (Low #4 intentionally omitted under <code>AGENTS.md</code>).</p>
+                <p>Limit: independent Verifier Run 19 and Sol R2 review on <code>81e7b6817</code> are still running (<a href="2026-12-02-m2-worklog-full-account.html#trace-notices-slice-2">Notices Slice 2 Trace</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-sched-r1">
+              <td><ex-badge tone="risk">Failed</ex-badge></td>
+              <th scope="row"><code>schedules-and-runs/DEL-02</code> Slice 1 Verifier Run 18</th>
+              <td>
+                <p>Target: <code>38340362c</code> (<code>m2/schedules-run-machine</code>).</p>
+                <p>Result: All 9 mechanical gates passed (<code>51/51</code> tests, <code>wasm32</code>, clippy, <code>125/125</code> arch, <code>1/1</code> module-cycle ratchet, fmt, <code>4,688</code> files), but Verifier failed on <code>F-1</code> (<code>CO3</code> late firing after downtime crosses <code>ends_at</code>).</p>
+                <p>Limit: R2 fix (<code>impl-19</code>) is running now; persistence, RPCs, CLI, and staging belong to later slices (<a href="2026-12-02-m2-worklog-full-account.html#trace-schedules-slice-1">Schedules Slice 1 Trace</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-board-s2">
+              <td><ex-badge tone="question">Held</ex-badge></td>
+              <th scope="row"><code>board-tools/DEL-05</code> Slice 2 (14 board write tools)</th>
+              <td>
+                <p>Target: <code>1c2230fe4</code> (<code>m2/board-tools-del-05-slice-2-pr</code>).</p>
+                <p>Result: Verifier passed local suites; Sol Review returned <code>0C/0H/1M/2L</code>, confirming all 14 tools and isolation clean except Central's pre-existing <code>M-1</code> <code>dependency_id</code> wire gap.</p>
+                <p>Limit: held on <a href="#decide-board-m1">owner M-1 wire decision</a>; real-Central <code>add &rarr; remove</code> dependency journey unproven (<a href="2026-12-02-m2-worklog-full-account.html#entry-rev-board-s2">Sol Review entry</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-keep-warm-s2a">
+              <td><ex-badge tone="question">Held</ex-badge></td>
+              <th scope="row"><code>wakes/DEL-02</code> Slice 2a (Mac wake handoff &amp; keep-warm RPCs)</th>
+              <td>
+                <p>Target: <code>91b07900f</code> (<code>m2/wakes-del-02-slice-2a</code>).</p>
+                <p>Result: built on branch before parking on the <code>FleetPermission</code> security boundary.</p>
+                <p>Limit: held on <a href="#decide-keep-warm">owner keep-warm decision</a>; Verifier and Sol review not started (<a href="2026-12-02-m2-worklog-full-account.html#entry-d-keep-warm">Decision entry</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-earlier-merged">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">Earlier M2 merged PRs (<code>#488</code>&ndash;<code>#494</code>, <code>#496</code>)</th>
+              <td>
+                <p>Target: <code>main</code> commits <code>62286940b</code> through <code>94d8c09aa</code> (8 PRs).</p>
+                <p>Result: each passed Opus Verifier, OpenAI Sol independent review, 11/11 hosted CI checks, and 🦁 Initiative Lead 4-receipt approval (including <code>approvals/DEL-03</code> <code>96/96</code> groups / <code>364/364</code> predicates and <code>jiff 1</code> dual-host DST).</p>
+                <p>Limit: historical receipts summarized here; individual reports live under <code>tmp/m2-verifier-reports/</code> and <code>tmp/m2-reviews/</code> (<a href="2026-12-02-m2-worklog-full-account.html#entry-merged-list">Merged index</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-staging">
+              <td><ex-badge>Not run</ex-badge></td>
+              <th scope="row">Live staging &amp; production Central / Auth deploy</th>
+              <td>
+                <p>Target: hosted Cloudflare <code>switchboard-central</code> &amp; <code>switchboard-auth</code>.</p>
+                <p>Result: not executed (strictly gated on explicit owner deploy authorization).</p>
+                <p>Limit: all Central proofs so far are local Tokio and local Cloudflare Workerd conformance suites (<a href="2026-12-02-m2-worklog-full-account.html#entry-unverified-gaps">Unverified gaps entry</a>).</p>
+              </td>
+            </tr>
+            <tr id="ver-prod-mac">
+              <td><ex-badge>Not run</ex-badge></td>
+              <th scope="row">Production Mac Router replacement &amp; live wake/schedule CLI</th>
+              <td>
+                <p>Target: running <code>Sunbook</code> &amp; <code>Sunclaw</code> Codex Router processes (currently <code>v0.1.176</code>).</p>
+                <p>Result: not executed; production processes remain untouched per standing owner rule, and <code>wake</code>/<code>schedule</code> CLI commands are not wired yet.</p>
+                <p>Limit: explains why local <code>0.1.176</code> CLI returns &ldquo;not available in this build&rdquo; (<a href="2026-12-02-m2-worklog-full-account.html#entry-m2-ledger">CLI gap entry</a>).</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p><a href="2026-12-02-m2-worklog-full-account.html#entry-verification-methodology"><strong>How M2 is verified (verification skills, boundaries, caught bugs &amp; limits)</strong></a> &middot; <a href="2026-12-02-m2-worklog-full-account.html#group-verified-missed">Open full verification account &amp; Traces</a></p>
+    </ex-section-item>
+
+    <ex-map for="content">
+      <ex-tree>
+- [For you to decide](#decide)
+  - [Keep-warm FleetPermission](#decide-keep-warm)
+  - [Board-tools M-1 dependency_id](#decide-board-m1)
+  - [Sessions PR 4b Mac table](#decide-sessions-pr4b)
+- [What's done / what's next](#done-next)
+  - [9 M2 PRs merged on main](#item-merged-prs)
+  - [3 active slices in flight](#item-active-pipeline)
+  - [CLI gap &amp; M2 deliverable map](#item-parked-and-remaining)
+- [What changed and why](#changed-why)
+  - [Central O2 isolation R2](#change-central-o2)
+  - [Mac fairness &amp; CI fixture fix](#change-notices-s1)
+  - [S4a cycle &amp; S4b CO3 F-1](#change-wakes-cycle-and-sched-f1)
+  - [Governance &amp; open assumptions](#change-governance-assumptions)
+- [What was verified, and what was missed](#verified-missed)
+  - [Verification &amp; review ledger](#item-verification-table)
+      </ex-tree>
+    </ex-map>
+  </ex-document>
+</body>
+</html>

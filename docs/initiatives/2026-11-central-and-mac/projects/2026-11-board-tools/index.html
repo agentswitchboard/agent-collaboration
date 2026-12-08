@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Board and work-log tools (19 Nov 9a)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a> · <a href="overview.html">Project overview</a></p>
+    <h1>Board and work-log tools (19 Nov 9a)</h1>
+    <p>Restores the 19 November deliverable <code>9a</code> (board and work-log tools over Central through MCP and CLI). <code>DEL-01</code> (<code>thread_show</code>) merged in PR #477 (<code>58c1f45fe</code>, v0.1.169) and is verified and accepted; <code>DEL-02</code> is built on parked branch <code>feat/mac-board-tools</code> (<code>d5a0e4e44</code>) awaiting independent verification and review.</p>
+
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+
+    <ex-mermaid id="board-tools-d1-pic" data-width="canvas" label="Board Tools delivery sequence: DEL-02 waits on both DEL-01 and Central Board DEL-01's cross-host run receipt; DEL-03 waits on DEL-02; D1 controls DEL-04 only."><script type="text/plain">
+flowchart LR
+  cb1["Central Board DEL-01<br/>Cross-host receipt open"]
+  d1["DEL-01 · thread_show<br/>Accepted on main"]
+  d2["DEL-02 · 9 read/search/trail tools<br/>Built on parked branch"]
+  d3["DEL-03 · thread_post + R9 overlay<br/>Waits on DEL-02"]
+  d4["DEL-04 · Final board loop<br/>Controlled by D1 only"]
+
+  cb1 --> d2
+  d1 --> d2 --> d3 --> d4
+
+  classDef done fill:var(--tone-done-surface),stroke:var(--tone-done),stroke-width:2px
+  classDef note fill:var(--tone-note-surface),stroke:var(--tone-note),stroke-width:2px
+  classDef ask fill:var(--tone-question-surface),stroke:var(--tone-question),stroke-width:2px
+  classDef risk fill:var(--tone-risk-surface),stroke:var(--tone-risk),stroke-width:2px
+  class d1 done
+  class cb1 risk
+  class d2,d3 note
+  class d4 ask
+</script></ex-mermaid>
+
+    <ex-section-item record="D1">
+      <ex-choice>
+        <template data-record-body>
+          <p id="D1-source">Ledger #4 (three added tools, the inbox contract, the work-log timing): no agent can post to a board without creating and joining a thread (which requires an area ID), Central's inbox contract does not match the 17 November inbox tool scopes, and the 20 November work-log schema changes have not landed yet.</p>
+        </template>
+        <ex-option data-option="add-three-align-inbox-and-worklog">
+          <template slot="summary">Complete the usable board loop in DEL-04 by adding <code>thread_create</code>, <code>thread_join</code>, and <code>area_list</code>, aligning Central's inbox contract, and carrying the 20 November work-log schema changes together.</template>
+        </ex-option>
+        <ex-option data-option="add-three-defer-worklog-schema">
+          <template slot="summary">Unblock posting and inbox reads in DEL-04 while deferring the 20 November work-log schema migration to a follow-up deliverable.</template>
+        </ex-option>
+        <ex-option data-option="keep-f4-fifteen-only">
+          <template slot="summary">Ship only the 17 November tools that fit existing Central operations today; agents cannot create or join threads from the Router until a later milestone.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <h2 id="DEL-01">DEL-01 · thread_show MCP and CLI over CentralToolPort</h2>
+    <p>Merged in PR #477 (<code>58c1f45fe</code>, v0.1.169) and verified by Sol (<a href="../../evidence/2026-11-28-thread-show-verification.md">thread_show verification report</a>).</p>
+    <p data-design-record="N1"></p>
+    <p data-design-record="R1"></p>
+    <p data-design-record="M1"></p>
+    <p data-design-record="V1"></p>
+
+    <h2 id="DEL-02">DEL-02 · Nine read, list, search, resolve, leave, work-trail, and workspace tools</h2>
+    <p>Built on parked branch <code>feat/mac-board-tools</code> at <code>d5a0e4e44</code>; unverified and unreviewed until Milestone 0 closes.</p>
+    <p data-design-record="R2"></p>
+    <p data-design-record="M2"></p>
+    <p data-design-record="V2"></p>
+
+    <h2 id="DEL-03">DEL-03 · thread_post, request_status (#16), and R9 pending overlay</h2>
+    <p>Planned behind <code>DEL-02</code>; wires outgoing board posts through the Mac outbox with caller-readable status and pending overlay.</p>
+    <p data-design-record="R3"></p>
+    <p data-design-record="M3"></p>
+    <p data-design-record="V3"></p>
+
+    <h2 id="DEL-04">DEL-04 · thread_create, thread_join, area_list, Option 2A Workspace+Thread inbox tools on <code>/mcp/workspace</code>, and 20 Nov work-log alignment</h2>
+    <p>Planned behind <code>DEL-03</code>; implements owner rulings <code>D1</code> (Ledger #4) and <a href="../../work-logs/worklog-2026-11-28.html#board-tools-D2"><code>D2</code></a> (Option 2A <code>inbox_fetch</code> + <code>inbox_acknowledge</code> on <code>Workspace + Thread</code> scopes mounted on <code>/mcp/workspace</code>).</p>
+    <p data-design-record="R4"></p>
+    <p data-design-record="M4"></p>
+    <p data-design-record="V4"></p>
+
+    <h2 id="DEL-05">DEL-05 · Remaining Central board write tools over <code>/mcp/workspace</code> and <code>switchboard-workspace-ports</code> (M2)</h2>
+    <p>M2 follow-on behind <code>DEL-04</code> per <a href="../../work-logs/worklog-2026-11-28.html#board-tools-D2"><code>D2</code></a>: wires <code>area_*</code>, <code>project_*</code>, <code>deliverable_*</code>, <code>issue_*</code>, <code>role_*</code>, <code>dependency_*</code>, <code>backlog_*</code>, and <code>reference_*</code> over <code>/mcp/workspace</code> and <code>switchboard-workspace-ports</code>.</p>
+    <p data-design-record="R5"></p>
+    <p data-design-record="M5"></p>
+    <p data-design-record="V5"></p>
+  <p id="D1-answer">Decision board-tools/D1. Your words, 2026-11-28, in review b2489bdc-2bd6-4ea3-a96e-b84eec9bf251: "we cannto release if if thers no fucitonal board?"</p>
+  </ex-document>
+</body>
+</html>

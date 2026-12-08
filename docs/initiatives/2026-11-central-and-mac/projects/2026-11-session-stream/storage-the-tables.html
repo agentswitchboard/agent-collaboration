@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session project · Storage · The tables of the kept view</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="where-we-are-going.html">Where we are going</a> · <a href="storage-what-the-router-keeps.html">Storage</a> · <a href="storage-the-tables.html">The tables</a></p>
+<h1>The session project · Storage · The tables of the kept view</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<ex-callout title="Superseded on 2 December 2026" tone="risk">
+  <p>You asked for an event-log based system, with the view and the search derived from it (<a href="specification.html#D26">D26</a>). The parts of this page about the kept view, its tables, its writer and "in doubt" describe the design that was replaced. They stay for history. The current design is on <a href="event-log.html">the event log page</a> and the <a href="specification.html">specification</a>.</p>
+</ex-callout>
+
+<p>Written by the Lead on 26 November 2026, 21:33 EST, after you chose that a session's view is kept in a database (D17) and that it stands across a load while it is whole (D18). New tables are yours to approve. Nothing here is built, and nothing is built from it until you answer the one box below. Changed at 21:39 EST after the TUI's Lead read it as the consumer; <a href="#consumer">what changed</a> is listed near the end.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>Three tables</strong>, in the database the session store already has: one row for a session's view, one row for each item, one row for how each turn ended.</li>
+<li><strong>No new database file.</strong> Your cut-over design says a Mac holds exactly four, and "provider sessions" is one of them.</li>
+<li><strong>Your rules are followed as written:</strong> every primary key is a UUIDv7 that never changes; no CHECK constraints; what a value may be is enforced in Rust, on the way in and on the way out; every query is checked at build time.</li>
+<li><strong>Measured tonight:</strong> with one writer that lets a caller's write go first, the view's writes leave the typical caller's write unchanged at half a millisecond, and the slow one in a hundred goes from about 2 ms to between 3 and 8 ms.</li>
+<li><strong>One box to answer:</strong> are these the tables.</li>
+</ul>
+</ex-callout>
+
+<h2 id="things">The things, before the tables</h2>
+<ex-markdown id="things-table" label="What each row is, what makes two rows the same thing, and who writes it"><script type="text/markdown">
+| Thing | What it is | The same one when | Who writes it |
+| --- | --- | --- | --- |
+| **A view** | The Router's kept copy of one session, for one history | Same session. There is one at a time; a new history replaces it | The session's one event worker, through the store's one writer |
+| **An item** | One thing shown in a session at its latest state: a message, a tool call with its result, a plan, a notice | Same view and same item id | The same |
+| **A turn's ending** | That a turn ended, how, and which request began it | Same view and same turn id | The same, in the same write as that turn's last items |
+</script></ex-markdown>
+<p>A turn's ending is its own thing and not an item: nothing is drawn for it at a place in the transcript, and it is what lets the Router tell, after a restart, whether the view has everything of a turn it was asked to run.</p>
+
+<h2 id="where">Where they live</h2>
+<ex-mermaid id="where-pic" label="The five M2 database files of a Mac (with dedicated credentials.sqlite per D110) and M3 session content separation"><script type="text/plain">
+flowchart LR
+  subgraph mac["A Mac's M2 database files (5 files per mac-cutover/R24 + D110; M3 event-log DB is 6th, ZERO auth secrets)"]
+    proxy[("Model proxy")]
+    creds[("credentials.sqlite<br/>chmod 0600 · ALL auth secrets (D110)")]
+    subgraph prov["Provider sessions · zero auth secrets (D110)"]
+      ops["provider_operations<br/>exists"]
+      rec["provider_session_records<br/>exists"]
+      v["session_views<br/>M3/M4 content (zero secrets)"]
+      vi["session_view_items<br/>M3/M4 content"]
+      vt["session_view_turns<br/>M3/M4 content"]
+    end
+    core[("Core database<br/>queues only · zero secrets")]
+    ui[("UI preferences")]
+  end
+  class proxy,core,ui slot1
+  class creds slot5
+  class ops,rec slot6
+  class v,vi,vt slot2
+</script></ex-mermaid>
+<ex-markdown id="where-words" label="Your words this follows, updated for initiative/D110"><script type="text/markdown">
+- **Five M2 files + sixth M3 event-log DB (`initiative/D110`, 2026-12-04).** Mac cut-over rule R24 (updated under `initiative/D110`) specifies five M2 database files: dedicated `chmod 0600` `credentials.sqlite` (`machine_identity` + universal `session_credentials`), queues-only `machine_local.sqlite`, metadata-only `provider-operations.sqlite`, `provider-proxy.sqlite`, and `agent-proxy-ui.sqlite`. Adding the M3 event-log database makes it a **sixth** database file (plus frame files), and per `initiative/D110` all M3 session content holds **ZERO auth secrets**.
+- **Names.** "All tables should have namespace." Each new table's name begins with `session_view`.
+- **Not a cache of everything.** On 15 November, retiring the old session registry, you said not to make a store that is a cache of stuff, and that only state with a real consumer moves. The view has one: every client that reads a session through the Router. It holds what the Router showed and nothing it could look up elsewhere on this Mac.
+</script></ex-markdown>
+
+<h2 id="tables">The three tables</h2>
+<ex-mermaid id="tables-pic" label="The tables and how their rows relate"><script type="text/plain">
+erDiagram
+  session_views ||--o{ session_view_items : "has"
+  session_views ||--o{ session_view_turns : "has"
+  provider_operations |o--o| session_view_turns : "began, by operation id"
+  session_views {
+    text view_id PK "UUIDv7"
+    text session_id UK "the session on this Mac"
+    integer history_epoch "the history's number"
+    text trust "whole or in doubt"
+    text doubt_reason "why, when in doubt"
+    integer created_at_ms
+    integer updated_at_ms
+  }
+  session_view_items {
+    text view_item_id PK "UUIDv7"
+    text view_id FK
+    text item_id "the id a client sees"
+    integer item_order "its fixed place"
+    text turn_id "when it belongs to a turn"
+    text agent_item_id "the agent's own id, when the Router made item_id"
+    integer body_version "which version wrote the body"
+    text body_json "the item's body, its group included"
+    integer first_seen_at_ms "when the Router first saw it"
+    integer updated_at_ms
+  }
+  session_view_turns {
+    text view_turn_id PK "UUIDv7"
+    text view_id FK
+    text turn_id "the turn"
+    integer end_order "where it ended, among the items"
+    text operation_id "the request that began it, when one did"
+    text outcome_json "how it ended"
+    integer created_at_ms
+  }
+</script></ex-mermaid>
+
+<h3 id="t-views">session_views · one row per session</h3>
+<ex-markdown id="t-views-table" label="Columns of session_views"><script type="text/markdown">
+| Column | Holds | Rule |
+| --- | --- | --- |
+| `view_id` | A UUIDv7 made by the Router when this history begins | Primary key. Never changes |
+| `session_id` | The session's id on this Mac | Unique. The machine's id is not repeated here; it has one home, in the core database |
+| `history_epoch` | The history's number, as the read slice names it. 1 for the first | A new history is a new row with the next number, written in the same transaction that deletes the old row and its items. A number is never used twice for a session. Below 2 to the 63rd, checked in Rust |
+| `trust` | `whole` or `inDoubt` | Text, read and written through one Rust enum. A stored value the enum does not know is refused when read, never guessed |
+| `doubt_reason` | Why, when in doubt: a write failed, the queue overflowed, or a turn had no ending when the Router started | Empty when whole |
+| `created_at_ms`, `updated_at_ms` | When the history began, and the last time anything of it was written | `updated_at_ms` is what a later "remove what was not touched for 60 days" would read |
+</script></ex-markdown>
+
+<h3 id="t-items">session_view_items · one row per item, at its latest state</h3>
+<ex-markdown id="t-items-table" label="Columns of session_view_items"><script type="text/markdown">
+| Column | Holds | Rule |
+| --- | --- | --- |
+| `view_item_id` | A UUIDv7 made by the Router when the item is first written | Primary key. Never changes. An update changes the other columns, never this one |
+| `view_id` | Which view | Foreign key; deleting a view deletes its items |
+| `item_id` | The id a client sees: the agent's where it is safe, else one the Router made (D16) | Unique within a view |
+| `item_order` | The item's fixed place (D15) | Unique within a view. Set once; an update does not touch it. This is the index a page is read by. Below 2 to the 63rd, checked in Rust when it is made and when it is read, because SQLite's whole numbers are signed and the public number is not |
+| `turn_id` | The turn, when the item belongs to one | May be empty |
+| `agent_item_id` | The agent's own id for the item, when `item_id` is the Router's | May be empty |
+| `body_version` | Which version of the item's shape wrote `body_json` | So a later Router can read an older row or refuse it by name |
+| `body_json` | The item's body exactly as the merged item type writes it: whose it is, and for an assistant's item its group and that group's place | Replaced whole at each update. The group is written here and nowhere else in the row |
+| `first_seen_at_ms` | When the Router first saw the item, from the event worker's clock, not the time of the write | Set once. A client shows it as the item's time |
+| `updated_at_ms` | The last time the row was written | |
+</script></ex-markdown>
+
+<h3 id="t-turns">session_view_turns · one row per ended turn</h3>
+<ex-markdown id="t-turns-table" label="Columns of session_view_turns"><script type="text/markdown">
+| Column | Holds | Rule |
+| --- | --- | --- |
+| `view_turn_id` | A UUIDv7 made by the Router | Primary key. Never changes |
+| `view_id` | Which view | Foreign key; deleting a view deletes its rows |
+| `turn_id` | The turn | Unique within a view |
+| `end_order` | Where the turn ended among the items: a number from the same sequence as `item_order`, after every item the turn had by then | Set once. A client uses it to draw where one turn stops and the next starts |
+| `operation_id` | The prompt operation that began the turn, when one did | Not a foreign key: operations are removed on their own schedule, and that must not remove or block a turn's ending |
+| `outcome_json` | How the turn ended, as one Rust type writes it | |
+| `created_at_ms` | When the row was written | Written once, in the same transaction as the turn's last items |
+</script></ex-markdown>
+
+<h2 id="existing">The two tables already in this database, and the job of every column</h2>
+<p>Added on 27 November at 05:25 EST, after you asked for everything that is in provider operations and what it is for. These two tables exist on main today; nothing here is new. I read their five migrations and the Rust types that write them (<code>crates/switchboard-session-store</code>). They matter to the three new tables because the check for "is this view whole" reads the first one.</p>
+<ex-mermaid id="existing-pic" label="All five tables of the provider sessions database once the view is added. The two on the left exist today"><script type="text/plain">
+erDiagram
+  provider_session_records ||--o{ provider_operations : "is the target of"
+  provider_session_records ||--o| session_views : "has a kept view"
+  session_views ||--o{ session_view_items : "has"
+  session_views ||--o{ session_view_turns : "has"
+  provider_operations |o--o| session_view_turns : "began, by operation id"
+  provider_operations {
+    text operation_id PK "made by the caller"
+    text operation_kind "create, load, resume, close, prompt, cancel"
+    text binding_json "which agent connection it ran on"
+    text target_session_id "the session, once known"
+    text stage "admitted, may have been sent, finished"
+    text effect "none, applied, unknown"
+    text reconciliation_state "unresolved, confirmed, cannot be settled"
+    text terminal_stop_reason "how a prompt's turn stopped"
+    integer admitted_at_ms
+    integer dispatched_at_ms
+    integer terminal_at_ms
+    integer updated_at_ms
+  }
+  provider_session_records {
+    text target_session_id PK "with the service and endpoint"
+    text working_directory
+    text requested_policy_json
+    text created_by_json
+    text approver_json
+    text requested_mode
+    text work_roots_json
+    text scratch_folder
+    integer updated_at_ms
+  }
+</script></ex-mermaid>
+
+<h3 id="t-operations">provider_operations · one row for each request the Router made of an agent</h3>
+<p><strong>Its job in one sentence:</strong> when a caller asks the Router to create, load, resume, close, prompt or cancel a session, this row is the Router's own record of how far that request got, so that after a crash or a lost reply it can say "nothing happened", "it happened", or "I cannot tell" and never guess.</p>
+<ex-markdown id="t-operations-table" label="Columns of provider_operations, as on main"><script type="text/markdown">
+| Column | Holds | Its job |
+| --- | --- | --- |
+| `operation_id` | The id the caller made before sending, a UUIDv7. Primary key | Lets a caller ask again about the same request and get the same answer, and stops a repeat from being run twice |
+| `operation_kind` | One of six: create, load, resume, close, prompt, cancel | Says what was asked. The view's check reads the prompt rows |
+| `binding_json` | Which connection to which agent program the request ran on | A reply or a loss is only believed from the connection the request was sent on |
+| `target_service_id`, `target_endpoint_id`, `target_session_id` | The session the request is about. Empty for a create until the agent has named the new session | Finds every request of one session; a create fills them in when it learns the id |
+| `stage` | Admitted, then "may have been sent", then finished | The heart of the table. "May have been sent" is written **before** the request leaves, so a crash in between is known as "may have happened" and not as "did not" |
+| `effect` | None, applied, or unknown | What the request did to the agent, as far as the Router can prove. Unknown is an honest answer and is kept |
+| `reconciliation_state` | Unresolved, confirmed, or cannot be settled | Whether an unknown was later settled by asking the agent again, or never can be |
+| `terminal_stop_reason` | For a prompt: how its turn stopped, when the agent said | So a caller who asks later still gets the agent's reason |
+| `admitted_at_ms`, `dispatched_at_ms`, `terminal_at_ms`, `updated_at_ms` | When it was accepted, when it may have left, when it finished, when the row last changed | Order and age. Finished rows are deleted two calendar months after they finished |
+</script></ex-markdown>
+<ex-markdown id="t-operations-notes" label="Who writes it, who reads it, and what it does not hold"><script type="text/markdown">
+- **Written by** the Router's session code only, one row at a time: when a request is accepted, just before it is sent, when the session id becomes known, and when it finishes.
+- **Read by** the answer to "what happened to my request"; by the rule that a session with a request in doubt takes no new request until the doubt is settled; and, with the view, by the check below.
+- **It holds no content.** No prompt text, no reply, no tool call. It is a ledger of requests, not a transcript. That is why the view needs tables of its own.
+- **Not every turn has a row here.** A prompt sent by a caller does, and so does a delivered message. A Codex session's turns today do not, which the check treats as "no evidence either way" for that turn.
+- **No CHECK constraints and no triggers.** What a stage or an effect may be is enforced by Rust types when a row is written and when it is read.
+</script></ex-markdown>
+
+<h3 id="t-records">provider_session_records · one row for each session the Router created or adopted</h3>
+<p><strong>Its job in one sentence:</strong> it keeps what the Router must know to bring a saved session back with the setup it was created with, and to know who answers its approvals.</p>
+<ex-markdown id="t-records-table" label="Columns of provider_session_records, as on main"><script type="text/markdown">
+| Column | Holds | Its job |
+| --- | --- | --- |
+| `target_service_id`, `target_endpoint_id`, `target_session_id` | The session. The three together are the primary key | Names the session on this Mac |
+| `working_directory` | The folder the session works in | A load or a resume starts the agent in the same folder |
+| `requested_policy_json` | The access the creator asked for. Today it is one value of two: restricted writing, or writing in its workspace | A load or a resume brings the session back with the same access |
+| `created_by_json` | Who created the session | Recorded with the session |
+| `approver_json` | Who answers its approval requests | Routes an agent's ask to the right party |
+| `requested_mode` | The mode the creator asked it to start in | A resume starts in that mode again |
+| `work_roots_json` | The extra folders its creator named | A resume gets the same folders |
+| `scratch_folder` | Its scratch folder | A resume gets the same one |
+| `updated_at_ms` | When the row last changed | |
+</script></ex-markdown>
+<ex-markdown id="t-records-notes" label="Two things to know about it"><script type="text/markdown">
+- **The lines in the picture are matches by id, not foreign keys.** Neither existing table declares a foreign key, and the view's turn row deliberately names an operation without one.
+- **Its key is three text columns, not a UUIDv7.** It was made in September, before your rule that every table's primary key is a UUIDv7 that never changes; the November migration that added the last three columns says so and left the key alone. The three new tables follow the rule. Whether this older table is rebuilt to follow it is a separate question, and at the cut-over it starts empty in any case.
+- **The last three columns can be empty** on a session recorded before they existed. Such a session resumes with no allowance, and every request asks its approver.
+</script></ex-markdown>
+
+<h2 id="plain">Those two tables in plain words, and what I propose they become</h2>
+<p>Added on 27 November at 05:43 EST, after you said neither table makes sense to you and asked for a proposal of what would be in each. The section above lists them as they are on main. This section says what they are for with one small story, then proposes names and columns. <strong>The proposal was withdrawn the same morning; see the notice after the story.</strong></p>
+
+<ex-callout title="The short answer to your two questions" tone="tldr">
+<ul>
+<li><strong>Is "session operations" just configuration? No.</strong> It is a logbook. Each row is one thing somebody asked the Router to do to a session (start it, send it a prompt, close it) and how far that got. The Router reads it after a crash to answer "did that prompt reach the agent or not?"</li>
+<li><strong>The other table is the configuration.</strong> One row per session: what it was started with, so the Router can bring it back the same way. "Session setups" says that; "provider session records" does not.</li>
+<li><strong>By "a session's facts" I meant the columns stored about one session.</strong> I will say "what is stored about a session" from now on.</li>
+</ul>
+</ex-callout>
+
+<h3 id="plain-story">One morning, as rows</h3>
+<p>At 09:00 you start a Claude session in your shop folder. At 09:01 you send it "run the tests". The Mac loses power at the moment the Router is sending. At 09:05 the Router is back.</p>
+<ex-markdown id="story-setup" label="The setup table after 09:00. One row, written once when the session was created. Nothing later that morning changes it"><script type="text/markdown">
+| Session | Agent program | Folder | Access | Start mode | Extra folders | Scratch folder |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1 | Claude | `/code/shop` | may write inside its workspace | default | none | `/tmp/s1` |
+</script></ex-markdown>
+<ex-markdown id="story-ops" label="The operations table at 09:05, after the power cut. Two rows: one per request"><script type="text/markdown">
+| Request | What was asked | Session | How far it got | What it did | Accepted | Finished |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | create a session | S1 | finished | it happened | 09:00 | 09:00 |
+| B | send a prompt | S1 | **may have been sent** | **cannot tell** | 09:01 | — |
+</script></ex-markdown>
+<ex-markdown id="story-reading" label="What the Router does with those rows at 09:05"><script type="text/markdown">
+- **From the setup row:** it can bring S1 back: same agent program, same folder, same access, same mode. Without the row it would have to ask you again or guess.
+- **From request B:** it knows a prompt was accepted and that the send had begun, and that it never saw an ending. It does not know whether Claude received it. So it tells you exactly that ("I cannot tell whether your prompt reached the agent"), and it takes no new prompt for S1 until that is settled by asking the agent, so the same prompt is never run twice by accident.
+- **What neither table holds:** the words "run the tests", or anything the agent said back. That is what the three new view tables are for.
+</script></ex-markdown>
+
+<ex-callout title="Withdrawn at 05:55 on 27 November: the proposal below, and its box (D20)" tone="risk">
+<p>Two reasons. <strong>First, I built it on a decision you had already replaced.</strong> I wrote that a session's one row is a new table, <code>session_start_records</code>, in the core database, "decided by you on 22 November". On 25 November you decided otherwise (sessions D56): "No new start-record table"; Central's id and secret are "two columns on the session's row". I had not re-read your latest decision before drawing. The picture and the paragraph that said so are corrected below; the box is removed.</p>
+<p><strong>Second, you asked this morning to design the session tables together, without taking the old ones as given:</strong> "if we design around cruft we're just going to make more cruft." A proposal that renames the two existing tables column by column is exactly that. So what follows the story is kept only as a record of what I drew. Nothing in this section asks you anything. The story above it is still a fair account of what the two tables do today.</p>
+</ex-callout>
+
+<h3 id="plain-where">Where everything stored about a session would live</h3>
+<ex-mermaid id="plain-pic" label="One session, four kinds of stored thing, two database files. The blue table is the one you decided on 22 November and is not built yet"><script type="text/plain">
+flowchart LR
+  s(["One session<br/>machine id + session id"])
+  subgraph core["Core database"]
+    start["NOT A TABLE: corrected 05:55<br/>you decided on 25 Nov that<br/>Central's id and secret are<br/>two columns on the session's own row"]
+  end
+  subgraph prov["Provider sessions database"]
+    setup["session_setups<br/>what it was started with<br/>one row per session<br/>TODAY: provider_session_records"]
+    ops["session_operations<br/>each request made of it<br/>and how far it got<br/>TODAY: provider_operations"]
+    view["session_views, _items, _turns<br/>what it showed<br/>NEW · the box above (D19)"]
+  end
+  s --> start
+  s --> setup
+  s --> ops
+  s --> view
+  class s slot3
+  class start slot1
+  class setup,ops slot2
+  class view slot4
+</script></ex-mermaid>
+
+<h3 id="plain-setups">Proposed: session_setups · one row per session, what it was started with</h3>
+<ex-markdown id="plain-setups-table" label="Proposed columns. The right-hand column says what changes from today"><script type="text/markdown">
+| Column | Holds | Against today |
+| --- | --- | --- |
+| `setup_id` | A UUIDv7 that never changes. Primary key | New. Today's key is three text columns, from before your rule |
+| `session_id` | The session on this Mac. Unique | Today spread over `target_service_id`, `target_endpoint_id`, `target_session_id`. Your decision of 22 November names a session by machine id and session id; on its own Mac the machine is known |
+| `agent_program` | Which agent program runs it: Claude, Codex, Cursor | Today hidden inside the key as the endpoint id |
+| `working_folder` | The folder it works in | Was `working_directory` |
+| `access` | Restricted writing, or writing inside its workspace | Was `requested_policy_json`, a JSON object holding this one value |
+| `start_mode` | The mode it was asked to start in | Was `requested_mode` |
+| `extra_folders_json` | The extra folders its creator named | Was `work_roots_json` |
+| `scratch_folder` | Its scratch folder | Unchanged |
+| `created_at_ms`, `updated_at_ms` | When the row was written, and last changed | `created_at_ms` is new |
+</script></ex-markdown>
+<ex-callout title="Two columns I would take out, and I am not sure" tone="question">
+<p>Today's table also stores <strong>who created the session</strong> and <strong>who answers its approval requests</strong>. Once sessions are created through Central and approvals are answered through Central, both are things Central decides and the Mac should not keep its own copy: your approvals design sends a request to the session's parent and then to you, read from Central's session records. So I have left them out of the proposal. I have not traced every place the Router reads them today; if one of them is still needed on the Mac after the change-over, it stays, and the page will say which.</p>
+</ex-callout>
+
+<h3 id="plain-operations">Proposed: session_operations · one row per request made of a session</h3>
+<ex-markdown id="plain-operations-table" label="Proposed columns. Same rows as today; the names say what they are"><script type="text/markdown">
+| Column | Holds | Against today |
+| --- | --- | --- |
+| `operation_id` | The id the caller made before sending, a UUIDv7. Primary key | Unchanged |
+| `session_id` | The session the request is about. Empty for a create until the agent has named the new session | Was the three `target_…` columns |
+| `request_kind` | Create, load, resume, close, prompt, or cancel | Was `operation_kind` |
+| `connection_json` | Which connection to the agent program it ran on | Was `binding_json` |
+| `progress` | Accepted, then may have been sent, then finished | Was `stage` |
+| `outcome` | Nothing happened, it happened, or cannot tell | Was `effect` |
+| `outcome_check` | For a "cannot tell": still open, settled by asking the agent, or can never be settled | Was `reconciliation_state` |
+| `stop_reason` | For a prompt: how its turn stopped, when the agent said | Was `terminal_stop_reason` |
+| `accepted_at_ms`, `sent_at_ms`, `finished_at_ms`, `updated_at_ms` | When each step happened | Were `admitted_at_ms`, `dispatched_at_ms`, `terminal_at_ms` |
+</script></ex-markdown>
+<p>Nothing about how the table is used changes: the same rows are written at the same moments, finished rows are still deleted two calendar months after they finish, and the view's check reads the prompt rows as described below.</p>
+
+<h3 id="plain-changed-mind">What I told you an hour ago, and why I changed it</h3>
+<p><strong>This paragraph is wrong in its premise and is kept only as a record:</strong> there is no separate start record; you decided on 25 November that a session has one row and Central's id and secret are on it.</p>
+<p>At 05:37 I recommended moving the setup columns onto the one row per session you decided on 22 November (<code>session_start_records</code>, in the core database), and said I had not checked whether the crate rules allow it. I have now. The crate that reads and writes the setup may depend on two crates only, and the core database's crate is not one of them (<code>workspace_boundaries.rs</code>, the session store's list). More to the point, the two rows have different owners and change for different reasons: the start record is about the session's tie to Central and belongs to the code that creates sessions through Central; the setup is what the agent's side needs to bring a session back. They share one key, and no column would be stored twice. So I now recommend keeping the setup beside the operations, under a name that says what it is. The other way is still drawn as a choice below. Your open question of 24 November, who owns a session's start and its saved record, is about the start record and is not answered by this box.</p>
+
+<p><strong>The box that stood here (D20) is removed.</strong> See the notice above. It is unrelated to the current <a href="specification.html#D20">D20</a>, which reuses the number for a different question.</p>
+
+<h2 id="trust">How the tables answer "is this view whole?"</h2>
+<ex-mermaid id="trust-pic" label="What the Router checks for one session when it starts"><script type="text/plain">
+flowchart TB
+  start(["Router starts"])
+  q1{"Is there a session_views row?"}
+  none["Never kept.<br/>The first load fills it"]
+  q2{"Is trust already 'inDoubt'?"}
+  q3{"Does every prompt operation of this session<br/>in provider_operations have a row<br/>in session_view_turns?"}
+  whole["Whole.<br/>Served as it is"]
+  doubt["In doubt.<br/>A watch is told the history is incomplete.<br/>The next load fills a new history"]
+  start --> q1
+  q1 -- "no" --> none
+  q1 -- "yes" --> q2
+  q2 -- "yes" --> doubt
+  q2 -- "no" --> q3
+  q3 -- "yes" --> whole
+  q3 -- "no" --> doubt
+  class start slot2
+  class q1,q2,q3 slot4
+  class whole slot3
+  class none slot1
+  class doubt slot5
+</script></ex-mermaid>
+<ex-markdown id="trust-words" label="Why each column is there"><script type="text/markdown">
+- **`session_view_turns.operation_id`** is the join. The session store already writes, before the agent is asked and with the caller waiting, that a prompt operation may have been sent. A turn's ending in the view is written with that turn's last items. An operation with no ending means the Router stopped while something of that turn was still unwritten.
+- **`session_views.trust`** carries the other case: a write failed or the queue to the writer overflowed while the Router kept running. The mark is written in the same transaction as the next thing saved, so after a restart both are there or neither is.
+- **What this does not catch,** as on the storage page: something an agent says outside any turn, lost at a kill. And Codex, whose prompts have no operation record yet.
+</script></ex-markdown>
+
+<h2 id="writer">Who writes, and what it costs a caller</h2>
+<p>The session store's database has one connection today, and its writes are ones a caller waits for. The view's writes go through that same connection in batches of about a tenth of a second, each batch one transaction, and <strong>a caller's write goes first whenever both are waiting</strong>.</p>
+<ex-markdown id="writer-table" label="Measured tonight on this Mac: how long a caller's write takes, in milliseconds. Ten sessions, an hour of made-up work each, pressed into about three seconds"><script type="text/markdown">
+| Arrangement | Typical | Slow one in a hundred | Slowest seen |
+| --- | --- | --- | --- |
+| Today: no view writes | 0.5 | 1.3 to 2.3 | 3.8 to 8.6 |
+| **One connection, a caller's write first (proposed)** | 0.5 | 2.8 to 8.0 | 10.7, and one of 4,180 |
+| One connection, in arrival order | 1.1 | 9.3 to 10.6 | 14 to 31 |
+| A second connection for the view | 0.5 to 0.6 | 5.8 to 7.5 | 28 to 198 |
+| A second database file (your rule forbids it; measured to know the rule's cost) | 0.6 | 2.1 to 4.2 | 158 to 203 |
+</script></ex-markdown>
+<ex-callout title="How far to trust these numbers" tone="risk">
+<ul>
+<li><strong>The load is far heavier than real use.</strong> An hour of ten sessions' updates was written in about three seconds, with no pauses. Real updates are spread over real time.</li>
+<li><strong>The one write of 4.2 seconds</strong> spent all but 0.15 ms waiting in the test's own queue, not in the database. Stalls of several seconds appeared in every arrangement, the separate file included, and another helper was running the Host's whole test suite on this Mac at the same time. I do not know its cause and do not put it on the shared database. It is to be measured again on a quiet Mac before this is built.</li>
+<li>No write was refused as busy in 64,800 caller writes and 666,000 batches.</li>
+<li>Three runs of each. A warm cache. No process kill in this one; the first measurement covered kills.</li>
+</ul>
+</ex-callout>
+<p>Evidence: <a href="evidence/2026-11-26-storage-measurement-2/results.md">the second measurement</a> and <a href="evidence/2026-11-26-storage-measurement/results.md">the first</a>. I read the first program's settings and statements against its report; of the second I read the report, not the program.</p>
+
+<h2 id="not-stored">What is not in these tables, and why</h2>
+<ex-markdown id="not-stored-list" label="Left out on purpose"><script type="text/markdown">
+- **Every step in between.** You chose the latest state. The steps are not kept.
+- **Requests that are waiting** (an approval, a question). They are read from the live session. After a restart the agent asks again.
+- **The session's live state and its confirmed settings.** After a restart a session is not loaded, and the read slice says so; its settings are confirmed again at the load. The settings it was created with stay where they are, in `provider_session_records`.
+- **A client's place.** A place names the Router's run, so a restart means a fresh watch. If serving the watch later needs a position kept per item, that is one more column, added then.
+- **The machine's id.** It has one home, in the core database.
+- **A table for groups.** A group is an id and a place. Both are inside the body of each of its items, as on the wire, and are set once. A fourth table would give that fact a single home at the price of a join on every read; I recommend against it and say so here because it is the one fact written in more than one row.
+</script></ex-markdown>
+
+<h2 id="consumer">Changed after the TUI's Lead read this page</h2>
+<p>It read the first drawing as the consumer (<a href="evidence/2026-11-26-consumer-review-of-the-tables.md">its answer</a>) and said the TUI needs no further table. Four of its points changed the drawing above, and one changes the merged item:</p>
+<ex-markdown id="consumer-list" label="What it found, and what I did"><script type="text/markdown">
+| It found | What changed |
+| --- | --- |
+| The group's id and place were in two columns and again inside the stored body | One home: inside the body. The two columns are gone |
+| OpenCode's tool and assistant messages need a time, and the merged item has none | The row keeps `first_seen_at_ms`, when the Router first saw the item. **The item a client reads gains the same time**; that is an addition to the merged type, made in the export piece before anything is published |
+| A client draws where a turn ends, so a turn's ending needs a place among the items | `end_order` on the turn's row |
+| SQLite's whole numbers are signed; the public order and history number are not | Both are kept below 2 to the 63rd, checked in Rust both ways |
+| If a view is removed and rebuilt, its history number must not be used twice, or an old place could be taken for a new one | A new history always takes the next number. Removing an old view, if that is ever built, keeps the `session_views` row and removes only its items and turn endings, so the number is remembered |
+</script></ex-markdown>
+<p>It also confirmed that no position needs to be stored per item: after a restart the Router issues positions afresh for the kept view, and a client with an old place starts again. The proof it asks for when the watch is served is noted for step D: a fresh watch read in pages after a restart, an item updated between two pages, then the cut, then one live change.</p>
+
+<h2 id="decide">For you to decide</h2>
+<ex-section id="tables-open" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="tables-agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="tables-settled" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D19">
+  <ex-choice>
+    <template data-record-body>
+      <p>The storage build starts on your answer. If this waits, nothing else waits with it: steps A and B and a live watch do not need these tables.</p>
+    </template>
+    <ex-option data-option="three-tables">
+      <template slot="summary">
+- **What it is:** the three tables as drawn, in the provider sessions database.
+- **Gain:** each thing has its own table and its own key; the check for "is this view whole" is one join.
+- **Cost:** three more tables in a database that has two.
+      </template>
+    </ex-option>
+    <ex-option data-option="turns-among-items">
+      <template slot="summary">
+- **What it is:** two tables. A turn's ending is kept as a row among the items, with a body that says "turn ended".
+- **Gain:** one table fewer.
+- **Cost:** the items table holds something that is not an item and that no client is ever sent; every read of items has to leave those rows out.
+      </template>
+    </ex-option>
+    <ex-option data-option="change-them">
+      <template slot="summary">
+- **What it is:** not these. Say what to change, on any column or table, as a comment on this page.
+- **Cost:** the storage build waits for the next drawing.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="unsure">Not settled, or not checked</h2>
+<ex-markdown id="unsure-list" label="Said plainly"><script type="text/markdown">
+- **The session's own row.** Today `provider_session_records` is keyed by the old three-part name. Who owns a session's start and its saved record is your open question in the sessions project. These tables name a session by its id alone and do not point at that row, so they do not depend on the answer.
+- **The exact Rust type for a turn's outcome.** Today's turn event has one; whether it is stored as it is or as a new type beside the merged item is step C's design.
+- **Limits on a body's size.** Whoever builds an item cuts long output and marks it; the numbers are not chosen.
+- **How long a view is kept.** Not decided. Your idea of removing what was not touched for 60 days needs nothing more than `updated_at_ms`.
+- **The multi-second stall** in tonight's measurement, as above.
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

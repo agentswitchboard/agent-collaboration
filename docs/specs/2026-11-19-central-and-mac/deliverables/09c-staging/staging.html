@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central on staging: what is stood up for the proof</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-document id="content">
+    <p><a href="index.html">Back to deliverable 9c</a></p>
+    <h1>Central on staging: what is stood up for the proof</h1>
+    <p>Written by the central Lead on 21 November 2026 at 11:55 EST. It says what central needs on staging for <a href="../07-proof-1/proof.html">the two-Mac proof</a>, on each host, and what the Sign-in Lead asked me to settle. A first version, not reviewed. Nothing here is deployed. Addresses and account names are deliberately not written on this page; they live in the private operations configuration.</p>
+
+    <ex-callout title="Reviewed on 21 November at 12:03 EST: not sound yet. Do not deploy from this version" tone="risk">
+      <p>The same review found four blockers on this page (<code>tmp/2026-11-19-unravel/proof-staging-review.md</code>; read in a shortened form, a full read is owed). The two-Worker shape and the service binding stand. What it found:</p>
+      <ul>
+        <li>"A new deployment" does not by itself mean new storage: the private Worker must be bound to the new public Worker's objects, or sign-in could write to the old central's data.</li>
+        <li>The sign-in settings must be on the Worker that owns the objects, the public one. And I miscounted: six settings are required together; the service id is read as optional by the parser but is needed for machine login.</li>
+        <li>The deploy tool on main is a wrapper around whatever command it is given. It does not check which account or Worker it touches, and nothing on main calls it. It cannot be the safety check.</li>
+        <li>The Tokio pair needs HTTPS in front of both central and sign-in: central's command serves plain HTTP, and both the machine-token rules and Google's return address need HTTPS. Tailscale's own HTTPS serving is the documented way.</li>
+      </ul>
+      <p>The revision is owed by me, with the Sign-in Lead's corrections.</p>
+    </ex-callout>
+
+    <ex-callout title="In short" tone="tldr">
+      <p>Two stagings, one per host. On Cloudflare: a new central deployment with an empty database, made of two Workers that share the same Durable Objects: a public one that only carries the Macs' link, and a private one that only takes sign-in's calls and has no public address; the sign-in Worker reaches it through a service binding. On Tokio: <code>central serve</code> beside sign-in's Node host on one machine in your private network, talking over central's private socket. Both are built from the commit the proof records.</p>
+    </ex-callout>
+
+    <h2 id="shape">The two stagings</h2>
+    <ex-mermaid id="staging-shape" data-width="canvas" label="PROPOSED. What runs where. OBSERVED parts are named in the table below"><script type="text/plain">
+flowchart TB
+  subgraph cf[Cloudflare staging]
+    direction TB
+    pub[Central, public Worker:<br/>the Macs' link only]
+    prv[Central, private Worker:<br/>sign-in's calls only,<br/>no public address]
+    objs[Durable Objects, shared:<br/>one central per organization,<br/>one store per workspace]
+    sw[Sign-in Worker]
+    sw -- service binding --> prv
+    pub --> objs
+    prv --> objs
+  end
+  subgraph tk[One machine in your private network]
+    direction TB
+    cs[central serve, Tokio:<br/>the Macs' link on the tailnet,<br/>a private socket for sign-in]
+    sn[Sign-in on Node]
+    sn -- private socket --> cs
+  end
+  macs[The two Macs' Routers]
+  macs -- the link --> pub
+  macs -- the link --> cs
+  class pub,prv,objs,cs slot1
+  class sw,sn slot3
+  class macs slot2
+</script></ex-mermaid>
+    <ex-markdown id="facts" label="What the code does today, and how I know"><script type="text/markdown">
+| Fact | Evidence | Label |
+| --- | --- | --- |
+| Central's Worker crate builds two ways. Without the `link` feature its entry carries only the machines' link. With it, the entry takes only sign-in's paths and forwards each to the organization's central object | `collaboration-central-cloudflare/src/lib.rs` and `organization_signin_link.rs` on main at `254caabce` | Read today |
+| The private entry accepts thirteen paths: organization provisioning, the statement digest, the authorization revisions, the two machine-login decisions, and eight owner routes including revoking a machine | The same file | Read today |
+| A deployment with no sign-in settings runs as ordinary central; once any one of seven settings is given, all seven must be present and valid: sign-in's issuer, audience and key address, the admin and machine audiences, central's public origin, and sign-in's service id | The same file | Read today |
+| The repository holds only a deploy template with placeholders. Accounts, the real address and the real sign-in values are in private operations configuration | `cloudflare.config.ts` on main | Read today |
+| A guarded staging deploy tool is on main: it inventories versions before and after, and reports "effect unknown" when it cannot tell | `verification/deploy/staging-deploy.ts` on main | Read today (the first 60 lines) |
+| The central on staging now is from 8 November, the old one. Sign-in on staging is from 6 November and cannot do machine login | The Sign-in Lead's report | Helper's report |
+| On Tokio, central binds a private socket only its own user can open and serves sign-in's routes on it | The path inventory, with file and line | Helper's report |
+| Sign-in's Node host has called the real Tokio central over that socket twice, inside tests | The Sign-in Lead's report | Helper's report |
+</script></ex-markdown>
+
+    <h2 id="answers">What the Sign-in Lead asked me to settle</h2>
+    <ex-markdown id="answers-table" label="PROPOSED answers. I send these to the Sign-in Lead"><script type="text/markdown">
+| Its question | Answer |
+| --- | --- |
+| Which deployed central is the target: the one from 8 November, or a new one? | **A new one,** with an empty database. The messages contract's change-over rule needs a central that holds nothing from an older build, and the old one is the old design |
+| How does the sign-in Worker reach central's private routes: a service binding, or a fixed address with signed requests? | **A service binding to central's private Worker.** That Worker has no public address, which is how the code is already split. Sign-in's requests stay signed as they are |
+| Central configured with sign-in staging's issuer and key address, under sign-in's new address | Yes: the seven settings above, set in private operations configuration when sign-in's address is final |
+| Central's machine-token issuer and keys, which the Router checks | From sign-in: it issues the machine token. Central checks it; the Router shows it. To confirm with the Sign-in Lead that nothing else is needed from central here |
+| The test organization provisioned through the real path, with no fixtures | Yes. It is step 1 of the proof |
+| For the Tokio pair | Sunclaw; sign-in's Node host and central run as the same user so the socket opens; central's link is reachable on the tailnet. I told the Sign-in Lead on 21 November that both calls are for the staging pair only |
+</script></ex-markdown>
+
+    <h2 id="order">What has to happen, in order</h2>
+    <ol>
+      <li><strong>The path's code is final on main</strong> (step C3 on the plan). Staging is deployed from that commit and not before, because the proof runs once.</li>
+      <li><strong>Private operations configuration for the new deployment:</strong> its two Workers, the service binding from sign-in, the seven settings. This can be prepared before step 1 finishes.</li>
+      <li><strong>Deploy with the guarded tool,</strong> record the version and the commit.</li>
+      <li><strong>On Sunclaw:</strong> central as a standing process with its state folder, started by the system's service manager, with the Sign-in Lead's Node service beside it.</li>
+      <li><strong>The Sign-in Lead wires sign-in to each,</strong> and you save the two addresses in Google's console.</li>
+    </ol>
+
+    <h2 id="open">Open, and whose it is</h2>
+    <ex-markdown id="open-table" label="Not settled on this page"><script type="text/markdown">
+| Item | Whose |
+| --- | --- |
+| Whether the deploy tool on main still fits two Workers sharing objects, or was written for the earlier single Worker. I read only its first 60 lines | Mine; to read whole before any deploy |
+| Who holds the private operations configuration and makes the first creation of the new deployment. On earlier slices that was a separate operations session with your grant | Mine to arrange; a deploy to staging needs your go-ahead when it comes |
+| How central on Tokio is kept running on Sunclaw: the service definition and where its state lives | Mine |
+| What the proof reads on central to observe each step: the owner routes exist, but which of them gives the message row is not checked | Mine, with the proof's design |
+| A review of this page | Mine to commission |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

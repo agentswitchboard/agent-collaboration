@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>People reach central without the relay</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M1">M1 · Enrolled Macs: Staging, Messaging &amp; Board Tools</a> (direct person WebSocket + signed-relay deletion) · <a href="../../milestones.html">All milestones</a></p>
+    <h1>People reach central without the relay</h1>
+    <p>Everything a person does goes to central on their own websocket, and the signed relay through sign-in is deleted.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="people-work" data-width="canvas" label="This project's deliverables and what each waits on, as of 27 November 2026"><script type="text/plain">
+flowchart LR
+  people_without_relay_DEL_09["DEL-09 · A person answers on<br/>their own websocket<br/>paused"]
+  people_without_relay_DEL_18["DEL-18 · A command-line client<br/>for a person, with its own login<br/>paused"]
+  people_without_relay_DEL_06["DEL-06 · Sign-in's one forward<br/>route for a person's link<br/>built, to be verified"]
+  people_without_relay_DEL_16["DEL-16 · The generated types are<br/>cut to the internal calls<br/>waits on another deliverable"]
+  class people_without_relay_DEL_09,people_without_relay_DEL_18 slot4
+  class people_without_relay_DEL_06 slot3
+  class people_without_relay_DEL_16 slot5
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 27 November 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="decision">paused</ex-badge> <ex-badge tone="note">being built</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-09 · A person answers on their own websocket · paused · <a href="index.html#DEL-09">Open deliverable</a></li>
+      <li>DEL-18 · A command-line client for a person, with its own login · paused · <a href="index.html#DEL-18">Open deliverable</a></li>
+      <li>DEL-06 · Sign-in's one forward route for a person's link (C8 part B) · built, waiting to be verified · <a href="index.html#DEL-06">Open deliverable</a></li>
+      <li>DEL-16 · Delete generated signed-relay person types and align remaining generated types with D1 · waits on another deliverable · <a href="index.html#DEL-16">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="people_without_relay_DEL_09" title="DEL-09 · A person answers on their own websocket" tone="decision">
+      <p><strong>Where it stands:</strong> paused: nobody on it on 27 Nov.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-01 · Sign-in trust and the organization stamp (accepted); DEL-06 · Sign-in's one forward route for a person's link (C8 part B) (built, waiting to be verified).</p>
+      <p><strong>Holds up:</strong> DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace; Approvals · DEL-06 · Destinations, sessions answering, passing on, and notices; Approvals · DEL-08 · The whole system accepted, on each host.</p>
+      <p><strong>Work:</strong> 2 of 3 done.</p>
+      <ul>
+        <li>Done: Handle person approval calls on the WebSocket</li>
+        <li>Done: Delete the signed approval route and generated types</li>
+        <li>Open: Verify the journey on staging</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-09"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="people_without_relay_DEL_18" title="DEL-18 · A command-line client for a person, with its own login" tone="decision">
+      <p><strong>Where it stands:</strong> paused: nobody on it on 27 Nov.</p>
+      <p><strong>Waits on:</strong> DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> DEL-16 · Delete generated signed-relay person types and align remaining generated types with D1.</p>
+      <p><strong>Work:</strong> 4 of 5 done.</p>
+      <ul>
+        <li>Done: Store the client login in its own keychain item</li>
+        <li>Done: List workspaces over the person link</li>
+        <li>Done: List, read, and decide approvals over the person link</li>
+        <li>Done: Issue approval permission for command-line sign-in</li>
+        <li>Open: Verify the journey on staging</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-18"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="people_without_relay_DEL_06" title="DEL-06 · Sign-in's one forward route for a person's link (C8 part B)" tone="note">
+      <p><strong>Where it stands:</strong> built, waiting to be verified.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-17 · Machine login on Switchboard main, both hosts (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-09 · A person answers on their own websocket; Approvals · DEL-08 · The whole system accepted, on each host.</p>
+      <p><strong>Work:</strong> 4 of 4 done.</p>
+      <ul>
+        <li>Done: Authenticate browser sessions or CLI tokens on the person-link route</li>
+        <li>Done: Mint a short person-link token without key binding</li>
+        <li>Done: Forward upgrade over Central link with credentials replaced</li>
+        <li>Done: Configure the Central person-link audience</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-06"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="people_without_relay_DEL_16" title="DEL-16 · Delete generated signed-relay person types and align remaining generated types with D1" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-07 · Central's wire types for TypeScript (accepted); DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace (waits on another deliverable); DEL-18 · A command-line client for a person, with its own login (paused); DEL-19 · Sign-in's browser person pages use the forwarded person WebSocket (waits on another deliverable); DEL-20 · Central tells sign-in when a Mac is removed, and keeps trying (can start).</p>
+      <p><strong>Work:</strong> 0 of 3 done.</p>
+      <ul>
+        <li>Open: Classify generated types into internal calls, signed-relay person types, and browser person WebSocket frames</li>
+        <li>Open: Unconditionally remove all signed-relay person intent/result types, JSON Schemas, and signature vectors once callers move</li>
+        <li>Open: Keep or exclude browser person WebSocket types and scope the drift proof per owner decision D1</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-16"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

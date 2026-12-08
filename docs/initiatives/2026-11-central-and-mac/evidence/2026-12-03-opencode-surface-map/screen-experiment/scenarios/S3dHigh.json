@@ -1,0 +1,93 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    },
+    {
+      "id": "msg_0002_asst",
+      "type": "assistant",
+      "agent": "fixture",
+      "model": {
+        "id": "fixture",
+        "providerID": "fixture"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Before the empty-content tool."
+        },
+        {
+          "type": "tool",
+          "id": "call_empty_d",
+          "name": "glob",
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "src/**/*.ts"
+            },
+            "content": [],
+            "metadata": {
+              "count": 2
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "completed": "$T-97000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_empty_d2",
+          "name": "custom_probe",
+          "state": {
+            "status": "completed",
+            "input": {
+              "target": "src/example.ts"
+            },
+            "content": [],
+            "metadata": {}
+          },
+          "time": {
+            "created": "$T-98000",
+            "completed": "$T-97000"
+          }
+        },
+        {
+          "type": "text",
+          "text": "After the empty-content tool."
+        }
+      ],
+      "finish": "stop",
+      "time": {
+        "created": "$T-100000",
+        "completed": "$T-90000"
+      }
+    },
+    {
+      "id": "msg_0003_idle",
+      "type": "idle",
+      "outcome": "succeeded",
+      "time": {
+        "created": "$T-89000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "capture": "d-page-empty-content",
+      "delay": 1500
+    }
+  ],
+  "name": "S3dHigh",
+  "sessionID": "ses_exp0001",
+  "config": {
+    "session": {
+      "verbosity": "high"
+    }
+  }
+}

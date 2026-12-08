@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Verification Design · Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Verification Design: workspace storage redesign</h1>
+<p>Three things will show it works:</p>
+<ul>
+<li>every rule's cases pass on both hosts against real SQLite, including races and crashes forced at named points;</li>
+<li>a debug Router on this Mac drives the real tools against a local central, and the data ends up where the design says;</li>
+<li>two real Macs talk through a staging central.</li>
+</ul>
+<p>Six observations decide everything. Each is described once below, each rule names its cases, and each deliverable lists what it must pass. Nothing on this page has been run yet.</p>
+
+<ex-mermaid id="vd-observations" label="The six observations and the deliverables they gate"><script type="text/plain">
+flowchart LR
+  subgraph Local["On this Mac"]
+    O1[O1 Rule cases on real SQLite, both hosts]
+    O4[O4 Timers and notices, one injected clock]
+    O2[O2 Debug Router against a local central]
+    O5[O5 Structure, per deliverable]
+  end
+  subgraph Staging["Two Macs and staging"]
+    O3[O3 Two-Mac staging journey]
+  end
+  O6[O6 Sign-in contracts, both hosts]
+  O5 --> A[A]
+  O1 --> B[B]
+  O4 --> B
+  O6 --> B
+  O2 --> C[C]
+  O2 --> D[D]
+  O4 --> D
+  O3 --> E[E]
+</script></ex-mermaid>
+
+<section id="shared">
+<h2>The six observations</h2>
+
+<section id="O1">
+<h3>O1 · Rule cases on real SQLite, on both hosts, with forced interleavings</h3>
+<p><strong>What will be done:</strong> each case sends requests through the real central core, twice:</p>
+<ul>
+<li>on the Tokio host, over stock SQLx SQLite files;</li>
+<li>on the Cloudflare host inside workerd, through the existing <code>verification/targets/workerd-central.ts</code> harness (pinned Miniflare and workerd, real SQLite-backed Durable Objects).</li>
+</ul>
+<p>Races and crashes are forced through <strong>pause points</strong>. A held request reports where it is held, and the seam reports how many requests are waiting for each workspace's turn. A race case releases request 1 only after the seam shows request 2 waiting for the turn, or holding at its own read, as the case says, so no case sleeps or hopes. The seam is using a seam in central core's non-default <code>test-support</code> feature (the same pattern as today's <code>conformance</code> fault controls):</p>
+<ul>
+<li>a case can hold a request after its rule reads, before its batch;</li>
+<li>it can hold after the store applied, before the drain;</li>
+<li>it can hold after the notices commit;</li>
+<li>at any held point it can drop the central object (a simulated crash) and restart it.</li>
+</ul>
+<p><strong>Where each kind of test lives</strong> (your BD1, BD2 and BD5 decisions):</p>
+<ul>
+<li><strong>Rule cases without a race or crash</strong> (most of C1–C5, R33) first run as plain unit tests in <code>workspace-rules</code>: rows in, statements and result out, with no database and no async. The same cases then run through central core on both hosts, as above.</li>
+<li><strong>Race, crash and retry cases</strong> (held cases, R31) run in <code>central-core</code>'s integration target, against an in-memory host from its own <code>test-support</code> feature. Then the host crates rerun them on real SQLite and in workerd.</li>
+<li><strong>Each layer keeps its own small fixtures.</strong> A higher layer's integration test composes the fixtures it needs from the layers below; no support crate depends on everything.</li>
+<li><strong>Whole-process journeys</strong> (O2, O3) stay e2e, in the Router's composition roots, and stay few.</li>
+</ul>
+<p><strong>What will be seen:</strong> each reply's variant, and the rows read back from that host's actual central database and workspace store.</p>
+<ex-mermaid id="vd-o1" label="O1: one case, two hosts, a held request, read back from the real stores"><script type="text/plain">
+sequenceDiagram
+  participant T as Test case
+  participant C as Central core (test-support pause points)
+  participant S as Real store (Tokio file or workerd DO)
+  T->>C: request 1 (hold after its reads)
+  T->>C: request 2 (runs while 1 is held)
+  T->>C: release request 1
+  C->>S: batches
+  T->>S: read back rows
+  T->>T: compare replies and rows with the case's expected outcome
+</script></ex-mermaid>
+<p>The wrong behavior stays real: a build without the write turn lets request 2 read the same state as request 1, and the read-back shows the forbidden row. <strong>Lifetime:</strong> permanent integration tests under <code>collaboration-central-core/tests/integration</code> and each host's <code>tests/integration</code>, run in CI; no journey.</p>
+</section>
+
+<section id="O2">
+<h3>O2 · A debug Router against a local central</h3>
+<p><strong>What will be done:</strong> launch an isolated debug Router with <code>verification/observations/runtime/owned-runtime.ts</code> (existing), enrolled to a self-hosted Tokio central on a free loopback port. Then drive the real <code>agent-collaboration</code> CLI and the MCP tools through the cases marked O2 below. <strong>What will be seen:</strong></p>
+<ul>
+<li>each tool's reply;</li>
+<li>central's and the workspace's SQLite files, read after stopping both and reopening the files;</li>
+<li>the list of files and tables under the Router's root;</li>
+<li>delivered messages in the target session's native history (existing <code>native-correlation.ts</code>).</li>
+</ul>
+<ex-mermaid id="vd-o2" label="O2: the real tools, through the real Router, to a real central"><script type="text/plain">
+sequenceDiagram
+  participant D as Journey driver
+  participant CLI as CLI and MCP
+  participant R as Debug Router
+  participant C as Local Tokio central
+  D->>CLI: create, post, grant, reference, message, wake, inbox
+  CLI->>R: Host API
+  R->>C: central link
+  C-->>R: replies
+  D->>C: stop central
+  D->>CLI: one more post
+  CLI-->>D: CentralUnavailable
+  D->>D: reopen central.db and workspace file; list Router root
+</script></ex-mermaid>
+<p><strong>Lifetime:</strong> lasting. This is a new <code>verify-codex-router</code> journey, <em>central workspace</em> (needed). Its entry is the CLI and MCP against the debug Host. It replaces the retired board-storage and board-replication journeys.</p>
+</section>
+
+<section id="O3">
+<h3>O3 · Two Macs through a staging central</h3>
+<p><strong>What will be done:</strong> deploy the new central to staging with your go-ahead, with the notification window set to 1 minute for the run. Enroll a debug Router on Sunbook and one on Sunclaw; Sunclaw is driven by its own agent through fleet mail, never SSH. Then run:</p>
+<ul>
+<li>a message each way, and a same-Mac message;</li>
+<li>a post naming the other Mac's project lead;</li>
+<li>three posts while the other Mac's observer has notifications on;</li>
+<li>a wake set on Sunbook for a Sunclaw session;</li>
+<li>a fresh third debug root enrolling and posting within a minute;</li>
+<li>the load case: 10 requests a second for one minute.</li>
+</ul>
+<p><strong>What will be seen:</strong> native history in each target session, central's message states through the owner-only <code>GET /admin/v1/messages</code> route (Program Design, <a href="program-design.html#shapes">shapes</a>), and the timing of every reply.</p>
+<ex-mermaid id="vd-o3" label="O3: two real Macs, one staging central"><script type="text/plain">
+flowchart LR
+  SB([Sunbook debug Router]) <--> C[Staging central on Cloudflare]
+  SC([Sunclaw debug Router, driven by its agent]) <--> C
+  N([Fresh third root]) -- enroll, post within 1 minute --> C
+  C --> WS[(Staging workspace store)]
+  Admin([Owner admin read]) -. message states .-> C
+</script></ex-mermaid>
+<p>O3 shows that things arrive and get collated on real hardware. It is not the timing oracle; that is O4's injected clock, which is why the window can be 1 minute here. The load case uses the proposed R18 workload (60% inbox and show reads, 30% posts, 10% messages) and threshold (95% under 1 second, none refused). It becomes a passing gate only after you OK it. <strong>Lifetime:</strong> lasting. The existing cross-machine journey is rewritten for the new link, and it runs once per release candidate.</p>
+</section>
+
+<section id="O4">
+<h3>O4 · Timers and notices with one injected clock</h3>
+<p><strong>What will be done:</strong> on both hosts, with central built on <code>router-clock</code>'s test <code>ManualClock</code>:</p>
+<ul>
+<li>run the notice and timer cases below;</li>
+<li>advance the clock past each due time;</li>
+<li>drive the alarm, at pause points where a case calls for it;</li>
+<li>drop and restart the object where a case calls for it.</li>
+</ul>
+<p><strong>What will be seen:</strong> the <code>messages</code> rows and their states, window and drain rows, the wake and automation states, and the alarm time each host was asked to set. No test reads or sleeps on the wall clock (AGENTS.md). <strong>Lifetime:</strong> permanent integration tests beside O1.</p>
+</section>
+
+<section id="O5">
+<h3>O5 · Structure, per deliverable</h3>
+<p><strong>What will be done:</strong> at each gate, for that deliverable's subset (the <a href="program-design-cleanup.html#gates">gates table</a>):</p>
+<ul>
+<li>run <code>cargo tree --workspace -e normal,build,dev</code>;</li>
+<li>list every migration statement, flagging any CHECK on a non-boolean column, any inline UNIQUE and any generated column;</li>
+<li>list the repository paths on the rip-out list;</li>
+<li>read the Worker configuration for cron triggers;</li>
+<li>at B, read the workspace store object's dispatch code path from request to <code>run_batch</code>, and confirm it only decodes a <code>StoreCall</code> and executes it, with no branch on table or kind.</li>
+</ul>
+<p><strong>What will be seen:</strong> each listing. O5-final at E checks every rip-out item. <strong>Lifetime:</strong> one-time acceptance evidence per gate, not a permanent text-scan test (you called those pedantic). The module-cycle ratchet stays the permanent guard.</p>
+</section>
+
+<section id="O6">
+<h3>O6 · Sign-in contracts, both hosts</h3>
+<p><strong>What will be done:</strong> port B2's behavior tests from <code>item2/b2-central-on-d1</code> e847a8886 and run them against the new central on both hosts. They are B2's Tokio integration tests (<code>organization_provisioning_expiry</code>, <code>_link</code>, <code>_races</code>, <code>organization_wrong_stamp</code>, <code>_unstamped_routes</code>, <code>_retired_key</code>, <code>_statement_refusal_log</code>, <code>_fleet_clock</code>, <code>organization_admin_edges</code>, <code>_lost_answer</code>, <code>_origin</code>, <code>_link</code>) and the policy tests in <code>organization_authority/*_test.rs</code>. B2's <code>contracts/*.fixtures.json</code> and <code>*.negatives.json</code> only check wire shapes, and stay as shape checks. B adds these cases:</p>
+<ul>
+<li>an unknown organization reads as "no stamp";</li>
+<li>a stamp expires on the injected clock;</li>
+<li>a replacement names a matching predecessor, then a mismatched one;</li>
+<li>a revision arrives the same as, higher than, then lower than the floor, and the push is acknowledged only after commit;</li>
+<li>a token below the floor is answered <code>refreshRequired</code>;</li>
+<li>a machine approval is repeated with the same request id.</li>
+</ul>
+<p>The approval cases depend on B3 (machine approval) from the Fleet access Lead's lane. <strong>What will be seen:</strong> each typed answer and the stored rows. <strong>Lifetime:</strong> permanent integration tests.</p>
+</section>
+</section>
+
+<section id="cases">
+<h2>The cases for each rule</h2>
+<p>Each case names the wrong build it catches. "Held" means a pause point forces the interleaving.</p>
+<details open>
+<summary>C1–C5: work rules (O1 on both hosts; O2 where marked)</summary>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Case</th><th>Do</th><th>Passes when</th><th>Wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>R1-a</td><td>create a project with no area, and one with an unknown area id</td><td><code>Refused</code> or <code>NotFound</code>; no row</td><td>schema without the FK</td></tr>
+<tr><td>R1-b</td><td>create a thread and a backlog item with an area from another workspace</td><td><code>NotFound</code>; no row in either store</td><td>rules that look up areas without the workspace</td></tr>
+<tr><td>R1-c</td><td>create two workspaces; write to one</td><td>two store objects exist; the write is only in its own</td><td>one shared store</td></tr>
+<tr><td>R1-d (O2)</td><td>create through the real CLI and read back</td><td>each item in exactly one area</td><td>Router-side placement</td></tr>
+<tr><td>R2</td><td>initiative references projects in two areas; remove one reference</td><td>each project's <code>area_id</code> unchanged</td><td>a build that moves projects on reference</td></tr>
+<tr><td>R3-a</td><td>create a project</td><td>project and one active lead row in one batch</td><td>project created leadless</td></tr>
+<tr><td>R3-b</td><td>release the lead</td><td><code>Refused{LeadRequired}</code>; lead row active</td><td>generic release</td></tr>
+<tr><td>R3-c</td><td>replace the lead, with the store failing after the end-old statement</td><td>rolled back; old lead active</td><td>two transactions</td></tr>
+<tr><td>R3-d (held)</td><td>two lead grants, the first held after its reads</td><td>one active lead; second answers <code>Conflict</code> or applies after the first</td><td>no write turn and no index</td></tr>
+<tr><td>R3-e</td><td>a non-lead grants a role; grant a second advisor</td><td><code>NotLead</code>; one advisor, the old one ended</td><td>missing authorization; missing end-old</td></tr>
+<tr><td>R4 (O2)</td><td>non-creator resolves; creator resolves twice</td><td><code>NotCreator</code>; then resolved; then <code>ThreadResolved</code></td><td>unguarded update</td></tr>
+<tr><td>R5 (O2)</td><td>observer posts; participant posts; a left member posts</td><td><code>NotParticipant</code>, posted, <code>NotMember</code></td><td>membership-only check</td></tr>
+<tr><td>R6</td><td>issue without deliverable; reference with an issue source</td><td>refused; <code>SourceKindNotAllowed</code></td><td>issue as source allowed</td></tr>
+<tr><td>R7-a</td><td>A→B, B→C, then C→A</td><td><code>WouldCycle</code></td><td>no walk</td></tr>
+<tr><td>R7-b (held)</td><td>A→B held after its walk; B→A runs</td><td>exactly one of the two exists</td><td>no write turn (the pair index can't catch this)</td></tr>
+<tr><td>R7-c</td><td>dependency across projects; the same pair twice</td><td><code>CrossProject</code>; <code>DuplicateDependency</code></td><td>no project check; no pair index</td></tr>
+<tr><td>R7-d</td><td>blocked deliverable lists its blockers</td><td><code>blocked_by</code> complete</td><td>wrong index direction</td></tr>
+<tr><td>R8 (O2)</td><td>three entries; redact the second; reopen the file</td><td>order kept; second reads <code>Redacted</code>; its <code>body</code> column NULL</td><td>view-only hiding</td></tr>
+<tr><td>R19</td><td>close every issue of a deliverable, then <code>Show</code> the deliverable and read its change rows and the schema of <code>deliverables</code></td><td><code>Show</code> reads closed, computed from its issues; <code>deliverables</code> has no status column; no change row holds a past version</td><td>a stored deliverable status, or history kept</td></tr>
+<tr><td>R32</td><td>a non-member joins as an observer; another joins as a participant; an observer joins again as a participant (self-promotion); a participant who isn't the creator adds a third actor and promotes someone else's observer membership; the creator then adds the third actor and promotes that observer; the creator names an actor id central has no row for</td><td>both self-joins are accepted in the role asked; self-promotion is accepted; the non-creator's add and promote are refused with <code>NotCreator</code> naming the creator; the creator's add and promote are accepted; <code>UnknownActor</code></td><td>self-join limited to observer; a non-creator able to add or promote others; unchecked actor ids</td></tr>
+<tr><td>R33-a</td><td>issue moves backlog → open → on hold → closed and back to open</td><td>each status stored; a deliverable with one open issue reads open, with all closed reads closed, with no issues reads open</td><td>stored deliverable status; empty deliverable read as closed</td></tr>
+<tr><td>R33-b</td><td>close a project while one deliverable has an on-hold issue; close it after that issue closes</td><td>refused, naming the deliverable and the issue; then closed</td><td>project close not guarded; refusal without names</td></tr>
+<tr><td>R33-c</td><td>close an initiative while one of its projects is open; reopen an issue inside a closed project; reopen a project under a closed initiative; create a deliverable, and an issue in an existing closed deliverable, in a closed project; reference an open project from a closed initiative; then reference an already-closed project from it</td><td>all but the last refused, each naming what blocks it; the closed project's reference is stored and every status stays closed (<code>ChildrenNotClosed</code>, <code>ParentClosed</code>)</td><td>initiative close not guarded; silent reopen</td></tr>
+<tr><td>R33-d</td><td>show and list deliverables: one empty, one with an on-hold issue, one with all issues closed; close a project whose only deliverable is empty</td><td>the views read open, open, closed; the close is refused naming the empty deliverable</td><td>status missing from the view; empty deliverable counted as closed</td></tr>
+<tr><td>E7-a</td><td>the same agent session writes in two workspaces</td><td>one row in central <code>actor_identities</code>; both workspaces' rows hold that same id</td><td>a per-workspace identity copy</td></tr>
+<tr><td>E7-b</td><td>grant a project role to an actor id that has no row in central</td><td><code>UnknownActor</code>; nothing written</td><td>unchecked holder id; a workspace identity insert</td></tr>
+<tr><td>R3-f, R20-b</td><td>grant a project role <code>implementer</code>; a deliverable role <code>lead</code>; a role <code>owner</code>; a stored row whose role is <code>owner</code></td><td>the first three fail to decode, naming the allowed roles for that scope; the stored row is refused on read, never coerced</td><td>free-text roles; wrong-scope roles accepted</td></tr>
+<tr><td>R20 (held)</td><td>two implementer grants on one deliverable, first held</td><td>one active implementer; a second deliverable unaffected</td><td>no turn and no index</td></tr>
+<tr><td>R21-a</td><td>add with empty description</td><td><code>EmptyDescription</code></td><td>no validation</td></tr>
+<tr><td>R21-b</td><td>a member who isn't a project lead adds, updates and removes a backlog item</td><td>all three accepted (anyone in the workspace may edit)</td><td>a lead-only editor check</td></tr>
+<tr><td>R21-c</td><td>close a backlog item with a note and a link to a deliverable; close another with a note and no link; close the first again; update it after closing; close with an empty note</td><td>closed, with the note kept and the reference written in the same batch; closed with no reference; the repeat close and the update are refused with <code>BacklogItemClosed</code>; the empty note is refused</td><td>a close without a note; the link written separately from the close; a closed item edited</td></tr>
+<tr><td>R22-a</td><td>reference a missing item; an item in another workspace</td><td><code>NotFound</code> for both, naming the current workspace; nothing written</td><td>no existence or workspace check; a lookup into another workspace's store</td></tr>
+<tr><td>R22-b</td><td>remove a backlog item (<code>RemoveBacklogItem</code>) that is the source of one reference and the target of another</td><td>both references gone in the same batch</td><td>cascade on one side only</td></tr>
+<tr><td>R22-c</td><td>list what references an item</td><td>every reference to it, none missing</td><td>reverse index missing</td></tr>
+<tr><td>R22-d</td><td>add links with a real URL and with a non-URL string</td><td>both stored exactly as given; nothing fetched or checked</td><td>URL validation or fetching</td></tr>
+<tr><td>R30-a (O2)</td><td>posts in followed and unfollowed threads; read the inbox</td><td>only followed-thread changes, in order</td><td>no follow filter</td></tr>
+<tr><td>R30-b</td><td>mark read through position 3, then through position 2</td><td>mark stays at 3</td><td>unguarded mark update</td></tr>
+<tr><td>R30-d</td><td>stop central; restart it with the injected clock set behind the last change's time; write two more changes; drain and read the inbox</td><td>new changes get positions above every earlier one; the drain and inbox include them</td><td>order taken from UUIDv7 ids</td></tr>
+<tr><td>R30-c</td><td>resolve a followed thread</td><td>inbox shows a <code>Resolved</code> entry with the current thread</td><td>resolution missing from the log</td></tr>
+</tbody>
+</table></div>
+</details>
+<details open>
+<summary>C6–C8 and platform: messages, notices, timers, retries, link (O4 on both hosts unless marked)</summary>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Case</th><th>Do</th><th>Passes when</th><th>Wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>R9-a (O2)</td><td>same-Mac message</td><td><code>messages</code> row written in central before native history shows it</td><td>local branch kept</td></tr>
+<tr><td>R9-b (O2)</td><td>drop the Ack; reconnect</td><td>sent again and handed to the session; acked after the session accepts</td><td>message dropped after a lost Ack</td></tr>
+<tr><td>R9-d (O2)</td><td>a session's hand-off answer goes missing while the Router stays up</td><td>no Ack; central still holds it as queued; handed over again, then Ack; the session may see it twice (R9)</td><td>an Ack sent without the session's acceptance; the message dropped</td></tr>
+<tr><td>R9-c (O2)</td><td>stop the Router after the session accepted, before the Ack; restart</td><td>handed over again; at most two copies for any session type, matching R9</td><td>a build that drops the message (acks before the session accepts)</td></tr>
+<tr><td>R10-a</td><td>a post naming a lead; a role grant</td><td>each becomes an item in the holder session's next cadence delivery (R34), not a separate immediate notice</td><td>an immediate per-post notice; the role resolved to a stale holder</td></tr>
+<tr><td>R10-b</td><td>a session follows ten threads in two workspaces at cadence 15; activity in six of them over 12 minutes</td><td>one delivery at the session's next due mark holding every item, each with its workspace and thread; nothing earlier</td><td>one notice per thread; a delivery before the cadence elapses</td></tr>
+<tr><td>R10-c</td><td>three sessions at cadences 15, 25 and 55; activity throughout; advance across an hour</td><td>each gets at most one delivery per cadence, always on a five-minute mark; one central wake per mark serves all of them</td><td>per-session alarms off the grid; two deliveries within one cadence</td></tr>
+<tr><td>R10-d</td><td>post, then the member leaves (and separately: turns notifications off; the thread is resolved)</td><td>window deleted, no notice; each cause separately</td><td>window kept</td></tr>
+<tr><td>R10-e</td><td>the window fires while the recipient's Mac is offline; the member leaves; the Mac reconnects</td><td>the queued notice is <code>cancelled</code>, never delivered</td><td>cancel deletes only windows</td></tr>
+<tr><td>R10-e2 (held)</td><td>a notice is queued for an offline Mac; the member leaves and gets its reply; the drain is held; the Mac reconnects</td><td>central drains before sending; the notice is <code>cancelled</code>, no <code>Deliver</code> frame for it</td><td>delivery not gated on pending drains</td></tr>
+<tr><td>R10-f (held)</td><td>with cursor at position P and changes P+1..P+3: (1) crash before the drain transaction commits, restart, drive the alarm; (2) crash right after it commits, restart, drive the alarm</td><td>(1) before replay: no notices and cursor P; after replay: notices once, cursor P+3. (2) after commit: notices once, cursor P+3, <code>drain_due_at</code> NULL; replay adds nothing</td><td>(1) cursor moved before notices; (2) cursor moved in a separate transaction</td></tr>
+<tr><td>R10-g (held)</td><td>crash after the store write, before draining; restart with no further requests; advance 5 s</td><td>alarm drains; notice appears</td><td>no drain flag; alarm ignores drains</td></tr>
+<tr><td>R10-i</td><td>workspace W1 has a pending drain (central restarted); W2 gets a write every second for 60 s on the injected clock</td><td>W1 drained by its fixed deadline (5 s after it was set)</td><td>deadline recomputed as now + 5 s on every write</td></tr>
+<tr><td>R10-e3 (held)</td><td>W's drain finishes and a notice send for W is held after its drain, before its Deliver frame; the member leaves (the leave waits for W's turn); release the send</td><td>either the frame was sent before the leave was accepted, or the leave runs first and the notice is <code>cancelled</code> with no frame; never a frame after the leave's reply</td><td>send not inside W's turn, or no re-check of the state</td></tr>
+<tr><td>R10-h (held)</td><td>two drains of one workspace overlap</td><td>each notice once (source index)</td><td>no turn and no source index</td></tr>
+<tr><td>R11-a</td><td>one due wake; drive the alarm twice</td><td>one message; wake <code>done</code></td><td>mark-done in a second transaction</td></tr>
+<tr><td>R11-b</td><td>an automation every 10 min; advance the clock in three 10-minute steps, driving the alarm at each</td><td>three messages; next due moved each time</td><td>no advancement</td></tr>
+<tr><td>R11-h</td><td>an automation with a one-shot <code>After</code> rule; advance past it and drive the alarm twice; then set one whose rule has no occurrence</td><td>one message; state <code>done</code>, <code>next_due_at</code> NULL; alarm not set for it; the second is <code>Refused{NoOccurrence}</code></td><td>NOT NULL next due (insert fails) or the rule fired again</td></tr>
+<tr><td>R11-g</td><td>the same automation; advance 30 min in one jump; drive the alarm once</td><td>one message; next due is the first occurrence after now (today's catch-up behaviour)</td><td>iterating from the previous due time (three messages)</td></tr>
+<tr><td>R11-c</td><td>disable an automation; cancel a wake; advance</td><td>no messages</td><td>disable ignored</td></tr>
+<tr><td>R11-d (held)</td><td>crash after creating a wake, before the alarm is armed (Tokio); restart</td><td>startup recompute arms it; it fires</td><td>alarm armed outside the transaction, no startup recompute</td></tr>
+<tr><td>R11-e (held)</td><td>a wake due at +10 min is armed; a request adds one due at +5 min while a recompute is held</td><td>alarm at +5 min</td><td>stale later alarm wins</td></tr>
+<tr><td>R11-f</td><td>three wakes due at the same instant</td><td>three messages, each once</td><td>only the first handled</td></tr>
+<tr><td>R34-a</td><td>set wakes at :01, at :05 with 30 s, a delay of 4 min, an interval of 6 min, a cron with minute 3, and one 7 days plus 5 minutes out</td><td>each refused naming its field and limit, with nothing stored; :00, :05, a 5-minute delay and exactly 7 days are accepted</td><td>a non-five-minute time rounded or accepted; a wake beyond 7 days stored</td></tr>
+<tr><td>R34-b</td><td>an interval of 5 minutes requested at :02</td><td>first fires :05, then :10, :15 …; never :07</td><td>anchoring at the request time</td></tr>
+<tr><td>R34-c</td><td>three direct messages to one session within a minute; another session gets one</td><td>each session's messages become ready together at the next whole minute, as one batch</td><td>a delivery per message; a batch before the minute</td></tr>
+<tr><td>R34-d</td><td>ready batches nobody has collected yet; nothing else pending</td><td>no alarm is set; central stays idle</td><td>a repeated past-due alarm</td></tr>
+<tr><td>R34-e</td><td>a normal workspace write whose drain runs inline</td><td>no extra alarm or wake follows</td><td>a trailing safety alarm</td></tr>
+<tr><td>R34-g</td><td>SetNoticeCadence 55 then 25 with distinct request ids; replay the first id; then a JoinThread that is refused</td><td>the replay returns its retained answer and leaves 25 in place; the refused join leaves 25 in place</td><td>a replay overwriting the newer cadence; cadence carried on JoinThread</td></tr>
+<tr><td>R34-f</td><td>change a session's cadence from 15 to 55 with items pending; reopen</td><td>the stored cadence survives the reopen; pending items move to the new due mark; the last delivery time is unchanged</td><td>cadence lost; pending items dropped</td></tr>
+<tr><td>R11 (O5)</td><td>read the Worker configuration</td><td>no cron trigger</td><td>a cron added</td></tr>
+<tr><td>R13</td><td>two orgs in one test host</td><td>one central object per org; stores per workspace</td><td>shared central</td></tr>
+<tr><td>R16 (O2)</td><td>stop central; call a write; list Router files before and after</td><td><code>CentralUnavailable</code> at once; no file grew</td><td>an outbox</td></tr>
+<tr><td>R27</td><td>open an object with a migration that fails on its second statement</td><td>no partial schema; <code>_sqlx_migrations</code> unchanged; calls refused</td><td>migration outside the transaction</td></tr>
+<tr><td>R31-a (held)</td><td>resolve; lose the answer after the store applied; retry the same id</td><td><code>OutcomeUnknown</code>, then the first answer (not <code>ThreadResolved</code>)</td><td>rule checked before the ledger</td></tr>
+<tr><td>R31-b</td><td>lead replacement with a lost answer; retry</td><td>first answer; one lead</td><td>same</td></tr>
+<tr><td>R31-c</td><td>same id, different content or caller</td><td><code>RequestIdReused</code></td><td>id-only ledger</td></tr>
+<tr><td>R31-d</td><td>advance the injected clock past 24 h with the store idle (no write, no other pass in between), then retry a workspace write and a <code>SendMessage</code> with the same id, once with the same content and once with different content</td><td>treated as new; message written once within 24 h</td><td>no central-side ledger</td></tr>
+</tbody>
+</table></div>
+</details>
+</section>
+
+<section id="proven-by">
+<h2>How each need will be proven</h2>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Need</th><th>Proven by</th><th>Still unverified</th></tr></thead>
+<tbody>
+<tr><td><a href="requirements.html#U1">U1</a></td><td>R1-a to R1-d: misplaced items are refused on both hosts, and a real Router's items sit in exactly one area.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U2">U2</a></td><td>R2: references never move projects; R33-c: an initiative closes only when its projects are closed; under a closed one nothing reopens and no project that isn't closed joins (a closed project may).</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U3">U3</a></td><td>R3-a to R3-f: a project is never leadless, even under a forced race or a failed replacement; only lead and advisor exist on a project; E7-a, E7-b.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U13">U13</a></td><td>R20, R20-b: one active implementer per deliverable under a forced race; only implementer, verifier and reviewer exist on a deliverable.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U4">U4</a>, <a href="requirements.html#U5">U5</a></td><td>R4, R5 through the real CLI; R32 adding, promoting and joining.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U6">U6</a>, <a href="requirements.html#U7">U7</a></td><td>R6, R7-a to R7-d, including two opposite dependencies forced to overlap; R33-a to R33-d.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U8">U8</a></td><td>R8: a redacted entry's text is gone from the file, not just hidden.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U14">U14</a></td><td>R21-a, R21-b: anyone in the workspace adds, updates and removes.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U15">U15</a></td><td>R22-a to R22-d, including a non-URL link stored as given.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U21">U21</a></td><td>R30-a to R30-c and R19: inbox shows only followed changes, in order, as they are now.</td><td>none</td></tr>
+<tr><td><a href="requirements.html#U9">U9</a></td><td>R9-a to R9-d and O3: through central every time; a lost answer duplicates at most as R9 states.</td><td>any session may see a message twice after a lost answer (by design, R9)</td></tr>
+<tr><td><a href="requirements.html#U10">U10</a></td><td>R10-a to R10-h on the injected clock; O3 shows collation on real Macs.</td><td>production alarm delays during Cloudflare maintenance</td></tr>
+<tr><td><a href="requirements.html#U11">U11</a></td><td>R11-a to R11-f, and no cron.</td><td>same</td></tr>
+<tr><td><a href="requirements.html#U12">U12</a></td><td>O3 fresh root; O6.</td><td>a brand-new physical Mac</td></tr>
+<tr><td><a href="requirements.html#U16">U16</a>–<a href="requirements.html#U20">U20</a></td><td>O5 at each gate; O5-final at E; R27.</td><td>none</td></tr>
+<tr><td>Limits <a href="requirements.html#L1">L1</a>–<a href="requirements.html#L10">L10</a></td><td>L1, L2: R13 and O2's root listing. L3, L4: O5. L5: E's backup record. L6: R16 and R31. L7: O5 config. L8: O5-final. L9: R19. L10: O5's store dispatch reading at B.</td><td>see each row</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="deliverables">
+<h2>What each deliverable must pass</h2>
+<p>The Lead accepts each deliverable only after its Verifier has run these on the declared commit and target; then a reviewer checks it.</p>
+<ex-mermaid id="vd-deliverables" label="Deliverables and their gates"><script type="text/plain">
+flowchart LR
+  A[A Clean up: O5-A, workspace gates, CI time] --> B[B Central and stores: O1, O4, O6, O5-B]
+  B --> C[C Router as client: O2 work cases]
+  B --> D[D Messages, notices, timers: O2 message cases, O4, O5-D]
+  C --> E[E Release: O3, backup, Homebrew, O5-final]
+  D --> E
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Deliverable</th><th>Must pass</th><th>Target</th></tr></thead>
+<tbody>
+<tr><th scope="row">A · Clean up</th><td>workspace <code>cargo check</code>, clippy <code>-D warnings</code> and <code>cargo nextest run</code>; the module-cycle ratchet; the verification package checks; O5-A for A's subset only; CI green with its wall time recorded against main's. Every kept path still works: the kept-behavior tests on the <a href="program-design-cleanup.html#keep">cleanup page</a> pass at each layer.</td><td>branch <code>feat/workspace-cleanup</code>, CI on Linux runners</td></tr>
+<tr><th scope="row">B · Central and workspace stores</th><td>O1 cases for C1–C5 (R1–R8, R20–R22, R32, R33), E7-a, E7-b, R13, R19, R27, R31; O4 cases R10 and R11; O6; O5-B including the store dispatch reading.</td><td>Tokio host in tests; Cloudflare host in workerd via Miniflare</td></tr>
+<tr><th scope="row">C · Router as client</th><td>O2 cases R1-d, R4, R5, R8, R16, R30-a, and the Router root listing.</td><td>signed debug Router on this Mac, local Tokio central</td></tr>
+<tr><th scope="row">D · Messages, notices, timers</th><td>O2 cases R9-a to R9-d; O4 again on the integrated build; O5-D (no agent-fleet-sync, no Turso anywhere); the interaction-store compatibility check before switching its driver.</td><td>same as C</td></tr>
+<tr><th scope="row">E · Release and fresh start</th><td>O3 on staging; the backup record (each Mac's project database files archived with byte counts, nothing from Cloudflare); version bump and Homebrew install check; an upgrade of a copied 0.1.125 root that keeps its accounts and settings; O5-final; production deploy only after your go-ahead, and no production Router restart without your exact phrase.</td><td>staging central; Sunbook and Sunclaw debug Routers</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="journeys-needed">
+<h2>Journeys to build or retire</h2>
+<ul>
+<li><strong>Needed, lasting:</strong> <em>central workspace</em> (O2), in <code>verification/observations/central/</code>, reusing <code>owned-runtime.ts</code> and <code>native-correlation.ts</code>.</li>
+<li><strong>Rewrite, lasting:</strong> <em>cross-machine</em> (O3), dropping its copy and forwarding cases.</li>
+<li><strong>Retire with the old system (A):</strong> board storage, board replication and holder change, board upgrade, message cutover, D1 central mail, and central staging's Copy cases.</li>
+</ul>
+</section>
+</ex-document>
+</body>
+</html>

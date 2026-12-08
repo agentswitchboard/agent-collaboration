@@ -1,0 +1,39 @@
+ ⠼ QUIC replacement fixture A    +
+  ┃  ROW-A-0093  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  ROW-A-0094  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  ROW-A-0095  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  ROW-A-0096  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  ROW-A-0097  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  ROW-A-0098  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  ROW-A-0099  Synthetic history row.
+  ┃
+
+     LIVE-A-BASE LX0001 LX0002 LX0003 LX0004 LX0005 LX0006 LX0007 LX0008
+
+  WAITING FOR SESSION | Input held
+
+  ┃
+  ┃  OUTAGE-DRAFT-SEND-ONCE
+  ┃
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                                      shift+tab agents  ctrl+p commands
+

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Milestone 2 · Sign-in looks and works like your design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a></p>
+<h1>Milestone 2 · Sign-in looks and works like your design</h1>
+<ex-callout title="What you can do at the end" tone="tldr">
+<p>Sign in and manage your organization on pages that match your mockups, with navigation everywhere.</p>
+</ex-callout>
+<h2 id="order">Its deliveries, in order</h2>
+<p>An arrow means the next delivery cannot start before the one it comes from. Boxes with no arrow between them can be built at the same time.</p>
+<ex-mermaid id="pic" label="Milestone 2: deliveries and the order the code forces"><script type="text/plain">
+flowchart LR
+  d_nav_shell["2.1 · You land inside<br/>the navigation"]
+  d_org_id["2.2 · Organization ID<br/>shown, with copy"]
+  d_workspaces_page["2.3 · Workspaces page,<br/>proof page<br/>deleted"]
+  d_machines_page["2.4 · Machines page"]
+  d_device_page["2.5 · The<br/>approve-a-Mac<br/>page"]
+  d_nav_shell --> d_org_id
+  d_nav_shell --> d_workspaces_page
+  d_workspaces_page --> d_machines_page
+  d_machines_page --> d_device_page
+  class d_nav_shell,d_org_id,d_workspaces_page slot2
+  class d_machines_page,d_device_page slot3
+</script></ex-mermaid>
+<ex-mermaid id="key" label="Colours"><script type="text/plain">
+flowchart LR
+  k1["On main today"]
+  k2["Partly built"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+<h2 id="deliveries">The deliveries</h2>
+<ex-markdown id="deliveries-table" label="Tracking: one line per delivery. Design written, built, on main, and how many decisions are yours"><script type="text/markdown">
+| | Delivery | Design page written | Built | On main | Yours to decide | |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2.1 | You land inside the navigation | **no** | partly | no | none | [open 2.1](delivery-2-1.html) |
+| 2.2 | Organization ID shown, with copy | **no** | partly | no | none | [open 2.2](delivery-2-2.html) |
+| 2.3 | Workspaces page, proof page deleted | **no** | partly | no | none | [open 2.3](delivery-2-3.html) |
+| 2.4 | Machines page | **no** | no | no | none | [open 2.4](delivery-2-4.html) |
+| 2.5 | The approve-a-Mac page | **no** | no | no | none | [open 2.5](delivery-2-5.html) |
+</script></ex-markdown>
+<h2 id="accept">What you do to accept this milestone</h2>
+<p>Look at each page beside its mockup, then click through staging.</p>
+<p>The exact steps, with what you should see at each, are written on this page before the milestone is offered to you. They are not written yet.</p>
+</ex-document>
+</body>
+</html>

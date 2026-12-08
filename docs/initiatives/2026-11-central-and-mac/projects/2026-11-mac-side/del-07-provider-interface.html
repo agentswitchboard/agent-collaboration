@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-07, one interface between the controller and a harness</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#delivery">Back to the deliverables</a></p>
+<h1 id="DEL-07">DEL-07 · One interface between the controller and a harness</h1>
+<p><strong>In one sentence:</strong> the code that decides what a session does stops calling the ACP client directly and instead calls Rust traits, declared in a crate of their own, that Claude and Cursor (through ACP), Codex (through its app-server) and Claude (through its SDK) can each implement without claiming anything they do not know.</p>
+<p>Fifth revision, 21 November 2026, by the Mac Lead. An independent reviewer sent the first four back and found this one ready for planning, with the page and its typed records in agreement; what it left for the plan to settle is listed in its report. The Schema Lead read each revision for the Codex and Claude SDK side and has no open point. Nothing here is built. What it says exists today is at main commit <code>68bcff9ec</code>: I read the send gate, the Host's code that carries out an authorized send, and the restore part of the deciding code; a helper read, with file and line, every step the deciding code gives out, every fact that comes back, the send path for each kind of work, the callback path, how proof of a send is kept, and the crate dependencies. The Codex and Claude SDK columns are the Schema Lead's, from Codex 0.166.0 and SDK 0.3.326, read and not run.</p>
+<p>This page is the harness side only. The store interface and the event hub's reads of the store were in the first draft; the review showed they are a design of their own (four read paths, and a dependency cycle if done as drawn), so they become their own deliverable after DEL-01.</p>
+
+<section id="said">
+<h2>What you decided, and what trying it showed</h2>
+<p>On 21 November you chose B: "The line is a small interface, and each harness keeps its own mechanics behind it. Use traits, yes? So yes." And: "B is what I said, now with traits and good abstractions that work with ACP, the Codex Router app-server and the Claude Code SDK."</p>
+<p>I had drawn B as "the steps that exist only because of ACP leave the deciding code". Two readings of source that night showed that picture was wrong:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What was tried</th><th scope="col">What it found</th></tr></thead>
+<tbody>
+<tr><td>Hiding "set the mode again, then restore <code>fast</code> (<code>Option&lt;String&gt;</code> text per <code>initiative/D113</code>; historically binary 'Fast off')" behind one restore answer</td><td>Stopped before any code changed. A close or a lost connection settles differently depending on how far the restore had got (before the load answered: unknown; after the load and the mode: took effect, with what was learned). A mode answer that arrives after its time limit still counts. One answer for the whole restore loses both</td></tr>
+<tr><td>Sorting all 27 kinds of step the deciding code gives out</td><td>The steps I had called ACP's bookkeeping (make a route ready, retire it, reopen it, say which turn a callback belongs to, start forwarding) each carry a decision only the controller makes: when, for which attempt, in what order against a close, with a time limit and a failure a caller can see</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>So nothing leaves the deciding code, and the interface is not small.</strong> It is the list of things the deciding code already asks a harness to do, about sixteen of them. That is the shape of the option you turned down (A). What B adds to it, and what this design delivers:</p>
+<ol>
+<li>Every call has a meaning each harness has, and a harness may answer "not offered" or "nothing to do".</li>
+<li>No fact claims more than the harness knows. A harness that can only say "accepted" is never made to say "started", "applied" or "closed".</li>
+<li>The rule "a piece of work is either definitely not sent or in the writer's hands" is one piece of code that every harness uses, not something each one writes again.</li>
+<li>The traits and their types live in a crate neither the controller nor a harness owns, so a harness cannot be reached except through them.</li>
+</ol>
+<p><strong>Two sentences in the record of your decision were my wording, and this design changes them.</strong> The record says the trait is "declared by the controller's crate" and that the send gate "stays with the deciding code". You said neither; you said traits, and abstractions that fit three harnesses. This design puts the traits in a crate of their own (so that a harness does not have to depend on the controller to implement them) and keeps the send rule as shared code that runs inside each harness's own lock (because that is the only place its order can be kept). What the controller keeps is every decision: what to send, when, and when to take it back. I am proposing these two corrections to the record; say if you want either the other way.</p>
+<p>The deciding code keeps its rules and its tests. The cost is lower than the decision page said: no rewrite of the deciding code. The decision page now carries this correction. If you would rather have the small interface at the price of rewriting how restore, close and callbacks are decided, that is a different and much larger piece of work; I do not recommend it, and nothing here closes it off.</p>
+</section>
+
+<section id="shape">
+<h2>The shape</h2>
+<ex-mermaid id="today-pic" label="Today: the Host carries out the deciding code's steps by calling the ACP client, which also holds the send gate and the controller's task loop" data-width="canvas"><script type="text/plain">
+flowchart TB
+  decide["Deciding code<br/>pure: takes what happened, gives out steps"]
+  carry["Host code that carries out each step"]
+  acp["ACP client<br/>also holds the send gate and the controller's task loop"]
+  cc["Claude · Cursor"]
+  cx["Codex<br/>does not pass through the deciding code"]
+  decide --> carry
+  carry --> acp
+  acp --> cc
+</script></ex-mermaid>
+<ex-mermaid id="after-pic" label="After: one contract crate underneath. The controller and every harness depend on it; none of them depends on another" data-width="canvas"><script type="text/plain">
+flowchart TB
+  ctl["Controller<br/>deciding code · task loop"]
+  con(["Contract crate<br/>the traits · the calls' types · the facts · the send ledger"])
+  acp["ACP provider<br/>Claude · Cursor"]
+  cxp["Codex provider<br/>DEL-02"]
+  sdk["Claude SDK provider<br/>later"]
+  host["Host<br/>builds the providers and hands them to the controller"]
+  ctl --> con
+  acp --> con
+  cxp --> con
+  sdk --> con
+  host --> ctl
+  host --> acp
+</script></ex-mermaid>
+<p>The Host is the only place that knows which harnesses exist. It builds each provider and gives the controller a table of them by endpoint name. A provider hands back each attachment as a shared trait object, so providers of different kinds sit in one table.</p>
+</section>
+
+<section id="send">
+<h2>The send rule</h2>
+<p>The rule is the Router's own: a prompt, a steer, a cancel or an explicit setting is either definitely not sent, or it is in the writer's hands, and that is decided once, locally, without waiting for the harness. It is why "unknown stays unknown, never resent on a guess" holds.</p>
+<p>The first draft moved the table that keeps this into the controller and had it call the harness under the controller's lock. The review showed that would break it. Today one lock in the ACP client covers all of the following, in this order, and a callback reading under the same lock sees either all of it or none:</p>
+<ex-mermaid id="send-pic" label="One send today, all under the ACP client's one lock. The order is what must not be lost" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant C as Controller
+  participant L as ACP client, under its lock
+  participant W as Ordered writer
+  C->>L: offer the work (the prepared frame is kept in the ledger)
+  C->>L: take it
+  L->>L: 1 is this exact offer still offered
+  L->>L: 2 is the route live and not closing
+  L->>L: 3 does the turn target still match
+  L->>W: 4 reserve room, without waiting
+  L->>L: 5 is the setting still wanted
+  L->>L: 6 record Taken, and get the frame back from the ledger
+  L->>L: 7 the new turn may now receive callbacks
+  L->>W: 8 publish the frame
+  L-->>C: Taken
+</script></ex-mermaid>
+<p>The offer and the take are two separate turns at that lock, made one after the other in one step of the controller's task; steps 1 to 8 are the take. Closing, admitting again after a refused close, taking back, and every change to which turn may receive callbacks use the same lock.</p>
+<p><strong>The design: the ledger is shared code, and it stays inside each provider's own lock.</strong> The contract crate owns one generic type, the send ledger: offered, taken, revoked, the answers, and the proof. When a take or a withdrawal changes which turn may receive callbacks, the ledger says so in its answer and the provider applies it before it lets go of the lock. A provider embeds the ledger in the state its own lock guards, and performs steps 1 to 8 in that order under that lock. ACP's code does not change its locking at all; it changes where the ledger's code lives. A Codex or SDK provider gets the same ledger and must supply the same eight steps around its own writer; for Codex that single place does not exist today and DEL-02 creates it.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What the ledger guarantees</th><th scope="col">How</th></tr></thead>
+<tbody>
+<tr><td>A frame offered under the send rule can be published only once, and only by being taken</td><td>The prepared frame is stored in the ledger at the offer. The only way to get it back is the transition to Taken, which returns it. A second take answers "already taken" and returns nothing. This is what today's code does; it is the whole of the compile-time claim. It does not stop a provider from writing some other frame on some other path, and the page does not claim it does: that is what the scripted-provider checks are for</td></tr>
+<tr><td>An offer that was withdrawn, or whose target went stale, can never be published, and the same authorization can never be offered again</td><td>Its frame is dropped at that moment, and the entry stays as the record that it ended</td></tr>
+<tr><td>Proof of what was taken outlives the run and the controller's task</td><td>The ledger lives with the provider's connection, not with the task or the attachment. Today nothing ever removes an entry while the connection lives, and recovery after a failed controller task relies on exactly that: "no Taken entry" is read as "not sent". The design keeps both, and says so: the ledger grows with every send for as long as the connection lives</td></tr>
+<tr><td>After a controller task fails, nothing of the old owner's can still be sent, and the replacement knows what was</td><td>"Give up an owner" withdraws that owner's open offers and reads the proof in one step under the lock, so an offer cannot become taken after the proof was read. It answers "kept" or "unavailable"; only "kept, and no take for this input" supports "not sent". The replacement queues the store's clean-up of the old owner's marks ahead of its own store work, as today</td></tr>
+</tbody>
+</table>
+</div>
+<p>The answers differ by kind of work today, and the contract keeps each difference rather than smoothing it:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Kind</th><th scope="col">Can be "not sent" before any offer</th><th scope="col">When the writer has no room, or has stopped</th></tr></thead>
+<tbody>
+<tr><td>Prompt</td><td>No content kept; the approval for the turn could not be set up. The approval is set up before the offer, kept with the run only once the offer succeeds, and dropped if the offer fails; so it is in place before the prompt can reach the writer, and a callback straight after a successful take finds it. It is cleared when the turn ends or the offer is taken back, and only by the turn it belongs to</td><td>Stays offered. The controller's time limit withdraws it</td></tr>
+<tr><td>Steer</td><td>No content kept. It uses the approval already held for the turn it joins</td><td>Stays offered. The controller's time limit withdraws it</td></tr>
+<tr><td>Explicit setting</td><td>Nobody is waiting for it any more; no catalogue; no such choice. A mode the plan decides to leave alone answers "left as is" and writes nothing</td><td>Stays offered. Checked once more, under the lock after room is reserved, that somebody still wants it</td></tr>
+<tr><td>Cancel</td><td>The offer is refused</td><td>Withdrawn at once and reported "not sent"</td></tr>
+</tbody>
+</table>
+</div>
+<p>One oddity is carried over on purpose and written down: today a stale target for a brand-new turn is reported by the Host, ignored by the deciding code, and settled by the time limit. The contract keeps that outcome; cleaning it up would change what the deciding code does, which this deliverable does not.</p>
+</section>
+
+<section id="order">
+<h2>Three orders the contract fixes</h2>
+<ex-mermaid id="live-pic" label="Opening and going live. The controller decides each arrow from the controller; the provider only carries it out" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant C as Controller
+  participant P as Provider
+  participant H as Event hub
+  C->>P: open
+  Note over P: receiving has started, frames are held in order
+  P-->>C: opened, with what the harness reported
+  C->>P: put a setting back (mode, then fast text setting per D113), each its own attempt
+  P-->>C: each answer, even if late
+  C->>P: is the opening still held
+  C->>P: accept these settings and report
+  C->>P: activate with this setup
+  Note over P: drain the held frames in order, then live
+  C->>H: commit history, settings and "live"
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Order</th><th scope="col">Why it is fixed</th></tr></thead>
+<tbody>
+<tr><td>Create: the harness gives an id; the controller adopts it; only then is the session configured; completion is a separate fact</td><td>A second session claiming a taken id is refused at adoption, before anything is configured. A failure while configuring is settled as it is today: created at the harness, configuring failed</td></tr>
+<tr><td>Go live: activate cannot fail; then the commit to the event hub</td><td>Today the deciding code, in one step, moves the session to live, tells the caller it succeeded and may release waiting prompts. Everything in that step is carried out before any answer to it is looked at, so an activate that could refuse would be refused too late to stop the success. So activate stays what it is today: it always succeeds. ACP's order inside it is kept (callback routing, the folder grant, the reader, then the accepted settings); what is granted automatically also needs an eligible turn with its approval, so nothing is granted in between. What a load replayed is already with the controller and goes in the first commit; only what arrives live goes through the worker</td></tr>
+<tr><td>The stream is lost after go-live</td><td>If a provider can no longer vouch for the stream (its reader fails; a later harness's bounded buffer overflows), it says so as a fact, after activation. The controller treats that exactly as it treats a lost view today: for a run that is live, that exact run is retired and what was in flight settles by the usual rules; for a run that is already closing, the fact is ignored, as it is today, and the close finishes its own way (its answer may still confirm it, or refuse it, and losing the connection is handled by the close's own time limit). A success already told to the caller is not taken back, and work the writer already holds is not recalled. ACP holds what arrives during a restore without a bound today, and that is kept: this design adds no overflow to ACP</td></tr>
+<tr><td>Close: the fence goes up in the same step that hands the close to the writer; only the controller, on a definite refusal of that exact attempt, lifts it</td><td>A provider that reopened on its own could admit work the controller believes is fenced</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="requests">
+<h2>Requests from the harness</h2>
+<p>An agent asks for a permission or an answer in the middle of a turn. Today that never passes through the deciding code: the ACP client works out whose request it is, asks a policy the Host supplies, and writes the answer back itself. The contract keeps that shape and names its five separate moments, because each can fail on its own:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Moment</th><th scope="col">Who</th><th scope="col">What can go wrong, and what happens</th></tr></thead>
+<tbody>
+<tr><td>Whose request is it</td><td>The provider, from the scope the controller set</td><td>A request for a retired turn, or one that two sessions could own, is refused. A request that names a tool the Router has not seen yet may be given to the one turn that is eligible, if there is exactly one. A duplicate of a request still being handled is dropped. For ACP each kind of request keeps the exact answer it gets today when it cannot be placed, at once and not held for activation: a request naming a session with no route is answered "no such method"; a permission request with no eligible turn is answered "cancelled" before any policy is asked; a form names a session on the wire but still needs the approval of a running turn, is answered "cancel" without one, and with one joins that turn's wait; question and plan requests need the tool's own turn and its approval. A request that truly belongs to a session and no turn is a route the contract offers for a later harness that has one, with its own way to be stopped</td></tr>
+<tr><td>Granted on the spot</td><td>The provider, from the settings the controller accepted</td><td>Where the accepted settings already allow it (work inside the session's own folders, under Auto), the provider answers without asking. This is why those settings must be in force before any request is answered</td></tr>
+<tr><td>Asking the policy</td><td>The Host's policy, called by the provider with the exact scope</td><td>The policy is given the exact scope the request was admitted under and a way to be told the request was cancelled. Today the shipping Host answers every managed request "approvals are not available in this build"; the provider queues the matching refusal, and the Host then asks the controller to cancel that exact run and turn. That request to cancel is the Host's own act through the controller, kept as it is; it is not the same as "tell waiting requests to stop", which only prepares a cancel already asked for</td></tr>
+<tr><td>Writing the answer</td><td>The provider, on the request it kept hold of, once</td><td>Three moments, kept apart: the answer handed to the writer, the answer flushed, the harness treating it as resolved. Once the policy is running, the provider waits for the policy or for the harness to cancel and writes what comes; today there is no second check of the turn just before writing, and none is added. The checks that happen before the policy is asked (for a plan request, whether its item can still be shown for that turn) stay where they are, kind by kind; the plan lists them as a table from source</td></tr>
+<tr><td>Stopping, before a cancel</td><td>The controller begins it; the provider tells waiting requests to stop and counts the answers still owed</td><td>The controller's time limit may run out first. Then "send the cancel" reports exactly which requests were still unanswered, and those may reach the harness after the cancel</td></tr>
+</tbody>
+</table>
+</div>
+<p>Nothing here changes what an agent or a caller sees. It is written down so that a second harness has the same five moments to fill in, and so that the approvals design, when it lands, has a named place to put a real policy.</p>
+</section>
+
+<section id="facts">
+<h2>Facts coming back</h2>
+<p>A harness reports what it observed and how it knows. The controller decides what it means. Each row is a place where today's name claims more than some harness can know.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Today's fact</th><th scope="col">The trouble</th><th scope="col">In the contract</th></tr></thead>
+<tbody>
+<tr><td>Turn started, with the input that started it</td><td>A turn started from a paired Codex client has no Router input. The SDK can answer several inputs with one response, and can report "running" with no turn id</td><td>Three independent facts: the writer took it; the harness received this input; something is running. The last names a turn if the harness has one, and lists the inputs it can tie to it: none, one or several. That an input reached a turn is not that it started it</td></tr>
+<tr><td>Prompt finished; turn ended; run lost</td><td>Codex answers "accepted" long before the end. ACP's "idle" is recorded as an end with an unknown reason under a name that says the reason is confirmed. A lost reader proves nothing about the harness. An SDK result can acknowledge a message that ran no model turn</td><td>Received; ended as observed, with a reason only if one was given; and "this Router can no longer see it". A harness that gives no separate "received" is not waited on for one</td></tr>
+<tr><td>Cancel sent; cancel drained</td><td>They mean the writer took the cancel, and a local wait finished. Codex's answer to an interrupt can arrive even when the turn ended normally</td><td>Writer took it; which requests were left; "the harness answered the interrupt", which is not "it interrupted"; and the turn's own end</td></tr>
+<tr><td>Steer finished; started a new turn; a prompt is required; invalid reply</td><td>The last three are what ACP's steer extension says. For another harness a newer turn or a plain refusal must not be read as any of them</td><td>Kept as answers only a harness that states them gives; a malformed reply and an ordinary refusal are their own answers</td></tr>
+<tr><td>Setting applied; restored mode confirmed; <code>fast</code> setting (<code>Option&lt;String&gt;</code> text per <code>initiative/D113</code>, not a binary toggle)</td><td>Codex and the SDK answer a change with nothing. ACP's older mode call reports the value from its acknowledgment, not a readback. A harness's <code>fast</code> value is harness-defined text (<code>Option&lt;String&gt;</code>) rather than a fixed binary toggle</td><td>Each answer says how it is known: read back now; acknowledged only; another value reported; fell back; refused; not offered; kept; not confirmed. The controller's time limit is the controller's; an answer after it still arrives and frees only its own attempt's hold</td></tr>
+<tr><td>Adopted; restore confirmed; route ready; Host ready</td><td>They mix what the harness did with what this Router did locally</td><td>The provider reports what the harness did. Adoption, readiness and going live are the controller's own records</td></tr>
+<tr><td>Prompt failed; restore failed; the general outcome</td><td>They do not always say whether anything may have happened</td><td>Each names its step and one of: refused, no effect; never sent; unknown (the answer was lost, malformed, could not be tied to the request, or the readback is missing even though the connection is live). "Received and still pending" is progress, not an outcome</td></tr>
+<tr><td>Close confirmed</td><td>Codex and the SDK can only release an attachment</td><td>Closed; refused, still live; not offered; unknown. Retiring is the Router's own act</td></tr>
+<tr><td>Revoked, when there is no record of the offer</td><td>The Host answers "revoked" for any failed lookup</td><td>"Taken back" and "no record" are different answers. After something may have been sent, "no record" is never turned into "not sent"</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="compat">What the controller does with the corrected facts: nothing new for Claude and Cursor</h3>
+<p>The corrected facts say more precisely what is known. The deciding code's decisions for Claude and Cursor do not change, and neither does anything a caller at the interface sees. Where the precise fact is weaker than what today's code assumes, the contract names the rule that keeps today's behaviour, per harness, instead of leaving it implied:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Today's behaviour that is kept</th><th scope="col">Named rule for ACP</th><th scope="col">What it means, said plainly</th></tr></thead>
+<tbody>
+<tr><td>The interface says "started" when the writer takes a prompt</td><td>"Taken" is reported at the interface as "started"</td><td>The interface's word is about the Router's custody, not about the agent. Unchanged here</td></tr>
+<tr><td>A mode change through ACP's older call counts as confirmed</td><td>For that call, "acknowledged only" counts as confirmed</td><td>For agents that use the older call, what is granted automatically rests on an acknowledgment, not a readback. That is so today; this writes it down. Changing it would change what Auto grants for those agents and would come to you first</td></tr>
+<tr><td>ACP's "idle" ends a turn that the agent itself started</td><td>"Idle for this session" ends that turn, reason unknown</td><td>Unchanged</td></tr>
+<tr><td>A cancel is reported once the writer has it</td><td>"Writer took the cancel" settles the caller's cancel as today</td><td>Unchanged</td></tr>
+</tbody>
+</table>
+</div>
+<p>For a harness with weaker evidence the rules will differ: what the interface says for a harness that only ever "accepts" is DEL-02's question and comes to you there.</p>
+</section>
+
+<section id="crates">
+<h2>Where the code lives, and what the build refuses</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Today</th><th scope="col">After</th></tr></thead>
+<tbody>
+<tr><td>The traits, the calls' and facts' types, the send ledger, the carrier for later answers</td><td>Spread over the deciding-code crate and the ACP client</td><td>One contract crate that depends on neither. It is internal to the Router: it is not one of the types-only crates for the interface that your rule of 21 November is about, and it holds two small pieces of running code (the ledger and the carrier) beside the traits and types. The ledger and the carrier are written over type parameters (the ledger over its key and its frame, the carrier over its address and its message), so they can move first without bringing the deciding code's types with them</td></tr>
+<tr><td>The identities both sides name (owner, run, turn, attempt), the readback and outcome types, the pure rule for which turn owns a tool</td><td>The deciding-code crate; the ACP client imports them</td><td>They move down into the contract crate family by family as the facts are corrected. Until the last family has moved, the ACP provider still depends on the deciding-code crate, as it does today; that edge is removed in the last slice of step 3 and refused by the build from step 6</td></tr>
+<tr><td>The controller's task loop</td><td>Inside the ACP client</td><td>The controller's crate (DEL-06 makes that crate)</td></tr>
+<tr><td>How a setting is named and planned for an agent, how answers and errors are read, routes, callback tables, the ordered writer, request routing</td><td>The ACP client and the Host's code that carries out steps</td><td>The ACP provider</td></tr>
+<tr><td>Admission, the queue, the turn, settings and their holds, unknown outcomes, restore and close settlement, every time limit</td><td>The deciding code</td><td>The deciding code</td></tr>
+</tbody>
+</table>
+</div>
+<p>The build's closed dependency comparison gains these as refused: the controller or the deciding code depending on any provider crate, and any provider crate depending on the controller. The Host is the one crate allowed to name both. That refuses the wrong edge; it does not prove a harness can be swapped in without changing deciding code. The scripted providers in the checks are the evidence for that.</p>
+</section>
+
+<section id="proof">
+</section>
+
+<section id="work">
+<h2>The work, in an order where every step builds and Claude and Cursor keep working</h2>
+<ol>
+<li><strong>The contract crate, with the carrier for later answers.</strong> The carrier becomes generic over its address and its message and moves out of the ACP client's task module; the task loop, which stays where it is for now, uses it with today's concrete types. After this step the new crate depends on one crate of ours, the pure state machine library the ledger is declared with (corrected 22 November 2026: this said "nothing of ours", which would have kept the ledger from using that library); the ACP client depends on it, and the Host gains its edge in step 3, when it first has a use for it; every other edge is as today. This is first because it can be done without a cycle while everything else stays put.</li>
+<li><strong>The ledger.</strong> The ACP client's table becomes the ledger in the contract crate, generic over its key and its frame; the ACP transport embeds it under its existing lock and applies the callback changes it returns. Its generated tests arrive with it. Edges as after step 1.</li>
+<li><strong>The facts, one family at a time</strong> (open and create; restore and settings; send results; cancel; turns and stream; close). Each slice moves that family's shared types down into the contract crate, has the ACP side produce the corrected facts, and maps them onto what the deciding code takes in today under the named rules. The deciding code's own tests are the check after each. The last family's slice removes the ACP side's remaining dependency on the deciding-code crate.</li>
+<li><strong>The traits.</strong> The Host's code that carries out harness steps becomes the ACP provider's implementation, in the same slice as the Host calling the trait. The two scripted providers arrive here.</li>
+<li><strong>The task loop moves</strong> to the controller's crate, with the test fixture that builds it given a test-only home, in one slice.</li>
+<li><strong>The refused edges</strong> go into the build's dependency comparison.</li>
+</ol>
+<p>It follows DEL-06. Steps 1 and 2 do not need DEL-06 and can start before it. DEL-02 then implements the traits for Codex, which is also when a Codex session gets positions Phase 2 can watch.</p>
+</section>
+
+<section id="open">
+<h2>What I have not checked, and what is a judgment</h2>
+<ul>
+<li>No code has been changed to try this revision. The experiment that was run stopped before edits; it shows what a one-answer restore would lose and nothing about whether this interface compiles. Step 1 and step 2 are where that is first tested, and if the ledger cannot be made generic without changing ACP's locking I stop and bring it back.</li>
+<li>That the contract crate can come first without a cycle is from reading the crates' dependency lists, not from building it. It depends on the carrier and the ledger being expressible over type parameters; if either is not, that step needs a temporary one-way dependency and I name the commit that removes it. The pure rule for tool ownership is used by both the deciding code and the ACP client's routing today; moving it down with the last family is my choice and may turn out to need a different home.</li>
+<li>Activation is kept as it is for ACP, including its order and its unbounded holding of what arrives during a restore. Whether a later harness needs a bounded buffer, and so a "stream lost" fact, is that harness's design.</li>
+<li>The per-kind answers to a request that cannot be placed are from the reviewer's and the helper's reading of source. The plan turns them into a table with file and line before any code moves.</li>
+<li>Whether the carried-over oddities (a stale new-turn target settled by the time limit; "revoked" for a failed lookup inside the Host) should be cleaned up. I keep them, because cleaning them changes deciding code.</li>
+<li>The Codex and SDK columns are from contracts and source. Open in them: Codex's interrupt can land on a turn that replaced the one it named (the public interrupt takes whatever turn is active when it is carried out); whether the SDK's interrupt can be tied to one turn; whether an SDK message can be proven not sent. Each is a "not offered" or "unknown" until proven against the real program.</li>
+<li>Today nothing removes a ledger entry while a connection lives. I keep that. On a very long-lived connection the ledger grows with every send; whether that needs a bound is not examined, and any bound would have to keep "no entry means not sent" true.</li>
+<li>The typed records for this deliverable (its tasks, its rule and check, and the new deliverable for the store interface) are changed in the same commit as this revision or the next; until then the index still describes the first draft's scope.</li>
+</ul>
+</section>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Switchboard Verification &amp; Testing Standard</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content"></ex-nav>
+  <ex-document id="content">
+    <h1>Switchboard Verification &amp; Testing Standard</h1>
+    <p><strong>Governing system reference</strong> for all Switchboard repositories (<code>codex-router</code>, <code>switchboard-public</code>, <code>agentswitchboard-tui</code>). Companion skill-ready Markdown source: <a href="./verification-standard.md"><code>verification-standard.md</code></a>.</p>
+
+    <ex-callout title="The three-pillar rule" tone="tldr" icon="shield-check">
+      <p>The testing pyramid has changed. Our verification system rests on <strong>three pillars</strong>: common 5-tier PBT/E2E skills, base-branch <code>REVIEW.md</code> + <code>review-*</code> rubrics, and reviewed Verification Designs across both current and prior milestones.</p>
+    </ex-callout>
+
+    <ex-flow id="three-pillars-flow" cols="3" data-width="canvas">
+      <ex-card id="pillar-1" title="Pillar 1 · Common Paradigm" tone="note" series="1" icon="stack" tag="Instructions → Skill">
+        <p>Thin core unit / <code>Vitest Browser</code>, heavy <code>Hegel</code> PBT, <code>Turmoil</code> sim, <code>Bombadil</code> UI PBT, and living <code>verify-&lt;app&gt;</code> skills.</p>
+      </ex-card>
+      <ex-card id="pillar-2" title="Pillar 2 · Repo Rubrics" tone="decision" series="6" icon="git-branch" tag="Base-branch">
+        <p><code>REVIEW.md</code> + <code>review-*</code> skills pinned on <code>origin/main</code>, later reinforced by <code>@sunstack</code> SDK TS lint rules.</p>
+      </ex-card>
+      <ex-card id="pillar-3" title="Pillar 3 · All Milestones" tone="planned" series="3" icon="shield-check" tag="Current + Prior">
+        <p>Audit and upgrade Verification Designs across prior shipped milestones (M0/M1/Auth/Prod) as well as Staging, M2, and M3/M4.</p>
+      </ex-card>
+      <ex-arrow from="pillar-1" to="pillar-2" label="enforced per repo"></ex-arrow>
+      <ex-arrow from="pillar-2" to="pillar-3" label="audited across all milestones"></ex-arrow>
+    </ex-flow>
+
+    <ex-grid cols="3" data-width="canvas">
+      <ex-stat value="5" label="Mandatory verification tiers" note="Every Lead designs all 5 tiers before build (or marks explicit N/A)" tone="note"></ex-stat>
+      <ex-stat value="3,557" label="Unit tests that missed prod bugs" note="switchboard-public 2 Dec 2026 — still missed refreshRefused, F1 &amp; F2" tone="risk"></ex-stat>
+      <ex-stat value="3" label="Canonical verify-&lt;app&gt; skills" note="verify-codex-router, verify-auth, and verify-tui (new)" tone="planned"></ex-stat>
+    </ex-grid>
+
+    <h2 id="why-shift">1. Why Example Unit Tests Alone Fail Autonomous Delivery</h2>
+    <p>When an agent authors both production code and example-based unit tests, the same unspoken assumptions sit in both. On <strong>2 Dec 2026</strong>, <code>switchboard-public</code> had 3,557 passing unit tests and 381 integration tests yet still broke both enrolled production Macs with <code>refreshRefused</code> — and even after the first fix passed all unit tests plus 10/10 host E2E tests, an independent cross-family Reviewer caught two blocking boundary defects (<code>F1</code>: 30s replay window equaled <code>codex-router</code>'s 30s timeout; <code>F2</code>: pre-classification D1 throw returned <code>503 sign-in-unavailable</code>, latching a sticky in-memory client fault until restart).</p>
+
+    <ex-mermaid id="five-tier-map" label="Five-tier verification architecture" data-width="canvas"><script type="text/plain">
+flowchart LR
+  T1["Tier 1 · Core Unit<br/>Parsers, math, Vitest Browser"] --> T2["Tier 2 · Pure PBT<br/>Hegel state models &amp; codecs"]
+  T2 --> T3["Tier 3 · Integration PBT &amp; Sim<br/>Hegel on SQLite/D1 + Turmoil net"]
+  T3 --> T4["Tier 4 · Real E2E &amp; E2E PBT<br/>Bombadil UI + multi-Mac flows"]
+  T4 --> T5["Tier 5 · Living verify-&lt;app&gt;<br/>Cold-start skills &amp; scripts"]
+  T5 --> Guard["Honest Independence<br/>Base-branch REVIEW.md + Cross-family"]
+  class T1 slot1
+  class T2 slot2
+  class T3 slot3
+  class T4 slot4
+  class T5 slot5
+  class Guard slot6
+    </script></ex-mermaid>
+
+    <h2 id="when-unit-test">2. When Is a Unit Test Required — and When Is It Wrong?</h2>
+    <p>Unit tests stay <strong>thin, fast, and surgical</strong>. Write one only for exact deterministic boundaries where higher layers are noisy or slow; move state machines, persistence, networking, and multi-step UI flows to property-based, simulation, and real-entry layers.</p>
+
+    <ex-mermaid id="unit-vs-pbt-decision" label="Decision tree: unit test vs higher verification layer" data-width="canvas"><script type="text/plain">
+flowchart TD
+  Start["Claim to prove"] --> Q1{"Pure parser, schema guard,<br/>exact threshold, or single<br/>component DOM state?"}
+  Q1 -->|Yes| U["Tier 1 Core Unit / Vitest Browser<br/>+ pair with Hegel property if parameterized"]
+  Q1 -->|No| Q2{"State machine, reducer,<br/>or multi-step protocol logic?"}
+  Q2 -->|Yes| P["Tier 2 Pure PBT (Hegel)<br/>Generated command sequences"]
+  Q2 -->|No| Q3{"Crosses DB, clock skew,<br/>network, WebSocket, or QUIC?"}
+  Q3 -->|Yes| I["Tier 3 Integration PBT + Turmoil<br/>Real SQLite/D1 + fault &amp; timeout sim"]
+  Q3 -->|No| E["Tier 4/5 Real E2E, Bombadil UI PBT,<br/>&amp; verify-&lt;app&gt; cold-start script"]
+  class Start slot1
+  class U slot6
+  class P slot2
+  class I slot3
+  class E slot4
+    </script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th>Surface or Claim</th>
+            <th>Unit Test?</th>
+            <th>Primary Verification Layer</th>
+            <th>Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Pure parser, codec, schema guard, error classifier</th>
+            <td><strong>Yes (Thin Unit)</strong></td>
+            <td>Core Unit + Pure PBT (<code>Hegel</code>)</td>
+            <td>Exact <code>deny_unknown_fields</code> and error-variant literals belong in crisp unit assertions plus round-trip properties.</td>
+          </tr>
+          <tr>
+            <th scope="row">Exact threshold or boundary arithmetic</th>
+            <td><strong>Yes (Thin Unit)</strong></td>
+            <td>Core Unit + Pure PBT (<code>Hegel</code>)</td>
+            <td>Off-by-one pins (<code>now + 5</code> vs <code>now + 6</code>, TTL clamps) stay explicit; properties prove bounds across all inputs.</td>
+          </tr>
+          <tr>
+            <th scope="row">Isolated UI component DOM &amp; accessibility states</th>
+            <td><strong>Yes (Real Browser)</strong></td>
+            <td><strong>Vitest Browser</strong> (<code>@vitest/browser</code> + Playwright)</td>
+            <td>Exercises real browser layout, ARIA roles, keyboard focus, empty/error states instead of mocked jsdom snapshots.</td>
+          </tr>
+          <tr>
+            <th scope="row">Single deterministic bug witness</th>
+            <td><strong>Yes (1 witness)</strong></td>
+            <td>1 Regression Test + PBT for the class</td>
+            <td>Pins the exact crash/bug input while a property closes the whole defect family.</td>
+          </tr>
+          <tr>
+            <th scope="row">State machines &amp; lifecycle reducers</th>
+            <td><strong>No (not primary)</strong></td>
+            <td><strong>Pure Stateful PBT (<code>Hegel</code>)</strong></td>
+            <td>Generated command sequences against a reference model find interleavings authors never hand-write.</td>
+          </tr>
+          <tr>
+            <th scope="row">DB/HTTP/Auth persistence, races, clock skew</th>
+            <td><strong>No</strong></td>
+            <td><strong>Integration PBT (<code>Hegel</code> on real SQLite / <code>workerd</code>+D1)</strong></td>
+            <td>Mocks hide D1 non-atomicity, real SQLite locks, serialization bugs, and middleware order.</td>
+          </tr>
+          <tr>
+            <th scope="row">Network, WebSocket, eviction, reconnect, QUIC</th>
+            <td><strong>No</strong></td>
+            <td><strong>Deterministic Simulation (<code>Turmoil</code>)</strong></td>
+            <td>Exercises timeout races (<code>F1</code>), dropped frames, partition/eviction recovery, and late-frame resurrection deterministically.</td>
+          </tr>
+          <tr>
+            <th scope="row">Multi-step Web/Auth UI flows, reload/back races</th>
+            <td><strong>No</strong></td>
+            <td><strong><code>Bombadil</code> E2E UI PBT</strong> + Playwright journeys</td>
+            <td>Autonomous temporal-logic explorer catches stuck spinners, console errors, and illegal state transitions under arbitrary clicks.</td>
+          </tr>
+          <tr>
+            <th scope="row">Cold-start operability of built/deployed app</th>
+            <td><strong>No</strong></td>
+            <td><strong>Living <code>verify-&lt;app&gt;</code> Skill + Scripts</strong></td>
+            <td>Proves a cold agent can boot the real app, verify readiness/health, drive the user path, capture evidence, and clean up.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="five-tiers">3. The Five Tiers Every Lead Must Design</h2>
+    <p>Every Project or Milestone Lead designs all five tiers in the deliverable's plan <em>before</em> commissioning implementation. A tier that does not apply (such as browser UI on a pure Rust backend slice) is explicitly marked <strong>N/A</strong> with one concrete sentence — never silently dropped.</p>
+
+    <ex-flow id="lead-verification-loop" cols="3" data-width="canvas">
+      <ex-card id="lead-plan" title="1. Lead Designs 5-Tier Plan" tone="planned" series="1" icon="book-open" tag="Before code">
+        <p>Names exact unit boundaries, Hegel invariants, Turmoil/DB integration faults, E2E/Bombadil invariants, and the <code>verify-&lt;app&gt;</code> journey row.</p>
+      </ex-card>
+      <ex-card id="impl-build" title="2. Implementer Builds + Tiers 1–3" tone="note" series="2" icon="code" tag="Product + PBT">
+        <p>Lands code alongside thin Core Unit tests, Hegel stateful models, and Integration PBT / Turmoil suites.</p>
+      </ex-card>
+      <ex-card id="verifier-run" title="3. Verifier Drives Tiers 4–5" tone="done" series="3" icon="test-tube" tag="Different family">
+        <p>Challenges proof, runs Bombadil / real multi-process E2E, updates <code>verify-&lt;app&gt;</code> &amp; scripts, and drives them cold on the real target.</p>
+      </ex-card>
+      <ex-card id="reviewer-gate" title="4. Reviewer Checks Base Rubric" tone="decision" series="6" icon="shield-check" tag="Zero history" span="all">
+        <p>Reads <code>REVIEW.md</code> from <code>origin/main</code>, verifies mutation sensitivity (<code>principle-write-tests-that-can-fail</code>), and blocks missing invariants or stale skills.</p>
+      </ex-card>
+      <ex-arrow from="lead-plan" to="impl-build" label="complete-design + invariants"></ex-arrow>
+      <ex-arrow from="impl-build" to="verifier-run" label="pinned commit SHA"></ex-arrow>
+      <ex-arrow from="verifier-run" to="reviewer-gate" label="acceptance + raw logs"></ex-arrow>
+    </ex-flow>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th>Tier</th>
+            <th>Rust Stack (<code>codex-router</code>)</th>
+            <th>TS / Web Stack (<code>switchboard-public</code>, <code>agentswitchboard-tui</code>)</th>
+            <th>Deciding Evidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Tier 1 · Core Unit</th>
+            <td><code>cargo nextest</code> thin parser/boundary unit tests</td>
+            <td><code>vitest</code> pure checks + <strong><code>@vitest/browser</code></strong> real-DOM UI component tests</td>
+            <td>Exact edge refusals, error classifications, and accessible component states.</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 2 · Pure PBT</th>
+            <td><strong><code>hegel</code></strong> stateful models &amp; generators (<code>proptest</code> legacy)</td>
+            <td><strong><code>@hegeldev/hegel</code></strong> model &amp; codec properties</td>
+            <td>Zero invariant violations across generated command and input spaces.</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 3 · Integration PBT &amp; Sim</th>
+            <td><strong><code>hegel</code></strong> over real SQLite/Tokio + <strong><code>turmoil</code></strong> network/clock sim</td>
+            <td><strong><code>@hegeldev/hegel</code></strong> over real <code>workerd</code>+D1 &amp; Node+SQLite with injected faults</td>
+            <td>Cross-boundary atomicity, timeout convergence, skew tolerance, and reconnect recovery.</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 4 · Real E2E &amp; E2E PBT</th>
+            <td>Multi-process / two-Mac (<code>Sunbook</code> ↔ <code>Sunclaw</code>) &amp; live staging E2E + randomized sequences</td>
+            <td><strong>Antithesis <code>Bombadil</code></strong> temporal-logic UI PBT + Playwright real-host E2E</td>
+            <td>Unbroken user journeys, zero console/500 errors, zero stuck states under arbitrary paths.</td>
+          </tr>
+          <tr>
+            <th scope="row">Tier 5 · Living <code>verify-&lt;app&gt;</code></th>
+            <td><code>.agents/skills/verify-codex-router/</code> + <code>verification/</code> scripts</td>
+            <td><code>.agents/skills/verify-auth/</code> (<code>scripts/verify-auth/</code>) &amp; <code>.agents/skills/verify-tui/</code></td>
+            <td>Cold-start launch, readiness check, health check, real journey observation, and owned cleanup.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="repo-reality">4. Current Repo Ground Truth vs. Target Rollout</h2>
+    <p>Verified directly from repository manifests and skill directories on <strong>2 Dec 2026</strong>. Installed dependencies that are not wired into active verification do not count as coverage.</p>
+
+    <ex-board cols="3" data-width="canvas">
+      <ex-region id="repo-router" title="codex-router" tone="note" series="1" icon="cpu">
+        <p><strong>Current:</strong> <code>hegel</code> in select state machines (<code>wakes</code> S4a, harness opening); <code>proptest 1.11.0</code>; <code>verify-codex-router</code> exists with many <code>draft</code> rows.</p>
+        <p><strong>Gaps:</strong> Zero <code>turmoil</code> in <code>Cargo.toml</code>; no lasting M2 journeys in <code>verify-codex-router</code>; no base-branch <code>REVIEW.md</code>.</p>
+      </ex-region>
+      <ex-region id="repo-switchboard" title="switchboard-public" tone="risk" series="2" icon="globe">
+        <p><strong>Current:</strong> <code>@hegeldev/hegel 0.4.10</code> in 11 packages; <code>playwright 1.61.1</code>; <code>verify-auth</code> exists with <code>Machine login</code> &amp; <code>Staging sign-in</code> still <code>Open</code>.</p>
+        <p><strong>Gaps:</strong> Zero <code>@vitest/browser</code>; zero <code>Bombadil</code>; zero Hegel refresh-boundary PBT; no base-branch <code>REVIEW.md</code>.</p>
+      </ex-region>
+      <ex-region id="repo-tui" title="agentswitchboard-tui" tone="planned" series="4" icon="terminal">
+        <p><strong>Current:</strong> OpenCode Effect Schema &amp; TUI gateway; M3/M4 transport and event-log design in progress with Fable.</p>
+        <p><strong>Gaps:</strong> No <code>.agents/skills/verify-tui/</code> skill or scripts yet; bake all 5 tiers + <code>turmoil</code> QUIC sim into design now.</p>
+      </ex-region>
+    </ex-board>
+
+    <h2 id="verify-skills">5. Living <code>verify-&lt;app&gt;</code> Skills &amp; Scripts</h2>
+    <p>Maintained strictly under <code>/sunstack-dev:practices-verification-maintenance</code>. Each app has <strong>one authored recipe</strong> under <code>.agents/skills/verify-&lt;app&gt;/</code>, a relative Claude symlink, and self-describing journey scripts in the project's scripts folder — never copied into <code>SKILL.md</code>.</p>
+
+    <ex-flow id="verify-skill-structure" cols="3" data-width="canvas">
+      <ex-card id="canonical-skill" title=".agents/skills/verify-&lt;app&gt;/" tone="note" series="1" icon="book-open" tag="Single owner">
+        <p><code>SKILL.md</code> (identity, readiness, health check, journey index, cleanup) + <code>references/</code> per journey.</p>
+      </ex-card>
+      <ex-card id="claude-link" title=".claude/skills/verify-&lt;app&gt;" tone="done" series="3" icon="path" tag="Relative symlink">
+        <p>Points strictly to <code>../../.agents/skills/verify-&lt;app&gt;</code>; zero duplicated copies.</p>
+      </ex-card>
+      <ex-card id="journey-scripts" title="Project scripts directory" tone="planned" series="2" icon="terminal" tag="Runnable cold">
+        <p>One self-describing script per lasting journey (<code>--help</code>, adopted-source assertions, evidence output, cleanup).</p>
+      </ex-card>
+      <ex-arrow from="claude-link" to="canonical-skill" label="symlink"></ex-arrow>
+      <ex-arrow from="canonical-skill" to="journey-scripts" label="indexes, never copies"></ex-arrow>
+    </ex-flow>
+
+    <ex-tabs label="verify-&lt;app&gt; rules and layout" data-width="canvas">
+      <section id="tab-layout" label="Canonical layout" icon="folder">
+        <pre><code>&lt;repo&gt;/.agents/skills/verify-&lt;app&gt;/
+  SKILL.md        # app identity, launch &amp; readiness, read-only health check, journey index, evidence, cleanup
+  references/     # one file per journey (or small group) + optional rare setup
+&lt;repo&gt;/.claude/skills/verify-&lt;app&gt;  -&gt;  ../../.agents/skills/verify-&lt;app&gt;
+&lt;repo&gt;/&lt;scripts-dir&gt;/               # one self-describing script per journey (--help, exit codes, cleanup)</code></pre>
+      </section>
+      <section id="tab-rules" label="Non-negotiable rules" icon="shield-check">
+        <ul>
+          <li><strong>Adopted source only:</strong> Every expected result comes from the spec, contract, or owner decision — never from whatever the app happens to do today.</li>
+          <li><strong>No silent <code>Open</code> / <code>draft</code> closure:</strong> A deliverable is not complete while its <code>verify-&lt;app&gt;</code> row stays <code>Open</code> or unrun; the paired 🔬 Verifier updates and runs the script cold on the real target.</li>
+          <li><strong>Self-describing scripts:</strong> Header + <code>--help</code> declare what the script proves, inputs, readiness signal, evidence path, and owned cleanup.</li>
+          <li><strong>Keep out of <code>SKILL.md</code>:</strong> Credential values, past run logs, script copies, machine-specific paths, or CAPTCHA/Turnstile bypasses.</li>
+        </ul>
+      </section>
+      <section id="tab-lead-comm" label="Lead commission checklist" icon="book-open">
+        <ul>
+          <li><strong>Tier 1:</strong> Thin pure parser/threshold unit tests + <code>@vitest/browser</code> real-DOM component tests only.</li>
+          <li><strong>Tier 2:</strong> <code>Hegel</code> stateful models &amp; generated properties for every state machine, codec, and scheduler.</li>
+          <li><strong>Tier 3:</strong> Integration PBT over real SQLite / <code>workerd</code>+D1 + <code>Turmoil</code> deterministic network/timeout/reconnect simulation.</li>
+          <li><strong>Tier 4:</strong> Real-entry E2E + <code>Bombadil</code> temporal-logic UI PBT (for web UI) or multi-Mac/staging E2E PBT (for Central/Mac).</li>
+          <li><strong>Tier 5:</strong> <code>verify-&lt;app&gt;</code> updated via <code>practices-verification-maintenance</code> and driven cold on the declared target.</li>
+          <li><strong>Independence:</strong> Cross-family Verifier + zero-history Reviewer checking base-branch <code>REVIEW.md</code> + mutation check on key guards.</li>
+        </ul>
+      </section>
+    </ex-tabs>
+
+    <h2 id="honest-verifiers">6. Pillar 2 &amp; Pillar 3: Repo Rubrics &amp; All-Milestone Verification Audit</h2>
+    <p>Verification fails if the implementing branch can soften its own rubric or if prior shipped milestones keep unclosed verification debt. Pillar 2 pins repo-specific review standards on <code>main</code>; Pillar 3 audits Verification Designs across both prior and active milestones.</p>
+
+    <ex-flow id="honest-rubric-flow" cols="2" data-width="canvas">
+      <ex-card id="rubric-base" title="Base-branch REVIEW.md &amp; review-* skills" tone="decision" series="6" icon="git-branch" tag="Pillar 2">
+        <p>Pinned on <code>origin/main</code> per repo (never read from the PR head); reinforced later by deterministic <code>@sunstack</code> SDK TS lint rules.</p>
+      </ex-card>
+      <ex-card id="cross-family" title="Cross-family Verifier &amp; Reviewer" tone="done" series="3" icon="users" tag="Separation of powers">
+        <p><code>Verifier lineage != Implementer lineage</code> and zero-history <code>Reviewer lineage != Implementer lineage</code> as real separate Sidekicks.</p>
+      </ex-card>
+      <ex-card id="mutation-proof" title="Mutation sensitivity proof" tone="note" series="2" icon="bug" tag="Tests that can fail">
+        <p>Mutate load-bearing guards in isolated scratch and observe the test fail before accepting proof.</p>
+      </ex-card>
+      <ex-card id="circuit-breaker" title="3-round escalation breaker" tone="risk" series="5" icon="clock" tag="Stop silent drift">
+        <p>Three failed repair rounds on the same defect class halt auto-patching and escalate the mental-model break to Lead and Owner.</p>
+      </ex-card>
+      <ex-arrow from="rubric-base" to="cross-family" label="governs review"></ex-arrow>
+      <ex-arrow from="cross-family" to="mutation-proof" label="proves oracle fails"></ex-arrow>
+      <ex-arrow from="mutation-proof" to="circuit-breaker" label="escalates on 3rd failure"></ex-arrow>
+    </ex-flow>
+
+    <h3 id="milestone-audit">Pillar 3 · Verification Design Audit Across All Milestones (Current &amp; Prior)</h3>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th>Milestone Scope</th>
+            <th>Verification Design Audit &amp; Uplift Target</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Prior Milestones (M0 / M1 / Auth / Central Link / Prod Cutover)</th>
+            <td>Close <code>verify-auth</code> <code>Machine login</code> (Hegel stateful refresh-rotation + skew + D1-fault PBT) &amp; <code>Staging sign-in</code>; add <code>turmoil</code> deterministic WS eviction/reconnect + <code>SIGN_IN_WAIT</code> renewal sim in <code>codex-router</code>; retire or run <code>draft</code> rows in <code>verify-codex-router</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">Active Staging (<code>a02</code> Sunclaw + <code>a03</code> Cloudflare + <code>DEL-08</code>)</th>
+            <td>Promote two-Mac (<code>Sunbook</code> ↔ <code>Sunclaw</code>) and single-script Node+Tokio+HTTPS flows into lasting cold-start <code>verify-codex-router</code> / <code>verify-auth</code> journeys.</td>
+          </tr>
+          <tr>
+            <th scope="row">Active M2 (<code>wakes</code>, <code>notices</code>, <code>schedules</code>, <code>board-tools</code>, <code>DEL-UI-4</code>)</th>
+            <td>Require <code>hegel</code> + <code>turmoil</code> integration sim for delivery &amp; restart recovery; add <code>@vitest/browser</code> + <code>Bombadil</code> UI temporal invariants for Auth &amp; Approvals UI; ship lasting M2 scripts.</td>
+          </tr>
+          <tr>
+            <th scope="row">Upcoming M3 / M4 (<code>session-stream</code>, <code>daemon-gateway-tui</code>, TUI)</th>
+            <td>Design all 5 tiers up front: <code>hegel</code> event-log/cursor/addition models, <code>turmoil</code> QUIC/socket reconnect &amp; backpressure sim, and new <code>.agents/skills/verify-tui/</code> + scripts.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details>
+      <summary>Converting this document into a reusable skill</summary>
+      <p>The companion Markdown file <a href="./verification-standard.md"><code>verification-standard.md</code></a> carries the exact same 5-tier standard, unit-test bright line, repo tooling inventory, and Lead commission checklist without HTML chrome. To promote it into a skill later, add YAML frontmatter (<code>name</code>, <code>description</code>) and place it under <code>skills/&lt;skill-name&gt;/SKILL.md</code> through <code>skill-design</code> / <code>skill-creation</code>.</p>
+    </details>
+  </ex-document>
+</body>
+</html>

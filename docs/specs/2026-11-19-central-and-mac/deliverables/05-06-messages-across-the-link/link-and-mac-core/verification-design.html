@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Link and Mac core: Verification Design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../../overview.html">Back to the overview</a> · <a href="index.html">Link and Mac core</a></p>
+    <h1>Link and Mac core: Verification Design</h1>
+    <p>How each need in <a href="requirements.html#needs">Requirements</a> will be shown to hold. This is a plan: nothing on this page has been run or observed. Draft 1, 19 November 2026, not yet reviewed. Sol 6.2 high challenges these rows before the build and observes them after.</p>
+
+    <h2 id="owner-view">How you will know it works</h2>
+    <ex-markdown id="proven-by" label="Proven by, for the owner"><script type="text/markdown">
+| Need | Proven by | Stays unverified |
+| --- | --- | --- |
+| U1 One id per Mac | A Router is started, stopped and started again; everywhere it shows its id, the id is the same UUIDv7, and central's machine list shows that id. A v4 id offered anywhere is refused | Surfaces outside this set that still print the old id until the Mac cleanup finishes |
+| U2 Machine plus session addresses a session | The same session is messaged once as "local" and once by machine id; both arrive in it. A message to a session that does not exist, and one whose id two providers share, each come back refused with the reason | A real clash of ids between two real providers; it is staged |
+| U3 Outbox on the minute mark | Sends made across an hour all leave inside 3 seconds of a minute mark; 70 waiting at once leave as 64 then 6; a repeated send has one effect at central | A real hour on real Macs; the hour is driven by a controlled clock |
+| U4 Commands and reads at once | With central stopped, a command is refused immediately and never arrives after central returns | Approvals; they are a separate set |
+| U5 Fifteen minutes, then the sender is told | The recipient's Router is kept offline: central stops offering at 15 minutes, records the cancel on its next pass, and the sending session receives "cancelled". Then the same with the recipient's "I have it" held back and released late: the sender receives "delivered after all" | The same on two real Macs is part of proof 1; real clock drift between Macs |
+| U6 Ask what happened | Each status answer is produced in turn for a write and for a message, through the real tools; with central stopped the answer is "status unavailable", not "not found"; another session asking is told "not found" | none in this set |
+| U7 Short, batched outcomes | Ten sends in a minute, two of them refused: the sending session receives one delivery naming the two | The wording an agent reads; it is checked for content, not style |
+| U8 Every message into the inbox, once to the agent | A message is offered three times across two Router restarts: the session receives it once. Five in a minute arrive as one hand-over. A message for an idle session arrives when it starts. The Router is stopped at each step of receiving and nothing is lost | The one duplicate window for providers other than Codex is shown to exist, not removed |
+| U9 Same Mac still goes through central | With central stopped, a message between two sessions on one Mac does not arrive; with central running it does, and central's records show it | none |
+| U10 Resend only on reconnect | An offer is dropped on a live connection: nothing is resent until the Router reconnects, then it is. Central's alarm is shown not to be set by a message | Long partitions on real networks; they are simulated |
+| U11 One core database, prefixed tables | The Router's data folder and the core database's table list are read after every tool has been used | SQLite's own side files are not counted |
+| U12 Cutover, nothing old read | A Router is started beside old identity files and old state filled with garbage: it starts with a new id and the files are unchanged | The production backup; that is the switch's set |
+| U13 Admitted by sign-in, renewed in place | A forged token, another Mac's token, an expired token and a revoked Mac are each refused; a connection held 25 minutes keeps working; a second connection for one Mac replaces the first | Real sign-in issuing the tokens, until contract 1 is settled and staging is enrolled |
+| U14 Behaviour tests with property and network tests | Sol builds deliberately wrong versions and shows the tests fail for each; the outbox, inbox and hand-over state machines have property tests; loss and restart are tested on a simulated network | Whether every removed old test has a replacement; that is tracked in the Mac deletion set |
+| U15 Delete first | Main's history shows the old Mac stores gone before the Mac half is merged | none |
+| U16 House schema rules | The three tables' definitions are read against the four rules | none |
+| U17 Ten-minute token, immediate revocation | A token is refused 10 minutes after issue; a connected Mac is revoked and its next write is refused | Real sign-in, as U13 |
+</script></ex-markdown>
+
+    <h2 id="observations">The observations</h2>
+    <p>Seven ways of looking, used by several needs. Each need's row below names which ones decide it.</p>
+    <ex-mermaid id="observation-map" label="Where each observation looks"><script type="text/plain">
+flowchart TB
+  subgraph pure[No app launched]
+    a[A Driver against a<br/>scripted central,<br/>controlled clock]
+    b[B Real driver on<br/>a simulated network]
+    g[G Reading: schema,<br/>file list, history]
+  end
+  subgraph oneprocess[Real central and real<br/>Routers on one machine]
+    c[C Pair harness: two<br/>Router cores, one<br/>Tokio central, recording<br/>provider route,<br/>controlled clocks]
+    d[D The same link<br/>endpoint on a real<br/>Cloudflare worker runtime]
+  end
+  subgraph realapp[The real application]
+    e[E Debug Router:<br/>real Host, real MCP<br/>and CLI, real central,<br/>real Codex session]
+    f[F Proof 1: two Macs<br/>through staging central]
+  end
+  a --> c --> e --> f
+  class a,b,g slot4
+  class c,d slot1
+  class e,f slot6
+</script></ex-mermaid>
+    <ex-markdown id="observation-table" label="Shared observations"><script type="text/markdown">
+| Id | What is run | Real | Replaced | Where it looks | Exists? |
+| --- | --- | --- | --- | --- | --- |
+| A | The link driver with the real outbox and inbox stores, against a scripted peer playing central, on a controlled clock | Driver, stores, wire codec | Central, the network, time | Frames on the wire with their times; store rows; answers returned to callers | Tests of this kind are on the Mac link branch per the code model; the Lead has not opened them |
+| B | The real driver and stores on a simulated network that drops, delays and partitions, with restarts | Driver, stores, reconnect logic | The network; central is a small stand-in today | What central's stand-in received, and how often | On the Mac link branch per the code model, against a stand-in central. Needed: the same against the real central core |
+| C | Two Router cores and one Tokio central in one test process, with a recording provider route and controlled clocks on all three | Both Routers' drivers and stores, the hand-over task, central's endpoint, gate, mail rules and engine, real SQLite | Provider sessions (recorded), sign-in (test-issued tokens), time | The recording route (what a session was handed, and when); central's mail rows; both Routers' stores | Needed |
+| D | Central's link endpoint behaviour tests on a real Cloudflare worker runtime | The Cloudflare host and its storage | Routers (the test drives the socket) | Frames returned; stored rows | On the central link branch per the code model; not opened by the Lead |
+| E | A signed debug Router with its real Host, driven through the real MCP endpoint and the real CLI, connected to a central started with the self-hosted command, delivering to a real Codex session on the debug profile | Everything on one Mac | Sign-in (a locally issued token) until contract 1 | What the Codex session received; tool answers; the data folder | Needed as a journey in the project's verification skill; lasting |
+| F | Two real Macs, each with a Router enrolled on staging, through staging central | Everything | Nothing | The session on Mac B; the sender's outcomes; central's records | Needed; lasting. This is proof 1 |
+| G | Reading the table definitions, the data folder listing, the dependency list, main's history | n/a | n/a | The text itself | No harness needed |
+</script></ex-markdown>
+
+    <h2 id="coverage">Coverage rows</h2>
+    <ex-markdown id="coverage-rows" label="Coverage, for review, the plan and the Verifier"><script type="text/markdown">
+| Need and rules | Reference | Target and observation | Lifetime | Passes when, and the wrong build that fails | Reuses | Unverified |
+| --- | --- | --- | --- | --- | --- | --- |
+| U1: R1 | Specification R1 | C for restart and for refusing a v4 id at connect and in an address; E for every surface a person sees (`whoami`, the discovery file, central's machine list) | E lasting | The same UUIDv7 before and after restart on every listed surface; v4 refused at each entry. Fails: a build that mints on every start; a build that parses any UUID | Identity store and Host publication tests on the Mac branch (candidates, unopened) | Old-id surfaces removed only by the Mac cleanup |
+| U2: R3, R4 | Specification R3, R4 | C: both target forms; unknown; ambiguous under two providers and under one; lookup made to fail then recover. E: the tagged target through the real tool | E lasting | Both forms hand to the same recorded session; unknown and ambiguous end refused and the sender's outcome names the reason; during lookup failure no answer frame is sent. Fails: a build that takes the first match; one that refuses on a temporary failure | Recipient directory test (candidate) | A natural id clash |
+| U3: R5, R6, R8 | Specification R5, R6, R8; the 24-hour bound from the owner's request-log decision | A: receipt before any frame; frames only inside the window; 70 waiting gives 64 then 6; arrival during a flush. B and C: repeats through drops leave one effect; conflict on changed content; a repeat after 24 hours of central's clock is new | none: focused tests | Frame times are all within 3 s of a mark; no write appears in two frames unless it was unanswered; central holds one row per request id inside 24 hours. Fails: send-on-submit; a 70-member frame; a build that re-applies a resend | Flush-mark and outbox tests (candidates) | A real hour |
+| U4: R7 | Specification R7 | A: each of the four answers from its own condition. C: command with central stopped, then central restarted and observed for 5 minutes of its clock | none | The command's caller gets "refused, nothing sent" and central never records it. Fails: a build that queues immediate work | Driver immediate-call tests (candidates) | Approvals |
+| U5: R9, R10, R11, R12 | Specification R9 to R12 and its timeline | A: both Mac endings, including a Router stopped across the deadline. C with controlled clocks: recipient offline past the cutoff; reconnect at 16 minutes is not offered the message; cancel recorded at the first pass at least 2 minutes after cutoff; outcome handed to the sender's recorded session; sender offline then reconnecting; late "I have it" corrects to delivered. D: the cutoff and cancel on the Cloudflare host. F: once on real Macs | F lasting | Central's row moves queued to cancelled only on a pass after cutoff plus 2 minutes; the sender's session receives exactly one "cancelled"; after the late answer the row reads delivered and one correcting outcome arrives. A sender stamp one hour off moves the cutoff by at most the limit. Fails: a build that keeps offering; one that cancels at the cutoff with no allowance and never corrects; one that tells nobody | Deadline and cancel tests on the central branch (candidates) | Real clock drift |
+| U6: R13, R14, R15 | Specification R13 to R15 | C: every status answer, the central-down case, the foreign-session case, the non-sender case. E: status and pending through the real tools, and the thread read showing the caller's waiting post | E lasting | Each answer appears under exactly its condition; central down gives "status unavailable"; the waiting post appears marked for its author only and once after acceptance. Fails: a build that maps every failure to "not found"; one that shows pending items to other sessions | Status and overlay tests (candidates) | none |
+| U7: R16 | Specification R16 | C: ten sends in one minute, two refused, recording route on the sender. E: the same through tools | E lasting | One recorded delivery at the next mark; it carries the count and names both refused writes. Fails: one delivery per outcome; a delivery that omits which write | none found | Wording quality |
+| U8: R4, R19 to R21, R23 to R25 | Specification R19 to R25 | A with a fault-injected store: kill before save, after save, save failing. B: lost answer recovered on reconnect without a new offer; wrong-machine answer ignored. C: three offers across two restarts; five in a minute; idle session then ready; a kill injected between provider acceptance and its record, for a Codex-like route that recognises repeats and one that does not. E: one message into a real Codex session, and the kill window once | E lasting | The recording route shows each message once, the five as one delivery, the idle one after the ready signal. In the kill window: once for the recognising route, at most twice for the other. No answer frame is ever sent before the save commits. Fails: a build that answers on receipt; one that hands over per message; one that hands over again after every restart | Inbox store and deliver-inbox tests (candidates) | Real Claude Code and ACP sessions in the kill window |
+| U9: R17 | Specification R17 | E: two sessions on one Mac; central stopped, then running | E lasting | Stopped: the recipient session receives nothing and the sender's write ends "not sent". Running: it arrives and central's mail row exists. Fails: any local delivery path | Central same-machine queuing test (candidate) | none |
+| U10: R18, R22, R30 | Specification R18, R22, R30 | C: offer observed in the same turn as acceptance, with central's alarm read before and after; an offer dropped on a live link, then 10 minutes of clock, then reconnect. D: live offer and replacement replay on the Cloudflare host. B: 2-minute and 16-minute network cuts | none | The alarm is unchanged by a message; no second offer before reconnect; after reconnect every queued in-window message is offered oldest first; writes from a 2-minute cut arrive and from a 16-minute cut end "not sent". Fails: a build with a resend timer; one that offers only new messages after reconnect | Delivery tests on both hosts (candidates) | Real long partitions |
+| U11: R31, R32, R35 | Specification R31, R32, R35 | G: table list and definitions. E: data folder listing after every message tool has run | E lasting | The core database holds the three prefixed tables and nothing of the provider's; no per-project file exists. Fails: a build that adds a table to the provider database or recreates a board file | none | SQLite side files |
+| U12: R2, R33 | Specification R2, R33 | E: start beside old identity files and old state containing garbage; compare the files before and after | E lasting | Start-up succeeds, the id is new, the files are byte-identical. Fails: a build that parses or rewrites them | Host publication test (candidate) | Production backup |
+| U13: R26, R27, R29 | Specification R26, R27, R29; the token contract once contract 1 fixes it | C and D: each refusal; a 25-minute connection with renewals; a renewal naming another machine; a second connection. F: real sign-in tokens | F lasting | Each bad token is refused at connect with its reason; the long connection never drops; the wrong renewal is refused and the connection ends at the old token's end; the first of two connections is closed. Fails: a build that checks the token only at connect; one that lets any valid token renew | Admission and renewal tests on both hosts (candidates) | Real sign-in until contract 1 |
+| U14: every rule | The owner's test rule (record 355) | G: the suite is read for a behaviour test per rule, property tests for the outbox, inbox and hand-over state machines, and simulated-network tests for loss and restart. The Verifier builds one wrong version per rule group above and runs the suite | none | Every wrong build named in this table is caught by a failing test. Fails: a suite that passes a wrong build | none | Replacement coverage for removed old tests |
+| U15: R34 | Specification R34 | G: main's history at the Mac half's merge | none | The merge's first parent contains none of the old Mac store crates. Fails: merging before the cleanup | none | none |
+| U16: R35 | The owner's schema rules (record 12, 50) | G: the three migrations | none | SQLx migrations; no CHECK except boolean; uniqueness as separate indexes. Fails: an inline UNIQUE or a state CHECK | none | none |
+| U17: R26, R28 | Specification R26, R28 | C and D: a token used at 10 minutes plus the allowed slack; revoke a connected machine then send | none | Refused at connect once past its life; after revocation the next write is refused and the connection closed. Fails: a build that trusts the token until it expires | Admission negatives (candidate) | Real sign-in |
+</script></ex-markdown>
+
+    <h2 id="needed">What has to be built to observe</h2>
+    <ex-markdown id="needed-table" label="Journeys and harnesses still needed"><script type="text/markdown">
+| Needed | Drives | Reads | Built with | Lifetime |
+| --- | --- | --- | --- | --- |
+| C, the pair harness | Two Router cores and a Tokio central through their real entries | The recording provider route; all three stores | M5, by the builder; the Verifier checks it keeps the link real | Lasting, as a test |
+| B against the real central core | The existing simulated-network tests | Central's own rows | M5 | Lasting, as a test |
+| E, the debug Router message journey | The real MCP endpoint and CLI on a signed debug Router; a central started by the self-hosted command | A real Codex session's input; tool answers; the data folder | M6, as a journey in the project's verification skill | Lasting |
+| F, the two-Mac journey | A Router on each Mac enrolled on staging | The session on Mac B; the sender's outcomes; central's records | After C9, with the second Mac | Lasting |
+</script></ex-markdown>
+
+    <h2 id="items">Design items</h2>
+    <ex-markdown id="design-items" label="Design items"><script type="text/markdown">
+| Item | Kind | Authority |
+| --- | --- | --- |
+| Every test listed under "Reuses" is a candidate named by the code model; the Lead has not opened them. None counts as proof until the Verifier reads what it keeps real | Assumption | Lead |
+| The project's existing verification skill was not read for this draft; E is listed as needed rather than assumed present | Assumption | Lead |
+| Provider sessions are recorded, not real, in C | Stand-in | Closed by E for Codex. Claude Code and ACP in the kill window stay unverified |
+| Sign-in is test-issued in C, D and E | Stand-in | Closed by F after contract 1 |
+| Real Claude Code and ACP sessions are not driven through the duplicate window | Limit | Lead. This leaves a stated risk unobserved on two of three provider paths; it is yours to accept or to ask for more |
+| An hour of sends and long partitions are driven by controlled clocks and a simulated network, not waited for | Limit | Lead; the real-time behaviour is seen once in proof 1 |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

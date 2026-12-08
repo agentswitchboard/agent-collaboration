@@ -1,0 +1,245 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Marker for case a."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Marker for case a."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_orphan_a",
+          "content": [
+            {
+              "type": "text",
+              "text": "orphan success"
+            }
+          ],
+          "metadata": {},
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "a-orphan-success"
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0009_never",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0009_never",
+          "ordinal": 0,
+          "delta": "Text for an assistant that was never started."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0009_never",
+          "ordinal": 0,
+          "text": "Text for an assistant that was never started."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0009_never",
+          "id": "call_never_b",
+          "name": "glob"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0009_never",
+          "id": "call_never_b",
+          "input": {
+            "pattern": "src/**/*.ts"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0009_never",
+          "id": "call_never_b",
+          "content": [
+            {
+              "type": "text",
+              "text": "src/example.ts\nsrc/example-two.ts"
+            }
+          ],
+          "metadata": {
+            "count": 2,
+            "truncated": false
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "b-unknown-assistant"
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_glob_1",
+          "name": "glob"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_glob_1",
+          "input": {
+            "pattern": "src/**/*.ts"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_glob_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "src/example.ts\nsrc/example-two.ts"
+            }
+          ],
+          "metadata": {
+            "count": 2,
+            "truncated": false
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1,
+          "text": "Second block sent without text.started."
+        }
+      }
+    },
+    {
+      "capture": "c-second-text-without-start"
+    },
+    {
+      "event": {
+        "type": "session.step.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "finish": "stop",
+          "cost": 0,
+          "tokens": {
+            "input": 2500,
+            "output": 500,
+            "reasoning": 100,
+            "cache": {
+              "read": 1000,
+              "write": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.succeeded",
+        "data": {}
+      }
+    },
+    {
+      "capture": "c-after-execution-end",
+      "delay": 1500
+    }
+  ],
+  "name": "S3abc",
+  "sessionID": "ses_exp0001"
+}

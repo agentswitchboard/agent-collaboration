@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Wakes across central (19 Nov 8a)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a> · <a href="overview.html">Project overview</a></p>
+    <h1>Wakes across central (19 Nov 8a)</h1>
+    <p>Restores the 19 November deliverable <code>8a</code> (wakes across Central). On <code>main</code> (<code>58c1f45fe</code>), Central stores and fires wakes into <code>mail_messages</code> with kind <code>wake</code>, but never offers them over the link and lacks the 11 <code>S4a</code> operations (<code>d5</code>–<code>d10</code>), <code>jiff 1</code> rules, <code>CO1</code>–<code>CO2</code> invariants, and cache keep-warm.</p>
+
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+
+    <ex-section-item record="D1">
+      <ex-choice>
+        <template data-record-body>
+          <p id="D1-source">Ledger #2 (Sessions before wakes): on <code>main</code>, setting a wake for another session is refused unless that session is registered in Central's actor-identity table, whereas sending a direct message checks only machine enrollment.</p>
+        </template>
+        <ex-option data-option="sessions-d57-before-wakes">
+          <template slot="summary">Complete <code>sessions/DEL-01</code> (rewritten on <code>D57</code> single-call registration) before cross-session wakes so wake admission checks real session identities.</template>
+        </ex-option>
+        <ex-option data-option="machine-admission-before-sessions">
+          <template slot="summary">Allow wake admission by enrolled machine first, matching direct messages, and tighten to Central session identities once <code>sessions/DEL-01</code> lands.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <ex-section-item record="D2">
+      <ex-choice>
+        <template data-record-body>
+          <p id="D2-source">Ledger #3 (What wakes means in level 1): settles whether the core base delivers the full 11 <code>S4a</code> operations (<code>d5</code>–<code>d10</code>), <code>jiff 1</code>, <code>CO1</code>–<code>CO2</code>, and cache keep-warm together, a smaller delivery slice first, or a temporary local wake fallback under <code>f4</code> R2.</p>
+        </template>
+        <ex-option data-option="full-s4a-and-keep-warm">
+          <template slot="summary">Build the Central-to-Mac wake delivery offer together with all 11 <code>S4a</code> ops (<code>d5</code>–<code>d10</code>), <code>jiff 1</code>, <code>CO1</code>–<code>CO2</code>, and cache keep-warm in <code>DEL-02</code>.</template>
+        </ex-option>
+        <ex-option data-option="minimal-wake-delivery-first">
+          <template slot="summary">Ship wake delivery offer and basic set/list/show/cancel first, then add remaining <code>S4a</code> operations and keep-warm in a follow-up deliverable.</template>
+        </ex-option>
+        <ex-option data-option="restore-local-wakes-temporarily">
+          <template slot="summary">Temporarily restore local Mac wakes under <code>f4</code> R2 until full Central wakes and schedules ship.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <h2 id="DEL-01">DEL-01 · Central wake storage and F+G base on main</h2>
+    <p>Central's <code>automation_wakes</code> table and basic <code>SetWake</code>/<code>CancelWake</code> handlers exist on <code>main</code> (<code>58c1f45fe</code>); awaiting verification and extension to offer fired wakes.</p>
+    <p data-design-record="N1"></p>
+    <p data-design-record="R1"></p>
+    <p data-design-record="M1"></p>
+    <p data-design-record="V1"></p>
+
+    <h2 id="DEL-02">DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm</h2>
+    <p>Blocked on <code>DEL-01</code>, <code>sessions/DEL-01</code>, <code>staging/DEL-06</code>, and owner choices <code>D1</code> and <code>D2</code>.</p>
+    <p data-design-record="R2"></p>
+    <p data-design-record="M2"></p>
+    <p data-design-record="V2"></p>
+    <h2 id="DEL-03">DEL-03 · D99 Amendment — compiled keep-warm defaults, Central DB model overrides, and per-session toggle</h2>
+    <p>Extends <code>DEL-02</code> with compiled defaults (Claude <code>55m/4h</code>, Antigravity <code>25m/4h</code>, Cursor/Codex off), removes Central Antigravity and Host Cursor/Antigravity <code>cacheWarm</code> refusals, adds migration <code>0029</code> (<code>keep_warm_model_overrides</code> and <code>keep_warm_session_toggles</code>) with full model-aware precedence across Tokio and Cloudflare Workerd, wires Host Antigravity/Cursor/4h fallback, and adds caller-bound per-session boolean on/off toggles (<code>SetSessionToggle</code>, MCP <code>keep_warm_toggle</code>, CLI <code>keep-warm toggle on|off</code>) capped by Owner <code>Disabled</code>.</p>
+  <p id="D2-answer">Decision wakes/D2. Your words, 2026-11-28, in review dd208c56-41ba-492d-b0e7-1c255461ad9c: "cache warm is by provider (harness or provider).
+
+so it shodu be configkurable per entity somehhow weiht defaults taht are overable. t his is a good usecase for configuaration but maybe acrss machiens so what si reocmmend? a migraiton with cod edefaults?
+
+maybe on start of rotuer fresh defaults are gotten from rokuter?"</p>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M4 · Driving a session from the TUI</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>M4 · Driving a session from the TUI</h1>
+<p>M4 follows <a href="m3-whole.html">M3, whole</a>. M3 reads; M4 drives.</p>
+
+<ex-callout title="Provisional design, 6 December" tone="risk">
+  <p>Converging; not ready to build from. Your decisions of 6 December are in. M4's scope waits on D22 to D27 (which TUI commands join M4); building also waits on D46 (a stop when the disk cannot write), your yes on five homes, the compiled app with real agents on two Macs, and Central pieces not designed yet. Reviewed independently throughout 6 December; each pass and its verdict are in the work log. Every new mechanism on this page is proposed and nothing here is built; checked by Sol and Gemini on 6 December, with their corrections applied.</p>
+</ex-callout>
+
+<h2 id="asked">What you asked for</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Your words</th><th>Date</th><th>What it means for M4</th></tr></thead>
+<tbody>
+<tr><td>"So is driving M4?" "M3/M4 should be fully specced out, and those parts of the projects."</td><td>6 Dec</td><td>Driving is M4, and this page specifies it whole.</td></tr>
+<tr><td>"Without driving I don't see hardening works. It impacts transport; it's a huge point of change in the transport requirements."</td><td>6 Dec</td><td>What driving needs goes into the link's design now.</td></tr>
+<tr><td>"Steer is when the agent is running, then it steers. If not, we provide the error and why and what the proper state transition is, yes."</td><td>27 Nov (harness-contract <a href="../2026-11-harness-contract/index.html#D83">D83</a>)</td><td>A steer goes into a running turn. Otherwise you get the error, why, and the proper next move.</td></tr>
+<tr><td>"Tell the caller it's invalid, why, and what the right state transitions are." You accepted: "Refuse: 'no running turn; send a prompt, or use auto'."</td><td>25 Nov (<a href="../../decisions.html">initiative D48</a>)</td><td>A steer with no turn running is refused.</td></tr>
+<tr><td>"Queue should be supported." "I don't want messages to be sent in the queue by default, is what I meant." You accepted: "Keep it: the Router holds the input and sends it when the turn ends."</td><td>The two quotes 27 Nov (harness-contract <a href="../2026-11-harness-contract/index.html#D85">D85</a>); the accepted line 25 Nov (<a href="../../decisions.html">initiative D47</a>)</td><td>Queue is supported, never the default.</td></tr>
+<tr><td>"The reason the approval list is purely Central is because approval can be in any client." "Yeah, B, or the CLI client, right? If there is one directly attached ... I specifically designed this in requirements."</td><td>19 and 23 Nov (initiative <a href="../../decisions.html#D13">D13</a>)</td><td>Approvals live in Central and can be answered in the attached client.</td></tr>
+<tr><td>"Questions are important. An ask and a question are the same type of thing. Async questions are one thing we want to support."</td><td>27 Nov (harness-contract <a href="../2026-11-harness-contract/index.html#D83">D83</a>; approvals D2 and D8 on 19 Nov)</td><td>Questions travel the same path as approvals.</td></tr>
+<tr><td>"Make sure we lose no correlation to any systems and their own ids."</td><td>6 Dec (session-stream <a href="step-a-the-typed-item.html#D16">D16</a>)</td><td>One id of ours per item, forever, with the others' ids kept beside it.</td></tr>
+<tr><td>You ruled: drop fake idempotency and the old operations table.</td><td>27 Nov (sessions D79, a worklog summary, not your words verbatim)</td><td>No fake idempotency: a request has a real receipt, and asking about it never sends it again.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Editing or deleting a queued prompt and interrupting are not in your words; they come with the unchanged TUI, which has those keys. Each must either work or refuse plainly.</p>
+
+<h2 id="done">What you can do when M4 is done</h2>
+<ol>
+  <li>Type a prompt into an idle session on the other Mac. It appears once and the agent starts.</li>
+  <li>While the agent runs, press Enter with more text. It steers the running turn, or it is refused with the reason and what you can do instead.</li>
+  <li>Queue a prompt. It waits in the queued-prompts bar. You can send it now, delete it, or pull it back into the composer to edit.</li>
+  <li>Press Escape twice. The running turn stops. The design is that a turn which started after you pressed is never touched; that exactness is still being proven (see <a href="#interrupt">below</a>).</li>
+  <li>The agent asks for approval. The TUI shows it; you answer; Central decides; the first answer from any client wins.</li>
+  <li>The agent asks a question. Same path as an approval. (Whether the three agents on ACP (the agents' protocol) can raise a structured question at all is unknown; see the <a href="#agents">agent table</a>.)</li>
+  <li>Pull the cable in the middle of a send. Nothing runs twice. The screen says which is true: sent, not sent, or may have been sent.</li>
+  <li>Restart the Router with a prompt queued. It is kept, and paused until you act (your <a href="decisions.html#D35">D35</a>).</li>
+</ol>
+
+<h2 id="paths">Two paths, one screen</h2>
+<ex-mermaid id="m4-paths" label="Two paths from one screen: session commands over our link to the session's Mac, and answers to approvals and questions through Central"><script type="text/plain">
+flowchart TB
+  tui["OpenCode TUI<br/>unchanged"]
+  shim["Shim"]
+  gateway["Gateway<br/>command machine"]
+  link["The link"]
+  daemon["Daemon"]
+  central["Central<br/>over your own connection<br/>no session text"]
+  router["Router<br/>receipt · queue"]
+  agent["Agent"]
+  tui --> shim
+  shim -->|"A: commands"| gateway
+  gateway --> link
+  link --> daemon
+  daemon --> router
+  shim -.->|"B: answers"| central
+  central -.->|"B: decision"| router
+  router --> agent
+  class tui,shim,gateway,link,daemon,router,agent slot2
+  class central slot1
+</script></ex-mermaid>
+<p>Amber, path A: prompts, steers, queue changes and interrupts go over our link to the session's Mac. Blue, path B: answers to approvals and questions go through Central, because Central is where an approval is decided and it may be answered from any client (your <a href="../../decisions.html#D13">D13</a>). The Router is the only thing that changes a session.</p>
+
+<h2 id="one-prompt">One prompt, start to finish</h2>
+<ex-mermaid id="m4-one-prompt" label="One prompt: the TUI shows it at once, the shim gives it our request id, the Router saves a receipt before calling the agent, and the follow stream brings it back"><script type="text/plain">
+sequenceDiagram
+  participant Y as You
+  participant T as TUI
+  participant S as Shim
+  participant G as Gateway
+  participant R as Router
+  participant A as Agent
+  Y->>T: Enter
+  T->>T: clear composer
+  T->>T: show row at once, msg_…
+  T->>S: agent if changed, model
+  T->>S: prompt
+  S->>S: make request id (UUIDv7)
+  S->>S: keep TUI's id beside it
+  S->>G: prompt
+  G->>R: prompt, once, over the link
+  R->>R: save receipt first
+  R-->>G: accepted
+  G-->>S: accepted
+  S-->>T: accepted
+  R->>A: the prompt
+  A-->>R: the turn starts
+  R->>R: one save: turn and message
+  R-->>G: follow stream, over the link
+  G-->>S: the events
+  S-->>T: queued, running, delivered
+  S-->>T: text, finished
+</script></ex-mermaid>
+<p>Not drawn: Enter is send now (your <a href="../2026-11-daemon-gateway-tui/decisions.html#D20">D20</a>): it acts on whatever the session is doing when it arrives.</p>
+<p>The Router saves the receipt before it calls the agent (proposed), then answers "accepted". Your message carries our item id, a time-ordered id (UUIDv7), and beside it: the request id, who sent it, and the TUI's own id. The shim tells the TUI in a fixed order: queued, running, delivered, then the text, then finished.</p>
+<details>
+  <summary>The five events the TUI needs, and two ordering rules</summary>
+  <ol>
+    <li><code>session.inbox.enqueued</code>: queued.</li>
+    <li><code>session.execution.started</code>: running. It is the only event that sets "running".</li>
+    <li><code>session.inbox.delivered</code>: delivered.</li>
+    <li><code>session.step.started</code>, then the text events.</li>
+    <li><code>session.execution.succeeded</code> (or <code>failed</code>, or <code>interrupted</code>): finished.</li>
+  </ol>
+  <ul>
+    <li>"Delivered" must come before the first step, or your row lands below the reply.</li>
+    <li>The row is matched by the TUI's own id, or it shows twice.</li>
+  </ul>
+</details>
+
+<h3 id="ids">Ids on one prompt</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The id</th><th>Made by</th><th>What it is for</th></tr></thead>
+<tbody>
+<tr><td>The message's id (UUIDv7)</td><td>The Router, when the message enters the history</td><td>The message's one id: in the log, in read calls and in commands (your <a href="decisions.html#D44">D44</a>)</td></tr>
+<tr><td>The request id (UUIDv7)</td><td>Your Mac, one per send</td><td>Names the request: a retry, and "what happened"</td></tr>
+<tr><td>The sending screen's own row id (<code>msg_…</code>)</td><td>The TUI</td><td>A display alias, recorded with the message; nothing addresses a message by it</td></tr>
+<tr><td>The agent's own id for the turn or message</td><td>The agent, when it sends one</td><td>Kept beside ours</td></tr>
+</tbody>
+</table>
+</div>
+<p>One id is canonical: the Router's. The other ids stay findable from it.</p>
+<ul>
+  <li>The sending screen's row id travels with the request and is recorded with the message (proposed). The shim shows the message under that alias on every screen and on every replay, so the unchanged TUI does not show it twice.</li>
+  <li><strong>Tested:</strong> the TUI must see the message under its own row id. Under any other id it shows the message twice and one copy stays "sending" forever. A second screen shows the message under the same alias (tested with two stores).</li>
+  <li>Across an app restart the shim keeps only the request id and text of a send whose outcome is unknown, to ask what happened and offer the text back. It never sends on its own; it is not an outbox (your D44).</li>
+  <li>Order on screen follows the message's place in the history, because clocks on two Macs differ. The TUI's own undo compares ids as text; undo is refused in M4.</li>
+</ul>
+
+<ex-callout title="What (tested) means on this page" tone="note">
+  <p>Tested in a script run of the unchanged TUI against a made-up server; not yet the compiled app, and to be checked again there on two Macs.</p>
+</ex-callout>
+
+<h2 id="enter">What Enter means</h2>
+<p><strong>You decided: send now</strong> (<a href="../2026-11-daemon-gateway-tui/decisions.html#D20">D20</a>): "Enter is steer, or send; queueing is its own key." Your text acts on whatever the session is doing when it arrives: a new turn if idle, a steer if a turn is running. It is refused by the ordinary checks every command gets (permission to drive, recording behind) and where the agent cannot take text mid-turn. It needs nothing from our plugin; "send now" on a queued prompt is an explicit steer or start.</p>
+<details>
+<summary>What was considered</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>When you press Enter</th><th>Send now</th><th>A separate send from our plugin</th></tr></thead>
+<tbody>
+<tr><td>The session is idle</td><td>Starts a turn</td><td>Starts a turn, if still idle as you saw it</td></tr>
+<tr><td>A turn is running, and the agent can steer</td><td>Steers the running turn</td><td>Steers the turn you saw</td></tr>
+<tr><td>A turn is running, and it cannot steer</td><td>Refused: "this agent cannot take text mid-turn; queue it instead"</td><td>Refused, the same</td></tr>
+<tr><td>The state changed after you pressed</td><td>Goes to what is current: starts a turn, or steers the new one</td><td>Refused, with the reason and the next move</td></tr>
+</tbody>
+</table>
+</div>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What the scripts showed</th><th>Result</th></tr></thead>
+<tbody>
+<tr><th colspan="2">Our plugin sending the prompt</th></tr>
+<tr><td>Still works</td><td>The instant row, the model call, the order of sends, and the undo on a refusal</td></tr>
+<tr><td>Lost</td><td>Prompt history for those prompts; paste expansion; attachments and mentions (the plugin cannot even see an attachment); the TUI's own failure notice (our plugin shows its own)</td></tr>
+<tr><td>What it rests on</td><td>One function the TUI has but does not promise to plugins</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+<summary>The dropped idea: the TUI's own Enter with our key record</summary>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What the scripts showed</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>Plain prompts tied to the right record</td><td>400 of 400</td></tr>
+<tr><td>The queue key</td><td>100 of 100 accepted</td></tr>
+<tr><td>Pastes, four kinds</td><td>100 of 100 accepted</td></tr>
+<tr><td>A prompt with no keypress</td><td>Twice borrowed a leftover key record</td></tr>
+<tr><td>Carrying anything from the keypress into the TUI's own send</td><td>No public way was found</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+
+</details>
+
+<h2 id="never-twice">Never twice, never lost</h2>
+<ex-mermaid id="m4-request-states" label="One request: received and saved, claimed for the agent, placed in the history, then done or failed; from the claim it may have happened; or refused; or waiting in the queue first"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Received (saved)" as Received
+  state "Waiting in queue" as Waiting
+  state "Claimed for the agent" as Claimed
+  state "Placed in the history" as Placed
+  state "May have happened" as Maybe
+  [*] --> Received
+  Received --> Waiting: queue
+  Received --> Claimed: not queued
+  Received --> Refused
+  Waiting --> Claimed: turn ends
+  Claimed --> Placed
+  Claimed --> Maybe
+  Placed --> Done
+  Placed --> Failed
+</script></ex-mermaid>
+<p>"Claimed" is saved before the request is handed to the agent (proposed). "May have happened" means the Router stopped after the claim and before it could save what followed. A saved "turn started" proves the Router placed your prompt, not that the agent ran it; until the agent's first output is saved, the honest answer is "placed; whether it ran is not yet known" (Sol's model).</p>
+<p>You decided: a receipt is an event in the session's log (<a href="decisions.html#D33">D33</a>). The Lead's design from that: flushed to disk before "received" is answered, not a message, not searchable. Someone who may not drive gets a generic refusal, and nothing is written.</p>
+<ul>
+  <li><strong>Flushed to disk (a forced save) before you are told "received" (proposed):</strong> the receipt, with its content's fingerprint, its ids, scope, target and order.</li>
+  <li><strong>Flushed before the prompt goes to the agent (proposed):</strong> the exclusive claim and the turn's admission. Queue, cancel, pull-back and expiry changes are flushed before they are acknowledged.</li>
+  <li><strong>"May have happened" still exists:</strong> a flush does not prove the agent received anything, so a lost reply stays "may have happened".</li>
+</ul>
+
+<h3 id="screen-says">What your screen says</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Answer</th><th>What the Router knows</th><th>What the TUI shows</th></tr></thead>
+<tbody>
+<tr><td><strong>Accepted, waiting</strong></td><td>It saved the request; it waits in the queue</td><td>The prompt in the queued-prompts bar</td></tr>
+<tr><td><strong>Placed, not yet known to have run</strong></td><td>It placed your prompt in the history; the agent's first output is not saved yet. The first output from the agent that carries the request's id is what turns "placed" into "ran".</td><td>Your message in the session</td></tr>
+<tr><td><strong>Done</strong></td><td>It handed the request to the agent and saved the result</td><td>Your message, then the reply</td></tr>
+<tr><td><strong>Refused</strong></td><td>It received the request and did not hand it on</td><td>The reason and the valid next moves; the text back in the composer</td></tr>
+<tr><td><strong>Failed</strong></td><td>It handed the request to the agent and the agent failed</td><td>The TUI's own "Failed to send prompt", with our reason under it; the text back in the composer</td></tr>
+<tr><td><strong>May have happened</strong></td><td>It handed the request on and stopped before saving the result</td><td>"Not confirmed", above the composer, from our plugin</td></tr>
+<tr><td><strong>No record</strong></td><td>The Router has none at this reading. That is not proof it was never sent.</td><td>A brief notice saying so. Your text was already back in the composer.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Refusals show in the TUI's own error notice ("Failed to send prompt", with our reason and next moves under it), and your text returns to the composer. "May have happened" and "not confirmed" show above the composer, through our status plugin.</p>
+<ul>
+  <li>The gateway sends a request once. After a dropped link it never resends; it asks "what happened to request X?" That is a read: it can be asked any number of times and never causes a send.</li>
+  <li>The same request id with different content is refused.</li>
+  <li>"No record" is never reported as "did not happen" unless the Router can prove the request never arrived.</li>
+  <li>The TUI's prompt call is always answered within a bound (proposed: 10 seconds), because the TUI sends a session's prompts one after another and an unanswered call blocks every later one.</li>
+  <li>A prompt whose call never answers blocks later prompts in that session only, not in other sessions (tested).</li>
+  <li>While a request's fate is unknown, this screen sends no new prompt for that session by itself. Once the Router has finished or retired the old attempt, the request stays marked unknown and you may send again; that is a new, separate prompt.</li>
+  <li>The shim keeps the submitted text until the request is settled. Your text returns to the composer unless you have already typed something new; then our plugin keeps it above the composer ("not confirmed: …") so it can be copied back.</li>
+</ul>
+
+<h3 id="shim-answers">What the shim answers the TUI's prompt call</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What the shim knows</th><th>What it answers</th><th>What you see</th></tr></thead>
+<tbody>
+<tr><td>Accepted</td><td>Success</td><td>The row, then the events</td></tr>
+<tr><td>Refused or failed</td><td>A failure that carries our reason</td><td>The TUI itself shows "Failed to send prompt" with our reason under it, and puts your text back in the composer (tested)</td></tr>
+<tr><td>The link dropped, and still unknown at the bound</td><td>A failure whose reason is "Not confirmed: the link dropped while sending. It may have been sent. Look at the session before sending again."</td><td>Your text returns to the composer. Nothing is resent. When the link is back the shim asks what happened and tells you in a brief notice: it was received (and the message appears in the session), or the Router has no record of it at that reading.</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Why not answer "ok" and cancel later: that would lose your text, because the TUI removes the row and keeps nothing (tested).</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What Sol's model showed (real SQLite, the process killed at every step; counts, not timings)</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>Kill points across prompt, queue, deliver and cancel</td><td>128</td></tr>
+<tr><td>Wrong answers</td><td>0, in either layout</td></tr>
+<tr><td>Double runs</td><td>0, in either layout</td></tr>
+<tr><td>A blind resend</td><td>Ran twice</td></tr>
+<tr><td>Saying "done" early</td><td>False</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="queue">The queue</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th></th><th>The queue</th></tr></thead>
+<tbody>
+<tr><td><strong>Where it lives</strong></td><td>Rebuilt from events in the session's log (your D33). After a restart it is kept, and paused until you act (your <a href="decisions.html#D35">D35</a>).</td></tr>
+<tr><td><strong>When it runs</strong></td><td>When the running turn ends, first in, first out. On an idle session with nothing paused, a queued prompt starts at once.</td></tr>
+<tr><td><strong>Who sees it</strong></td><td>Every screen attached to the session, through the read calls; in the TUI, its queued-prompts bar</td></tr>
+<tr><td><strong>What you can do</strong></td><td>Send now; delete; pull back to edit, which is a delete plus the text back in the composer (the TUI's only edit)</td></tr>
+<tr><td><strong>After you stop a turn</strong></td><td>It waits until you send (your <a href="decisions.html#D37">D37</a>); "send now" releases one entry and the rest stay parked until you resume.</td></tr>
+<tr><td><strong>What you cannot do</strong></td><td>Reorder: the TUI has no such key</td></tr>
+</tbody>
+</table>
+</div>
+<p>A queued prompt has no place in the history until it is delivered. A delete or change is checked against the queue in one save in the log (proposed); if the prompt was already delivered, it is refused "already delivered".</p>
+<ul>
+  <li>The queued-prompts bar shows "1 queued" with the text. For it to survive a refresh the read calls must list the queue; this is the room M3 leaves (tested).</li>
+  <li>A refused "send now" shows our reason in the TUI's own brief notice. A refused delete shows only the TUI's words, so the shim adds a brief notice with the reason (tested).</li>
+</ul>
+
+<h2 id="interrupt">Interrupt</h2>
+<ex-mermaid id="m4-interrupt" label="Interrupt: our plugin counts your two presses and names the turn both saw, the shim passes it on, the Router claims that turn and stops it only if it is still running"><script type="text/plain">
+sequenceDiagram
+  participant Y as You
+  participant P as Our plugin
+  participant S as Shim
+  participant R as Router
+  participant A as Agent
+  Y->>P: Escape
+  Y->>P: Escape again
+  Note over P: both presses saw<br/>the same running turn T
+  P->>S: stop turn T
+  S->>R: interrupt turn T
+  alt turn T still running
+    R->>R: claim T, start no next turn
+    R->>A: stop
+    R-->>S: interrupted
+  else turn T already ended
+    R-->>S: refused, that turn already ended
+  end
+  S-->>P: the answer
+</script></ex-mermaid>
+<ul>
+  <li><strong>The design:</strong> in a running session, with the composer in its normal state, our plugin counts your two presses and names the turn; both presses must name the same turn; the TUI's own interrupt is not sent. Everywhere else Escape is left to the TUI.</li>
+  <li>Our plugin names the turn by the Router's own id for it, carried on the "turn started" event. After a reconnect the shim tells our plugin which turn is running; until then a stop is refused.</li>
+  <li>The interrupt key is read from your key settings.</li>
+  <li>If the turn changed between the presses, our plugin starts counting again and says so.</li>
+  <li>The Router checks, at the last moment, that this turn is still the running one. If it already ended: refused "that turn already ended", and the newer turn is untouched.</li>
+  <li>The Router claims that exact turn and does not start the next turn until the stop is settled, because the agents' stop call names only the session and a later turn must not be running when it lands.</li>
+  <li>On the link an interrupt goes first in line, ahead of history pages and large prompts.</li>
+  <li>The screen goes idle only when the Router's "interrupted" event arrives. A refused interrupt shows nothing in the TUI by itself (tested), so our plugin shows the reason ("that turn already ended").</li>
+  <li>A stop that has been sent and not yet answered is not sent again; you see "stopping…". The Router treats a repeat for the same turn as the same request.</li>
+  <li>A stop whose answer has not come back shows "stopping… (not confirmed)" and is never shown as stopped or refused.</li>
+  <li>A key you have disabled is honoured.</li>
+</ul>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Escape</th><th>Where it stands</th></tr></thead>
+<tbody>
+<tr><td><strong>Status</strong></td><td>In the unchanged TUI script, all 200 double presses sent one stop naming the simulated running turn; the tested switch, reconnect, pending, focus and stale-turn cases behaved as intended, but the real Router must still prove a late stop cannot stop the next turn. Seven probe rounds ran on 6 December in the unchanged TUI; the compiled app and a second Mac are not yet run.</td></tr>
+<tr><td><strong>Not yet shown</strong></td><td>The real Router refusing a late stop; the compiled app; a second Mac.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What the scripts showed</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>Double presses</td><td>200 of 200 one stop naming the running turn; none from the TUI</td></tr>
+<tr><td>A turn that ended and a new one that started between the presses</td><td>No stop</td></tr>
+<tr><td>After a reconnect</td><td>Refused until told the turn, then works</td></tr>
+<tr><td>A stop not yet answered</td><td>Not repeated</td></tr>
+<tr><td>A stale turn</td><td>Refused and shown</td></tr>
+<tr><td>Focus leaving and returning, a dialog opening</td><td>The count restarts</td></tr>
+<tr><td>A re-bound key</td><td>Honoured</td></tr>
+<tr><td>Other uses of Escape</td><td>Unchanged</td></tr>
+<tr><td>The turn's name</td><td>Changed across every kind of ending, including a shutdown</td></tr>
+</tbody>
+</table>
+</div>
+<p>An earlier version that checked focus on a timer got this wrong once; the design uses the TUI's own focus event.</p>
+<ex-callout title="Why our plugin counts" tone="note">
+  <p>Tested in a script run: left to itself, the TUI failed to send the interrupt in 5 of 100 double presses.</p>
+</ex-callout>
+<p>After an interrupt the unchanged TUI keeps queued prompts parked. You decided we do the same: the queue waits until you send (your <a href="decisions.html#D37">D37</a>).</p>
+<ul>
+  <li><strong>While recording is behind</strong> (your <a href="decisions.html#D41">D41</a>: a target): no new prompt, steer or queue change for that session; a stop is still accepted.</li>
+  <li><strong>If the disk cannot write at all:</strong> whether a stop is still sent once is yours to decide (<a href="#yours-disk-stop">D46, below</a>).</li>
+</ul>
+
+<h2 id="approvals">Approvals and questions</h2>
+<ex-mermaid id="m4-approval" label="An approval: the Router holds the wait, Central lists it and decides, the first valid answer wins, the Router releases the agent"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant C as Central
+  participant S as Shim
+  participant T as TUI
+  participant O as Other client
+  A->>R: asks for approval
+  R->>R: hold the wait
+  R->>C: a request is waiting
+  C->>C: list for people allowed
+  C-->>S: waiting, for you
+  S->>T: show the prompt
+  T->>S: your answer
+  S->>C: the answer, as you
+  C->>C: first valid answer wins
+  C->>R: the decision
+  R->>A: release
+  R->>R: record what it observed
+  O->>C: a later answer
+  C-->>O: already answered
+</script></ex-mermaid>
+<p>A question takes the same path. Central decides; the Router only holds the wait and releases the agent.</p>
+<ul>
+  <li>The approval prompt takes the composer's place until it is answered (tested).</li>
+  <li>When another client answers first, the prompt disappears within about 25 ms (tested); the shim adds a brief notice saying it was answered elsewhere.</li>
+  <li>A question: after any answer the TUI reads the list again, so the shim updates its list before it answers the call (tested).</li>
+  <li>The TUI has an auto-accept setting that answers "once" by itself. Proposed: off, and not offered in our build; an open test until shown in the compiled app.</li>
+</ul>
+
+<h3 id="buttons">The TUI's three buttons</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Button</th><th>What we send</th></tr></thead>
+<tbody>
+<tr><td><strong>Allow once</strong></td><td>The offer's allow-once option</td></tr>
+<tr><td><strong>Reject</strong></td><td>The offer's deny option</td></tr>
+<tr><td><strong>Always</strong></td><td>Shown only when the agent's own adapter states what the option really grants and where it is kept (approvals R20); Central never infers it from a label. For the three ACP agents today that is not verified, so M4 shows "Allow once" and "Reject".</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+  <li>The same answer sent twice returns the saved result; it never decides twice (approvals <a href="../2026-11-approvals/index.html#R2">R2</a>).</li>
+  <li>While an approval or question is pending, the TUI disables the composer. That is the TUI's own behaviour.</li>
+</ul>
+
+<h3 id="two-clocks">Two clocks</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The session's history says</th><th>Central says, as last read</th><th>What the screen shows</th></tr></thead>
+<tbody>
+<tr><td>Waiting</td><td>Waiting</td><td>Pending, as Central lets you see it (shown by our plugin's status line in M3)</td></tr>
+<tr><td>Waiting</td><td>Ended</td><td>Central's ending; the session may still be releasing its wait</td></tr>
+<tr><td>Ended</td><td>Waiting</td><td>Central's pending; the session no longer waits, and whether the outcome reached it is unconfirmed</td></tr>
+<tr><td>Anything</td><td>Unavailable, or not yours to see</td><td>Unavailable, which is not the same as empty; no details you may not see, and no invented ending</td></tr>
+</tbody>
+</table>
+</div>
+<p>There is no common clock between the session's history and Central; each is shown as last observed.</p>
+
+<ex-callout title="Central piece still to build" tone="risk">
+  <p>M4 needs "approvals waiting on this session, for this person". Today Central can list a person's approvals for the organization, not for one session, and a listed request does not say which session it belongs to (Sol's finding; the Lead opened both source files). Its home: the approvals project (DEL-17), registered in M3 core under <a href="../../decisions.html#D128">initiative D128</a> (dependency-blocked on <code>approvals/DEL-08</code>). If the list by session were late, the TUI could still show the approvals the session's log has seen, read one by one from Central; it would miss any the log has not seen yet.</p>
+</ex-callout>
+<p>In M3, waiting approvals and questions show in our status-line plugin (<a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#approvals">part ③</a>); from M4, the TUI's prompt is used.</p>
+
+<h2 id="agents">What each agent can do</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Can it</th><th>Claude (ACP)</th><th>Cursor</th><th>Antigravity</th><th>Note</th></tr></thead>
+<tbody>
+<tr><td><strong>Prompt</strong></td><td>Run through the Router on one Mac; not yet over the link</td><td>Run through the Router on one Mac; not yet over the link</td><td>Run through the Router on one Mac, on Hydrogen; not yet over the link; open on Neon</td><td>Claude on Haiku, Cursor on Grok. Antigravity on Hydrogen Low 1.5.18; still open on Neon.</td></tr>
+<tr><td><strong>Queue</strong></td><td>Claimed, not run</td><td>Claimed, not run</td><td>Claimed, not run</td><td>The Router holds the queue, the same for all three; in memory only today.</td></tr>
+<tr><td><strong>Steer</strong></td><td>Unknown</td><td>Unknown</td><td>Claimed, not run</td><td>Claude and Cursor: no code shows they offer it, likely unsupported. Antigravity rejects the steering call; the Router sends a second prompt instead, tested only in unit tests.</td></tr>
+<tr><td><strong>Interrupt a named turn</strong></td><td>Unknown</td><td>Unknown</td><td>Unknown</td><td>Unproven on all three: ACP's cancel names only the session. Live Claude can answer "outcome unknown" in a race.</td></tr>
+<tr><td><strong>Approvals answered from the TUI</strong></td><td>Claimed, not run</td><td>Unknown</td><td>Unknown</td><td>Claude's approvals are wired to Central; its live smoke test is still open. Cursor and Antigravity are unproven end to end.</td></tr>
+<tr><td><strong>Questions</strong></td><td>Claimed, not run</td><td>Claimed, not run</td><td>Claimed, not run</td><td>Code to raise a structured question exists in the Router for Cursor and for ACP's own form call (Sol opened it); whether each agent really sends one is unproven.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Where an agent cannot do something, the Router says so and the TUI shows the reason; it never pretends and never substitutes another action. Today Antigravity rejects the steering call (a helper's finding).</p>
+<p>Your D83 requires a working steer on Antigravity. A refusal there does not meet it: M4 is not done for Antigravity until the steer works or you change that requirement.</p>
+<details>
+  <summary>Tests that settle it (from Gemini's table)</summary>
+  <ul>
+    <li><strong>Prompt:</strong> run a prompt and a tool turn on Antigravity Neon on the debug Router.</li>
+    <li><strong>Queue:</strong> with a real agent, queue two prompts mid-turn, edit one, cancel one; check they run first in, first out when the turn ends, and that the queue survives a Router restart.</li>
+    <li><strong>Steer:</strong> on all three, read what the agent says it supports when it starts, then steer mid-turn during a tool. It must either steer or be refused plainly, never queued silently.</li>
+    <li><strong>Interrupt:</strong> on all three, cancel mid-text and mid-tool; race a cancel against the turn's end, and check the next turn is never touched; cancel while a tool approval waits.</li>
+    <li><strong>Approvals:</strong> on all three, trigger a shell or edit approval in default mode, answer allow and deny from the TUI through Central, and check the tool runs or is declined exactly once.</li>
+    <li><strong>Questions:</strong> read the ACP schema and try live prompts on all three, to see whether any raises a structured question rather than plain text. If none can, say plainly that questions are unsupported.</li>
+  </ul>
+</details>
+
+<h2 id="m3-room">What M3 must leave room for</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Thing</th><th>Why</th><th>Where in M3</th></tr></thead>
+<tbody>
+<tr><td>Who sent a message, on every user item</td><td>Your message carries who sent it</td><td><a href="m3-part-1-sessions-and-storage.html">Part ①</a></td></tr>
+<tr><td>The request id on the events a command causes</td><td>"What happened to request X?" is answered from the log, where receipts are events (your D33)</td><td><a href="m3-part-1-sessions-and-storage.html">Part ①</a></td></tr>
+<tr><td>A command stream and its place in the order</td><td>Commands go up the link; an interrupt goes first</td><td><a href="../2026-11-daemon-gateway-tui/m3-part-2-the-link.html#commands">Part ②</a>, already there</td></tr>
+<tr><td>The queue and the waiting approvals, in what a reader is told about a session</td><td>Every attached screen sees the queued-prompts bar and what waits</td><td><a href="m3-part-1-sessions-and-storage.html#reads">Part ①</a>: noted as an M4 addition there; waiting approvals are already listed there</td></tr>
+<tr><td>A signed ticket saying which person is on the other end</td><td>Who sent it, and answering as you</td><td>Home, approved at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>): Central makes it (Sessions project); the daemon and Router check it (Mac cutover). Reading in M3, driving in M4 (<a href="m3-part-4-fit-and-milestones.html#homes">part ④</a>).</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="delivers">What M4 delivers, and where</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>What it builds</th></tr></thead>
+<tbody>
+<tr><td><strong>Session stream, "E · Commands under the one session name"</strong> (DEL-15)</td><td>The Router side: receipt events, queue, Enter as send now, steer, interrupt a named turn, "what happened", and rename and fork (D42).</td></tr>
+<tr><td><strong>Gateway, "Driving a session from the TUI over the link"</strong> (DEL-05)</td><td>The command stream, the gateway's command machine, the shim's write routes and their exact answers, the TUI's rename and fork routes, and prompts sent in pieces (D18).</td></tr>
+<tr><td><strong>Session stream, "F · The real journey"</strong> (DEL-16)</td><td>The eight steps <a href="#done">above</a> on two Macs with the three agents, and rename and fork proven on the three real agents, each done or refused with the reason.</td></tr>
+<tr><td><strong>Gateway, "Answering approvals and questions in the TUI through Central"</strong> (DEL-11, new)</td><td>The shim and our plugin show approvals and questions and answer them through your own connection to Central, never over the link.</td></tr>
+<tr><td><strong>Approvals project</strong></td><td>The list by session (DEL-17, registered in M3 core under <a href="../../decisions.html#D128">initiative D128</a>, dependency-blocked on <code>approvals/DEL-08</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<p>Approved reservation under <a href="../../decisions.html#D128">initiative D128</a> (pending typed authoring): serving commands on the Router's endpoint with permission to drive (<code>mac-cutover/DEL-16</code>). No separate receipts store is needed: receipts are events in the log.</p>
+<p>Order: DEL-15 then DEL-05, in parallel with DEL-11, then DEL-16. Driving is one milestone, M4: you approved the cut at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>).</p>
+
+<h2 id="actions">Fork, rename and large prompts: in M4; rewind later</h2>
+<p>You decided fork and rename are in M4 (<a href="decisions.html#D42">D42</a>): "I need to actually use the TUI, so it needs to be functional." What each agent can do, read from source; nothing was run:</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Action</th><th>Claude</th><th>Cursor</th><th>Antigravity</th></tr></thead>
+<tbody>
+<tr><td><strong>Rename</strong></td><td colspan="3">Works on all three as the Router's own title for the session, kept in the Router and Central's list. The agent's own title and automatic titles are refused with the reason.</td></tr>
+<tr><td><strong>Fork</strong></td><td>A native fork in its local source; to be shown on a real session</td><td>Unknown</td><td>Not offered</td></tr>
+</tbody>
+</table>
+</div>
+<p>A fork is a new session: new ids with where it came from, the same workspace and Mac, and it needs permission to read and drive. Where an agent cannot do an action, it is refused with the reason, never a success that does nothing.</p>
+<ex-callout title="Rewind: later" tone="decision">
+  <p>You moved rewind to a later milestone (<a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">gateway D28</a>): "Rewind is less important than fork and rename and others, so you can push that to a later milestone." In M4 the TUI's undo, redo and revert to here are refused with a notice. Rewind changes files, and no agent we drive offers a proven rewind today.</p>
+</ex-callout>
+<h3 id="large-prompts">Large prompts: what fits, and how they are sent</h3>
+<p>You decided: in pieces, built in M4 (<a href="../2026-11-daemon-gateway-tui/decisions.html#D18">D18</a>), with a limit "based on a heuristic or relation, not some arbitrary 20 MiB". The five conditions below are the Lead's proposal (gateway R50), not reviewed by you yet; read in source, nothing run. None of these is a limit on total size. The 16 KiB piece and the 384 KiB single frame are transport settings; the waiting list's caps are candidates.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What decides whether a prompt fits</th><th>Where the number comes from</th><th>Known today?</th></tr></thead>
+<tbody>
+<tr><td>What the TUI can produce</td><td>The pinned TUI source: 20 MiB per paste of up to 32 file paths, images and PDF only; typed or pasted text has no cap of its own</td><td>Read in source</td></tr>
+<tr><td>What this session's agent accepts</td><td>The kinds, read live from the agent; the size, measured per agent and version. Until then, the largest prompt a check has shown it accepts. A prompt the agent would silently trim is refused.</td><td>No: not published for Claude, Cursor or Antigravity, and none measured (open: gateway A33)</td></tr>
+<tr><td>Memory on each side</td><td>The shim, the daemon and the Router each reserve the worst case before the body is accepted. Pieces are at most 16 KiB and the link's windows are fixed, so the link does not grow.</td><td>No: the reservations are to be measured (open: gateway A34)</td></tr>
+<tr><td>Disk on the session's Mac</td><td>An allowance per sender, per session and overall, reserved before the body is accepted</td><td>No number yet</td></tr>
+<tr><td>The waiting list</td><td>Only for a prompt that is queued: its body counts against the queue's allowance</td><td>Proposed, not measured</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Time is asked about, not capped.</strong> If the estimate is long, you are asked before it sends, then see progress and a cancel. The notice says the prompt goes to whatever the session is doing when the upload finishes. Calculated from the slowed-link throughput runs; no upload has been timed and a home network is unmeasured: 1 MiB about 4 s, 20 MiB about 80 to 107 s. The 10-second ask threshold is a starting value (open: gateway A35).</p>
+<ex-mermaid id="m4-large-prompt" label="A large prompt, one step below the other: begin, pieces, finalize, then the receipt"><script type="text/plain">
+flowchart TB
+  begin["Begin<br/>size and hash;<br/>the Router reserves<br/>memory and disk"]
+  pieces["Pieces<br/>16 KiB each"]
+  finalize["Finalize<br/>size and hash checked,<br/>body saved to disk"]
+  receipt["Receipt<br/>received or queued"]
+  begin --> pieces --> finalize --> receipt
+  class begin slot4
+  class pieces slot4
+  class finalize slot2
+  class receipt slot2
+</script></ex-mermaid>
+<p>Sending pieces does not count as received: nothing runs and nothing enters the log until the last piece has arrived and the whole has been checked. A stop always goes first and cancels any upload that has not been admitted. If the Router dies or the link drops near the end, the TUI asks what happened (only the sender, with permission to drive, can ask) and gets one of four answers:</p>
+<ul>
+  <li><strong>On record:</strong> admitted (shown as sent or queued), or refused with the reason.</li>
+  <li><strong>Not admitted, and final:</strong> the Router read its log to the end, found no receipt of any kind, cancelled the unfinished upload, and wrote that down before answering, so that request can never be admitted later. Shown as not sent; your text comes back.</li>
+  <li><strong>Cannot tell yet:</strong> the log cannot be read or recording is behind; nothing is concluded, and the TUI asks again.</li>
+  <li><strong>Unreachable:</strong> shown as unknown; your text stays in the editor, and it is never sent again on its own.</li>
+</ul>
+<p>How it is kept (proposed, rule R78): the message holds what a screen needs (kind, name, size, a small preview) and a reference to the full body, saved to disk before its receipt and kept as long as the message. The item and frame limits you accepted (<a href="specification.html#D22">D22</a>) are unchanged; nothing is cut silently.</p>
+<p>Text you typed or pasted becomes searchable when the message takes its place in the session, not while it waits in the queue; attached files are not searched, their names are. A prompt cancelled, deleted from the waiting list or expired before it is placed has its body released. The TUI shows a preview and the size; the whole body stays on the session's Mac and is not fetched over the link in M4.</p>
+<p>Not in M4: resuming a broken upload, an outbox of unsent prompts on your Mac, copying bodies between Macs, tuning for a poor link.</p>
+<p>Every other TUI command, classified, with your choices: <a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html">every TUI command</a>.</p>
+
+<h2 id="left-out">Left out of M4, each with what the TUI does</h2>
+<p>Homes assigned by the Initiative Lead at 13:37, as later stubs.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What</th><th>What the TUI does when you try in M4</th><th>Where it belongs</th></tr></thead>
+<tbody>
+<tr><td>Rewind: undo, redo, revert to here</td><td>Refused with a notice</td><td>A later milestone (your <a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">gateway D28</a>)</td></tr>
+<tr><td>Move a live session to another machine</td><td>Refused with a notice</td><td>Already has a home: Sessions DEL-21, later</td></tr>
+<tr><td>Several people or devices driving one session at once</td><td>M4's exact-turn interrupt check stops one driver stopping another's turn</td><td>The experience of many drivers belongs to M5e (many to many)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="settled">What is settled, what is open</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+<tbody>
+<tr><td>What Enter means</td><td>Decided: send now (your <a href="../2026-11-daemon-gateway-tui/decisions.html#D20">D20</a>). Escape goes through our plugin and names the running turn (in script runs at store level; the Router's check that a late stop never touches the next turn is planned, not run)</td><td>You</td><td>The compiled app on two Macs</td></tr>
+<tr><td>Escape counted by our plugin, naming the turn by the Router's own id</td><td>In the unchanged TUI script, all 200 double presses sent one stop naming the simulated running turn; the tested switch, reconnect, pending, focus and stale-turn cases behaved as intended, but the real Router must still prove a late stop cannot stop the next turn. Seven probe rounds ran on 6 December in the unchanged TUI; the compiled app and a second Mac are not yet run. Not shown: the real Router refusing a late stop; the compiled app; a second Mac.</td><td>An Opus helper (a script run); Sol read the probe scripts</td><td>The real Router refusing a late stop; then the compiled app on two Macs</td></tr>
+<tr><td>What the queue does after you stop a turn yourself</td><td>Decided: it waits until you send (your <a href="decisions.html#D37">D37</a>)</td><td>You</td><td>Shown in the compiled app</td></tr>
+<tr><td>A queued prompt after a restart</td><td>Decided: kept, and paused until you act (your <a href="decisions.html#D35">D35</a>)</td><td>You</td><td>A restart test on the real Router</td></tr>
+<tr><td>The receipt (the claim) is saved before the agent is called</td><td>Proposed; shown in Sol's model (128 kill points)</td><td>Gemini; Sol's rules S7 to S9 on the <a href="session-design-proposal.html#rules">session design page</a></td><td>The kill tests named in those rules, on the real Router</td></tr>
+<tr><td>Where the receipt lives</td><td>Decided: an event in the session's log (your <a href="decisions.html#D33">D33</a>)</td><td>You</td><td>The kill tests on the real Router</td></tr>
+<tr><td>Fork and rename</td><td>Decided: in M4 (your <a href="decisions.html#D42">D42</a>). Fork on each agent: unknown or unproven</td><td>You; Sol read the agents' source</td><td>A live probe on each agent</td></tr>
+<tr><td>Rewind</td><td>Decided: a later milestone (your <a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">gateway D28</a>); refused with a notice in M4</td><td>You</td><td>Nothing more for M4</td></tr>
+<tr><td>Large prompts</td><td>Decided: sent in pieces, in M4 (your <a href="../2026-11-daemon-gateway-tui/decisions.html#D18">D18</a>); what fits is the Lead's proposal (gateway R50), not reviewed by you yet</td><td>You</td><td>Your review of the proposal; the measurements it names; then the compiled app on two Macs</td></tr>
+<tr><td>The 10 s bound</td><td>At the bound the answer is a failure with an honest reason (proposed; the TUI's behaviour is tested)</td><td>An Opus helper (a helper's test); Sol</td><td>Tested in a script run for the TUI's side; check again in the compiled app, and measure the bound on the real link</td></tr>
+<tr><td>Ids kept beside each other</td><td>Settled by your <a href="step-a-the-typed-item.html#D16">D16</a>; the TUI's id kept beside ours is proposed</td><td>You; the Lead recorded it</td><td>The TUI's id kept beside ours: checked by Sol; the clock test below</td></tr>
+<tr><td>Steer on each agent</td><td>Unknown</td><td>Gemini (from source); a helper's finding for Antigravity</td><td>A live probe</td></tr>
+<tr><td>Interrupt of a named turn on each agent</td><td>Unproven</td><td>Gemini (from source)</td><td>A live probe</td></tr>
+<tr><td>Structured questions over ACP</td><td>Claimed, not run: the code exists (Sol opened it)</td><td>Gemini; Sol</td><td>The ACP schema and live prompts on all three</td></tr>
+<tr><td>Central's list by session</td><td>Still to build; registered in M3 core under <a href="../../decisions.html#D128">initiative D128</a> (approvals, DEL-17, M3, dependency-blocked on <code>approvals/DEL-08</code>)</td><td>Sol; the Lead opened both source files</td><td>The approvals project adds it</td></tr>
+<tr><td>A ticket naming the person</td><td>Who may drive is decided (your <a href="decisions.html#D43">D43</a>): permission to drive in the session's workspace. The ticket is still to design; home approved at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>): Sessions makes it, Mac cutover checks it</td><td>Gemini</td><td>Designed in its home (<a href="m3-part-4-fit-and-milestones.html#homes">part ④</a>)</td></tr>
+<tr><td>The reply comes back under the TUI's own id</td><td>Tested in a script run of the unchanged TUI; not yet the compiled app</td><td>An Opus helper</td><td>The same in the compiled app on two Macs</td></tr>
+<tr><td>Refusal reasons shown by the TUI itself, for a prompt and for "send now"</td><td>Tested in a script run of the unchanged TUI; not yet the compiled app</td><td>An Opus helper</td><td>The same in the compiled app on two Macs</td></tr>
+<tr><td>Refused interrupts and deletes need our brief notice</td><td>Tested in a script run of the unchanged TUI; not yet the compiled app</td><td>An Opus helper</td><td>The same in the compiled app on two Macs</td></tr>
+<tr><td>The "always" button</td><td>Settled by an existing rule (approvals R20)</td><td>Sol; Gemini</td><td>Nothing more until the agent's adapter states what the option grants (approvals R20)</td></tr>
+<tr><td>The TUI's auto-accept setting off in our build</td><td>Proposed; open test</td><td>Sol</td><td>Shown in the compiled app</td></tr>
+<tr><td>Two screens with skewed clocks, a queued prompt delivered late, and a reload</td><td>Open test</td><td>Sol</td><td>Run it</td></tr>
+<tr><td>Order of the TUI's ids against ours when clocks differ</td><td>Open test: the TUI compares ids as text</td><td>An Opus helper (a helper's finding)</td><td>An open test in the real TUI</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="yours">Your decisions, and what is still open</h2>
+<p>You decided these on 6 December. Each links to its record.</p>
+
+<h3 id="yours-receipt">Where a command's receipt lives: decided</h3>
+<p>You decided: an event in the session's log (<a href="decisions.html#D33">D33</a>). The Lead's design from that: flushed before "received", not a message, not searchable.</p>
+<details>
+<summary>What was considered</summary>
+<p>The question as asked: "Where a command's receipt lives (asked on 5 Dec, still open)", first asked on <a href="decision-where-a-requests-receipt-is-kept.html">the receipt page of 5 Dec</a>. The Lead recommended B, two files; you chose A.</p>
+<h4 id="yours-receipt-options">The options, and who stands where</h4>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Option</th><th>What you get</th><th>What you pay</th><th>Who prefers it</th></tr></thead>
+<tbody>
+<tr><td><strong>A · An event in the session's log</strong> (option A on the 5 Dec page)</td><td>One save, one writer. The receipt arrives with the events a device already reads.</td><td>As written on 5 Dec: refusals and senders become part of the history and its search. The design from your choice keeps receipts out of messages and search.</td><td>The Lead on 5 Dec; the Lead now recommends B</td></tr>
+<tr><td><strong>A2 · Private rows in the log's file, not part of the history</strong></td><td>Still one save for receipt and event. Nothing leaks into history or search.</td><td>Commands share the log's one writer. The log file holds a second kind of data.</td><td>Gemini (6 Dec, before the test); Sol provisionally on 5 Dec, before the test</td></tr>
+<tr><td><strong>B · The Router's session store, apart from the log; the log event carries the request id</strong></td><td>The log's writer was not blocked by a command in the test; real scheduling is not measured (the reason you gave the log its own file, <a href="specification.html#D32">D32</a>). One owner per fact.</td><td>After a crash the Router looks in two places, and needs a rule for when they disagree.</td><td>Sol, after the kill test; the Lead now. An earlier agent decision (session-stream D9, 26 Nov, not yours) put the settling of operations in the sessions project's database; the Lead raised B again on 6 Dec as a challenge.</td></tr>
+</tbody>
+</table>
+</div>
+<p>"Nothing lasting" was the baseline and is not offered: it cannot keep a prompt from running twice.</p>
+<h4 id="yours-receipt-test">What the kill test showed</h4>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Sol's model, 128 kill points (counts)</th><th>Two files</th><th>One file</th></tr></thead>
+<tbody>
+<tr><td>Wrong answers</td><td>0</td><td>0</td></tr>
+<tr><td>Double runs</td><td>0</td><td>0</td></tr>
+<tr><td>Honest "may have happened" answers</td><td>22 kill points</td><td>28 kill points</td></tr>
+<tr><td>A held receipt save</td><td>The log's save went through</td><td>The log's writer waited (SQLite reported busy)</td></tr>
+<tr><td>To answer, the Router looks in</td><td>The store and the log (the log was needed at 12 kill points); a log entry counts as stronger than a stale receipt</td><td>One file</td></tr>
+</tbody>
+</table>
+</div>
+<p>The table's "two files" rows assume option B; with one file there is nothing to reconcile.</p>
+</details>
+
+<h3 id="yours-restart">A queued prompt after the Router restarts: decided</h3>
+<p>You decided: kept, and paused until you act (<a href="decisions.html#D35">D35</a>). Never lost, and never runs unreviewed after a crash.</p>
+
+<h3 id="yours-enter">What does Enter mean when you drive a session? Decided</h3>
+<p>You decided: send now (<a href="../2026-11-daemon-gateway-tui/decisions.html#D20">gateway D20</a>): "Enter is steer, or send; queueing is its own key." Details <a href="#enter">above</a>.</p>
+<details>
+<summary>What was considered</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Choice</th><th>What it means</th><th>What you get</th><th>What you pay</th><th>Who recommends it</th></tr></thead>
+<tbody>
+<tr><td><strong>(a) Send now</strong> (you chose this)</td><td>After the ordinary checks every command gets (who may drive, a duplicate request, an expired request), your text acts on whatever the session is doing when it arrives: it starts a turn if idle and steers the running turn if there is one. Refused where the agent cannot take text mid-turn. This is what the TUI's own Enter already means, and it is the Router's "auto", which your <a href="../../decisions.html">initiative D48</a> names as the caller's choice.</td><td>The composer exactly as you know it; no extra machinery.</td><td>If the turn you were watching ended and another began, your text goes to the new one or starts a turn.</td><td>The Lead, for M4 (one person driving)</td></tr>
+<tr><td><strong>(b) Exact: a separate send from our plugin</strong></td><td>Text you want to go now is sent by our plugin's own action under its own id, naming the state you saw; anything that changed is refused. It sends text; paste and attachments go through the queue, where the TUI's composer stays. The TUI's own Enter on a driven session is refused with the reason.</td><td>Every immediate prompt aimed at what you saw: a guarantee the design is built to prove; not yet shown.</td><td>A different action for immediate text; paste and attachments go through the queue or a richer box we would build; it rests on a function the TUI does not promise.</td><td>Sol, and the independent reviewer, if exact intent is required</td></tr>
+</tbody>
+</table>
+</div>
+<p>A third idea, tying the TUI's own Enter to what you saw, was studied over seven probe rounds and dropped: the TUI's public interface cannot make it exact.</p>
+</details>
+
+<h3 id="yours-after-stop">After you stop a turn yourself, the queue: decided</h3>
+<p>You decided: queued prompts wait until you send (<a href="decisions.html#D37">D37</a>), as the unchanged TUI does. After you stop the agent, nothing runs that you did not send.</p>
+
+<h3 id="yours-actions">Fork, rename and rewind: decided</h3>
+<p>Asked as "Fork, rename and rewind: in M4 or later?" You decided fork and rename are in M4 (<a href="decisions.html#D42">D42</a>), not later as the Lead proposed. Rewind you then moved to a later milestone (<a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">gateway D28</a>). Details <a href="#actions">above</a>.</p>
+
+<h3 id="yours-disk-stop">If the disk cannot write, is a stop still sent once?</h3>
+<p>This is an exception to "save before any effect"; the Lead proposed it and it is yours. M3 builds the gate on new work either way. With the first option, a stop with no record shows as "a stop may have been sent", never as not sent.</p>
+<ex-section id="m4-open-decisions" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="m4-agent-decisions" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="m4-settled-decisions" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D46">
+  <ex-choice>
+    <ex-option data-option="send-the-stop-once"><template slot="summary">**Gain:** You can always stop a running turn; it shows as "stop sent, not recorded".
+
+**Cost:** One stop the log does not hold. Nothing claims it was accepted or that the turn ended; after a restart the outcome is unknown and is not retried.</template></ex-option>
+    <ex-option data-option="send-nothing-the-disk-cannot-record"><template slot="summary">**Gain:** The rule has no exception; the log holds every command.
+
+**Cost:** A turn cannot be stopped from the TUI until the disk writes again or the Router restarts.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<p><strong>Still open, and where:</strong> a stop when the disk cannot write (D46; <a href="#yours-disk-stop">the M4 page</a>).</p>
+
+<h2 id="builders">Builders' note: what exists today</h2>
+<details>
+  <summary>What exists today</summary>
+  <ul>
+    <li>The shim refuses every write (opened by the Lead).</li>
+    <li>The Router's prompt call makes a fresh operation id on every call, so a retry is a new prompt (a helper's finding).</li>
+    <li>Cancel stops whatever is running, without naming a turn (a helper's finding).</li>
+    <li>A steer the agent cannot take is queued silently today (a helper's finding).</li>
+    <li>The queue is in memory only (a helper's finding).</li>
+    <li>Antigravity rejects the steering call (a helper's finding).</li>
+    <li>A notice from the server (a toast) replaces the TUI's own notice rather than stacking; notices last 5 s by default, 8 s when asked (a helper's test).</li>
+  </ul>
+</details>
+</ex-document>
+</body>
+</html>

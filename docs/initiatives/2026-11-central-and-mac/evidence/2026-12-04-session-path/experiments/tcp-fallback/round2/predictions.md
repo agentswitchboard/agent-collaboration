@@ -1,0 +1,7 @@
+# Predictions before measurements
+
+1. **INFERRED.** The Router's numbered log, confirmed attachment generation, original action ID and verified staged-page offset can carry across QUIC and TCP. Socket acknowledgements alone cannot restore any of them.
+2. **INFERRED.** Successful fallback adds the trigger delay, authenticated TCP/TLS setup and one direct attach/view exchange. A reply lost after an interrupt commits should recover its original outcome with one effect. An old frame released after the switch should be rejected even if its view revision is higher.
+3. **INFERRED.** The shared 64 KiB window must constrain admitted bytes across both carriers during overlap. Releasing old reservations at the instant of a client-side swap can briefly grant two windows. Staged page bytes can be reused when their page identity and digest are unchanged.
+4. **INFERRED.** A selectable grace period and fresh QUIC proof should prevent repeated promotions during 3 s UDP flaps. TCP will survive throughout if its path stays up. Returning to QUIC may matter for selective loss. A byte relay can measure the swap and head-of-line stalls placed on the whole socket, with actual per-packet loss recovery outside that fixture.
+5. **INFERRED.** A wrong TLS identity should consume setup traffic without authorizing an attachment. When both carriers are silent, a device can report missing proof and retain a draft or pending outcome. It cannot claim a remote execution failure.

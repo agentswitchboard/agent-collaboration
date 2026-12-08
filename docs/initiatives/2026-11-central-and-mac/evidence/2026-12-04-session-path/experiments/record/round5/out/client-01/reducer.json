@@ -1,0 +1,15 @@
+{
+  "heldBefore": 20,
+  "heldAfterDeniedRead": 20,
+  "freshRootAfterDenial": 0,
+  "ioRisk": [
+    {
+      "fenced": false,
+      "rowsAfterWithdrawal": 20
+    },
+    {
+      "fenced": true,
+      "rowsAfterWithdrawal": 0
+    }
+  ]
+}

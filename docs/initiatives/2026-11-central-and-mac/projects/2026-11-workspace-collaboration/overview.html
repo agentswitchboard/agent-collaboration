@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Multi-workspace collaboration</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M2">M2 · Autonomous Agents</a> (<code>DEL-01,02</code>) · <a href="../../milestones.html#M2b">M2b · Multi-Person Workspaces</a> (<code>DEL-04</code> — coding held per <code>D6</code> pending complete Data &amp; Access review &amp; <code>D8</code>–<code>D10</code>) · <a href="../../milestones.html">All milestones</a></p>
+    <p><strong>Complete Data &amp; Access Model (<code>D6</code> + <code>D7</code>):</strong> <a href="data-and-access-overview.html"><strong>Plain-English Overview &amp; Open Choices (D8–D10)</strong></a> · <a href="data-and-access-spec.html"><strong>Complete Spec, DDL &amp; Verification</strong></a> · Prior piecemeal DEL-04 drafts: <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html#del-04">Verification design</a></p>
+    <h1>Multi-workspace collaboration &amp; human workspace membership</h1>
+    <p>Owns bilateral cross-workspace collaboration (<code>DEL-01</code>), the single-home Workspace Bot subtype (<code>DEL-02</code>), later external webhook bots (<code>DEL-03</code>), and Central-owned human workspace membership &amp; <code>person &cap; workspace</code> enforcement (<code>DEL-04 · M2b</code>).</p>
+
+    <ex-callout tone="note" title="Readiness honesty (6766fecb1) &amp; fail-closed Sign-in rollout">
+      <p><strong>Code merged vs typed Demistify acceptance:</strong> <code>DEL-01</code> (PRs <code>#508</code>/<code>#511</code>, mig <code>0022</code>) and <code>DEL-02</code> (PR <code>#514</code> + mig <code>0027</code> rename) are merged on <code>main</code> (<code>6766fecb1</code>), and their upstream prerequisites <code>sessions/DEL-16</code> and <code>people-without-relay/DEL-21</code> have merged code and staging evidence — however, Demistify still reports <code>DEL-04</code> as <strong>dependency-blocked</strong> until <code>sessions/DEL-16</code> and <code>people-without-relay/DEL-21</code> record typed acceptance receipts. Production activation also requires the fail-closed two-phase rollout in <code>D3</code>: deploy new Central enforcing <code>JoinAnyWorkspace</code> across all instances first, then activate the paired Sign-in three-role grant matrix + bumped <code>permission_policy_digest</code>.</p>
+    </ex-callout>
+
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="workspace-collaboration-work" data-width="canvas" label="Project deliverables and dependencies, updated 5 December 2026"><script type="text/plain">
+flowchart LR
+  wc_DEL_01["DEL-01 · Bilateral collaboration<br/>&amp; 3-checkpoint enforcement<br/>merged on main (#508/#511) · acceptance open"]
+  wc_DEL_02["DEL-02 · Workspace Bot<br/>(actor_workspace_bots)<br/>merged on main (#514 + mig 0027) · acceptance open"]
+  wc_DEL_04["DEL-04 · Human workspace membership<br/>(workspace_members · M2b)<br/>in design review (D116 settled)"]
+  wc_DEL_03["DEL-03 · External bots &amp;<br/>per-workspace grants<br/>later (post-Approvals)"]
+  sessions_DEL_01(["Sessions · DEL-01<br/>central's half<br/>merged · acceptance open"])
+  sessions_DEL_16(["Sessions · DEL-16<br/>register &amp; D110/D111<br/>merged · acceptance open"])
+  pwr_DEL_21(["People without relay · DEL-21<br/>person WS link<br/>merged · acceptance open"])
+  signin_prereq(["Sign-in Issuer (Phase 2 Prereq)<br/>3-role grants + JoinAnyWorkspace"])
+
+  sessions_DEL_01 --> wc_DEL_01
+  sessions_DEL_16 --> wc_DEL_01
+  wc_DEL_01 --> wc_DEL_02
+  sessions_DEL_16 --> wc_DEL_02
+  sessions_DEL_16 --> wc_DEL_04
+  pwr_DEL_21 --> wc_DEL_04
+  signin_prereq -.-> wc_DEL_04
+  wc_DEL_02 -.->|informal post-Approvals sequence| wc_DEL_03
+
+  class wc_DEL_01,wc_DEL_02,sessions_DEL_01,sessions_DEL_16,pwr_DEL_21 slot1
+  class wc_DEL_04 slot2
+  class wc_DEL_03,signin_prereq slot4
+</script></ex-mermaid>
+    <p><ex-badge tone="note">merged · acceptance open</ex-badge> <ex-badge tone="question">in design review</ex-badge> <ex-badge tone="decision">later / external prereq</ex-badge></p>
+
+    <details id="deliverable-details"><summary>Deliverable details</summary>
+    <ex-grid cols="1">
+      <ex-card id="wc_DEL_01" title="DEL-01 · Bilateral workspace collaboration and three-checkpoint enforcement (M2)" tone="note">
+        <p><strong>Status:</strong> Merged on <code>main</code> (PRs <code>#508</code>/<code>#511</code>, mig <code>0022</code>; PR <code>#513</code> delivered live Session proof); typed Demistify acceptance remains open pending upstream acceptance receipts.</p>
+        <p><a href="index.html#DEL-01"><strong>Open DEL-01 records</strong></a></p>
+      </ex-card>
+      <ex-card id="wc_DEL_02" title="DEL-02 · Workspace Bot (actor_workspace_bots) subtype (M2)" tone="note">
+        <p><strong>Status:</strong> Merged on <code>main</code> (PR <code>#514</code>, mig <code>0024</code>, renamed to <code>actor_workspace_bots</code> in PR <code>#521</code> mig <code>0027</code> per <code>initiative/D112</code>); typed Demistify acceptance remains open.</p>
+        <p><a href="index.html#DEL-02"><strong>Open DEL-02 records</strong></a></p>
+      </ex-card>
+      <ex-card id="wc_DEL_04" title="DEL-04 · Human workspace membership (workspace_members) and person ∩ workspace enforcement (M2b)" tone="question">
+        <p><strong>Status:</strong> In design review (<code>D116</code> settled; <code>D3</code>&ndash;<code>D5</code> proposed for owner review; Demistify dependency-blocked until <code>sessions/DEL-16</code> &amp; <code>people-without-relay/DEL-21</code> typed acceptance; paired Sign-in issuer release required for production cutover).</p>
+        <p><strong>Design set:</strong> <a href="requirements.html">Requirements (<code>N3</code>)</a> &middot; <a href="specification.html">Specification (<code>R4</code>&ndash;<code>R9</code>)</a> &middot; <a href="program-design.html">Program design (<code>M3</code>&ndash;<code>M7</code>, <code>D3</code>&ndash;<code>D5</code>)</a> &middot; <a href="verification.html#del-04">Verification design (<code>V3</code>&ndash;<code>V6</code>)</a>.</p>
+      </ex-card>
+      <ex-card id="wc_DEL_03" title="DEL-03 · External bots (actor_external_bots) and per-workspace grants" tone="decision">
+        <p><strong>Status:</strong> Later (post-Approvals).</p>
+        <p><a href="index.html#DEL-03"><strong>Open DEL-03 scope</strong></a></p>
+      </ex-card>
+    </ex-grid>
+    </details>
+
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html#settled">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

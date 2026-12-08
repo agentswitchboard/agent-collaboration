@@ -1,0 +1,8 @@
+# Predictions before the two-device experiment
+
+- INFERRED. An inbox enqueue and delivery from another device will make one user row on the observer even without its own pending submission. Drafts live in the composer and should survive append, stop and permission updates. A permission drawer may temporarily replace or unmount the composer.
+- INFERRED. Concurrent prompts with independent client-generated IDs will converge only if the shared inbox facts are serialized and the clients reconcile their own optimistic IDs. A log-assigned canonical ID different from the optimistic ID may leave two rows, so test both unchanged and translated IDs before proposing the fix.
+- INFERRED. A remote execution stop and permission reply should reduce correctly. The local Escape arm and input focus carry no remote execution identity. An overlapping action needs Router-side generation and action-settlement rules.
+- INFERRED. Revert is especially dangerous if identifiers sort differently from the log. Two seconds of skew should be enough for an adversarial pair of prompts. Ten minutes should produce the same failure more readily. A monotonic ID assignment should fix observer-side suffix cutting, but replacing an optimistic ID requires a separate client-visible reconciliation.
+- INFERRED. Scrolled views survive ordinary append if not invalidated. Revert deleting the current anchor cannot preserve that exact viewport. Pending-row removal may also change scrolling or the composer.
+- INFERRED. Plugin can label actor/source only if the shim supplies attribution separately. It can observe reduced data, route and tab status; a stock event does not necessarily identify the sending device. A cache of source device IDs is app state.

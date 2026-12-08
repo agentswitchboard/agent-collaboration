@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Staging: two isolated pairs for M1 messaging and M2 Goal #1/#2 gates</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">Back to the project</a></p>
+<h1>Staging: two isolated pairs for M1 messaging and M2 Goal #1/#2 gates</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <ul>
+    <li>No requirements page yet.</li>
+    <li>No specification page yet.</li>
+    <li>No program design page yet.</li>
+    <li><a href="verification.html">Verification design</a>: the five tiers for every staging deliverable (2 December 2026).</li>
+  </ul>
+  <p>What this project has is on this page.</p>
+</ex-callout>
+<p>One design, one accountable Lead (the central Lead): central and sign-in stood up twice, once on Cloudflare and once on the second Mac, from final code, so that one message between two Macs can be proven on each. Written on 21 November 2026 and revised the same evening after an independent review. It replaces <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/09c-staging/staging.html">the staging page of 19 November</a>. Nothing is stood up from this page, not even a rehearsal, until a review passes it.</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p>Two pairs. On Cloudflare: sign-in is the only Worker with an address, and a new central sits behind it, made of two Workers that share new storage and have no address of their own. On the second Mac: central as a standing process next to sign-in's Node service, both behind the private network's own HTTPS. Every stand-up is a numbered attempt with its own names and storage, checked against a private record before each change and read back after it. A rehearsal never becomes the pair the proof uses.</p>
+</ex-callout>
+
+<ex-callout title="What the review changed" tone="changed">
+  <p>The first version was found not sound on seven points. The topology was right; the procedure was not safe enough. Missing were: a check that the account being changed is the approved one; a read-back of what each Worker is really bound to before the next is created; an order for the trust settings that did not run in a circle between the two Leads; checks on the second Mac before central is ever started there; a way to tell a rehearsal from the proof's pair and to take a rehearsal down; and a stated home and readers for the private record. All seven are in the procedure below.</p>
+</ex-callout>
+
+<h2 id="owner">What waits on you</h2>
+<p><strong>One decision, added 25 November:</strong> <a href="decision-who-agents-sign-in-as.html">who agents sign in as on staging</a>, so that staging checks run without you. Every staging proof that needs a person waits on it.</p>
+<table>
+  <thead><tr><th>#</th><th>What you do</th><th>Who gives you the exact values, and when</th><th>How you know it is done</th><th>What stops if it fails</th></tr></thead>
+  <tbody>
+    <tr id="owner-1"><td>1</td><td>Add the second Mac pair's return address and origin to the Google sign-in client</td><td>The Sign-in Lead; ready now, in the private record</td><td>Google saves the client. If it refuses the private network's host name, the exact error goes to the Sign-in Lead</td><td>Browser sign-in on the second Mac's pair</td></tr>
+    <tr id="owner-2"><td>2</td><td>Add the second Mac pair's return address to the GitHub staging app, keeping what is there</td><td>The Sign-in Lead; ready now, in the private record</td><td>GitHub saves it</td><td>Signing in with GitHub on that pair</td></tr>
+  </tbody>
+</table>
+<p>Done already, on the evening of 21 November: you logged the Cloudflare tool in on this Mac (I checked that it reports so; the login expired once that day after about two and a half hours, so it may need repeating). And by your decision of that evening, as the Sign-in Lead reports it ("aaah use the old oen for testing"), the Cloudflare pair's sign-in uses the existing old staging host, which Google and GitHub already allow, so that pair needs nothing from you there. These are also on <a href="../../history/notes-2026-11-23.html#act">the project page</a>.</p>
+
+<h2 id="needs">What it is for</h2>
+<h3>N1 · Two isolated stagings (a02 Tokio + a03 Cloudflare) to prove M1 messaging and M2 Goal #1/#2 before prod cutover</h3>
+<p data-design-record="N1"></p>
+
+<p>These two fresh stagings (<code>a02</code> Tokio on Sunclaw and <code>a03</code> Cloudflare Workers) run final code on empty storage separate from production. Beyond proving M1 cross-Mac messaging, per owner ruling <code>initiative/D113</code> (4 December 2026) fresh <code>a02</code> + <code>a03</code> staging is the mandatory gate for <strong>M2 Goal #1</strong> (Wakes working on real Claude, Cursor, and Antigravity ACP sessions with Hop 1 per-session MCP proof, Central-authenticated <code>create_admitted()</code> intake, and 100% Central Approvals — zero local-socket bypass) AND <strong>M2 Goal #2</strong> (Cross-Mac <code>CreateSession</code> over Central <code>CallMac</code>) before production Central cutover and Homebrew <code>v0.1.180</code>.</p>
+
+<h2 id="decisions">Decisions</h2>
+<h3 id="D1">D1 · The central Lead stands staging up without asking each time</h3>
+<p data-design-record="staging/D1"></p>
+
+<p>Owner, 21 November 2026: "yes yoku can control st n" and "yes deploy and do what ever you want for stagign". Production is not part of that and is not touched.</p>
+<h3>D2 · Two pairs, each central with its sign-in</h3>
+<p data-design-record="D2"></p>
+
+<p>The central Lead's call, with the Sign-in Lead, 21 November 2026. The shape is already in the code on main (helper's report of 21 November, main at <code>68bcff9ec</code>; the reviewer re-read the three facts that matter and agreed). Where a Mac's Router connects differs by host, by D7: on Cloudflare it dials sign-in, which passes the connection on to central; on the second Mac it dials central's own port on the private network.</p>
+<ex-mermaid id="pairs-picture" label="PROPOSED. The two pairs. Every box is new; nothing here exists yet"><script type="text/plain">
+flowchart TB
+  macs[The two Macs' Routers]
+  subgraph cf[Pair 1: Cloudflare]
+    sw[Sign-in Worker.<br/>The only one with an address]
+    prv[Central, private Worker.<br/>No address. Takes only<br/>sign-in's own calls]
+    pub[Central, storage Worker.<br/>No address. Owns the storage,<br/>takes the Macs' link]
+    store[(New storage:<br/>one central per organization,<br/>one store per workspace)]
+    sw -- its own calls --> prv
+    sw -- a Mac's link, passed on --> pub
+    prv --> store
+    pub --> store
+  end
+  subgraph tk[Pair 2: the second Mac, on the private network]
+    serve[The private network's HTTPS:<br/>sign-in on one port,<br/>central's link on another]
+    cs[Central as a standing process.<br/>Plain HTTP behind the HTTPS,<br/>a private socket for sign-in]
+    sn[Sign-in's Node service]
+    serve --> cs
+    serve --> sn
+    sn -- private socket --> cs
+  end
+  macs -- the link --> sw
+  macs -- the link --> serve
+  class pub,prv,store,cs slot1
+  class sw,sn,serve slot3
+  class macs slot2
+</script></ex-mermaid>
+<h3>D3 · New names for everything, and storage is shown to be new</h3>
+<p data-design-record="D3"></p>
+
+<p>The central Lead's call. On Cloudflare, storage belongs to the Worker that declares it: deploying under a Worker name that already exists reuses that Worker's storage, and a private Worker bound to an old public Worker reads the old storage. So a new name is necessary and not enough: after each Worker is created, what it actually owns and what it is actually bound to are read back before the next step.</p>
+<h3>D4 · A written procedure with a private record is the safety check, not the deploy wrapper on main</h3>
+<p data-design-record="D4"></p>
+
+<p>The central Lead's call. The wrapper on main runs whatever command it is given, has no list of allowed targets, checks neither bindings nor trust settings, and nothing on main calls it (helper's read of the whole file; the reviewer agrees). Standing a pair up follows the procedure on this page.</p>
+<h3>D5 · Every stand-up is an attempt, and a rehearsal never becomes the proof's pair</h3>
+<p data-design-record="D5"></p>
+
+<p>The central Lead's call. An attempt has a number, a purpose (rehearsal or proof), and names, folders and storage that no other attempt uses. A rehearsal may run from the main of the day to find what is wrong with the procedure. The pair the proof uses is a new attempt, built from the commits both Leads have named as final, and never a rehearsal with its record changed. Every attempt ends with a take-down that removes only what that attempt created and reads back what is left.</p>
+<h3>D6 · Where the private record lives and who reads it</h3>
+<p data-design-record="D6"></p>
+
+<p>The central Lead's call, on your decision of 15 October as I noted it then (my note, not your typed words): staging's real names stay out of the public repository and belong in the private operations repository. The record for each attempt is a folder there: the approved account, the names the attempt may create, the names nothing may touch, every setting's value that is not a secret, and the saved output of each step with tokens removed. Secrets are only ever in the agents' vault and are never written to the record. It is read by you, the two Leads and the helpers they commission, on this Mac; it is kept until the proof is accepted, and its take-down record after that.</p>
+
+<h3>D7 · On Cloudflare, central is not on the internet</h3>
+<p data-design-record="D7"></p>
+
+<p>Yours. Recorded as an approved requirement in the sign-in design of 2 November (the fleet-access requirements, row U15, in the sign-in repository, which I read on 21 November): the sign-in service "is the only way in: central isn't on the internet", with your words "central worker is behind authentication worker". The first versions of this page called one of central's Workers "public" and had a Mac's Router dial it. That was my mistake, and the Sign-in Lead caught it. Read on main by me the same evening: the Worker that owns the storage serves the Macs' link at one path and its own source calls that entry "carrier-facing"; the deploy template gives neither central Worker any address. So the code already fits your requirement and only the deployment decides: a Mac's Router dials sign-in's address; sign-in passes the connection, with the machine's token untouched, to central's link entry over a binding; central still checks the token itself. No central Worker gets a route, a domain, a default address or a preview address.</p>
+
+<h3 id="D8-source">D8 · Central gets sign-in's keys over the private link</h3>
+<p data-design-record="D8"></p>
+
+<p>Yours, 24 November 2026. In the morning, by phone through the Mac Lead: "Move to private". That answers this page's question under DEL-01 about where central reads sign-in's keys. That evening you accepted the shape written as rock 3 on <a href="../../history/big-rocks.html#rock-3">the big rocks</a>: "Rest of the big rocks are good". Sign-in's pull request 27 and central's pull request 431 build it; neither is deployed (DEL-01).</p>
+
+<h3>D16 · The owner is never in the hot path of a staging sign-in or approval</h3>
+<p data-design-record="D16"></p>
+
+<p>Owner's ruling, relayed by the Initiative Lead on 2 December 2026, 09:09 EST. Staging may switch Turnstile off through an explicit option. The configuration refuses that option on every issuer outside loopback, <code>*.workers.dev</code> and tailnet <code>*.ts.net</code> hosts. It supersedes the person-steps brief of the same morning.</p>
+
+<h2 id="assumptions">What the work relies on</h2>
+<h3>A1 · You log the Cloudflare tool in</h3>
+<p data-design-record="A1"></p>
+
+<p>Met on the evening of 21 November: you logged it in, and I read that the tool reports so. Earlier that day it had been logged in and expired after about two and a half hours, and the agents' vault holds no Cloudflare deploy token, so the login may need repeating before a stand-up.</p>
+<p>Confirmed on 24 November 2026 by the Lead from the kept records: the stand-up of 23 November ran on a logged-in tool, and the redeploy of 24 November stopped for a missing login until you logged in again.</p>
+<h3>A2 · Which Cloudflare account is the approved one, and what is in it</h3>
+<p data-design-record="A2"></p>
+
+<p>Open. The approved account is the one that holds the domain you set aside for this system on 15 October (my note of that day). Nobody could list it without the login. The old staging central and whatever production uses are there under names I have not seen.</p>
+<p>Settled on 24 November 2026 by the Lead from the kept records: the account was matched to the approved one before each creation, and the full list of what must not be touched was kept and compared equal after the stand-up and after the redeploy.</p>
+<h3>A3 · The private network's HTTPS carries a WebSocket to central</h3>
+<p data-design-record="A3"></p>
+
+<p>Open. Central's standing process serves plain HTTP; a machine's link is a WebSocket, and a machine audience that is not on the machine itself must be HTTPS. Both Macs report an HTTPS certificate name and no serving configured; neither shows that a certificate is really issued or that an upgrade passes. It is measured before central is started there.</p>
+<h3>A4 · Google accepts the private network's host as a return address</h3>
+<p data-design-record="A4"></p>
+
+<p>Open, and the Sign-in Lead's to learn: it is shown when you save the address in Google's console.</p>
+<h3>A5 · Sign-in reaches both of central's entries, each by its own binding</h3>
+<p data-design-record="A5"></p>
+
+<p>Open until the Sign-in Lead confirms it. Central has two entries in two Workers: the one that owns the storage takes a Mac's link at <code>/v1/organizations/…/link</code>, and the private build takes sign-in's thirteen paths and nothing else. Sign-in's Worker passes a Mac's connection on to exactly that link path (Sign-in Lead's report of its source), so its binding for connections must point at the storage Worker and its binding for its own calls at the private one. With one binding for both, as its source has today, the link would be answered "no such route". No change to central's code is needed for this; one more binding on sign-in's Worker is.</p>
+<h3>A6 · What a rehearsal and the proof's pair cost</h3>
+<p data-design-record="A6"></p>
+
+<p>Unknown, and I have not seen the account's plan or usage. My estimate: nothing beyond the plan already paid for, since each pair serves a handful of requests and stores a few rows. A rehearsal is taken down within two days or before the proof's attempt starts, whichever is first; I own the take-down and bring you any charge that appears.</p>
+
+<h2 id="rules">Rules</h2>
+<h3>R1 · Each pair starts with storage nothing else has used</h3>
+<p data-design-record="R1"></p>
+
+<p>Both of a pair's entries reach the same new central storage, the workspace stores are the new public Worker's, sign-in's own database is new, and no storage that existed before is read or written.</p>
+<h3>R2 · Central is reached only through sign-in, or only on the private network</h3>
+<p data-design-record="R2"></p>
+
+<p>On Cloudflare neither of central's Workers answers on any address: no route, no domain, no default address, no preview address. Sign-in's calls and a Mac's link both reach central only through sign-in's binding. On the second Mac sign-in reaches central only on the socket that central's own user can open, and a Mac's link reaches central only through the private network's HTTPS.</p>
+<h3>R3 · Central is told whom to trust where it actually reads it, before anyone calls it</h3>
+<p data-design-record="R3"></p>
+
+<p>The two Leads agree each pair's settings before central is created or started. They are applied to the Worker that owns the storage and read back as the running version sees them; a pair is not open to callers until that read-back matches. Six settings are required once any is given, and the sign-in service's id is needed as well for machine login and owner requests.</p>
+<h3>R4 · What runs is the recorded build, without test code</h3>
+<p data-design-record="R4"></p>
+
+<p>Each central is built from the commit named for the attempt, with the production build settings and no test-support feature; the version the platform is serving, and the program the second Mac is running, are the ones that were built.</p>
+<h3>R5 · The second Mac's central cannot touch anything else there</h3>
+<p data-design-record="R5"></p>
+
+<p>Before it is ever started: its own service name, user, configuration, port and a folder that did not exist before and is not inside any folder the production Router uses. The production Router on that Mac is never stopped, restarted or replaced, and no step of the procedure can name it.</p>
+<h3>R6 · Real names stay in the private record, secrets in the vault</h3>
+<p data-design-record="R6"></p>
+
+<p>No real account, Worker, storage, host or address name appears in the public repository, on a page, or in a helper's report. Secrets appear nowhere but the vault.</p>
+<h3>R7 · Only the approved account and the attempt's own names are changed</h3>
+<p data-design-record="R7"></p>
+
+<p>Before every changing command: the account is the approved one; the command's resolved names are on the attempt's list; a name to be created does not exist yet. On any mismatch, an incomplete listing or a half-finished change, the procedure stops and the exact state is reconciled before anything else is changed.</p>
+<h3>R8 · Attempts do not share anything, and each is taken down by its own list</h3>
+<p data-design-record="R8"></p>
+
+<p>A rehearsal and the proof's pair share no name, folder or storage. A take-down first withdraws what lets callers in, then removes only what its attempt created, then reads back what is gone and what remains.</p>
+
+<h3>R10 · Turnstile can be off only on a staging host</h3>
+<p data-design-record="R10"></p>
+
+<h2 id="checks">Planned checks</h2>
+<h3>V1 · The right account, and nothing changed but the attempt's own</h3>
+<p data-design-record="V1"></p>
+
+
+<h3>V2 · One organization, seen through both entries and in the new store</h3>
+<p data-design-record="V2"></p>
+
+
+<h3>V3 · No way in to central except through sign-in</h3>
+<p data-design-record="V3"></p>
+
+
+<h3>V4 · Trust, shown by real use</h3>
+<p data-design-record="V4"></p>
+
+
+<h3>V5 · The second Mac before, during and after</h3>
+<p data-design-record="V5"></p>
+
+
+<h3>V6 · What runs is what was recorded, and nothing leaked</h3>
+<p data-design-record="V6"></p>
+
+
+<h3>V7 · A take-down removes its own and only its own</h3>
+<p data-design-record="V7"></p>
+
+
+
+<h3>V11 · Turnstile off: refused on production hosts, and agents sign in without it on staging</h3>
+<p data-design-record="V11"></p>
+
+<h2 id="procedure">How a pair is stood up</h2>
+<p>"Operator" is a helper that runs written steps and reports what it saw; it decides nothing. "The record" is the attempt's folder in the private operations repository.</p>
+<p><strong>Before either pair: the attempt and the two Leads' settings</strong></p>
+<table>
+  <thead><tr><th>#</th><th>Step</th><th>Who</th><th>What must be seen before the next step</th></tr></thead>
+  <tbody>
+    <tr id="p1"><td>P1</td><td>Open the attempt: its number, its purpose, the commit of central's main and the commit of sign-in's main it is built from</td><td>Central Lead and Sign-in Lead</td><td>Both commits named in the record. For the proof's attempt: central's commit holds the accepted write transaction, machine login and central's half of messages; sign-in's holds its machine login</td></tr>
+    <tr id="p2"><td>P2</td><td>Agree the pair's settings: sign-in's issuer, audiences, key address and service id; central's public origin and machine audience; the private service's name; the Router's address for central</td><td>Both Leads</td><td>Written in the record by both, before anything is created or started</td></tr>
+  </tbody>
+</table>
+<p><strong>Pair 1, Cloudflare</strong></p>
+<table>
+  <thead><tr><th>#</th><th>Step</th><th>Who</th><th>What must be seen before the next step</th></tr></thead>
+  <tbody>
+    <tr id="c1"><td>C1</td><td>You log the Cloudflare tool in</td><td>You</td><td>The tool reports it is logged in</td></tr>
+    <tr id="c2"><td>C2</td><td>Read which account the tool is acting on; list it, read only</td><td>Operator</td><td>I compare the account with the approved one in the record. Only then do I write the attempt's two lists from the listing: what it may create, what nothing may touch</td></tr>
+    <tr id="c3"><td>C3</td><td>Write the private declarations for both Workers from the record; build both entries from the attempt's commit with the production settings; record the digests</td><td>Central Lead writes; Operator builds</td><td>A second reader checks the declarations against the two lists and the settings; the repository's bundle check passes for both</td></tr>
+    <tr id="c4"><td>C4</td><td>Create central's storage Worker, with the trust settings, with no address of any kind</td><td>Operator</td><td>Before: account, names on the list, name not existing. After: its serving version is the upload; its two storage namespaces are new; both its bindings point to itself; no route, domain, default or preview address; the settings read back match the record</td></tr>
+    <tr id="c5"><td>C5</td><td>Create the private Worker</td><td>Operator</td><td>The same before-checks. After: its one binding points to the new storage Worker's central; it answers on no address</td></tr>
+    <tr id="c6"><td>C6</td><td>The Sign-in Lead stands its Worker up with a new database and binds it to the private Worker</td><td>Sign-in Lead</td><td>Read back into the record: its serving version, its binding to the new private Worker, its database is new, its issuer keys are reachable from central</td></tr>
+    <tr id="c7"><td>C7</td><td>The pair is accepted together</td><td>Verifier</td><td>V2, V3, V4 and V6</td></tr>
+  </tbody>
+</table>
+<p><strong>Pair 2, the second Mac</strong></p>
+<table>
+  <thead><tr><th>#</th><th>Step</th><th>Who</th><th>What must be seen before the next step</th></tr></thead>
+  <tbody>
+    <tr id="t1"><td>T1</td><td>Record what must not be touched: the production Router's processes with their start times, its folders, every listening port</td><td>Operator</td><td>Saved in the record</td></tr>
+    <tr id="t2"><td>T2</td><td>Check the staging service's definition before it exists as a running thing: its name, user, program, configuration with central's sign-in settings, a folder that does not exist yet and lies outside every recorded folder, a local port nothing listens on</td><td>Operator, against the record</td><td>Every line matches. Central checks its folder's lock and its socket before it binds a port, so a wrong folder would already be touched at start; this check is why it is not</td></tr>
+    <tr id="t3"><td>T3</td><td>Measure the assumption with a throwaway WebSocket server behind the private network's HTTPS, from the first Mac; then remove that mapping</td><td>Operator</td><td>The upgrade passes and stays up; the mapping is shown removed. If it does not pass, this pair stops and comes back to me</td></tr>
+    <tr id="t4"><td>T4</td><td>Build central from the attempt's commit on that Mac and start it by its service name</td><td>Operator</td><td>Read back: the listener, the process, the folder and the socket are the staging ones; the production processes, listeners and folders are as recorded</td></tr>
+    <tr id="t5"><td>T5</td><td>The Sign-in Lead sets the two real HTTPS mappings in one change and stands its Node service up on central's socket</td><td>Sign-in Lead</td><td>Read back into the record: each mapping's target is the intended local port; a WebSocket from the first Mac reaches central; a caller outside the intended set is refused; the return address is the one you registered; central can fetch sign-in's keys</td></tr>
+    <tr id="t6"><td>T6</td><td>The pair is accepted together; central is restarted by name</td><td>Verifier</td><td>V3, V4, V5 and V6</td></tr>
+  </tbody>
+</table>
+<p><strong>Taking an attempt down</strong></p>
+<table>
+  <thead><tr><th>#</th><th>Step</th><th>What must be seen</th></tr></thead>
+  <tbody>
+    <tr id="d1"><td>D1</td><td>Withdraw what lets callers in: sign-in's binding and addresses, the HTTPS mappings, the Routers' settings that point at this attempt</td><td>Nothing reaches the attempt's central</td></tr>
+    <tr id="d2"><td>D2</td><td>Remove, by the attempt's own list: the sign-in Worker and its database, the private Worker, the public Worker with its storage; on the second Mac the two services and the attempt's folder. The return addresses you registered for a rehearsal are listed for you to remove</td><td>Each removal preceded by the same account and name checks as a creation</td></tr>
+    <tr id="d3"><td>D3</td><td>List the account and the Mac again</td><td>Everything on the list is gone or kept with a written reason; nothing else changed (V7)</td></tr>
+  </tbody>
+</table>
+
+<h2 id="review-answers">The seven points of the review of this page, and the five of the earlier one</h2>
+<ex-markdown id="review-table" label="Each finding and where it is answered"><script type="text/markdown">
+| The reviewer's point | Answered by |
+| --- | --- |
+| The account is never checked against the approved one; a stale list or a resolved name can change an existing Worker | R7, V1, steps C2, C4, C5 |
+| New storage can exist while a binding still points at old data; sign-in's database could be old; the workspace store is never opened | D3, R1, V2, steps C4 to C7 |
+| The trust settings ran in a circle between the two Leads, and could be accepted on the wrong Worker or by issuance alone | R3, V4, steps P2, C4, C6; the delivery order below |
+| The second Mac's rehearsal mapping did not gate the real mappings or the return address; which address a Router dials was not said | D2, D7, A5, steps T3, T5 |
+| Found by the Sign-in Lead after the review: the page had a Router dial central at an address of its own, against your requirement | D7, R2, V3, A5 |
+| Central could touch a production folder before its identity was checked | R5, V5, steps T1, T2, T4 |
+| A rehearsal could become the proof's pair; "final commit" was vague; no take-down | D5, R4, R8, V6, V7, step P1, the take-down |
+| The private record had no stated home, readers or handling | D6, R6, V6 |
+| What you do, when, and what it unlocks | The table at the top |
+| What it costs | A6 |
+</script></ex-markdown>
+
+<h2 id="delivery">Deliverables</h2>
+<h3 id="DEL-01">DEL-01 · Central on the Cloudflare pair, ready for sign-in</h3>
+<p><strong>Since then, 25 November 2026:</strong> D8 is deployed. Sign-in at <code>79d4b4a79</code> (its pull request 27, the keys-only private entry) went first at 00:17 UTC, then central at <code>0fcdd3abb</code> (pull request 431, the required private binding) at 00:19 to 00:20 UTC; this deliverable's candidate is that central commit. The read-backs passed, and a fresh connection from the first Mac was admitted at 00:24:44 UTC, which needed the cold key read over the private binding; that is seen from the Mac's side, and central's own fetch was not watched. Five of six tasks are done; the rehearsal take-down is not.</p>
+<p>Steps P1 to P2 and C2 to C5, and the take-down of any rehearsal. Operated by the central Lead's helpers.</p>
+<ex-callout title="Read from the kept records on 24 November 2026" tone="note">
+<p><strong>Stood up, and not recorded here until today.</strong> Central's two Workers were created on Cloudflare staging on 23 November and redeployed on 24 November at commit <code>da53ebf68</code>. A builder read every kept record of that work against this design; the Lead checked the decisive lines.</p>
+<ul>
+<li><strong>Done, with a kept record (5 of 6 tasks):</strong> the attempt opened and its settings agreed; the account matched and the two lists kept; the declarations and the build from the named commit; the storage Worker created and read back; the private entry created and read back.</li>
+<li><strong>Not done (1 task):</strong> the take-down of a rehearsal. No rehearsal was run. The first attempt was made the standing one for proof, by the central Lead's ruling at the time.</li>
+<li><strong>Checks:</strong> no check is recorded as passed, because none was performed in full. Of the cases, these have a kept record: the account match, the before and after listing, no public address on either Worker, the served versions matching the recorded build, and no test code in the bundles. These do not: the two refusal cases before creation, the native program on the second Mac, and the whole take-down check.</li>
+</ul>
+<p><strong>What goes against what is written here, and what needs fixing:</strong></p>
+<ul>
+<li><strong>Real names outside the private record.</strong> Rule R6 keeps real Worker, host and address names in the private record only. Two of the Lead's working files in this folder repeated the real staging sign-in address; that was replaced with a role name on 24 November. The Sign-in Lead's two handover files still name the product's address, which is also in your own sign-in decision; left as it is until you say otherwise.</li>
+<li><strong>A question for you.</strong> Central on staging is set to fetch sign-in's public keys from sign-in's public address. You decided on 24 November that calls between central and the authentication system are internal private link calls. Is this key fetch allowed as it is on staging, or does it move to the private link?</li>
+</ul>
+<p>Row by row: <a href="evidence/2026-11-24-stood-up-against-design.md">what was stood up against this design</a> (38 rows: 12 done with a record, 6 partly, 18 not done, 2 done differently).</p>
+</ex-callout>
+<h3 id="DEL-02">DEL-02 · Central on the second Mac, ready for sign-in</h3>
+<p>Steps T1 to T4. Not started. The same waits, without the login.</p>
+<p><strong>Checked on 24 November 2026:</strong> nothing has been stood up on the second Mac. The kept records hold planned settings only.</p>
+<h3 id="DEL-03">DEL-03 · Both pairs accepted together, through the real sign-in</h3>
+<p>Steps C7 and T6. It waits for DEL-01, DEL-02 and the Sign-in Lead's two stand-ups (its steps C6 and T5), which in turn wait only for DEL-01 and DEL-02. The settings the two Leads agree at P2 come before all of it, so nothing waits in a circle.</p>
+<p><strong>Checked on 24 November 2026:</strong> not accepted. On the Cloudflare pair you created an organization and a workspace through the real sign-in and two Macs enrolled and connected, but the planned observations were not kept: the approval and token receipts, one signed owner request with its answer, and the refusals for a wrong audience and a wrong origin. Nothing exists for the second Mac's pair.</p>
+
+<h3 id="DEL-08">DEL-08 · Start the self-hosted pair on any Mac with one command</h3>
+<p>Added 2 December 2026 for the owner's requirement, relayed by the Initiative Lead: "sunclaw and https should work in such a way that I can startup seamlessly the non-cloudflare node/tokio system easily with a script in work computer." One command sets up, starts, stops and checks the Node sign-in host, the Tokio central and their tailnet HTTPS mappings on any Mac, without touching the Mac's own Router. It is held to R5 (the pair cannot touch anything else on the Mac) and proven by V5. The passkey rpID pin (R9) stays the Node host's own, delivered by DEL-04; the command only reads it back. How it is built and proven: <a href="plans/2026-12-02-del-08-self-hosted-pair-one-command.html">the plan</a>.</p>
+
+<h2 id="from-sign-in">From sign-in</h2>
+<h3>D1 · One canonical domain, and one subdomain level for sign-in hosts</h3>
+<p data-design-record="D9"></p>
+
+    <p>Owner, 20 November 2026: "yes .com conanoncial". The sign-in hosts are auth. and the Cloudflare staging address. Nested names aren't used, because Universal SSL covers only one level.</p>
+<h3>D3 · The staging Tokio pair runs on the second Mac, with the machine name as its passkey rpID</h3>
+<p data-design-record="D10"></p>
+
+    <p>The central Lead's call for staging only, 21 November 2026, under the heading "Two calls for the STAGING Tokio pair only". It is reversible: the cost is re-registering staging passkeys. The owner was told and can overrule it.</p>
+<h3>A1 · Google accepts a tailnet HTTPS name as a redirect URI</h3>
+<p data-design-record="A7"></p>
+
+    <p>Open. ts.net is on the Public Suffix List, and the second Mac's certificate domain is the Tokio staging host's tailnet name. No such URI has been saved yet; the owner's save in the Console is the first real check.</p>
+<h3>A2 · The owner adds the new hosts to the Google client and the GitHub staging app</h3>
+<p data-design-record="A8"></p>
+
+    <p>Open, an owner step. The Google client allows only the old host today, and Google's redirect list can be changed in the Console only. The Sign-in Lead confirms the GitHub app's settings before asking him.</p>
+<h3>R3 · Each sign-in host is its own passkey rpID, pinned before the first passkey</h3>
+<p data-design-record="R9"></p>
+
+    <p>One host per rpID: the production address, the Cloudflare staging address and the Tokio staging host's tailnet name, each configured before its first real passkey.</p>
+<h3>V8 · A real sign-in and device approval on each staging pair</h3>
+<p data-design-record="V8"></p>
+<h3>V9 · Real sign-in and device approval on the Cloudflare staging pair alone</h3>
+<p data-design-record="V9"></p>
+<h3>V10 · Automated agent-run staging sign-in and approval using the dedicated vault account</h3>
+<p data-design-record="V10"></p>
+<h3 id="DEL-06">DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address</h3>
+    <p>Main deployed with its rpID pinned, the <code>CENTRAL</code> service binding to central's private Worker, and the Turnstile hostname. <code>V9</code> is the planned proof on the empty-account Cloudflare pair (<code>a03</code>) alone without waiting on the second Mac Tokio pair (<code>a02</code>) per <a href="../../work-logs/worklog-2026-11-28.html#staging-D13">staging/D13</a>; passing <code>V9</code> removes the staging prerequisite for <code>messages/DEL-05</code> (while the other messaging blockers remain open). Waits on DEL-05 and staging/DEL-01.</p>
+<h4 id="receipt-a03-p1">Receipt: the Cloudflare pair's proof attempt a03-p1 (2 December 2026)</h4>
+<ex-markdown id="receipt-a03-p1-table" label="a03-p1, stood up and proven"><script type="text/markdown">
+| | |
+| --- | --- |
+| Built from | switchboard `d46a7bc37` (Sign-in) and codex-router `5cfddffe` (both Central Workers); production builds, Central bundle checks passed |
+| Stood up | New Central storage Worker on workers.dev, as D15 allows. New private link Worker with no address. New Sign-in database. Sign-in redeployed bound to the new link Worker, its rpID being its own host, and the existing Turnstile widget covering that host. Then the adopted staging verification entry enabled, with a secret rotated per run |
+| Read back | The guard refused an existing name and a never-touch name before any change (V1). The before/after listings differ only by the attempt's own items. The link Worker has no address, and Central refuses a token-less WebSocket (V3). Served versions equal the uploads, and Central bundle hashes match the build (V6) |
+| Two-Mac proof | Agent-only, through the entry: org created and provisioned; both Macs enrolled; the negative control refused; a cross-Mac message and board post matched on id and hash; production untouched |
+| Not covered | A browser or passkey sign-in under the host's rpID (V9 case 1), and the take-down of the 29–30 November rehearsal (V7) |
+| Receipts | The private operations record (attempt a03-p1); `tmp/2026-12-02-two-mac-proof-a03p1-report.md` in the design checkout |
+</script></ex-markdown>
+<h3 id="DEL-04">DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac</h3>
+    <p>A supervised Node sign-in service behind <code>tailscale serve</code>, running as the same OS user as central, using central's private socket, with the machine name as its rpID. Waits on DEL-02 and on staging/DEL-02 (central on the second Mac). <a href="plans/2026-12-01-del-04-tokio-pair.html">Plan</a>.</p>
+<h3 id="DEL-05">DEL-05 · Sign-in's values for central's private configuration, per pair</h3>
+    <p>The issuer, the audience central accepts, the JWKS address, the machine audience and the service id, decided from the final hostnames and written into the private record BEFORE either pair is stood up (staging procedure step P2). DEL-03 and DEL-04 wait on it; it waits on nothing.</p>
+<h3 id="DEL-07">DEL-07 · Staging checks that agents run without the owner</h3>
+    <p>Implements owner decision <a href="../../work-logs/worklog-2026-11-28.html#staging-D11">staging/D11</a> and is proved by <code>V10</code>: configures the dedicated agent-owned staging account in the agents' vault, verifies Turnstile compatibility first before any sign-in code change, and runs staging sign-in, device approval, and person-side proofs without requiring the owner at their Mac.</p>
+    <p><strong>Since 2 December 2026:</strong> the owner's ruling <code>D16</code> ("never in the hot path") adds rule <code>R10</code> and check <code>V11</code>. Staging may switch Turnstile off through one explicit option, refused at parse on every issuer outside exact loopback, <code>*.workers.dev</code> Worker hosts and two-label <code>*.ts.net</code> tailnet hosts. Agents do not cross anti-bot gates. On the Cloudflare pair, agents already sign in and approve through the adopted staging verification entry: the two-Mac proof passed on 2 December. On the second-Mac pair, they sign in through Google in a real browser once the option ships. <a href="plans/2026-12-02-del-07-agent-run-staging.html">Plan</a>.</p>
+<h3 id="DEL-09">DEL-09 · Sign-in's staging-only Turnstile-off option</h3>
+    <p>Added 2 December 2026, under the owner's ruling D16 and the Initiative Lead's decision that day. One explicit option, <code>turnstile: { kind: 'disabled-for-staging' }</code>, which the configuration refuses on every issuer outside exact loopback, <code>*.workers.dev</code> Worker hosts and two-label <code>*.ts.net</code> tailnet hosts. It covers both the server and the sign-in page. Held to R10 and proven by V11 on local hosts. It waits on nothing; DEL-07 waits on it. <a href="plans/2026-12-02-del-09-staging-turnstile-off.html">Plan</a>.</p>
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+</ex-document>
+</body>
+</html>

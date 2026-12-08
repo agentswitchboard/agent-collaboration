@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Approvals · Specification (Plain-English Model, States, Responses, History &amp; DEL-15)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Approvals &amp; Questions</a> &rsaquo; <a href="requirements.html">Requirements</a> &middot; <strong>Specification</strong> &middot; <a href="program-design.html">Program design</a> &middot; <a href="verification.html#del-15">Verification</a> &middot; <a href="index.html">Legacy DEL-01..14 records</a></p>
+
+    <h1>Approvals · Specification</h1>
+    <p class="lead">Plain-English contract for Switchboard Approvals on <code>origin/main @ 6766fecb1</code> plus <code>DEL-15</code>: where and when each response happens, every approval family, the three core state machines plus the <code>DEL-15</code> <code>ApprovalNotice</code> flow, disclosure boundaries, Track 1 vs. Track 2 rules (<code>D42</code>/<code>D43</code>), entities <code>E1</code>–<code>E11</code>, and rules <code>R48</code>–<code>R53</code>.</p>
+
+    <ex-callout title="Settled Direction (D42 &amp; D43)" tone="done">
+      <p>Owner confirmed: build <code>DEL-15</code> now on current Track 1 approval primitives (preserving <code>D17</code> inside Track 1; sign-in <code>429/5xx</code> backoff peeled cleanly to <a href="../2026-11-link-calls/specification.html#auth-5xx"><code>link-calls/DEL-14</code></a>) while designing <strong>Track 2 Parent-first 1-layer Timed Leases</strong> separately. See <a href="#decision-d42"><code>D42</code></a> &amp; <a href="releases-and-milestones-review.html">Releases review</a>.</p>
+    </ex-callout>
+
+    <h2 id="responses">1. When an Approval Is Raised &rarr; Where &amp; How Each Response Happens</h2>
+    <p>Every response runs at a specific layer: <strong>Agent CLI</strong> &harr; <strong>Mac Router</strong> &harr; <strong>Central</strong> &harr; <strong>Parent Session / Any Signed-In Person Client</strong>. This diagram shows <strong>only settled current + <code>DEL-15</code> behavior</strong> (preserving <a href="index.html#D17"><code>D17</code></a> zero standing Central grants and <a href="../../decisions.html#initiative/D16"><code>initiative/D16</code></a> no fresh 2FA on runtime approval decisions). Unsettled future options (<code>forDuration</code> leases &amp; standing auto-approval) are kept strictly separate in <a href="#future-alternatives">Section 4</a>.</p>
+
+    <ex-mermaid id="response-where-and-when" data-width="canvas" label="SETTLED + DEL-15: WHERE and WHEN every approval response runs across Agent CLI, Mac Router, Central, and Deciders"><script type="text/plain">
+flowchart TB
+  subgraph Agent["1. Agent CLI on your Mac (Claude / Cursor / Codex)"]
+    A_Ask["Agent pauses and asks permission<br/>(tool / shell / edit / question)"]
+    A_Exec["Agent receives chosen option &amp; resumes:<br/>• thisRequest -> runs once<br/>• thisSession (if offered) -> Agent RAM<br/>• keptUntilChanged -> Agent settings/rules file<br/>• notVerified -> unknown provider persistence<br/>• Decline / Abort -> stops action"]
+  end
+
+  subgraph Router["2. Mac Router (Local, in RAM)"]
+    R_Check{"Stage 1 · Built-in Mac Router shortcut?<br/>(Live turn + unique AllowOnce):<br/>1) Switchboard's own injected MCP tools (D84), OR<br/>2) Auto-mode file op in approved repo/scratch/work roots (D1 R18)"}
+    R_Auto["Auto-allow once locally<br/>(Central never called)"]
+    R_Refuse["Local refusal<br/>(if callback, offer, or binding cannot be carried)"]
+    R_Custody["Hold callback in RAM<br/>Send Raise to Central"]
+    R_Deliver["Receive DeliverEnding<br/>Claim in RAM before acking Central -> hand to Agent"]
+  end
+
+  subgraph Central["3. Central (Durable SQLite / DO)"]
+    C_Wait["Save Waiting (1-hour exclusive clock)<br/>Initial destination: recorded parent, else People"]
+    C_Commit["Commit single Ending (first valid wins)<br/>Delivery = Owed -> send DeliverEnding to Holder Mac"]
+  end
+
+  subgraph Deciders["4. Admitted Deciders (Parent Chain or Any Signed-In Person)"]
+    D_Parent["Parent Session (Mac MCP/CLI · DEL-15)<br/>• Decide transient option (once / session / decline)<br/>• Try keptUntilChanged or notVerified -> refused PersonRequired (stays Waiting)<br/>• Current live parent may Pass On -> next parent OR People<br/>• Prior parents keep read &amp; answer rights, not Pass On"]
+    D_Human["Signed-In Person (Web / CLI · approval:decide)<br/>• No fresh 2FA on runtime decisions (initiative/D16)<br/>• May pick any offered option (incl. keptUntilChanged / notVerified)<br/>• UnprovenCall: Allow / Decline (human-only)"]
+  end
+
+  A_Ask --> R_Check
+  R_Check -->|"Yes"| R_Auto --> A_Exec
+  R_Check -->|"Uncarryable"| R_Refuse --> A_Exec
+  R_Check -->|"No"| R_Custody -->|"Raise"| C_Wait
+  C_Wait -->|"delegated"| D_Parent
+  C_Wait -->|"top-level / unproven"| D_Human
+  D_Parent -->|"explicit Pass On (at top of parent chain)"| D_Human
+  D_Parent -->|"valid transient Decide"| C_Commit
+  D_Human -->|"valid Decide"| C_Commit
+  C_Commit -->|"DeliverEnding"| R_Deliver --> A_Exec
+
+  class A_Ask,A_Exec slot1
+  class R_Check,R_Auto,R_Custody,R_Deliver slot2
+  class R_Refuse slot5
+  class C_Wait,C_Commit slot3
+  class D_Parent slot1
+  class D_Human slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Response kind</th>
+            <th scope="col">Exists today?</th>
+            <th scope="col">Who can do it</th>
+            <th scope="col">What actually happens (source-verified at <code>6766fecb1</code>)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Auto-allow once locally (narrow Mac shortcut)</strong></td>
+            <td><strong>Today</strong> (Mac Router, any managed ACP session &mdash; top-level or delegate)</td>
+            <td>Mac Router automatically before Central sees it</td>
+            <td>Fires ONLY during a live turn with a unique <code>AllowOnce</code> option for: (1) <strong>Switchboard&rsquo;s own built-in MCP tools</strong> (e.g. posting to a board or reading approvals &mdash; matched by catalog/shape through a provider hook, pinned production override is Antigravity, not authenticated server identity; <code>D84</code>), OR (2) <strong>Auto-mode file edits inside your approved project/scratch/work-root folders</strong> (plus 18 safe file-only utilities with zero shell syntax in scratch/work roots; <code>D1 R18</code>). Everything else (arbitrary shell like <code>git</code>/<code>cargo</code>/<code>curl</code>, out-of-folder files, non-auto mode) either dispatches to Central or is refused locally if uncarryable.</td>
+          </tr>
+          <tr>
+            <td><strong>Allow once</strong> (<code>thisRequest</code>)</td>
+            <td><strong>Today</strong></td>
+            <td>Admitted Parent session OR Signed-in Person (<code>approval:decide</code>)</td>
+            <td>Approves this single action only; nothing is remembered afterward. ACP <code>allow_once</code> / <code>reject_once</code> map here.</td>
+          </tr>
+          <tr>
+            <td><strong>Allow for this session</strong> (<code>thisSession</code>)</td>
+            <td><strong>Schema variant only</strong> (not emitted by wired ACP/Codex translators today)</td>
+            <td>Admitted Parent session OR Signed-in Person (when offered)</td>
+            <td>Schema represents provider-RAM session scope (<code>nowhere</code> | <code>agentMemory</code>). Note: wired Codex translation currently maps native <code>acceptForSession</code> &rarr; ACP <code>allow_always</code> &rarr; Central <code>notVerified</code> rather than <code>thisSession</code>. <em>(<code>thisTurn</code> is also an unused legacy schema variant; zero production providers emit it.)</em></td>
+          </tr>
+          <tr>
+            <td><strong>Kept until changed / Unknown persistence</strong> (<code>keptUntilChanged</code> / <code>notVerified</code>)</td>
+            <td><strong>Today</strong></td>
+            <td><strong>Signed-in Person only</strong> (<code>approval:decide</code>; no fresh 2FA per <code>initiative/D16</code>)</td>
+            <td><code>keptUntilChanged</code> names a verified settings/rules file; <code>notVerified</code> means <strong>unknown persistence</strong> (ACP <code>allow_always</code> / <code>reject_always</code> conservatively map here &mdash; Central does not claim it writes a rules file). If a parent session chooses either (allow or decline), Central returns typed <code>PersonRequired</code> and leaves the request <code>Waiting</code> with <strong>no automatic pass-on</strong>.</td>
+          </tr>
+          <tr>
+            <td><strong>Decline / Abort</strong></td>
+            <td><strong>Today</strong></td>
+            <td>Admitted Parent session OR Signed-in Person</td>
+            <td>Denies the action or aborts the turn. A persistent/unverified decline still returns <code>PersonRequired</code> to sessions.</td>
+          </tr>
+          <tr>
+            <td><strong>Pass on (Escalate)</strong></td>
+            <td><strong>Today</strong> (Central) + <strong><code>DEL-15</code></strong> (Mac)</td>
+            <td>Current live Parent session only</td>
+            <td>Adds the passer&rsquo;s recorded parent (or <code>People</code> if none) to destinations without resetting the 1-hour timer. <strong>Earlier parents retain both read and answer rights</strong> (subject to live admission), while only the current hop can pass on again.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="types">2. Approval Families &amp; Authority Boundaries</h2>
+    <p>Five distinct approval/governance families exist across Switchboard (plus two future tracks). Sharing one human <code>/approvals</code> inbox projection does <em>not</em> merge their writers, deadlines, or restart rules.</p>
+
+    <ex-mermaid id="approval-types-diagram" data-width="canvas" label="All approval families across Router Central, Mac parent sessions, Signed-In Clients, and Switchboard Tool Portal"><script type="text/plain">
+flowchart LR
+  subgraph Runtime["Core Router Runtime Approvals (1h exclusive deadline)"]
+    PA["1. Agent Permission (ProviderApproval)<br/>Pick 1 of 1..16 offered options"]
+    PQ["2. Agent Question (ProviderQuestion)<br/>Fill 1..32 typed fields or decline"]
+    UC["3. Unproven Call (UnprovenCall)<br/>Parked Router call (start/end): Allow / Decline"]
+  end
+
+  subgraph Routing["Router Runtime Deciders"]
+    Parent["Parent Agent Chain (DEL-15 on Mac)<br/>Transient decide OR explicit Pass On"]
+    Human["Signed-In Person (Web / CLI · approval:decide)<br/>No fresh 2FA on runtime decisions (D16)"]
+  end
+
+  subgraph Sibling["Separate Central / Sign-In Governance Surfaces"]
+    Bot["4. Workspace Bot Record<br/>workspace_bot_approval_requests<br/>(raise/list only today; no decide RPC)"]
+    Dec["5. One-Tap Owner Decision<br/>approval_owner_decision_proposals<br/>(RecordOwnerDecisionRpc · Owner-only)"]
+    Login["6. New Mac Sign-In Approval<br/>login_machine_approvals<br/>(Sign-in /device + /approvals · step-up)"]
+  end
+
+  subgraph Separate["Separate Future / Portal Systems (Not DEL-15)"]
+    Join["7. Workspace-Join Approval (D118)<br/>Non-router session join link (MVP2)"]
+    Portal["8. Tool Portal / Agent VM Challenges<br/>Standing pre-dispatch policy + 5-min exact proof"]
+  end
+
+  PA -->|"delegated"| Parent
+  PQ -->|"delegated"| Parent
+  PA -->|"top-level"| Human
+  PQ -->|"top-level"| Human
+  Parent -->|"explicit Pass On (top of chain)"| Human
+  UC -->|"human only (no parent)"| Human
+  Dec --> Human
+  Login --> Human
+  Bot -.->|"read/list via WorkspaceBotRpc"| Human
+  Join -.->|"future inbox card · separate writer"| Human
+  Portal -.->|"future inbox card · Portal owns dispatch"| Human
+
+  class PA,PQ slot2
+  class UC slot5
+  class Parent slot1
+  class Human slot6
+  class Bot,Dec,Login slot3
+  class Join,Portal slot4
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Family</th>
+            <th scope="col">Actual writer &amp; authority</th>
+            <th scope="col">Deadline &amp; restart rule</th>
+            <th scope="col">Status at <code>6766fecb1</code></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. Agent Permission</strong> (<code>ProviderApproval</code>)</td>
+            <td>Holder Mac raises &rarr; Central <code>fleet-approvals</code> commits; parent chain (transient) or Person (<code>approval:decide</code>, no fresh 2FA).</td>
+            <td>1-hour exclusive deadline; retires on successful new-run registration before deadline (<code>RequesterGone</code>) or <code>TimedOut</code> at/after deadline.</td>
+            <td>Central + Mac custody merged; <strong>Mac parent MCP/CLI &amp; notices in <code>DEL-15</code></strong>.</td>
+          </tr>
+          <tr>
+            <td><strong>2. Agent Question</strong> (<code>ProviderQuestion</code>)</td>
+            <td>Same as <code>ProviderApproval</code>; typed values (<code>text</code>, exact ASCII decimal <code>number</code>, <code>boolean</code>, <code>singleChoice</code>, <code>multiChoice</code>) or <code>declined</code>.</td>
+            <td>Same 1-hour exclusive deadline &amp; run retirement.</td>
+            <td>Central + Mac custody merged; <strong>Mac parent MCP/CLI &amp; notices in <code>DEL-15</code></strong>.</td>
+          </tr>
+          <tr>
+            <td><strong>3. Unproven Call</strong> (<code>UnprovenCall</code>)</td>
+            <td>Central <code>fleet-approvals</code>; <strong>Person only</strong> (<code>approval:decide</code>; sessions get <code>PersonRequired</code> before row lookup). Zero workspace provenance row.</td>
+            <td>1-hour exclusive deadline &amp; run retirement.</td>
+            <td>Central lifecycle merged; <strong>no production Host producer wired yet</strong> (unresolved prerequisite for <code>V7</code>/<code>R14</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>4. Workspace Bot Record</strong></td>
+            <td><code>WorkspaceBotRpc</code> (org permissions + step-up on mutations). Currently supports <strong>raise/list only</strong> &mdash; no bot approve/decline RPC exists at <code>6766fecb1</code>.</td>
+            <td>Separate <code>workspace_bot_approval_requests</code> table (<code>machine_id IS NULL</code> on its <code>approval_requests</code> provenance row); not governed by Router run retirement or 60-day lifecycle erasure.</td>
+            <td>Schema &amp; raise/list merged (<code>0024</code> &rarr; <code>0027</code>); workspace membership gating planned in <code>workspace-collaboration/DEL-04</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>5. One-Tap Owner Decision</strong></td>
+            <td><code>RecordOwnerDecisionRpc</code> checks an admitted Person holding <code>DecideApproval</code> (<code>owner_decision.rs:35</code>; currently granted to org <code>owner</code> on <code>main</code>, migrating in <code>DEL-04</code> to <strong>both</strong> <code>JoinAnyWorkspace</code> and active membership in the proposal workspace per <a href="../2026-11-workspace-collaboration/program-design.html#enforcement">workspace-collaboration/program-design.html</a>); writes an immutable Workspace work-log entry.</td>
+            <td>Durable on Central; survives Mac restarts; no <code>DeliverEnding</code> debt.</td>
+            <td>Merged on <code>main</code> (<code>DEL-14</code>, PR #516).</td>
+          </tr>
+          <tr>
+            <td><strong>6. New Mac Sign-In Approval</strong></td>
+            <td>Sign-in issuer + <code>login_machine_approvals</code>; checks <code>machine:enroll</code> (currently granted to org <code>owner</code> in <code>organization-access-control.ts:14</code>) + step-up auth.</td>
+            <td>Durable across Router restarts; currently the <em>only</em> family mounted on live <code>/approvals</code>.</td>
+            <td>Live in Sign-in &amp; browser UI.</td>
+          </tr>
+          <tr>
+            <td><strong>7. Workspace-Join Approval</strong> (<code>D118</code>)</td>
+            <td>Separate MVP2 design (non-router session joining a workspace via <code>/approvals/&lt;id&gt;</code>); not inside <code>DEL-15</code>.</td>
+            <td>Durable on Central; exact holder, writer, and step-up rules open under <code>D118</code>.</td>
+            <td>MVP1 CLI override in <code>v0.1.181</code>; MVP2 separate.</td>
+          </tr>
+          <tr>
+            <td><strong>8. Tool Portal / Agent VM Challenges</strong></td>
+            <td>Separate systems in <code>switchboard-public</code> / <code>agent-vm</code> (MCP profile evaluator, configured CLI, Google policy/consent, hosted/standalone signed tokens, Agent VM managed ledger).</td>
+            <td>5-minute default challenge/token TTL (where bounded); proves call was <em>not dispatched</em> before exact receipt.</td>
+            <td>Live in Tool Portal; <strong>no shared Portal browser inbox live yet</strong>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="state-machines">3. Three Core State Machines + Two <code>DEL-15</code> Flows</h2>
+    <p>Approvals separate <strong>three core state machines</strong> (Central Request Lifecycle, Central Delivery Receipt, and Mac <code>RunGate</code>/Custody) plus the <strong><code>DEL-15</code> Mac <code>ApprovalNotice</code> flow</strong>. <em>(Sign-in <code>429/5xx</code> backoff now lives in <a href="../2026-11-link-calls/specification.html#auth-5xx"><code>link-calls/DEL-14</code></a>.)</em> <strong>Every machine has its exact durability decision, Hegel fuzzing status, and complementary transition proofs in <a href="verification.html#state-machine-verification">Verification Design &rarr; State Machine Verification Matrix</a>.</strong></p>
+
+    <h3>3.1 Core Machine 1 — Central Request Lifecycle (<code>fleet-approvals</code>)</h3>
+    <p>Every request has an exclusive <strong>1-hour</strong> deadline from Central first save: at <code>now &gt;= deadline</code>, <strong><code>TimedOut</code> always wins</strong> &mdash; even on holder <code>Stop</code> (which settles <code>TimedOut</code> with zero delivery debt) or Router run retirement. A run holds at most <strong>256 outstanding</strong> requests (<code>Waiting</code> + <code>Ended</code> with <code>delivery = Owed</code>). At <strong>60 days</strong> past <code>ended_at</code>, logical cutoff takes effect immediately (hiding the request and releasing outstanding debt before physical cleanup), leaving only a compact holder marker until run retirement.</p>
+
+    <ex-mermaid id="sm-request-lifecycle" data-width="canvas" label="Core Machine 1 — Central request lifecycle (fleet-approvals; timeout wins at now >= deadline)"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Unraised
+  Unraised --> StoppedBeforeRaise: Holder Stop arrives before Raise\n(tombstone blocks matching late Raise; 0 destination rows)
+  Unraised --> WaitingPending: First valid Raise\n(outstanding < 256; deadline = first_save + 1h)
+
+  state Waiting {
+    [*] --> WaitingPending
+    WaitingPending: Waiting · Pending\n(dest = recorded parent, else People)
+    WaitingPassedOn: Waiting · Passed On\n(chain extended; deadline unchanged)
+    WaitingPending --> WaitingPassedOn: Current live parent calls Pass On\n(adds its parent or People; prior dests keep read + answer rights)
+    WaitingPassedOn --> WaitingPassedOn: Next current live parent calls Pass On
+  }
+
+  Waiting --> Decided: First valid ProviderAnswer before deadline\n(PersonRequired stays Waiting; delivery = Owed)
+  Waiting --> UnprovenCallDecided: Signed-in Person Allow/Decline before deadline\n(holder_session_id IS NULL; delivery = Owed)
+  Waiting --> Cancelled: Before deadline: Holder Stop (ClosedWithoutReceipt)\nOR SessionEnded (Owed)\nOR new-run registration / EnrollmentEnded (ClosedWithoutReceipt)
+  Waiting --> TimedOut: now >= deadline (wins on alarm, read, write, Stop, or retirement;\nStop at deadline closes without delivery debt)
+
+  Decided --> ErasedMarker: 60 days after ended_at\n(logical invisibility + debt release immediate; cleanup keeps compact marker)
+  UnprovenCallDecided --> ErasedMarker: 60 days after ended_at
+  Cancelled --> ErasedMarker: 60 days after ended_at
+  TimedOut --> ErasedMarker: 60 days after ended_at
+  ErasedMarker --> [*]: Router run retired &amp; cleanup batch
+</script></ex-mermaid>
+
+    <h3>3.2 Core Machine 2 — Central Delivery Receipt (<code>Delivery</code> &amp; <code>DeliverEndingReply</code>)</h3>
+    <p>Central tracks delivery back to the <strong>original holder run</strong> (never the parent&rsquo;s Mac). Promotion to <code>ReceivedByHolder</code> requires an exact match on request key, <code>contents_digest</code>, and saved ending. <code>ReceivedByHolder</code> proves Mac custody claimed the ending before acknowledging Central &mdash; it never proves the external provider process executed it.</p>
+
+    <ex-mermaid id="sm-delivery-receipt" data-width="canvas" label="Core Machine 2 — Central delivery receipt state machine (approval_lifecycle_delivery.rs)"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Owed: Ended by Decision, Timeout (not holder Stop), or SessionEnded\n(occupies run's 256-outstanding cap)
+  [*] --> ClosedWithoutReceipt: Ended by holder Stop (before or at deadline), RunRetired, or EnrollmentEnded
+
+  Owed --> Owed: DeliverEndingReply = StopOwed | HolderNotReady | EndingDiffers\n(re-offered on reconnect with exact same ending)
+  Owed --> ReceivedByHolder: Matching-offer DeliverEndingReply = Received\n(frees 256 cap slot; never demotes)
+  Owed --> ClosedWithoutReceipt: DeliverEndingReply = NotHeld\nOR late holder Stop / RunRetired / EnrollmentEnded / 60d cutoff
+
+  ClosedWithoutReceipt --> ReceivedByHolder: Late matching-offer DeliverEndingReply = Received\n(only for a still-admitted exact holder &amp; retained pre-60d ending;\nnever after run retirement or erasure)
+  ReceivedByHolder --> [*]
+</script></ex-mermaid>
+
+    <h3>3.3 Core Machine 3 — Mac <code>RunGate</code> &amp; Custody Handover (RAM-Only)</h3>
+    <p>Because a paused agent callback lives on a running subprocess on your Mac, waiting callbacks live strictly in RAM (never SQLite). <code>RunGate</code> gates link traffic on exact authority/connection registration (<code>AwaitingDial &rarr; Dialing &rarr; RegistrationDue &rarr; Registering &rarr; Ready</code>); custody tracks each wait across <code>Unsent / PossiblySent / Acknowledged</code> Raise, owed Stop, local <code>Claim &rarr; Permit &rarr; Start</code> (locking in the claim <em>before</em> replying <code>Received</code> to Central), and provider withdrawal before or after start. On Router restart, the new run&rsquo;s successful <code>RegisterRun</code> before deadline cancels old-run waits as <code>RequesterGone</code> (or <code>TimedOut</code> if past deadline); on Wi-Fi reconnect of the same live run, a surviving callback can receive its re-offered ending.</p>
+
+    <h3>3.4 <code>DEL-15</code> Flow A — Mac <code>ApprovalNotice</code> (Best-Effort Push + Pull + Reconnect Re-Offer)</h3>
+    <p>Central pushes ID-only notices to the current destination Mac. Tokio and Worker settle both <code>Received</code> and <code>NotHere</code> as completed <em>attempts</em> without clearing durable unread debt (<code>first_read_at IS NULL</code>); for a still-eligible <code>Waiting</code> request, a committed read suppresses future reconnect re-offers (ending or reaching the deadline also stops re-offer). Consequently, Mac notices are <strong>best-effort push backed by authoritative pull (<code>approval_list</code>) and reconnect re-offer</strong> &mdash; not a same-connection retry guarantee after a RAM batch discard or cap refusal.</p>
+
+    <ex-mermaid id="sm-del15-notice" data-width="canvas" label="DEL-15 Flow A — Mac ApprovalNotice physical cap-8 admission, CallAnswer ownership, and best-effort batched Idle drain (R51–R53)"><script type="text/plain">
+stateDiagram-v2
+  [*] --> PhysicalAdmit
+  PhysicalAdmit --> RefusedCap: open_notices >= 8 (within 4,096 seen-corr bound)\n-> LinkCallRefusal::CentralFault (56 non-notice slots untouched)
+  PhysicalAdmit --> ShutdownRefuse: Live-link lane closing (intake / demux / feeder / handler)\n-> explicit CallAnswer::UnknownCall (no drop)
+  PhysicalAdmit --> TargetFence: admitted (slot reserved)
+  TargetFence --> WrongTarget: wrong org / stale enrollment / non-current conn
+  TargetFence --> SessionLookup: fence ok (authoritative CentralSessionId)
+  SessionLookup --> NotHere: unknown, cold, or ended\n(live parent can still pull; ended parent cannot pull)
+  SessionLookup --> IdleSubmit: owned live Idle run\n-> id-only prompt -> Received (or CentralFault on failure)
+  SessionLookup --> BusyQueue: owned live Busy run\n-> coalesce <= 64 IDs (+ overflowed on 65th) -> Received
+  BusyQueue --> IdleDrain: run enters Idle &amp; exact (owner, gen) matches\n-> ONE batched prompt (paginate Page.next if overflowed)
+  IdleDrain --> BusyQueue: retryable busy race (retain old-gen batch only if gen matches)
+  IdleDrain --> [*]: submitted OR best-effort clear on terminal/uncertain/replacement\n(durable unread debt stays pullable &amp; re-offers on reconnect)
+</script></ex-mermaid>
+
+    <h2 id="disclosure-boundary">4. Disclosure Boundary (<code>R13</code> / <code>D19</code>) &amp; Settled Track 2 Separation (<code>D42</code> / <code>D43</code>)</h2>
+
+    <h3>4.1 Honest Disclosure Boundary &amp; Open Producer Gap on <code>origin/main @ 6766fecb1</code> (<code>H6</code>)</h3>
+    <p><strong>Open gap against literal <code>R13</code>/<code>D19</code>:</strong> the pinned Mac producer (<code>acp-client-runtime/src/approval_presentation.rs:34</code> and <code>translate_permission.rs:45</code>) is <strong>not yet shown to satisfy literal <code>R13</code>/<code>D19</code></strong>. Today it builds a bounded textual projection &mdash; deriving <code>description</code> from selected argument fields and provider text with pattern-based sanitization, embedding the provider&rsquo;s tool-call ID into <code>subject</code>, copying offered option labels, and relying on codec character bounds (title/label &le;200, subject &le;500, description &le;2,000, &le;16 options, &le;32 fields). Codec string bounds cannot enforce content provenance. This paragraph does <em>not</em> weaken <code>R13</code>/<code>D19</code>: before whole-system acceptance (<code>V11</code>/<code>V7</code>), we must either close the Mac producer gap against literal <code>R13</code>/<code>D19</code> or record an explicit owner ruling defining the permitted textual projection, verified end-to-end from <strong>callback ingress &rarr; Raised wire &rarr; persisted/projected view</strong> across title, name, description, subject, and option labels.</p>
+
+    <h3 id="future-alternatives">4.2 Unsettled Future Alternatives (Not Adopted in <code>DEL-15</code>; Would Supersede <code>D17</code>)</h3>
+    <p>The items below are <strong>alternatives for future owner decisions</strong>, NOT adopted <code>DEL-15</code> or committed <code>DEL-16</code> behavior:</p>
+    <ul>
+      <li><strong>Time-bounded grants (<code>forDuration</code>, e.g. 15 min / 1 hr):</strong> External providers do not expire grants on a timer, so any time-bounded lease would supersede <a href="index.html#D17"><code>D17</code></a> and must settle ONE enforcement architecture before design: <em>either</em> <strong>Central-owned post-Raise lease evaluation</strong> (Central sees every Raise, checks active lease, commits an audited <code>allow_once</code> ending, and owns revocation/restart persistence) <em>or</em> <strong>Mac-owned pre-Raise lease cache</strong> (lower latency, but requires revocation sync, offline/restart policy, and clock-rollback rules). Before adopting either, the design must settle: issuer (Human vs. Parent), excluded cases (unauthenticated calls or offers without a unique usable <code>allow_once</code> option), versioned canonical intent/scope fingerprint (not display <code>title</code>/<code>subject</code>), hard deny precedence, and atomic issue/replay vs. check/use cuts.</li>
+      <li><strong>Standing auto-approval policy hook:</strong> Switchboard Tool Portal evaluates standing policy across separate systems (MCP profile evaluator, configured CLI validator, Google account policy/consent). Router Central must not silently import Tool Portal policy as Router authority; any future auto-approval tool integration requires its own explicit authority contract.</li>
+      <li><strong>Append-only approval event timeline:</strong> Today Router Central stores a mutable snapshot row (<code>approval_lifecycle_requests</code>, 60-day logical visibility followed by erasure to a compact marker), and Agent VM&rsquo;s controller ledger likewise stores durable current state rather than an append-only timeline. An append-only event table is a clean optional future extension, not a prerequisite for <code>DEL-15</code>.</li>
+    </ul>
+
+    <h3 id="decision-d42">Settled Owner Decisions — <code>D42</code> &amp; <code>D43</code></h3>
+    <p id="D42"><span data-design-status="approvals/D42"></span> &middot; <a href="../../decisions-2026-12-05-owner-review.html#approvals%2FD42">5 Dec Decisions</a></p>
+    <p data-design-record="D43"></p>
+
+    <h2 id="entities">5. Domain Entities (<code>E1</code>–<code>E11</code>)</h2>
+    <p>Core entities <a href="index.html#E1"><code>E1</code>–<code>E9</code></a> stay unchanged. <code>DEL-15</code> adds two observable entities:</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col">Entity</th>
+            <th scope="col">Identity rule</th>
+            <th scope="col">Observable states &amp; invariants</th>
+            <th scope="col">Authority</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr id="E10">
+            <td><code>E10</code></td>
+            <td><strong>Parent Approval Call</strong></td>
+            <td>One caller session&rsquo;s MCP or CLI request bound to a verified Hop 1 bearer caller; mutating calls (<code>decide</code>, <code>pass-on</code>) carry a UUIDv7 <code>operation_id</code> (supplied or Router-minted).</td>
+            <td>Refused at one of four distinct stages (Hop 1 bearer denial &rarr; missing local proof &rarr; Central <code>SessionProofNotAccepted</code> &rarr; Central domain outcome), answered cleanly, or lost-write returning <code>operation_id</code>. Never leaks credentials.</td>
+            <td>Mac enforces fail-closed Hop 1 caller admission; Central validates the sealed session secret and commits decisions.</td>
+          </tr>
+          <tr id="E11">
+            <td><code>E11</code></td>
+            <td><strong>Approval Notice</strong></td>
+            <td>Tuple <code>(organization_id, machine_id, enrollment_id, central_session_id, request_id)</code> bound to the live physical link.</td>
+            <td>Refused (<code>WrongTarget</code> / saturation / live-link shutdown), unowned or cold (<code>NotHere</code>), or accepted (<code>Received</code> only after exact-run prompt submission or retention in its bounded batched busy queue). Carries <code>request_id</code> only.</td>
+            <td>Central owns durable unread debt (cleared only by read, re-offered on reconnect); Mac owns best-effort local delivery.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="parent-surface">6. <code>DEL-15</code> Normative Rules (<code>R48</code>–<code>R53</code>)</h2>
+    <p>Needs served: <a href="index.html#N4"><code>N4</code></a>.</p>
+
+    <h3>6.1 Parent-session approval MCP &amp; CLI contract</h3>
+    <p data-design-record="R48"></p>
+    <p data-design-record="R49"></p>
+    <p data-design-record="R50"></p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">MCP tool (<code>/mcp/coordination</code>)</th>
+            <th scope="col">CLI command (<code>agent-collaboration</code>)</th>
+            <th scope="col">Public input contract</th>
+            <th scope="col">Central outcomes &amp; fields preserved</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>approval_list</code></td>
+            <td><code>approval list [--cursor &lt;id&gt;] [--json]</code></td>
+            <td>Optional pagination cursor (<code>ApprovalRequestId</code>)</td>
+            <td><code>Page { items, next }</code> (required nullable <code>next</code>)</td>
+          </tr>
+          <tr>
+            <td><code>approval_read</code></td>
+            <td><code>approval read &lt;request_id&gt; [--json]</code></td>
+            <td><code>request_id</code></td>
+            <td><code>Request { view }</code> &middot; <code>NotVisible</code></td>
+          </tr>
+          <tr>
+            <td><code>approval_decide</code></td>
+            <td><code>approval decide &lt;request_id&gt; (--option &lt;id&gt; | --question-json &lt;json&gt; | --decline-question) [--operation-id &lt;uuid7&gt;] [--json]</code></td>
+            <td><code>request_id</code>, <code>ProviderAnswer</code> only (narrower than wire <code>DecideApprovalAsSessionRequest.value: Answer</code>), optional UUIDv7 <code>operation_id</code> (minted if omitted)</td>
+            <td><code>SavedDecision { decision }</code> &middot; <code>AlreadyDecided { by, at }</code> &middot; <code>TooLate</code> &middot; <code>PersonRequired</code> (<code>KeptUntilChanged</code> / <code>NotVerified</code>) &middot; <code>Invalid { reason }</code> &middot; <code>NotVisible</code> &middot; <code>OperationConflict</code></td>
+          </tr>
+          <tr>
+            <td><code>approval_pass_on</code></td>
+            <td><code>approval pass-on &lt;request_id&gt; [--operation-id &lt;uuid7&gt;] [--json]</code></td>
+            <td><code>request_id</code>, optional UUIDv7 <code>operation_id</code> (minted if omitted)</td>
+            <td><code>PassedOn { to }</code> &middot; <code>AlreadyDecided { by, at }</code> &middot; <code>TooLate</code> &middot; <code>NotVisible</code> &middot; <code>OperationConflict</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h4>Four distinct refusal stages &amp; lost-reply recovery</h4>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Stage</th>
+            <th scope="col">Where checked</th>
+            <th scope="col">Observable outcome</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. Hop 1 caller gate</strong></td>
+            <td><code>collaboration-mcp</code> (HTTP middleware + tool gate on both listeners)</td>
+            <td>Invalid/revoked bearer &rarr; HTTP <code>401</code> before dispatch; missing bearer &rarr; tool <code>authenticationRequired</code>; wrong session &rarr; caller mismatch (all before proof lookup, <code>proof_provider_calls == 0</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>2. Local session proof</strong></td>
+            <td><code>ApprovalCoordinator</code> &rarr; <code>LocalSessionProofProvider</code></td>
+            <td>Typed missing-proof refusal if no <code>credentials.sqlite</code> row exists (<code>central_calls == 0</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>3. Central proof / link</strong></td>
+            <td>Central admission / link transport</td>
+            <td><code>SessionProofNotAccepted</code>, <code>NoCentralLink</code>, <code>AnswerLost(Read)</code>, or <code>AnswerLost(Write { operation_id })</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>4. Central domain rules</strong></td>
+            <td><code>fleet-approvals</code></td>
+            <td>Closed domain variants above; replay uses Central&rsquo;s strict <code>created_at &gt; cutoff</code> <strong>24-hour</strong> <code>runtime_request_log</code> window, checking visibility first and applying deadline expiry when due (changed intent against a second visible request &rarr; <code>OperationConflict</code>; hidden ID &rarr; <code>NotVisible</code>).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="notice-contract">6.2 Mac <code>ApprovalNotice</code> isolated lane &amp; delivery contract</h3>
+    <p><small><em>Plain-English note on &ldquo;demux&rdquo; (demultiplexer):</em> Central talks to your Mac over <strong>one shared WebSocket</strong> carrying 4 kinds of incoming calls (<code>DeliverEnding</code>, <code>StartScheduleRun</code>, <code>CreateSession</code>, and <code>ApprovalNotice</code>). The Mac&rsquo;s traffic splitter (<code>MacCallDemux</code>) separates those into 4 isolated lanes and caps notices at 8 of 64 occupancy slots (within the existing 4,096 seen-correlation bound) so a flood of notices never exhausts non-notice slots.</small></p>
+    <p data-design-record="R51"></p>
+    <p data-design-record="R52"></p>
+    <p data-design-record="R53"></p>
+
+    <ex-grid cols="3" data-width="canvas">
+      <ex-card title="Fence / saturation / shutdown" tone="risk" icon="shield-check" tag="LinkCallRefusal">
+        <p>Mismatched connection/org/enrollment &rarr; <code>WrongTarget</code>. Live-link lane shutdown &rarr; explicit <code>UnknownCall</code> at every ownership boundary. Cap-8 saturation or failed live submission &rarr; <code>CentralFault</code>.</p>
+      </ex-card>
+      <ex-card title="Unowned, cold, or ended" tone="note" icon="bell" tag="NotHere">
+        <p>Unknown <code>CentralSessionId</code>, locally cold run, or Central-ended parent &rarr; <code>NotHere</code>. Live parents can pull waiting requests via <code>approval_list</code>; ended parents cannot pull and wait for deadline.</p>
+      </ex-card>
+      <ex-card title="Owned live parent" tone="done" icon="chat-circle" tag="Received">
+        <p>Best-effort push: Idle run accepts id-only prompt immediately; busy run retains up to 64 distinct IDs + <code>overflowed</code> flag drained as <strong>one batched prompt</strong> at next <code>Idle</code>. Durable unread debt re-offers on reconnect until read.</p>
+      </ex-card>
+    </ex-grid>
+
+    <p><strong>Next:</strong> read <a href="program-design.html">Program design</a> for exact transfer protocols, storage tables, pinned wire specimens, Switchboard Portal comparison, and the built-vs-<code>DEL-15</code> implementation plan.</p>
+  </ex-document>
+</body>
+</html>

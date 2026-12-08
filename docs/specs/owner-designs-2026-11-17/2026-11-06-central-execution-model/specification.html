@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Specification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Central execution model: Specification</h1>
+
+<p><strong>What must be observably true of central once the job engine no longer runs requests, and objects hibernate.</strong> Each obligation traces to a row on <a href="requirements.html">Requirements</a> and states what decides pass or fail. How it's built is on <a href="program-design.html">Program Design</a>; how it's proven is on <a href="verification.html">Verification</a>.</p>
+
+<ex-callout title="Numbers" tone="decision" icon="shield-check">
+<p><strong>Decided by you 2026-11-07: cadence 30 s; retry backoff 30 s doubling to 10 min.</strong> Window: 32 unanswered pushes per connection (proposed). The cadence only stops two due batches running closer than 30 s; an item's alarm is set at its due time.</p>
+</ex-callout>
+
+<h2 id="entities">The things the rules talk about</h2>
+<ex-mermaid id="entity-map" label="Entities and how they relate"><script type="text/plain">
+erDiagram
+  OBJECT ||--o{ EVENT : receives
+  OBJECT ||--o{ CONNECTION : holds
+  CONNECTION ||--o{ EVENT : "delivers frames as"
+  EVENT ||--|{ UNIT : "is handled as"
+  OBJECT ||--o{ OWED_RECORD : owns
+  OBJECT ||--o{ DUE_ITEM : owns
+  OWED_RECORD ||--o| DUE_ITEM : "retry time is a"
+  OWED_RECORD }o--o| CONNECTION : "in flight on"
+  EVENT ||--o{ IN_FLIGHT_CALL : "may start"
+  OBJECT ||--o| ALARM : "has at most one"
+  OBJECT ||--|| HEALTH : reports
+</script></ex-mermaid>
+<table>
+<thead><tr><th>ID</th><th>Entity</th><th>Same instance when</th><th>States / invariants</th></tr></thead>
+<tbody>
+<tr id="e1"><td>E1</td><td><strong>Object</strong>: one central actor with its own SQLite storage and one alarm. D1 layout: one Fleet object per organization, one Copy object per project; the same addresses on Tokio. Its in-memory instance is disposable: the platform may drop it between any two events and build a new one on the next</td><td>Same object address</td><td>Each local state change is atomic and serialized. Its truth is its storage, its alarm and its sockets' attachments; memory is a cache</td></tr>
+<tr id="e2"><td>E2</td><td><strong>Event</strong>: one entry into an object: a socket opening, a frame, a socket closing or failing, a call from another object or an admin route, or the alarm firing</td><td>One delivery into the object</td><td>Starts from storage, not from memory left by an earlier event; ends with the alarm correct (R5)</td></tr>
+<tr id="e3"><td>E3</td><td><strong>Unit of work</strong>: one isolated piece of an event: answering a request, one delivery attempt, one due item, one cleanup pass</td><td>Same event, kind and subject</td><td>Succeeds or fails alone (R7)</td></tr>
+<tr id="e4"><td>E4</td><td><strong>Connection</strong>: one Router websocket held by the Fleet object. Who it is (machine, session, connection number, registration state) is carried in the socket's attachment and in the session row, so it survives hibernation</td><td>Same connection id</td><td>Opening → attaching → attached → closed. A closed connection never receives a push. Its unanswered pushes are counted from owed rows, not memory</td></tr>
+<tr id="e5"><td>E5</td><td><strong>Owed record</strong>: work central accepted and must finish across crashes, disconnects and evictions. Four kinds by who finishes it: a <em>socket request</em> a Router answers (mail push, status publication), a <em>notice</em>, acknowledged by an upgraded Router with "applied through N" (control notices), an <em>object call</em> (directory summary) and a <em>local action</em> (claim settlement, session end). The delivery report is the recipient Router's owed request to central, not central's</td><td>Same effect id (UUIDv7)</td><td>Socket requests: waiting → in flight → done, or expired at retention. Notices: closed by the Router's acknowledgment; for released Routers, retained to expiry. Calls and actions: due → done. Resending with the same effect id is harmless</td></tr>
+<tr id="e6"><td>E6</td><td><strong>Due item</strong>: something that must happen at or after a time: an owed record's retry time, notice expiry, mail retention removal, lease renewal or expiry, forward expiry, Fleet feed retention, Copy staged-part expiry, a long operation's next step (U6)</td><td>Same object, kind and subject id</td><td>Pending → done; never runs before its time</td></tr>
+<tr id="e7"><td>E7</td><td><strong>In-flight call</strong>: a request this object sent and is awaiting inside the same event: a call to another object, or a Copy call forwarded to the holder Router</td><td>Same call id</td><td>Lives only inside the event or incoming request that started it, with a deadline no later than that request's own; dropped with it</td></tr>
+<tr id="e8"><td>E8</td><td><strong>Alarm</strong>: the object's one stored wake time</td><td>One per object</td><td>After each event's recompute: the next due time, never earlier than the last batch plus the cadence; absent when nothing is due. Between recomputes it may only be lowered</td></tr>
+<tr id="e9"><td>E9</td><td><strong>Health</strong>: what an object reports about its own work</td><td>One per object</td><td>Never says healthy while an owed record or due item is overdue (R11)</td></tr>
+</tbody>
+</table>
+
+<h2 id="obligations">Obligations</h2>
+<h3 id="handlers">Requests and handlers</h3>
+<table>
+<thead><tr><th>ID</th><th>Central MUST</th><th>Serves</th><th>Pass / fail</th></tr></thead>
+<tbody>
+<tr id="r1"><td>R1</td><td>Answer every machine request (Hello→Welcome, mail submit, report, status fetch and ack, query, mail settle, lease register, renew and claim, board operations and reads, archive seen, forwarded post, replication and Copy reads/writes) and every owner or admin call (preview, end sessions, revoke, readmit) in the event that received it. No request waits for an alarm, a job or another request's work</td><td>U1</td><td>With alarm delivery disabled, every request kind still gets its answer</td></tr>
+<tr id="r2"><td>R2</td><td>Never use the alarm to send something another event already caused. The alarm event runs only due items</td><td>U2</td><td>No alarm firing sends a frame or call without a due item behind it</td></tr>
+</tbody></table>
+
+<h3 id="time">Time and the alarm</h3>
+<table>
+<thead><tr><th>ID</th><th>Central MUST</th><th>Serves</th><th>Pass / fail</th></tr></thead>
+<tbody>
+<tr id="r3"><td>R3</td><td>Run due items in batches: at most one batch per object per cadence interval while the object stays in memory (an eviction may allow one extra batch sooner). An item is <em>selected</em> at its due time, may be <em>held</em> by the cadence up to one interval, and is then subject to the platform's alarm <em>delivery</em>, which isn't exact during maintenance or failover. While a source has at most 500 due items they run in one batch; each further 500 adds one interval</td><td>U3</td><td>With an injected clock (Tokio): 100 items due together run in one batch; an item due at T runs by T + 30 s with no other traffic. On workerd and staging: the alarm is stored at the computed time and the item runs when it fires</td></tr>
+<tr id="r4"><td>R4</td><td>On every frame and alarm event, after its own work, run the due batch if the interval allows; on a call event, set the alarm to now if anything is due (so the call's answer isn't delayed). Then move the alarm to the next due time</td><td>U3</td><td>With steady traffic, due work runs without any alarm firing</td></tr>
+<tr id="r5"><td>R5</td><td>After every event, success or failure, the stored alarm is the next due time (not before the last batch plus the cadence), or absent. An alarm in the past is replaced on the next event</td><td>U3, U4</td><td>After any event the stored alarm equals the computed time; the Nov 5 stuck-alarm case recovers on the next event</td></tr>
+<tr id="r6"><td>R6</td><td>An object with nothing due has no alarm</td><td>U3, U9</td><td>An idle hour costs zero alarm invocations</td></tr>
+</tbody></table>
+
+<h3 id="isolation">Isolation and health</h3>
+<table>
+<thead><tr><th>ID</th><th>Central MUST</th><th>Serves</th><th>Pass / fail</th></tr></thead>
+<tbody>
+<tr id="r7"><td>R7</td><td>Isolate every unit: a failure (including a corrupt stored row) is caught, logged with object, kind, subject and error, and stored where health reads it. Other units in the event, later events and the alarm carry on</td><td>U4</td><td>A corrupt notice for machine A doesn't stop machine B's mail or A's other work; A's health shows the error</td></tr>
+<tr id="r11"><td>R11</td><td>Report per object and per machine: owed counts and oldest age per kind, each connection's backlog, failing and given-up work per kind with its first-failure time and last error, and the stored alarm. An attempt with 3 failed tries on a connected machine reports <em>stuck</em>; after 24 h of failures it is retired (<em>given up</em>) and stops being retried. Ages come from creation and first-failure times, not next-retry times. Health is computed from storage only (<code>central_work_attempts</code> and the owners' rows), so it is the same after an eviction</td><td>U7, U9</td><td>The Nov 5 state would have shown "stuck: 59 owed, oldest 26 h, last error: notice retention"; the same answer before and after an eviction</td></tr>
+</tbody></table>
+
+<h3 id="owed">Owed work, retries and flow control</h3>
+<table>
+<thead><tr><th>ID</th><th>Central MUST</th><th>Serves</th><th>Pass / fail</th></tr></thead>
+<tbody>
+<tr id="r8"><td>R8</td><td>Keep every owed record until done or expired, and retry it by its kind's rule: socket requests on reconnect and when late on the current connection; object calls and local actions at their retry time whatever the sockets. Resend with the same effect id so the receiver drops duplicates</td><td>U5</td><td>Kill central mid-delivery, restart: delivered once</td></tr>
+<tr id="r9"><td>R9</td><td>Mail: custody is kept until handoff or retention expiry; the recipient sees each item once; the sender learns the outcome through status publication (the delivery report itself is the recipient Router's request to central)</td><td>U5</td><td>Disconnect the recipient, send, reconnect: delivered once, the sender's status shows it</td></tr>
+<tr id="r15"><td>R15</td><td>Never have more than the window of socket requests unanswered on one connection. A reconnect drains the backlog oldest first; each answer frees one slot; a slow Router slows the drain. Status goes before mail. Notices are outside the window, so they never hold up mail. A request waiting for a slot is never a due item</td><td>U5</td><td>A 2,000-item backlog never exceeds 32 unanswered; other machines' frames are answered while it drains; a released Router with 100 retained notices still receives its mail; a full window with a silent peer causes one alarm per backoff step, not per cadence</td></tr>
+<tr id="r16"><td>R16</td><td>Mail from one sender to one recipient reaches the agent in send order: oldest first, one batch per pair in flight, array order inside a batch. Order may only invert after a retryable refusal of part of a batch, or when an admin retries a retired item (decided 2026-11-07)</td><td>U5</td><td>A 200-item burst and a 200-item backlog after reconnect both reach the agent in send order</td></tr>
+</tbody></table>
+
+<h3 id="hibernation">Hibernation and one core</h3>
+<table>
+<thead><tr><th>ID</th><th>Central MUST</th><th>Serves</th><th>Pass / fail</th></tr></thead>
+<tbody>
+<tr id="r17"><td>R17</td><td>No timer or awaited call outlives its event. A wait inside an event (an object call, a long operation's holder answer, a Copy ack, Hello's registry call) has an event-scoped deadline that is cancelled when the event ends</td><td>U9</td><td>Tokio: after each event, no task or timer other than the object's alarm timer. Cloudflare: with Routers connected and nothing due, the next frame finds a newly constructed object (it hibernated)</td></tr>
+<tr id="r18"><td>R18</td><td>Lose nothing if the object's memory is dropped at any point where no event or call is in progress (the only points Cloudflare evicts)</td><td>U9, U8</td><td>Every Tokio journey passes with the object rebuilt at every quiescent point; on workerd, hibernation journeys pass across real idle gaps</td></tr>
+<tr id="r19"><td>R19</td><td>Keepalive between a Router and an idle object doesn't wake the object. (Router application polls do; removing them is a Router change, below)</td><td>U9</td><td>An idle connected hour with Router polls disabled shows zero handler invocations on staging</td></tr>
+<tr id="r20"><td>R20</td><td>Every request and answer is identified by a UUIDv7 <code>send_id</code>: for a single request its existing frame id (unchanged on the wire), for a batch item its own field. Route every answer by it to what is waiting: a running long-operation step, a stored forwarded post, or the attempt row holding that <code>send_id</code> on the machine's current connection. Hand a matched answer to its owner's result rule: a success or a terminal refusal closes the row; only a retryable refusal keeps it in flight. An answer to an older send, to a superseded status version, to a finished row, or from a replaced connection changes nothing</td><td>U5, U9</td><td>Two publications in flight, the object rebuilt between send and answer, answers out of order, then a late answer from a replaced connection and from an older revision: only the matching row advances</td></tr>
+<tr id="r21"><td>R21</td><td>Accept and send any request as a batch: an ordered array of one request type, each item with its <code>send_id</code>, at most 32 items or 1 MiB; handle items in array order, each alone; answer with one result per item echoing its <code>send_id</code>. Use batches only with peers that advertise them</td><td>U5</td><td>A 32-item push batch is answered item by item, one failing item doesn't fail the others, a mixed-type batch is refused, and a released Router still gets single pushes</td></tr>
+<tr id="r22"><td>R22</td><td>Accept the Router's <code>NoticesApplied{through}</code>, store it, and resend notices from that position on the backoff while it is behind, only for Routers that advertise the acknowledgment. Released Routers get notices on change and on Welcome, with no resends</td><td>U5, U9</td><td>An upgraded Router that misses a notice gets it within one backoff step without polling; a released Router causes no resend loop</td></tr>
+<tr id="r12"><td>R12</td><td>Run the same engine core on Tokio and Cloudflare; the shells adapt only the platform contract (storage, alarm, sockets, clock and ids, object calls)</td><td>U8</td><td>The same journeys pass on both; the core crate has no platform-specific code</td></tr>
+</tbody></table>
+
+<h3 id="boundaries">Boundaries</h3>
+<table>
+<thead><tr><th>ID</th><th>Central MUST</th><th>Serves</th><th>Pass / fail</th></tr></thead>
+<tbody>
+<tr id="r10"><td>R10</td><td>Keep the long operations (U6) on the durable-steps engine, unchanged, with their next due time feeding the object's one alarm. No request, owed or due kind remains on that engine</td><td>U6</td><td>Only the long operation kinds are registered with the engine</td></tr>
+<tr id="r13"><td>R13</td><td>Keep the Router↔central wire protocol unchanged unless you approve an addition. Released Routers keep working</td><td>boundary</td><td>A released Router pair exchanges mail through the new central</td></tr>
+<tr id="r14"><td>R14</td><td>At cutover, keep project data (boards, workspaces, directory, Copy data, leases), enrollments and the notice log; drop in-flight work (job rows, undelivered mail with <code>ExpiredAtUpgrade</code> sent to its sender, sessions with every socket closed); activate reserved readmissions and append admitted notices first; cut over only with no long operation running; rebuild directory summaries and half-settled claims from kept data. Your decision, 2026-11-07</td><td>boundary</td><td>Rehearsed on staging with production-shaped data: every kept table is unchanged, machines reconnect without re-enrolling, summaries and claims are rebuilt, and boards work end to end</td></tr>
+</tbody></table>
+
+<h2 id="contracts">What machines and operators see</h2>
+<ul>
+<li><strong>Machines:</strong> the same frames as today (R13). Answers arrive faster, because nothing waits for an alarm. A backlog after reconnect arrives paced by their own answers (R15).</li>
+<li><strong>Operators:</strong> a health read on central's admin route, per object and per machine (R11), plus one log line per failed unit (R7).</li>
+<li><strong>Failure:</strong> a unit failing shows as an error in health and the log, never as silence.</li>
+<li><strong>Cost:</strong> keepalive and idle objects cost nothing (R6, R17, R19). Upgraded Routers no longer poll (notice acknowledgment, decided); released Routers keep polling every 60 s and 10 min until they upgrade.</li>
+</ul>
+
+<h2 id="not">Not covered</h2>
+<p>The workflow engine (design 1). Where Router-local rows live (design 3). D2's remote-create answer, which builds on R8 and R11.</p>
+</ex-document>
+</body>
+</html>

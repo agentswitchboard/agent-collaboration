@@ -1,0 +1,319 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Running a tool that will fail."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Running a tool that will fail."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_fail_1",
+          "name": "custom_probe"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_fail_1",
+          "input": {
+            "target": "src/example.ts"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.failed",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_fail_1",
+          "error": {
+            "type": "tool.error",
+            "message": "Probe failed: src/example.ts is not readable"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_int",
+          "name": "shell"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_int",
+          "input": {
+            "command": "sleep 30"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.failed",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_int",
+          "error": {
+            "type": "aborted",
+            "message": "Tool execution interrupted"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.failed",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "error": {
+            "type": "aborted",
+            "message": "Step interrupted"
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.interrupted",
+        "data": {
+          "reason": "user"
+        }
+      }
+    },
+    {
+      "capture": "1-tool-failed-and-interrupted"
+    },
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0006_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0006_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0006_asst",
+          "ordinal": 0,
+          "delta": "Trying the provider again."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0006_asst",
+          "ordinal": 0,
+          "text": "Trying the provider again."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.failed",
+        "data": {
+          "assistantMessageID": "msg_0006_asst",
+          "error": {
+            "type": "provider.error",
+            "message": "Provider returned 500: upstream unavailable",
+            "status": 500
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.failed",
+        "data": {
+          "error": {
+            "type": "provider.error",
+            "message": "Provider returned 500: upstream unavailable",
+            "status": 500
+          }
+        }
+      }
+    },
+    {
+      "capture": "2-step-failed-same-execution-error"
+    },
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0008_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0008_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0008_asst",
+          "ordinal": 0,
+          "delta": "Third attempt."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0008_asst",
+          "ordinal": 0,
+          "text": "Third attempt."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.failed",
+        "data": {
+          "assistantMessageID": "msg_0008_asst",
+          "error": {
+            "type": "provider.error",
+            "message": "Rate limited by provider"
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.failed",
+        "data": {
+          "error": {
+            "type": "execution.error",
+            "message": "Execution stopped after repeated failures"
+          }
+        }
+      }
+    },
+    {
+      "capture": "3-step-failed-different-execution-error"
+    }
+  ],
+  "name": "S4high",
+  "sessionID": "ses_exp0001",
+  "config": {
+    "session": {
+      "verbosity": "high"
+    }
+  }
+}

@@ -1,0 +1,2734 @@
+{
+ "callingConvention": "Paths are relative to the repo root; 'vendors/opencode/packages/' is abbreviated P/ here. (1) Promise SDK client: P/tui/src/app.tsx:225 builds `api = OpenCode.make({baseUrl, headers, fetch})` (P/client/src/promise/client.ts:10-17 wraps the generated client P/client/src/promise/generated/client.ts:481 `const client = {...}`, swapping `event` for a SharedEvents stream and adding `rpc`). ClientProvider (P/tui/src/context/client.tsx:22-74) exposes it as `client.api` and screen code calls `client.api.<ns>.<method>(input)` directly. Note the accessor names differ from the inventory sdkName: experimental routes live under `experimental.*` (e.g. artifacts.list -> client.api.experimental.artifacts.list), fs.* -> file.* / experimental.file.*, session.messages -> message.list, session.message -> session.message.get, session.permission.* -> permission.*, pty.connectToken -> pty.connect.token, mcp.clientToken -> experimental.mcp.client.token, debug.location -> debug.location.list. Each route object carries `clientAccessor`. (2) Reactive data store: P/tui/src/context/data.tsx:18-20 calls createData({api: () => withMediaRefs(client.api)}) from P/client/src/solid/data.ts. Screen code reads `data.session.get(id)`, `data.location.model.list()` etc. \u2014 these are STORE READS, not HTTP. HTTP happens only in the store's `sync()`/`loadMore()`/write methods (`api().<ns>.<method>`), deduped per key by createSync().run (data.ts:243-249) and invalidated wholesale when the connection leaves 'connected' (data.ts createEffect near the end, `sync.invalidate()`). The TUI wraps location.sync to also load config (context/data.tsx:44-47). (3) Plugin API: P/tui/src/plugin/api.tsx:177 hands `host.client.api` to plugins as `context.client`; built-in feature plugins (P/tui/src/plugin/builtins.ts:17-35, always loaded) call `props.context.client.<ns>.<method>`, and `context.client.rpc(Definition)` -> POST /api/rpc/:rpcID/:method (P/client/src/promise/rpc.ts:102). (4) Raw path strings: WebSockets for persistent PTY (P/client/src/solid/pty.ts:63-81, after connectToken) and client MCP (P/client/src/mcp.ts:169, opened at :75-76); raw fetch to /api/info in the service probe (P/client/src/service-probe.ts:55). (5) The mini frontend (P/tui/src/mini/**, launched by `opencode mini` via P/cli/src/mini.ts:141 with its own OpenCode.make) calls the SDK as `sdk.*`/`client.*`; its sites are listed as secondary call sites but do not count as the full-screen TUI. (6) The effect client (P/client/src/effect/**) is not imported by the TUI screen (only effect/service for server discovery).",
+ "startupSequence": [
+  {
+   "step": 1,
+   "call": "GET /api/info",
+   "where": "vendors/opencode/packages/client/src/service-probe.ts:55 (managed service probe via cli ServerConnection.resolve, vendors/opencode/packages/cli/src/commands/handlers/default.ts:35) or vendors/opencode/packages/cli/src/services/server-connection.ts:42 (explicit --server)",
+   "note": "CLI, before TUI.run; raw fetch for managed service"
+  },
+  {
+   "step": 2,
+   "call": "GET /api/session/:sessionID",
+   "where": "vendors/opencode/packages/cli/src/commands/handlers/default.ts:59 -> vendors/opencode/packages/cli/src/session-target.ts:162",
+   "note": "findSession: --session counts as existing only if this returns; otherwise the ID becomes newSessionID"
+  },
+  {
+   "step": 3,
+   "call": "GET /api/fs/list?location[directory]=cwd (fallback GET /api/location)",
+   "where": "vendors/opencode/packages/tui/src/app.tsx:226 (fallback :228)",
+   "note": "resolves the default location directory before the renderer is created"
+  },
+  {
+   "step": 4,
+   "call": "GET /api/plugin",
+   "where": "vendors/opencode/packages/tui/src/plugin/context.tsx:563-567 -> :540",
+   "note": "PluginProvider mount effect; not gated on connection"
+  },
+  {
+   "step": 5,
+   "call": "GET /api/event (SSE)",
+   "where": "vendors/opencode/packages/tui/src/context/client.tsx:32 -> vendors/opencode/packages/client/src/solid/connection.ts:97",
+   "note": "opened at ClientProvider init; status becomes connected on the first server.connected frame (connection.ts:106-115)"
+  },
+  {
+   "step": 6,
+   "call": "(on connected, from status-gated effects) GET /api/session/:id + GET /api/session?parentID=:id (children) + GET /api/session/:id/permission + GET /api/session/:id/form",
+   "where": "vendors/opencode/packages/tui/src/routes/session/index.tsx:345-353 -> vendors/opencode/packages/client/src/solid/data.ts:1829-1833, :2005, :2055",
+   "note": "route was set to the session at App onMount (app.tsx:672-678 when args.sessionID); failure of get/children navigates home"
+  },
+  {
+   "step": 7,
+   "call": "GET /api/session/:id/inbox and GET /api/session/:id/message?order=desc&limit=page",
+   "where": "vendors/opencode/packages/tui/src/routes/session/rows.ts:123-143 -> vendors/opencode/packages/client/src/solid/data.ts:1639, :1884",
+   "note": "transcript appears after message.list resolves (rows rebuilt, then completeGroupBoundary may call loadMore -> more GET /message pages)"
+  },
+  {
+   "step": 8,
+   "call": "(server.connected event handlers, ~10ms flush later) GET /api/session/active, GET /api/location, GET /api/vcs, GET /api/project, GET /api/info, GET /api/plugin, POST /api/rpc/goal/get",
+   "where": "vendors/opencode/packages/client/src/solid/data.ts:745-778; vendors/opencode/packages/tui/src/context/session-terminals.tsx:67-69; vendors/opencode/packages/tui/src/plugin/context.tsx:570; vendors/opencode/packages/tui/src/feature-plugins/prompt/goal.tsx:36-40",
+   "note": "order among these is concurrent"
+  },
+  {
+   "step": 9,
+   "call": "(after session info arrives) location sync: GET /api/location, then concurrently GET /api/vcs, /api/agent, /api/command, /api/integration, /api/mcp, /api/mcp/resource, /api/model, /api/provider, /api/reference, /api/skill, /api/shell, /api/form, /api/config",
+   "where": "vendors/opencode/packages/tui/src/routes/session/index.tsx:199 -> vendors/opencode/packages/tui/src/context/location.tsx:49-51,34 -> vendors/opencode/packages/tui/src/context/data.tsx:44-47 -> vendors/opencode/packages/client/src/solid/data.ts:2141-2157",
+   "note": "not needed to show the transcript; retried, never blocks"
+  },
+  {
+   "step": 10,
+   "call": "PUT /api/session/:id/environment; POST /api/session/:id/view (if unread); GET /api/experimental/session/:id/terminal (if server reports persistentPty); GET /api/experimental/usage/limits (if model served by OpenCode Console); GET /api/experimental/media/:hash (per visible image); GET /api/experimental/migration/v1 (1s after mount, polled)",
+   "where": "vendors/opencode/packages/tui/src/app.tsx:527-537; vendors/opencode/packages/tui/src/context/session-tabs.tsx:254; vendors/opencode/packages/tui/src/component/session-frame.tsx:78-81; vendors/opencode/packages/tui/src/component/prompt/index.tsx:1576; vendors/opencode/packages/tui/src/util/media.ts:28; vendors/opencode/packages/tui/src/component/migration-overlay.tsx:18-22",
+   "note": "conditional follow-ups; with tabs enabled, session-tabs.tsx:293-330 also syncs every open tab (session.get+children, location, vcs) and prefetches other tabs' message/inbox/permission/form after a delay"
+  }
+ ],
+ "reconnectSequence": [
+  {
+   "step": 0,
+   "call": "(managed service only) re-resolve endpoint, probing GET /api/info",
+   "where": "vendors/opencode/packages/client/src/solid/connection.ts:165-174 -> vendors/opencode/packages/tui/src/app.tsx:234-241 -> cli service.reconnect",
+   "note": "api object replaced if endpoint changed"
+  },
+  {
+   "step": 1,
+   "call": "GET /api/event (SSE) again",
+   "where": "vendors/opencode/packages/client/src/solid/connection.ts:147-183",
+   "note": "1s backoff after the first retry; any status other than connected invalidates every store sync key (data.ts final createEffect: sync.invalidate())"
+  },
+  {
+   "step": 2,
+   "call": "status-gated effects re-run: session get + children list + permission + form (and descendants' permission + form), inbox + message list, PUT environment, tab syncs, devtools GET /api/info",
+   "where": "vendors/opencode/packages/tui/src/routes/session/index.tsx:336-353; vendors/opencode/packages/tui/src/routes/session/rows.ts:123-143; vendors/opencode/packages/tui/src/app.tsx:527-537; vendors/opencode/packages/tui/src/context/session-tabs.tsx:293-330",
+   "note": "message.list refetches only the newest page and merges local optimistic rows (data.ts:1880-1921)"
+  },
+  {
+   "step": 3,
+   "call": "server.connected handlers: GET /api/session/active, GET /api/location, GET /api/vcs, GET /api/project; LocationProvider re-syncs the full location catalog + config; GET /api/info then GET terminal list for known sessions; GET /api/plugin; goal RPC get; client-MCP WebSocket reconnect (if enabled)",
+   "where": "vendors/opencode/packages/client/src/solid/data.ts:745-778; vendors/opencode/packages/tui/src/context/location.tsx:54; vendors/opencode/packages/tui/src/context/session-terminals.tsx:67-85; vendors/opencode/packages/tui/src/plugin/context.tsx:570; vendors/opencode/packages/tui/src/feature-plugins/prompt/goal.tsx:36-40; vendors/opencode/packages/tui/src/context/client-mcp.tsx:121",
+   "note": "session.active may trigger session.sync for running sessions whose info is unknown"
+  }
+ ],
+ "routes": [
+  {
+   "method": "GET",
+   "route": "/api/agent",
+   "sdk": "agent.list",
+   "clientAccessor": "agent.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2178",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54",
+    "vendors/opencode/packages/tui/src/mini/catalog.shared.ts:80"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/agent/:agentID",
+   "sdk": "agent.get",
+   "clientAccessor": "agent.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `agent.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/artifacts/providers",
+   "sdk": "artifacts.providers",
+   "clientAccessor": "experimental.artifacts.providers",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.artifacts.providers` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/artifacts",
+   "sdk": "artifacts.list",
+   "clientAccessor": "experimental.artifacts.list",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.artifacts.list` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/artifacts",
+   "sdk": "artifacts.create",
+   "clientAccessor": "experimental.artifacts.create",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.artifacts.create` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/artifacts/:artifactID",
+   "sdk": "artifacts.get",
+   "clientAccessor": "experimental.artifacts.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.artifacts.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PATCH",
+   "route": "/api/experimental/artifacts/:artifactID",
+   "sdk": "artifacts.update",
+   "clientAccessor": "experimental.artifacts.update",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.artifacts.update` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/experimental/artifacts/:artifactID",
+   "sdk": "artifacts.delete",
+   "clientAccessor": "experimental.artifacts.delete",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.artifacts.delete` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/artifacts/:artifactID/view/*",
+   "sdk": "artifacts.view",
+   "clientAccessor": null,
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No SDK accessor in the promise client; no literal route string in tui/src, client/src, plugin/src/tui, cli/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/automation",
+   "sdk": "automation.create",
+   "clientAccessor": "experimental.automation.create",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.automation.create` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/automation",
+   "sdk": "automation.list",
+   "clientAccessor": "experimental.automation.list",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.automation.list` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/automation/:automationID",
+   "sdk": "automation.get",
+   "clientAccessor": "experimental.automation.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.automation.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/automation/:automationID/pause",
+   "sdk": "automation.pause",
+   "clientAccessor": "experimental.automation.pause",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.automation.pause` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/automation/:automationID/resume",
+   "sdk": "automation.resume",
+   "clientAccessor": "experimental.automation.resume",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.automation.resume` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/experimental/automation/:automationID",
+   "sdk": "automation.delete",
+   "clientAccessor": "experimental.automation.delete",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.automation.delete` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/blob/:id",
+   "sdk": "blob.get",
+   "clientAccessor": "experimental.blob.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.blob.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/command",
+   "sdk": "command.list",
+   "clientAccessor": "command.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2179",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54",
+    "vendors/opencode/packages/tui/src/mini/catalog.shared.ts:89"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/config",
+   "sdk": "config.get",
+   "clientAccessor": "config.get",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2182",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "TUI DataProvider wrapper adds data.location.config.sync to every location sync (context/data.tsx:46); reloaded on config.updated. (app.tsx:216 input.config.get() is the local CLI config, not HTTP.)",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/config/shell",
+   "sdk": "config.shells",
+   "clientAccessor": "config.shells",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `config.shells` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PATCH",
+   "route": "/api/experimental/config",
+   "sdk": "config.update",
+   "clientAccessor": "experimental.config.update",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.config.update` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/credential",
+   "sdk": "credential.list",
+   "clientAccessor": "credential.list",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `credential.list` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/credential",
+   "sdk": "credential.create",
+   "clientAccessor": "credential.create",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `credential.create` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PATCH",
+   "route": "/api/credential/:credentialID",
+   "sdk": "credential.update",
+   "clientAccessor": "credential.update",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:254"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Integration dialog: rename credential.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/credential/:credentialID/activate",
+   "sdk": "credential.activate",
+   "clientAccessor": "credential.activate",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:232"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Integration dialog: select another credential.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/credential/:credentialID",
+   "sdk": "credential.remove",
+   "clientAccessor": "credential.remove",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:271"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Integration dialog: delete credential.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/debug/heap-dump",
+   "sdk": "debug.heapDump",
+   "clientAccessor": "debug.heapDump",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `debug.heapDump` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/debug/location",
+   "sdk": "debug.location",
+   "clientAccessor": "debug.location.list",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `debug.location.list` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/debug/location",
+   "sdk": "debug.location.evict",
+   "clientAccessor": "debug.location.evict",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `debug.location.evict` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/event",
+   "sdk": "event.subscribe",
+   "clientAccessor": "event.subscribe",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/connection.ts:97",
+    "vendors/opencode/packages/tui/src/context/client.tsx:32",
+    "vendors/opencode/packages/client/src/promise/client.ts:12",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:1504"
+   ],
+   "calledByTui": "yes",
+   "trigger": "startup",
+   "triggerDetail": "ClientProvider mounts createClientConnection, which opens the SSE stream at once and re-opens it after every drop (connection.ts:147-183); every session-route fetch waits for status=connected, which this stream sets; so no stream means no transcript.",
+   "kind": "stream",
+   "blocksStartup": true,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/form",
+   "sdk": "form.list",
+   "clientAccessor": "form.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2039",
+    "vendors/opencode/packages/client/src/solid/data.ts:2156",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:980"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Global (sessionID \"global\") forms for the location, part of data.location.sync (data.ts:2156), which LocationProvider runs when the session route sets its location and on every server.connected.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/fs/read/*",
+   "sdk": "fs.read",
+   "clientAccessor": null,
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No SDK accessor in the promise client; no literal route string in tui/src, client/src, plugin/src/tui, cli/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/fs/list",
+   "sdk": "fs.list",
+   "clientAccessor": "file.list",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/app.tsx:226"
+   ],
+   "calledByTui": "yes",
+   "trigger": "startup",
+   "triggerDetail": "First call in Tui.run, before the renderer, to resolve the cwd location (list of cwd); on failure falls back to GET /api/location (app.tsx:228), so failure alone does not block.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/fs/find",
+   "sdk": "fs.find",
+   "clientAccessor": "file.find",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/autocomplete.tsx:378",
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:234"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "@ file autocomplete query in the composer.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/fs/write",
+   "sdk": "fs.write",
+   "clientAccessor": "experimental.file.write",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.file.write` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/fs/watch",
+   "sdk": "fs.watch",
+   "clientAccessor": "experimental.file.watch",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.file.watch` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/experimental/fs/watch",
+   "sdk": "fs.unwatch",
+   "clientAccessor": "experimental.file.unwatch",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.file.unwatch` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/generate/text",
+   "sdk": "generate.text",
+   "clientAccessor": "experimental.generate.text",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.generate.text` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/generate",
+   "sdk": "generate.textLegacy",
+   "clientAccessor": null,
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No SDK accessor in the promise client; no literal route string in tui/src, client/src, plugin/src/tui, cli/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/generate/image",
+   "sdk": "generate.image",
+   "clientAccessor": "experimental.generate.image",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.generate.image` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/generate/video",
+   "sdk": "generate.video.create",
+   "clientAccessor": "experimental.generate.video.create",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.generate.video.create` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/generate/video/:id",
+   "sdk": "generate.video.get",
+   "clientAccessor": "experimental.generate.video.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.generate.video.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/generate/decisions",
+   "sdk": "generate.decisions",
+   "clientAccessor": "experimental.generate.decisions",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.generate.decisions` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/integration",
+   "sdk": "integration.list",
+   "clientAccessor": "integration.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2184",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54",
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:1304",
+    "vendors/opencode/packages/tui/src/component/dialog-go-upsell.tsx:262"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/integration/:integrationID",
+   "sdk": "integration.get",
+   "clientAccessor": "integration.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `integration.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/integration/wellknown",
+   "sdk": "integration.wellknown.add",
+   "clientAccessor": "experimental.integration.wellknown.add",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.integration.wellknown.add` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/integration/:integrationID/connect/key",
+   "sdk": "integration.connect.key",
+   "clientAccessor": "integration.connect.key",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:568"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Connect dialog API-key confirm.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/integration/:integrationID/connect/external",
+   "sdk": "integration.connect.external",
+   "clientAccessor": "integration.connect.external",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:372"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Connect dialog external method mount.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/integration/:integrationID/connect/oauth",
+   "sdk": "integration.oauth.connect",
+   "clientAccessor": "integration.oauth.connect",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:617",
+    "vendors/opencode/packages/tui/src/component/dialog-go-upsell.tsx:332"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "OAuth connect dialog mount; Go upsell connect.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/integration/:integrationID/connect/oauth/:attemptID",
+   "sdk": "integration.oauth.status",
+   "clientAccessor": "integration.oauth.status",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:715",
+    "vendors/opencode/packages/tui/src/component/dialog-go-upsell.tsx:285"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Polled while an OAuth attempt dialog is open.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/integration/:integrationID/connect/oauth/:attemptID/complete",
+   "sdk": "integration.oauth.complete",
+   "clientAccessor": "integration.oauth.complete",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:694",
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:825"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Pasting the OAuth code.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/integration/:integrationID/connect/oauth/:attemptID",
+   "sdk": "integration.oauth.cancel",
+   "clientAccessor": "integration.oauth.cancel",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:746",
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:812",
+    "vendors/opencode/packages/tui/src/component/dialog-go-upsell.tsx:336",
+    "vendors/opencode/packages/tui/src/component/dialog-go-upsell.tsx:377"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Closing an OAuth attempt dialog.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/integration/:integrationID/connect/command",
+   "sdk": "integration.command.connect",
+   "clientAccessor": "integration.command.connect",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:423"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Command connect dialog mount.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/integration/:integrationID/connect/command/:attemptID",
+   "sdk": "integration.command.status",
+   "clientAccessor": "integration.command.status",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:478"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Polled while a command connect attempt is open.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/integration/:integrationID/connect/command/:attemptID",
+   "sdk": "integration.command.cancel",
+   "clientAccessor": "integration.command.cancel",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:431",
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:513"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Closing a command connect attempt.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/job",
+   "sdk": "job.list",
+   "clientAccessor": "experimental.job.list",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.job.list` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/location",
+   "sdk": "location.get",
+   "clientAccessor": "location.get",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/app.tsx:228",
+    "vendors/opencode/packages/client/src/solid/data.ts:771",
+    "vendors/opencode/packages/client/src/solid/data.ts:2132",
+    "vendors/opencode/packages/tui/src/context/data.tsx:45",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:290",
+    "vendors/opencode/packages/tui/src/component/dialog-workspaces.tsx:69",
+    "vendors/opencode/packages/tui/src/component/prompt/move.tsx:121"
+   ],
+   "calledByTui": "yes",
+   "trigger": "startup",
+   "triggerDetail": "Fallback at app.tsx:228 if fs.list fails (then fatal if it fails too); on every server.connected (data.ts:771); and location.syncInfo when LocationProvider.set(session.location) runs after the session loads. Also /cd and worktree dialogs.",
+   "kind": "read",
+   "blocksStartup": "unknown",
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/location/reload",
+   "sdk": "location.reload",
+   "clientAccessor": "location.reload",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/app.tsx:1110"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "/reload command.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/mcp",
+   "sdk": "mcp.list",
+   "clientAccessor": "mcp.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2186",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PUT",
+   "route": "/api/experimental/mcp/:server",
+   "sdk": "mcp.add",
+   "clientAccessor": "experimental.mcp.add",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.mcp.add` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/experimental/mcp/:server",
+   "sdk": "mcp.remove",
+   "clientAccessor": "experimental.mcp.remove",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.mcp.remove` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/mcp/:server/connect",
+   "sdk": "mcp.connect",
+   "clientAccessor": "experimental.mcp.connect",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-mcp.tsx:130"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "MCP dialog toggle on a disconnected server.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/mcp/:server/disconnect",
+   "sdk": "mcp.disconnect",
+   "clientAccessor": "experimental.mcp.disconnect",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-mcp.tsx:130"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "MCP dialog toggle on a connected server.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/mcp/resource",
+   "sdk": "mcp.resource.catalog",
+   "clientAccessor": "mcp.resource.catalog",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2188",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/client-mcp/token",
+   "sdk": "mcp.clientToken",
+   "clientAccessor": "experimental.mcp.client.token",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.mcp.client.token` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/client-mcp",
+   "sdk": "mcp.client",
+   "clientAccessor": null,
+   "callSites": [
+    "vendors/opencode/packages/client/src/mcp.ts:75",
+    "vendors/opencode/packages/client/src/mcp.ts:169",
+    "vendors/opencode/packages/tui/src/context/client-mcp.tsx:75",
+    "vendors/opencode/packages/tui/src/app.tsx:421"
+   ],
+   "calledByTui": "plugin-or-optional-only",
+   "trigger": "startup",
+   "triggerDetail": "WebSocket opened by <ClientMcp/> only when config experimental[\"client-mcp\"] is true (config/index.tsx:400-402); reconnects on server.connected and with backoff.",
+   "kind": "websocket",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/media/:hash",
+   "sdk": "media.get",
+   "clientAccessor": "experimental.media.get",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/util/media.ts:28",
+    "vendors/opencode/packages/tui/src/component/media-source.ts:27",
+    "vendors/opencode/packages/tui/src/prompt/restore.ts:20"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Lazily, when a transcript image or image-preview dialog renders a media:<hash> ref (bytes cached by hash), or a prompt restore needs it.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/message",
+   "sdk": "session.messages",
+   "clientAccessor": "message.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1884",
+    "vendors/opencode/packages/tui/src/routes/session/rows.ts:129",
+    "vendors/opencode/packages/client/src/solid/data.ts:1957",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:448",
+    "vendors/opencode/packages/client/src/promise/media.ts:33",
+    "vendors/opencode/packages/tui/src/context/session-tabs.tsx:323",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:904"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "rows.ts effect on [sessionID, connected] calls data.session.message.sync (newest page, order desc, media-ref header via withMediaRefs); loadMore pages older history on scroll-up or jumps (data.ts:1957). Errors are swallowed (rows.ts:143), so the frame renders but the transcript stays empty.",
+   "kind": "read",
+   "blocksStartup": true,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/migration/v1",
+   "sdk": "migration.v1.status",
+   "clientAccessor": "experimental.migration.v1.status",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/migration-overlay.tsx:22",
+    "vendors/opencode/packages/tui/src/app.tsx:1481"
+   ],
+   "calledByTui": "yes",
+   "trigger": "background-poll",
+   "triggerDetail": "MigrationOverlay is always mounted; 1s after mount it polls every 1s until status is completed (or error).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/model",
+   "sdk": "model.list",
+   "clientAccessor": "model.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2192",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54",
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:1305",
+    "vendors/opencode/packages/tui/src/mini/catalog.shared.ts:109"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/model/default",
+   "sdk": "model.default",
+   "clientAccessor": "model.default",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:649",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:464"
+   ],
+   "calledByTui": "plugin-or-optional-only",
+   "trigger": "startup",
+   "triggerDetail": "Only the mini frontend (tui/src/mini, `opencode mini` via cli/src/mini.ts) calls it; the full-screen TUI does not.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/permission/request",
+   "sdk": "permission.request.list",
+   "clientAccessor": "permission.request.list",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `permission.request.list` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/permission/saved",
+   "sdk": "permission.saved.list",
+   "clientAccessor": "permission.saved.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2097"
+   ],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "Only reachable through data.project.permission.sync (data.ts:2094-2098); nothing in tui/src, plugin/src or session-ui calls it, so the TUI never issues it (plugins could, through context.data).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PATCH",
+   "route": "/api/permission/saved/:id",
+   "sdk": "permission.saved.update",
+   "clientAccessor": "permission.saved.update",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `permission.saved.update` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/permission/saved/:id",
+   "sdk": "permission.saved.remove",
+   "clientAccessor": "permission.saved.remove",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `permission.saved.remove` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/permission",
+   "sdk": "session.permission.create",
+   "clientAccessor": "permission.create",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `permission.create` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/permission",
+   "sdk": "session.permission.list",
+   "clientAccessor": "permission.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2005",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:351",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:339",
+    "vendors/opencode/packages/tui/src/context/session-tabs.tsx:325",
+    "vendors/opencode/packages/tui/src/component/dialog-open.tsx:182",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:977"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Session route syncs permissions for the session (index.tsx:351, .catch) and for each descendant (index.tsx:339) once connected.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/permission/:requestID",
+   "sdk": "session.permission.get",
+   "clientAccessor": "permission.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `permission.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/permission/:requestID/reply",
+   "sdk": "session.permission.reply",
+   "clientAccessor": "permission.reply",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2015",
+    "vendors/opencode/packages/tui/src/routes/session/permission.tsx:137",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:279",
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:273"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Permission prompt answer; also automatic when permission mode is autoaccept.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/session/:sessionID/terminal/read",
+   "sdk": "persistentPty.read",
+   "clientAccessor": "experimental.persistentPty.read",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.persistentPty.read` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/session/:sessionID/terminal",
+   "sdk": "persistentPty.list",
+   "clientAccessor": "experimental.persistentPty.list",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/context/session-terminals.tsx:37",
+    "vendors/opencode/packages/tui/src/component/session-frame.tsx:80",
+    "vendors/opencode/packages/tui/src/context/session-terminals.tsx:73"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "SessionFrame createResource refreshes the session terminal list once server.info reports persistentPty capability; also on persistent-pty.* events and reconnect.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/session/:sessionID/terminal",
+   "sdk": "persistentPty.create",
+   "clientAccessor": "experimental.persistentPty.create",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/context/session-terminals.tsx:104",
+    "vendors/opencode/packages/tui/src/component/session-frame.tsx:215",
+    "vendors/opencode/packages/tui/src/context/client-mcp.tsx:60"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Show terminal pane with no terminal yet; client-MCP open_terminal tool.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/persistent-pty/shutdown",
+   "sdk": "persistentPty.shutdown",
+   "clientAccessor": "experimental.persistentPty.shutdown",
+   "callSites": [
+    "vendors/opencode/packages/client/src/pty-handoff.ts:37"
+   ],
+   "calledByTui": "plugin-or-optional-only",
+   "trigger": "startup",
+   "triggerDetail": "CLI service manager only, when the handoff call fails during background-server replacement.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/persistent-pty/handoff",
+   "sdk": "persistentPty.handoff",
+   "clientAccessor": "experimental.persistentPty.handoff",
+   "callSites": [
+    "vendors/opencode/packages/client/src/pty-handoff.ts:29",
+    "vendors/opencode/packages/client/src/effect/service.ts:135"
+   ],
+   "calledByTui": "plugin-or-optional-only",
+   "trigger": "startup",
+   "triggerDetail": "CLI service manager only, when replacing a version-mismatched background server before the TUI starts (effect/service.ts:98-102).",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/persistent-pty/:ptyID",
+   "sdk": "persistentPty.get",
+   "clientAccessor": "experimental.persistentPty.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.persistentPty.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PUT",
+   "route": "/api/experimental/persistent-pty/:ptyID",
+   "sdk": "persistentPty.update",
+   "clientAccessor": "experimental.persistentPty.update",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.persistentPty.update` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/persistent-pty/:ptyID/snapshot",
+   "sdk": "persistentPty.snapshot",
+   "clientAccessor": "experimental.persistentPty.snapshot",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/terminal-pane.tsx:182"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "TerminalPane connect() when a terminal pane is shown (also when a persisted selection mounts one).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/experimental/persistent-pty/:ptyID",
+   "sdk": "persistentPty.remove",
+   "clientAccessor": "experimental.persistentPty.remove",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.persistentPty.remove` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/persistent-pty/:ptyID/connect-token",
+   "sdk": "persistentPty.connectToken",
+   "clientAccessor": "experimental.persistentPty.connectToken",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/pty.ts:65",
+    "vendors/opencode/packages/tui/src/component/terminal-pane.tsx:189"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "TerminalPane connect(), before opening the terminal WebSocket.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/persistent-pty/:ptyID/connect",
+   "sdk": "persistentPty.connect",
+   "clientAccessor": null,
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/pty.ts:71",
+    "vendors/opencode/packages/client/src/solid/pty.ts:79",
+    "vendors/opencode/packages/tui/src/component/terminal-pane.tsx:189"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "WebSocket built from a path string after connectToken (no SDK accessor).",
+   "kind": "websocket",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/plugin",
+   "sdk": "plugin.list",
+   "clientAccessor": "plugin.list",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/plugin/context.tsx:540",
+    "vendors/opencode/packages/tui/src/plugin/context.tsx:564",
+    "vendors/opencode/packages/tui/src/plugin/context.tsx:570",
+    "vendors/opencode/packages/tui/src/feature-plugins/system/plugins.tsx:36"
+   ],
+   "calledByTui": "yes",
+   "trigger": "startup",
+   "triggerDetail": "PluginProvider effect on data.location.default() fires at mount (not deferred), then on every server.connected and plugin.updated; failures swallowed. Also the /plugins page.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/plugin/gui",
+   "sdk": "plugin.gui",
+   "clientAccessor": "plugin.gui",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `plugin.gui` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/plugin/check",
+   "sdk": "plugin.check",
+   "clientAccessor": "plugin.check",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/feature-plugins/system/plugins.tsx:168"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Plugins page check-for-updates.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/plugin/update",
+   "sdk": "plugin.update",
+   "clientAccessor": "plugin.update",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/feature-plugins/system/plugins.tsx:146"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Plugins page update a package plugin.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/project",
+   "sdk": "project.list",
+   "clientAccessor": "project.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2084",
+    "vendors/opencode/packages/client/src/solid/data.ts:778",
+    "vendors/opencode/packages/tui/src/component/dialog-open.tsx:82"
+   ],
+   "calledByTui": "yes",
+   "trigger": "event-driven",
+   "triggerDetail": "data.project.sync on every server.connected (data.ts:778); also the open-project dialog.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PATCH",
+   "route": "/api/project/:projectID",
+   "sdk": "project.update",
+   "clientAccessor": "project.update",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `project.update` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/provider",
+   "sdk": "provider.list",
+   "clientAccessor": "provider.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2193",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54",
+    "vendors/opencode/packages/tui/src/component/dialog-integration.tsx:1306",
+    "vendors/opencode/packages/tui/src/mini/catalog.shared.ts:108"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/provider/:providerID",
+   "sdk": "provider.get",
+   "clientAccessor": "provider.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `provider.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/pty",
+   "sdk": "pty.list",
+   "clientAccessor": "pty.list",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `pty.list` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/pty",
+   "sdk": "pty.create",
+   "clientAccessor": "pty.create",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `pty.create` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/pty/:ptyID",
+   "sdk": "pty.get",
+   "clientAccessor": "pty.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `pty.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PUT",
+   "route": "/api/pty/:ptyID",
+   "sdk": "pty.update",
+   "clientAccessor": "pty.update",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `pty.update` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/pty/:ptyID",
+   "sdk": "pty.remove",
+   "clientAccessor": "pty.remove",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `pty.remove` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/pty/:ptyID/connect-token",
+   "sdk": "pty.connectToken",
+   "clientAccessor": "pty.connect.token",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `pty.connect.token` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/pty/:ptyID/connect",
+   "sdk": "pty.connect",
+   "clientAccessor": null,
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No SDK accessor in the promise client; no literal route string in tui/src, client/src, plugin/src/tui, cli/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/reference",
+   "sdk": "reference.list",
+   "clientAccessor": "reference.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2194",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54",
+    "vendors/opencode/packages/tui/src/mini/catalog.shared.ts:98"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/rpc/:rpcID/:method",
+   "sdk": "rpc.call",
+   "clientAccessor": "rpc.call",
+   "callSites": [
+    "vendors/opencode/packages/client/src/promise/rpc.ts:102",
+    "vendors/opencode/packages/tui/src/feature-plugins/prompt/goal.tsx:21",
+    "vendors/opencode/packages/tui/src/feature-plugins/prompt/footer.tsx:53"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Built-in PromptFooter plugin calls goal RPC get (rpcID goal) when the composer session changes and on server.connected; errors ignored. Third-party plugins can also call context.client.rpc.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/info",
+   "sdk": "server.info",
+   "clientAccessor": "server.info",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/context/session-terminals.tsx:69",
+    "vendors/opencode/packages/client/src/service-probe.ts:55",
+    "vendors/opencode/packages/cli/src/services/server-connection.ts:42",
+    "vendors/opencode/packages/tui/src/component/devtools-bar.tsx:57",
+    "vendors/opencode/packages/tui/src/component/dialog-pair.tsx:22"
+   ],
+   "calledByTui": "yes",
+   "trigger": "startup",
+   "triggerDetail": "Before the TUI starts, the CLI checks server health (raw fetch in service-probe.ts:55 for the managed service, client.server.info for --server, fatal on failure). In the TUI, SessionTerminals reads capabilities on every server.connected to gate terminals. The devtools bar and pair dialog also call it.",
+   "kind": "read",
+   "blocksStartup": "unknown",
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/pair",
+   "sdk": "server.pair",
+   "clientAccessor": "server.pair",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-pair.tsx:22"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Pair dialog (server.pair command); builds /auth/connect/<code> link locally.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/auth/connect/:code",
+   "sdk": "server.connect",
+   "clientAccessor": "server.connect",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `server.connect` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session",
+   "sdk": "session.list",
+   "clientAccessor": "session.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:607",
+    "vendors/opencode/packages/client/src/solid/data.ts:1832",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:350",
+    "vendors/opencode/packages/tui/src/app.tsx:693",
+    "vendors/opencode/packages/tui/src/component/dialog-session-list.tsx:63",
+    "vendors/opencode/packages/tui/src/component/dialog-open.tsx:64",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.subagent.ts:1040"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "listChildren(parentID=session) runs inside the same Promise.all as session.get in data.session.sync with children:true (data.ts:1829-1833), so a failure sends the route home. Also --continue (app.tsx:693), and the session list and open dialogs.",
+   "kind": "read",
+   "blocksStartup": true,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/session/stats",
+   "sdk": "session.stats",
+   "clientAccessor": "experimental.session.stats",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/feature-plugins/system/stats.tsx:143"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Built-in stats page opened.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session",
+   "sdk": "session.create",
+   "clientAccessor": "session.create",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1719",
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1234"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Composer submit with no session yet (home screen); optimistic create.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/session/import",
+   "sdk": "session.import",
+   "clientAccessor": "experimental.session.import",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.session.import` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/session/:sessionID/export",
+   "sdk": "session.export",
+   "clientAccessor": "experimental.session.export",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1340",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1366"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Copy transcript / export transcript commands.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/active",
+   "sdk": "session.active",
+   "clientAccessor": "session.active",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:748",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:987"
+   ],
+   "calledByTui": "yes",
+   "trigger": "event-driven",
+   "triggerDetail": "data.ts handleEvent on every server.connected (first connect and each reconnect) to rebuild running-session status.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID",
+   "sdk": "session.get",
+   "clientAccessor": "session.get",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1831",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:350",
+    "vendors/opencode/packages/cli/src/commands/handlers/default.ts:59",
+    "vendors/opencode/packages/cli/src/session-target.ts:162",
+    "vendors/opencode/packages/tui/src/context/session-tabs.tsx:302",
+    "vendors/opencode/packages/client/src/solid/data.ts:788",
+    "vendors/opencode/packages/tui/src/ui/session-link.ts:45",
+    "vendors/opencode/packages/tui/src/component/dialog-open.tsx:147"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "CLI checks the --session ID exists before launching (default.ts:59). Then the session route calls data.session.sync(id,{children:true}) once connected (index.tsx:350); a failure shows a toast and closes the tab or goes home (index.tsx:355-374). Also re-read on many session.* events.",
+   "kind": "read",
+   "blocksStartup": true,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/session/:sessionID",
+   "sdk": "session.remove",
+   "clientAccessor": "session.remove",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-session-list.tsx:270"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Delete in session list dialog (double trigger).",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/fork",
+   "sdk": "session.fork",
+   "clientAccessor": "session.fork",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/dialog-fork.tsx:33",
+    "vendors/opencode/packages/tui/src/app.tsx:708",
+    "vendors/opencode/packages/tui/src/app.tsx:721",
+    "vendors/opencode/packages/cli/src/session-target.ts:115"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Fork dialog; at startup only with --fork (with --session or --continue).",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/agent",
+   "sdk": "session.switchAgent",
+   "clientAccessor": "session.switchAgent",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1283",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:1817"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Composer submit when the selected agent differs from the session agent (prepareAgent).",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/model",
+   "sdk": "session.switchModel",
+   "clientAccessor": "session.switchModel",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1289",
+    "vendors/opencode/packages/client/src/solid/data.ts:1756",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:1822"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Composer submit when selected model differs; /compact with a model.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PATCH",
+   "route": "/api/session/:sessionID",
+   "sdk": "session.update",
+   "clientAccessor": "session.update",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-session-rename.tsx:20",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1069",
+    "vendors/opencode/packages/tui/src/context/data.tsx:56"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Rename dialog or /rename; empty title asks for title generation.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/move",
+   "sdk": "session.move",
+   "clientAccessor": "session.move",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:303",
+    "vendors/opencode/packages/tui/src/component/dialog-workspaces.tsx:318",
+    "vendors/opencode/packages/tui/src/routes/session/location-missing.tsx:51"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "/cd inside a session, workspace dialog move, missing-location recovery.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/prompt",
+   "sdk": "session.prompt",
+   "clientAccessor": "session.prompt",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1817",
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1361",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:1757"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Composer submit (normal prompt) via data.session.prompt with optimistic admission.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/command",
+   "sdk": "session.command",
+   "clientAccessor": "session.command",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1320",
+    "vendors/opencode/packages/tui/src/feature-plugins/prompt/goal.tsx:111",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:1772"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Composer submit of a server slash command; goal dialog pause/resume/clear.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/session/:sessionID/skill",
+   "sdk": "session.skill",
+   "clientAccessor": "experimental.session.skill",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.session.skill` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/synthetic",
+   "sdk": "session.synthetic",
+   "clientAccessor": "session.synthetic",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1347"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Composer submit when an editor selection is attached; sent before the prompt.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/shell",
+   "sdk": "session.shell",
+   "clientAccessor": "session.shell",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1310",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:1602"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Composer submit in shell mode (!).",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/compact",
+   "sdk": "session.compact",
+   "clientAccessor": "session.compact",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1757",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1109",
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:919"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "/compact command.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/session/:sessionID/wait",
+   "sdk": "session.wait",
+   "clientAccessor": "experimental.session.wait",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1143",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:914"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Undo (/undo): interrupt, wait for idle, then stage revert.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/revert/stage",
+   "sdk": "session.revert.stage",
+   "clientAccessor": "session.revert.stage",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1144",
+    "vendors/opencode/packages/tui/src/routes/session/dialog-message.tsx:45"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "/undo or message dialog revert.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/session/:sessionID/revert",
+   "sdk": "session.revert.clear",
+   "clientAccessor": "session.revert.clear",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1159",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:2284"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "/redo or clicking the revert banner.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/revert/commit",
+   "sdk": "session.revert.commit",
+   "clientAccessor": "session.revert.commit",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1341"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Composer submit while the session has a staged revert.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/context",
+   "sdk": "session.context",
+   "clientAccessor": "session.context",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `session.context` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/diff",
+   "sdk": "session.diff",
+   "clientAccessor": "session.diff",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/feature-plugins/system/diff-viewer.tsx:151"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Built-in diff viewer panel in turn mode (opened by diff.open); refetched when the session goes idle.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/inbox",
+   "sdk": "session.inbox.list",
+   "clientAccessor": "session.inbox.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1639",
+    "vendors/opencode/packages/tui/src/routes/session/rows.ts:127",
+    "vendors/opencode/packages/tui/src/context/session-tabs.tsx:324",
+    "vendors/opencode/packages/client/src/promise/media.ts:45",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:976"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "rows.ts calls data.session.pending.sync(id) on session open and reconnect (error swallowed); session tabs prefetch it for background tabs after a delay.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/session/:sessionID/inbox/:inboxID",
+   "sdk": "session.inbox.cancel",
+   "clientAccessor": "session.inbox.cancel",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:773",
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:390"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Pending-prompt action cancel.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PATCH",
+   "route": "/api/session/:sessionID/inbox/:inboxID",
+   "sdk": "session.inbox.update",
+   "clientAccessor": "session.inbox.update",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:770",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:772",
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:393"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Pending-prompt action steer/queue.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/session/:sessionID/instructions/entries",
+   "sdk": "session.instructions.entry.list",
+   "clientAccessor": "experimental.session.instructions.entry.list",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.session.instructions.entry.list` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PUT",
+   "route": "/api/experimental/session/:sessionID/instructions/entries/:key",
+   "sdk": "session.instructions.entry.put",
+   "clientAccessor": "experimental.session.instructions.entry.put",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.session.instructions.entry.put` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/experimental/session/:sessionID/instructions/entries/:key",
+   "sdk": "session.instructions.entry.remove",
+   "clientAccessor": "experimental.session.instructions.entry.remove",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.session.instructions.entry.remove` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/generate",
+   "sdk": "session.generate",
+   "clientAccessor": "session.generate",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/feature-plugins/prompt/btw.tsx:69"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Built-in /btw plugin command.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/session/:sessionID/log",
+   "sdk": "session.log",
+   "clientAccessor": "experimental.session.log",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/devtools-bar.tsx:165"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Devtools bar debug dump (devtools on by config.debug.devtools or local channel); follow=false.",
+   "kind": "stream",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/interrupt",
+   "sdk": "session.interrupt",
+   "clientAccessor": "session.interrupt",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:525",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1142",
+    "vendors/opencode/packages/tui/src/routes/session/composer/subagents-tab.tsx:192",
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:382"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Interrupt key pressed twice; undo; interrupt subagent in composer tab.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/background",
+   "sdk": "session.background",
+   "clientAccessor": "session.background",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:545",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:1400"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Background-blocking-tools keybind/palette command while running.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/message/:messageID",
+   "sdk": "session.message",
+   "clientAccessor": "session.message.get",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:833",
+    "vendors/opencode/packages/client/src/solid/data.ts:293",
+    "vendors/opencode/packages/client/src/promise/media.ts:40",
+    "vendors/opencode/packages/tui/src/context/data.tsx:33",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:956"
+   ],
+   "calledByTui": "yes",
+   "trigger": "event-driven",
+   "triggerDetail": "On session.model.selected events for a loaded transcript (data.ts:833); and restoreFiles when the image_preview config is switched on (context/data.tsx:33).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/form",
+   "sdk": "session.form.list",
+   "clientAccessor": "session.form.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2055",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:352",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:339",
+    "vendors/opencode/packages/tui/src/context/session-tabs.tsx:326",
+    "vendors/opencode/packages/tui/src/component/dialog-open.tsx:183",
+    "vendors/opencode/packages/tui/src/mini/stream-v2.transport.ts:978"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Session route syncs forms for the session (index.tsx:352, .catch) and descendants (index.tsx:339) once connected.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/form",
+   "sdk": "session.form.create",
+   "clientAccessor": "session.form.create",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `session.form.create` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/session/:sessionID/form/:formID",
+   "sdk": "session.form.get",
+   "clientAccessor": "session.form.get",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `session.form.get` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/form/:formID/reply",
+   "sdk": "session.form.reply",
+   "clientAccessor": "session.form.reply",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2066",
+    "vendors/opencode/packages/tui/src/routes/session/form.tsx:272",
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:278"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Form prompt submit.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/session/:sessionID/form/:formID",
+   "sdk": "session.form.cancel",
+   "clientAccessor": "session.form.cancel",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2069",
+    "vendors/opencode/packages/tui/src/routes/session/form.tsx:470",
+    "vendors/opencode/packages/tui/src/mini/runtime.ts:287"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Form prompt cancel.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "PUT",
+   "route": "/api/session/:sessionID/environment",
+   "sdk": "session.environment",
+   "clientAccessor": "session.environment",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/app.tsx:535",
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1250"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "App effect once connected, the session info is loaded and terminal env vars exist (local server only: default.ts:145); re-runs on reconnect. Also after an optimistic create.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/session/:sessionID/view",
+   "sdk": "session.view",
+   "clientAccessor": "session.view",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/context/session-tabs.tsx:254"
+   ],
+   "calledByTui": "yes",
+   "trigger": "event-driven",
+   "triggerDetail": "When the terminal is focused, the route is a session, and the root session is unread at a new idle watermark, it posts viewed (runs even with tabs disabled).",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/shell",
+   "sdk": "shell.list",
+   "clientAccessor": "shell.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1531",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/shell",
+   "sdk": "shell.create",
+   "clientAccessor": "shell.create",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `shell.create` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/shell/:id",
+   "sdk": "shell.get",
+   "clientAccessor": "shell.get",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-shell-output.tsx:49"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Shell output dialog while the shell is running.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/shell/:id/output",
+   "sdk": "shell.output",
+   "clientAccessor": "shell.output",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:3061",
+    "vendors/opencode/packages/tui/src/routes/session/index.tsx:3102",
+    "vendors/opencode/packages/tui/src/component/dialog-shell-output.tsx:54"
+   ],
+   "calledByTui": "yes",
+   "trigger": "background-poll",
+   "triggerDetail": "Transcript shell tool row polls every 1s while its background shell is running (index.tsx:3092-3103), drains on exit; also the shell output dialog.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/shell/:id",
+   "sdk": "shell.remove",
+   "clientAccessor": "shell.remove",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/routes/session/composer/shell-tab.tsx:104"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Kill shell command in composer shell tab.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/skill",
+   "sdk": "skill.list",
+   "clientAccessor": "skill.list",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2206",
+    "vendors/opencode/packages/client/src/solid/data.ts:2141",
+    "vendors/opencode/packages/tui/src/context/data.tsx:46",
+    "vendors/opencode/packages/tui/src/context/location.tsx:34",
+    "vendors/opencode/packages/tui/src/context/location.tsx:54",
+    "vendors/opencode/packages/tui/src/component/dialog-skill.tsx:28"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Per-location catalog in data.location.sync (data.ts:2141-2157); LocationProvider runs it once the session route sets the session location (index.tsx:199) and again on each server.connected; reloaded on matching *.updated events. Errors retried, composer not blocked (location.tsx:32-35).",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/usage/limits",
+   "sdk": "usage.limits",
+   "clientAccessor": "experimental.usage.limits",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1529",
+    "vendors/opencode/packages/tui/src/component/usage.tsx:47",
+    "vendors/opencode/packages/tui/src/component/prompt/index.tsx:1576",
+    "vendors/opencode/packages/tui/src/component/usage.tsx:75",
+    "vendors/opencode/packages/tui/src/component/usage.tsx:221"
+   ],
+   "calledByTui": "yes",
+   "trigger": "session-open",
+   "triggerDetail": "Composer loads limits when the selected model is served by OpenCode Console and none are loaded; /usage dialog reloads; reloaded after session.execution.succeeded when already loaded.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/vcs/init",
+   "sdk": "vcs.init",
+   "clientAccessor": "vcs.init",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `vcs.init` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/vcs",
+   "sdk": "vcs.get",
+   "clientAccessor": "vcs.get",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:1528",
+    "vendors/opencode/packages/client/src/solid/data.ts:777",
+    "vendors/opencode/packages/client/src/solid/data.ts:2111",
+    "vendors/opencode/packages/tui/src/context/session-tabs.tsx:312"
+   ],
+   "calledByTui": "yes",
+   "trigger": "event-driven",
+   "triggerDetail": "On every server.connected (data.ts:777), in data.location.sync, for each tab location, and on vcs.branch.updated events.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/vcs/base",
+   "sdk": "vcs.base",
+   "clientAccessor": "vcs.base",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/feature-plugins/system/diff-viewer.tsx:127"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Diff viewer in committed/branch mode.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/vcs/status",
+   "sdk": "vcs.status",
+   "clientAccessor": "vcs.status",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-workspaces.tsx:257"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Workspace removal that needs force: shows changed files.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/vcs/branch",
+   "sdk": "vcs.branch.list",
+   "clientAccessor": "vcs.branch.list",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/feature-plugins/system/diff-viewer.tsx:268"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Diff viewer branch picker search.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/vcs/diff",
+   "sdk": "vcs.diff",
+   "clientAccessor": "vcs.diff",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/feature-plugins/system/diff-viewer.tsx:163"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Diff viewer loads working/branch diff.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/experimental/voice/models",
+   "sdk": "voice.models",
+   "clientAccessor": "experimental.voice.models",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.voice.models` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/experimental/voice/session",
+   "sdk": "voice.session",
+   "clientAccessor": "experimental.voice.session",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `experimental.voice.session` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/websearch/provider",
+   "sdk": "websearch.providers",
+   "clientAccessor": "websearch.providers",
+   "callSites": [
+    "vendors/opencode/packages/client/src/solid/data.ts:2201"
+   ],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "data.location.websearch.refresh runs on config.updated/websearch.updated only when hasLocation(\"websearch\") is already true; no TUI code ever calls refresh first, so in practice it is never issued.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/websearch",
+   "sdk": "websearch.query",
+   "clientAccessor": "websearch.query",
+   "callSites": [],
+   "calledByTui": "no",
+   "trigger": "never",
+   "triggerDetail": "No caller of client accessor `websearch.query` (or the literal route) in tui/src, client/src (non-generated), plugin/src, session-ui, ui/src.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "GET",
+   "route": "/api/worktree",
+   "sdk": "worktree.list",
+   "clientAccessor": "worktree.list",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-open.tsx:122",
+    "vendors/opencode/packages/tui/src/component/dialog-workspaces.tsx:83"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Open/workspaces dialogs.",
+   "kind": "read",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/worktree",
+   "sdk": "worktree.create",
+   "clientAccessor": "worktree.create",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-open.tsx:463",
+    "vendors/opencode/packages/tui/src/component/prompt/move.tsx:41",
+    "vendors/opencode/packages/tui/src/routes/session/location-missing.tsx:40"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Create workspace from dialogs or move flow.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "DELETE",
+   "route": "/api/worktree",
+   "sdk": "worktree.remove",
+   "clientAccessor": "worktree.remove",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-workspaces.tsx:244",
+    "vendors/opencode/packages/tui/src/component/dialog-workspaces.tsx:270"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Remove workspace (and forced retry).",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  },
+  {
+   "method": "POST",
+   "route": "/api/worktree/refresh",
+   "sdk": "worktree.refresh",
+   "clientAccessor": "worktree.refresh",
+   "callSites": [
+    "vendors/opencode/packages/tui/src/component/dialog-open.tsx:133",
+    "vendors/opencode/packages/tui/src/component/dialog-workspaces.tsx:107"
+   ],
+   "calledByTui": "yes",
+   "trigger": "user-action",
+   "triggerDetail": "Once per project when open dialog loads worktrees; workspaces dialog refresh.",
+   "kind": "write",
+   "blocksStartup": false,
+   "evidence": "seen"
+  }
+ ],
+ "notes": "Search scope: accessor-pattern search (`.<clientAccessor>(`, whitespace/newline tolerant) plus literal route-string search over P/tui/src, P/client/src (generated dirs excluded), P/plugin/src, P/session-ui, P/ui/src, and P/cli/src for the launch path. Hits whose receiver was the data store (`data.session.get`, `data.location.model.list`, ...) were classified as store reads, not HTTP. 'never' entries (calledByTui=no) had no SDK caller and no literal route in those directories; they remain reachable by third-party TUI plugins through context.client (plugin/api.tsx:177), which this map cannot enumerate. calledByTui=plugin-or-optional-only means: experimental config flag (client-mcp WebSocket), mini frontend only (model.default), or CLI background-service replacement only (persistentPty.handoff/shutdown). Built-in feature plugins (diff viewer, stats, plugins page, btw, goal footer) count as 'yes' because builtins.ts always loads them. Partial or uncertain: (a) websearch.providers \u2014 data.ts:2201 refresh runs only on config.updated/websearch.updated when the store already holds websearch data, and nothing in the TUI loads it first, so it is marked never in practice. (b) permission.saved.list \u2014 data.project.permission.sync exists (data.ts:2097) but no TUI caller. (c) blocksStartup for location.get and server.info is 'unknown' because it depends on path: fatal only as the app.tsx:228 fallback or the --server health check. (d) Exact ordering inside startup steps 6-8 is from reading code (effects gated on connection status run before the 10ms-batched server.connected event handlers); not observed at runtime. (e) Mini-frontend call sites were taken from grep receivers and not each opened. Six inventory entries have no client accessor: artifacts.view, fs.read, generate.textLegacy, mcp.client (WebSocket, used when the flag is on), persistentPty.connect (WebSocket, used), pty.connect (no TUI use; the TUI uses persistent PTY instead of /api/pty)."
+}

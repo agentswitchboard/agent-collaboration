@@ -1,0 +1,45 @@
+   probe retry                   +
+
+  ┃                                                                                                 probe retry
+  ┃  question a0000001z
+  ┃
+
+     ROUND8-LIVE-BASE HEALTH-FLOW-1 HEALTH-FLOW-2
+
+     Fixture · Fixture model · 1.0s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                      ⬖ Getting started                ✕
+
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+
+                                                                                                        Connect from 75+ providers to
+  STALE VIEW | Checking | Read-only                                                                     use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃  FIXTURE-DRAFT-RETRY
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/ru…/retry-lead-retry/tmp/agentswitchboard-tui-cJVxuV/cwd  shift+tab agents  ctrl+p commands    /…/tmp/agentswitchboard-tui-cJVxuV/cwd
+

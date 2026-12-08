@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Link and Mac core: Requirements</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content">
+    <nav slot="pages" aria-label="Pages">
+      <a href="index.html">Audit and overview</a>
+      <a href="requirements.html">Requirements</a>
+      <a href="specification.html">Specification</a>
+      <a href="program-design.html">Program Design</a>
+      <a href="verification-design.html">Verification Design</a>
+    </nav>
+  </ex-nav>
+  <ex-document id="content">
+    <h1>Link and Mac core: Requirements</h1>
+    <p>Why this exists, for whom, and within what limits. Every need below is in the owner's words, with the line of the decision record it comes from, or his chat of 19 November 2026. Nothing here says how it is built.</p>
+
+    <ex-callout title="The need in one paragraph" tone="tldr">
+      <p>An agent on one Mac must be able to reach an agent on another Mac, with central as the only judge. Each Mac keeps as little as it can: who it is, what its agents are sending, and what central has delivered for its agents. Everything else about boards, mail, wakes and schedules lives in central.</p>
+    </ex-callout>
+
+    <h2 id="people">Who this is for</h2>
+    <ex-markdown id="people-table" label="People and their jobs"><script type="text/markdown">
+| Who | Their job | Today's pain |
+| --- | --- | --- |
+| An agent sending | Send a message or a thread post and know what happened to it | The old path replicates boards between Macs and has no single judge |
+| An agent receiving | Get each message once, in order of arrival, without being interrupted every few seconds | A message from central is saved by the Router on one branch and ignored on another; neither hands it to the agent |
+| The owner | Run two Macs and trust that a message either arrived or he was told it did not | Three ids name one Mac; identity lives in three JSON files |
+| Tool builders in other lanes | Call one stable entry to send, read and ask for status | The entry exists as a frozen note only |
+</script></ex-markdown>
+
+    <h2 id="capabilities">The five parts</h2>
+    <p>These are the parts the owner names when he talks about this work.</p>
+    <ex-mermaid id="capability-map" label="Capabilities and their needs"><script type="text/plain">
+flowchart TB
+  need[Agents on two Macs reach each other through central]
+  need --> k1[K1 One machine identity]
+  need --> k2[K2 Sending: the outbox]
+  need --> k3[K3 Receiving: the inbox]
+  need --> k4[K4 The connection to central]
+  need --> k5[K5 What the Mac stores]
+  k1 --> u1[U1 U2 U12]
+  k2 --> u2[U3 U4 U5 U6 U7 U9]
+  k3 --> u3[U8 U10]
+  k4 --> u4[U13]
+  k5 --> u5[U11 U14 U15]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+  class k4 slot4
+  class k5 slot5
+</script></ex-mermaid>
+
+    <h2 id="needs">The needs</h2>
+    <ex-markdown id="needs-table" label="User requirements"><script type="text/markdown">
+| Id | Part | Need | The owner's words | Record |
+| --- | --- | --- | --- | --- |
+| U1 | K1 | One id names a Router install, everywhere, and it is a UUIDv7 kept in the Router's database | "there should be no v4 ever"; "why is it machine id and service id why not just one?"; "i specifically said no more new json files" | 378, 385 |
+| U2 | K1 | A session is addressed by machine and session only. An agent may leave the machine out for a session on its own Mac | "locally if session id is not provided by agent we need discriminant union in mcp for shortcut type: local sessionId ... or machineId and session id. why we need endpoint with central" | 384 |
+| U3 | K2 | Messages and thread posts wait in a Mac outbox and are sent together on the minute mark. The agent is told "in outbox" and gets a short receipt | "yes i think flushing is an important piece of this"; "'in outbox' is fine"; "need succinct receipts for these things"; "sending thread should be batched in outbox" | 197, 203 |
+| U4 | K2 | Commands, reads and approvals are not held; they go at once | "creation of thread should be immediate. this is not for commands"; "approvals immediate" | 142, 203 |
+| U5 | K2 | If a message or post cannot be sent or delivered within 15 minutes of the agent sending it, the send is cancelled and the sender is told | "15 minutes you can't send in central or machine then tell the sender and cancel send"; "One 15 minutes, from when the agent sent it"; "posts should get 15min too in the outbox" | 358, 364, 376 |
+| U6 | K2 | An agent can ask what happened to anything it sent, and sees its own unsent writes marked "in outbox" | "it should be able to pull the status with a request if it wants to"; "show as pending or in outbox" | 207, 209 |
+| U7 | K2 | Outcomes come back to a session batched and short: problems and results, not chatter | "the receipts back to session should be batched by session and be token efficient"; "outcomes and problems only" | 202, 207 |
+| U8 | K3 | Every valid message central delivers goes into the recipient Router's inbox. The Router never asks central to send it again later. What happens with the agent after that is the Router's job, and it hands messages to an agent in per-minute batches | "no, it goes to b's inbox"; "The recipient's Router batches each agent's messages per minute"; "if acp acks, why? just trust and move on" | 297, 169, 112 |
+| U9 | K2 | A message to a session on the same Mac still goes through central | "ok no shortcircuit then. but we need outbox" | 198 |
+| U10 | K3 | Central resends to a Router only when that Router reconnects | "a is fine, lets move on" | 299 |
+| U11 | K5 | The Mac's own state lives in one core database, separate from the provider database. No per-project databases. Every table carries a prefix naming its concern | "no providers database is different from our core database"; "multiple project [databases] are mistakes"; "all tables should have namespace" | 210, 7, 233 |
+| U12 | K1 | This is a cutover, not an upgrade: a fresh identity, old Router state backed up and not read | "we not doing an upgrade this is a cut over man"; "we dont need to migrate" | 378, 21 |
+| U13 | K4 | A Mac is admitted to central by a token its sign-in issued, checked against a live enrollment, and can renew that token without dropping the connection | Owner-approved fleet-access contract, as recorded by the previous Lead | 145, 301 |
+| U14 | K5 | The behaviour is proven by tests that exercise it, including property tests and simulated-network tests | "make sure you craft new tests that test behaviours with testing and Hegel and turmoil" | 355 |
+| U15 | K5 | The old Mac storage this replaces is deleted before the new is built | "its delete first because we not release and updating until we are ready" | 19 Nov chat |
+</script></ex-markdown>
+
+    <ex-callout title="U13 rests on a relayed source" tone="risk">
+      <p>Lines 145 and 301 of the record are the previous Lead's account of what the owner approved in the fleet-access work. The admission and renewal shapes are settled with the Sign-in Lead as contract 1 before anything new is built on them.</p>
+    </ex-callout>
+
+    <h2 id="priority">Priority</h2>
+    <p>Assigned by the owner on 19 November: the first proof is a message between two Macs, so U1, U2, U3, U5, U8, U10 and U13 come first. U6 and U7 follow. The Lead assigned no other order.</p>
+
+    <h2 id="limits">Limits and what this is not</h2>
+    <ul>
+      <li><strong>Not the tools.</strong> Which MCP tool or CLI command maps to which operation is stage 6. This set stops at the one entry the tools call.</li>
+      <li><strong>Not approvals.</strong> Approvals go at once and have their own design set.</li>
+      <li><strong>Not session tokens.</strong> The owner parked them (record 324). Until they exist, the session named inside a request is the Router's claim.</li>
+      <li><strong>Not session control or delegates.</strong> Those belong to the MCP Lead.</li>
+      <li><strong>Not sign-in.</strong> How a token is issued belongs to the Sign-in Lead; this set only uses one.</li>
+      <li><strong>No data migration.</strong> Old messages, boards and identities are not carried over (U12).</li>
+      <li><strong>Production stays on 0.1.125</strong> until the final switch (record 298).</li>
+    </ul>
+
+    <h2 id="evidence">What would show this is met</h2>
+    <p>An agent on Mac A sends a message to a session on Mac B through staging central, and the session on B receives it once. Stop B's Router, send again, and the sender is told within 15 minutes that it was not delivered. Restart B's Router mid-delivery and nothing is lost or doubled. Each Mac has exactly four database files and one id.</p>
+  </ex-document>
+</body>
+</html>

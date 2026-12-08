@@ -1,0 +1,45 @@
+   probe restore-offer           +
+
+  ┃                                                                                                 probe restore-offer
+  ┃  question a0000001z
+  ┃
+
+     ROUND9-CACHED-LIVE-TAIL
+
+     Fixture · Fixture model · 1.0s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                      ⬖ Getting started                ✕
+
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+  STALE VIEW | Read-only
+                                                                                                        Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃  FIRST-REFUSED-DRAFT
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/restore-offer-lead/tmp/agentswitchboard-tui-12VsN2/cwd    shift+tab agents  ctrl+p commands    /…/tmp/agentswitchboard-tui-12VsN2/cwd
+

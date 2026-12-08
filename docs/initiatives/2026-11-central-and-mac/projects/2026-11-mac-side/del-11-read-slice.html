@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-11, the read slice</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../2026-11-mac-cutover/index.html#DEL-11">Back to the records</a></p>
+<h1>DEL-11 · The read slice: inspect, optionally load, then watch a session, through types-only crates</h1>
+<p><strong>In one sentence:</strong> three crates of types for seeing a session, asking for a saved one to be loaded, and watching it, published with a schema and examples so the Phase 2 client can build its side; the Router serves none of it until the whole approval system and sessions in central exist.</p>
+<p>Written by the Mac Lead on 22 November 2026; third revision, the same day, after the one confirmation review. That review failed it on five points and was right; each is answered below, either by a correction or by holding the type it concerns. No further review round: the plan for the part built now is checked by me and by code review. The first revision failed one independent review, which was right: it still carried the interim admission rule you rejected, it would have published central's internal ids, and its load and version rules were not usable. It carries out rule R43 on <a href="../2026-11-mac-cutover/index.html#read-rules">the entity page</a> and is checked by V10. Facts about today's code are from a helper's reading of main and the reviewer's; I have not re-checked their line references. Names are proposals. Nothing is built.</p>
+
+<ex-callout title="What state this is in" tone="risk">
+<p><strong>A narrow part is being built now, privately; the rest is held.</strong> Built now, as types with their proof, with no export and nothing served: the identifiers, the two load requests, and positions (<a href="../2026-11-mac-cutover/index.html#cut">the cut</a>). Held, each for a named decision: the answers to a load, how a watch ends, what paging promises, the ids of a turn, an item and a call, and the two shapes that come from the approval system. Nothing is published to the Phase 2 client until the held decisions are made.</p>
+</ex-callout>
+
+<h2 id="flow">What the client does with it</h2>
+<ex-mermaid id="flow-pic" label="Inspect, then ask for a load only if needed, then watch. Watching never loads. Every request is admitted first" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant C as Phase 2 client
+  participant R as Router, session endpoint
+  participant H as Session events
+  Note over C,R: every request is admitted through the approval system first, or refused with nothing revealed
+  C->>R: inspect (machine id, session id)
+  R-->>C: ready to watch, or saved not loaded, or unavailable
+  Note over C,R: only if saved not loaded, and only if the client asks
+  C->>R: load (same name, an operation id the client made up first)
+  R-->>C: refused, pending, uncertain, or completed with what is now watchable
+  C->>R: ask about that load (same operation id)
+  R-->>C: the same answer, without loading again
+  C->>R: watch, fresh
+  R->>H: fix one point: history up to it, live after it
+  R-->>C: kept records, each with its position
+  R-->>C: end-of-history marker (the newest position issued at that point)
+  R-->>C: live records
+  R-->>C: end, with the reason
+  C->>R: watch, resume from my last position
+  R-->>C: continues, or one "start again" if the position is no longer good
+</script></ex-mermaid>
+
+<h2 id="public">What is public on the wire, and what stays inside the Router</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Thing</th><th scope="col">Public</th><th scope="col">Stays inside</th></tr></thead>
+<tbody>
+<tr><td>The session's name</td><td>Machine id and session id, central's checked pair</td><td>The harness's own routing keys</td></tr>
+<tr><td>Registration at central</td><td>Nothing but what follows from it: whether the session can be read</td><td>Central's session key and the enrollment id. The Router asks central and checks; a client never sees those ids</td></tr>
+<tr><td>Who is calling</td><td>A claim may be sent, or none</td><td>The proof, and the result of checking it. It is never written into a reply or an event and cannot be built from a claim</td></tr>
+<tr><td>A refusal</td><td>One shape that reveals nothing about the session</td><td>Why</td></tr>
+<tr><td>Positions in a watch</td><td>The whole position: the session, the Host run, the history it came from, how far it got</td><td>How the Router stores history</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="crates">The three crates</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Crate (name proposed)</th><th scope="col">Holds</th><th scope="col">May depend on</th></tr></thead>
+<tbody>
+<tr><td>1 · Identifiers</td><td>Central's existing identifier crate, kept under its name. Used as they are: the pair (<code>SessionRef</code>), the Router's run (<code>RouterRunId</code>) and the approval request (<code>ApprovalRequestId</code>); no second type for any of them. Added now: one checked id for an operation, which the caller makes before it sends. Held: ids for a turn, an item and a call, until it is decided who makes each. No way to make up a value here</td><td>Nothing of ours</td></tr>
+<tr><td>2 · Session payloads</td><td>The inspect request and its results; the load request, its outcomes and the question about a load; the events a watch carries; the refusal</td><td>Crate 1</td></tr>
+<tr><td>3 · Session calls</td><td>Which requests exist and in which version; the watch request (fresh or resume); a position; the watch's records and its end; the names of a watch call's states</td><td>Crates 1 and 2</td></tr>
+</tbody>
+</table>
+</div>
+<ex-code id="key-types" label="The types that carry the rules (signatures only; the two marked OPEN wait for the approval system's shared types)" lang="rust"><script type="text/plain">
+// Crate 1
+// SessionRef { machine_id: MachineId, session_id: SessionId } already exists in workspace-ids and is used as it is.
+pub struct SessionOperationId(/* checked UUIDv7, made by the caller */);   // BUILT NOW
+
+// Crate 2
+pub enum InspectResult {
+    ReadyToWatch { target: SessionRef, harness: HarnessKind, run: WatchableRun, pending: PendingView },
+    SavedNotLoaded { target: SessionRef, harness: HarnessKind },
+    Unavailable { reason: ReadUnavailable },
+}
+pub enum ReadRefusal { NotAdmitted }                    // one shape, nothing about the session
+// OPEN: how "this call is waiting for your approval" is answered. From the approval system's types.
+// OPEN: PendingView. Two parts: requests this session is asked to decide (from central: unavailable,
+//       or available and possibly empty) and this session's own waits (from the Mac: status only).
+
+pub struct LoadRequest { pub target: SessionRef, pub operation_id: SessionOperationId }
+pub struct LoadQuery   { pub target: SessionRef, pub operation_id: SessionOperationId }   // read-only
+pub struct LoadResult  { pub target: SessionRef, pub operation_id: SessionOperationId, pub outcome: LoadOutcome }
+pub enum LoadOutcome {
+    Refused { reason: LoadRefused },                    // nothing was started
+    Pending,                                            // admitted, not finished; ask again with LoadQuery
+    Uncertain { reason: LoadUncertain },                // may have started; never sent again automatically
+    Completed { report: ActivationReport },             // says what can be watched now
+}
+pub struct ActivationReport { pub run: WatchableRun, pub history: HistoryAvailability, pub setup: SetupReport }
+
+// Crate 3
+pub struct Continuation {                               // a position is only good for the stream it came from
+    pub target: SessionRef,
+    pub router_run_id: RouterRunId,
+    pub history_epoch: HistoryEpoch,                    // decimal text on the wire
+    pub after: IssuedPosition,                          // decimal text on the wire
+}
+pub enum WatchStart { Fresh { target: SessionRef }, Resume { position: Continuation } }   // one target
+pub enum WatchRecord {
+    Kept { position: Continuation, event: SessionEvent },
+    SnapshotEnd { cut: Continuation, pending: PendingView },
+    Live { position: Continuation, event: SessionEvent },
+    StartAgain { reason: StartAgainCause },             // carries no position
+    // TooLarge removed 1 Dec 2026: every item fits one frame (session-stream R32); an over-limit frame is a protocol error, not an ending
+}
+pub struct WatchFrame { pub ordinal: FrameOrdinal, pub record: WatchRecord }   // 1, 2, 3 within one call
+pub struct WatchEnd { pub ordinal: FrameOrdinal, pub reason: WatchEndReason }
+</script></ex-code>
+
+<h2 id="rules">The rules, decided</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td>Version and shape</td><td>Each request is registered under a name that carries its version. An unknown version is refused from the name alone, before the body is read. For a known version the body is read strictly, and a wrong shape, including the old three-part address anywhere inside it, is refused before anything is looked up or started. These two are errors of the protocol, each a closed type that says what to send. They are separate from "not admitted", which says nothing</td></tr>
+<tr><td>A call that waits for approval</td><td>Answered at once with a ticket of its own, which shows that caller only the state of its own call, and no session data. It is not the approval request's id, and it is not a load that is pending. The shape comes from the approval system</td></tr>
+<tr><td>Load is a change</td><td>It starts an agent program, so it is admitted on its own and carries an operation id the caller holds first. Sending the same load again with the same id returns the earlier answer and starts nothing. The same id with a different target is a conflict. Asking about a load never starts one</td></tr>
+<tr><td>What "completed" means</td><td>A completed load says what is now watchable, whether history is available, and what setup was applied or not confirmed. It never just says "loaded"</td></tr>
+<tr><td>Positions</td><td>Written as decimal text and read exactly. A position names its session, the Host run and the history it came from. A position that is well formed but old is not a malformed request: it is answered "start again" when the watch is admitted. A caller who is not admitted is refused before any position is compared</td></tr>
+<tr><td>The end-of-history marker</td><td>It carries the newest position issued when the watch began, including when history is empty and when that position is beyond the last kept record. Live records come strictly after it. Kept positions may have gaps</td></tr>
+<tr><td>A page that ends early</td><td>A watch call that ends before the marker returns kept records only. The next call resumes from the last one received and takes a new point in time; the marker appears in the call that finishes the history</td></tr>
+<tr><td>One record, sent twice</td><td>Records in one call are numbered 1, 2, 3, with the end last. Live notifications are a prefix; the final result is the complete list. The same number with the same content is one record, including copies that arrive after the end notice. A gap in the final list, a different record under a used number, or anything beyond the end is an error</td></tr>
+<tr><td>Pending approvals</td><td>History may show that a request was made, never as something to answer. Two lists are kept apart: requests this session has been asked to decide come from central, with what is asked; "this session is itself waiting" is the Mac's own fact and is a status only, with no content. Neither is guessed from history</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="scope">Scope</h2>
+<ul>
+<li><strong>In:</strong> the types above, their strict reading and writing, the schema and examples, and the build rules that keep the three crates free of logic.</li>
+<li><strong>Codex:</strong> its inspect, load and read-only watch are built by the Schema Lead in DEL-02 against these same types. Today's Codex watch resumes the thread and its load drops the caller's id; the new ones do neither.</li>
+<li><strong>Not served yet:</strong> the Router answers these requests only after the whole approval system is done with central and sessions exist in central (<a href="decision-read-slice-admission.html#mac-cutover/D34">D34</a>). No stand-in for either is built, and no test pretends to be central.</li>
+<li><strong>Out:</strong> create, prompt, settings, interrupt, answering approvals, launches. Today's tools are neither changed nor promised: this deliverable adds a new set of requests and owes the old ones nothing.</li>
+</ul>
+
+<h2 id="paging">What paging promises, and how a watch ends (decided)</h2>
+<p>Decided by me on 22 November after the Phase 2 agent answered from its client's design: it renders and pages its own local view and needs the latest state of each item, not every intermediate version. So the Router keeps no frozen copy per watch.</p>
+<ul>
+<li><strong>A resume continues the latest kept view</strong> after the last position the client processed, in the same session, Router run and history. Positions may have gaps, and an item updated twice between two calls is seen once, in its newest version.</li>
+<li><strong>A kept record rebuilds its item alone.</strong> The client may never have seen the item start. Each kept record carries the item's stable id and where it sits in the transcript, which does not change when the item is updated. This is an obligation on the Router's history, checked when serving is built.</li>
+<li><strong>A real loss is never a successful end of history.</strong> If something the view needs is gone, the watch ends "start again"; the end-of-history marker is only sent when everything required was delivered.</li>
+<li><strong>Every ending says one of three things.</strong> Continue, with the exact position to continue from, valid only once the client has taken everything up to it; a page that made no progress says so with its own reason, so a client cannot loop. Start again, with the reason (the Router restarted, the history was reset, the client fell too far behind) and no position. Stop, with the reason (the session is closed or unavailable) and no position. A connection that just drops is none of these, and the client moves no further than the last record it fully processed.</li>
+</ul>
+
+<h2 id="order">Build order for the whole slice, after the held decisions</h2>
+<ex-trace id="del11-order" label="Types and their proof first; serving last and gated">
+<details open><summary>1 · Identifiers</summary><p>Added to central's crate without changing anything it has. Central's own builds, including its wasm and schema ones, are checked unchanged.</p></details>
+<details open><summary>2 · Inspect</summary><p>Results and the refusal. Proof: a deliberately weakened reader that lets a malformed "ready" through is caught by an exact refusal assertion.</p></details>
+<details open><summary>3 · Load and the question about a load</summary><p>Both requests and their answers together.</p></details>
+<details open><summary>4 · Watch and versions</summary><p>Positions, records, numbering, the names of the call's states. Fixed example sequences cover every rule in the table above.</p></details>
+<details open><summary>5 · The export</summary><p>Schema and examples generated by a separate small tool that depends on the types, not by the MCP server. The examples include the cases the Phase 2 client asked for.</p></details>
+<details open><summary>6 · Build rules</summary><p>Exact allowed dependencies per crate and per feature, checked for the native, wasm and schema-generating builds separately, plus a small outside crate with its own lockfile that uses the request, reply and stream types.</p></details>
+<details><summary>7 · The Router serves it (Stage 2, gated on M2 admission)</summary><p>Strictly after real sessions in central (<code>sessions/DEL-03</code>) and the whole approval system (<code>approvals/DEL-08</code>) per <code>D34</code> and <code>initiative/D104</code>. Order: (a) <code>session-stream/DEL-14</code> implements the hub watch port (<code>V17</code>); (b) <code>mac-cutover/DEL-15</code> serves <code>/mcp/session</code> over that port and runs direct admitted endpoint proof <code>V10</code>; (c) <code>daemon-gateway-tui/DEL-02</code> runs the mandatory real Phase 2 TUI + <code>agentstudio-daemon</code> live journey (<code>V2</code>).</p></details>
+</ex-trace>
+
+<h2 id="unchecked">What is not settled or not checked</h2>
+<ul>
+<li>The two open shapes above, with the Central Lead.</li>
+<li>Every decision named in the right column of <a href="../2026-11-mac-cutover/index.html#cut">the cut</a>.</li>
+<li>The Router run in a position must be the same run the Router registers with central. Today the watch uses a different value; joining them is serving work.</li>
+<li>Which reasons for "unavailable" may be shown to an admitted caller.</li>
+<li>Whether today's kept history can rebuild an item from its newest record alone, with a stable place in the transcript. Not checked against the event hub.</li>
+<li>The facts about today's code: in <code>tmp/2026-11-22-read-slice-input/input.md</code> and <code>tmp/2026-11-22-del-11-review/review.md</code> in my worktree, with file and line; not re-checked by me.</li>
+</ul>
+</ex-document>
+</body>
+</html>

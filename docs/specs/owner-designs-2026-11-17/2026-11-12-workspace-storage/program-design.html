@@ -1,0 +1,1076 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Program Design · Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Program Design: workspace storage redesign</h1>
+<p>Central is the only place with logic. Each Mac's Router sends every request over one authenticated connection to its org's central. Central checks the rule, then runs a batch of SQL statements, all at once or not at all, in either its own database or the workspace's store; the workspace store holds tables and runs the statements it's given, nothing more. Every workspace change also writes one row to that workspace's ordered change log, and that log feeds inboxes, read marks and notifications. Messages, notifications, automations and wakes live in central's database, and one alarm per central keeps due work moving. Both hosts, Cloudflare Durable Objects and the self-hosted Tokio server, run the same core through one trait, with SQLite through SQLx underneath. Removing the old system is on its own page, <a href="program-design-cleanup.html">Clean up and cutover</a>.</p>
+
+<ex-mermaid id="pd-system" label="The target system: one connection in, central decides, stores only store"><script type="text/plain">
+flowchart LR
+  subgraph Mac["Each Mac"]
+    CLI([CLI and MCP tools]) --> Host[Router Host]
+    Host --> Link[Central link: one WebSocket]
+    Link -. delivers messages .-> Sessions([Local agent sessions])
+  end
+  Link == authenticated session ==> Central
+  subgraph Org["One org"]
+    Central[Central object: every rule, mail, notifications, automations, sign-in]
+    Central --> CDB[(Central database)]
+    Central -- statement batches --> WS1[(Workspace store A)]
+    Central -- statement batches --> WS2[(Workspace store B)]
+  end
+  SignIn([Sign-in]) -- stamps, revisions, approvals --> Central
+</script></ex-mermaid>
+<p>Read it left to right. A Mac never talks to a workspace store, and a workspace store never talks to anyone; only central calls it. That one direction is what makes "the store has no logic" (<a href="specification.html#R23">R23</a>) and "no project data on a Mac" (<a href="specification.html#R13">R13</a>) structural rather than a promise.</p>
+
+<section id="structure-decision">
+<h2>Why this structure</h2>
+<p>The design problem is where the rules run when the data is split across two objects: central (one per org) and a store per workspace. Three structures were credible.</p>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Structure</th><th>Gains</th><th>Costs</th><th>Verdict</th></tr></thead>
+<tbody>
+<tr><th scope="row">Central decides; workspace store only stores <strong>(selected)</strong></th><td>One place for every rule and every notification. The store is a dumb table host, so a new rule never changes it. The Mac has one connection.</td><td>Two hops for a workspace write (Mac → central → store). Central must keep two requests from interleaving, because the store is a separate object. Notifications need a durable hand-off from the store's change log to central (below).</td><td>Matches decision 29 and L10 ("just a store") and U9 (all messages through central).</td></tr>
+<tr><th scope="row">The workspace object holds its own rules; Macs connect to it directly</th><td>One hop for workspace writes; no cross-object guard.</td><td>Logic in two kinds of object; notifications need a second path back into central; a connection per workspace on each Mac.</td><td>Rejected: contradicts L10.</td></tr>
+<tr><th scope="row">Keep per-project databases and replication, simplified</th><td>Least new code.</td><td>Keeps leases, copies, seeding and Turso.</td><td>Rejected: L1, L3, U17.</td></tr>
+</tbody>
+</table></div>
+<p><strong>What would reopen it:</strong> sustained load well above the ~1 request a second per org you gave. Central is one single-threaded object per org and a workspace write costs it two internal calls; Durable Objects allow about 1,000 requests a second each. Who pays: central's code carries every rule and grows; the store stays small and stable.</p>
+</section>
+
+<section id="components">
+<h2>Who does what</h2>
+<p>Seven parts, each with one job. The arrows are the only allowed dependency directions; crate dependencies and the module-cycle ratchet catch anything else.</p>
+<ex-mermaid id="pd-components" label="Components and allowed dependencies"><script type="text/plain">
+flowchart TB
+  subgraph Router["Router (each Mac)"]
+    Tools[Board, message and wake tools: CLI, MCP] --> HostApi[Host API]
+    HostApi --> CentralLink[Central link]
+    CentralLink --> LocalDelivery[Local delivery to sessions]
+  end
+  subgraph Core["Central core (one async core, both hosts)"]
+    Edge[Edge: sign-in, enrollment, session admission] --> Rules[Workspace rules]
+    Edge --> Mail[Mail and notifications]
+    Edge --> Timers[Timers: one alarm]
+    Rules --> Stmt[Statement batches]
+    Mail --> Stmt
+    Timers --> Mail
+    Mail -. drains change logs .-> Rules
+  end
+  CentralLink == link protocol ==> Edge
+  Stmt --> Host1[Host: Cloudflare DO or Tokio]
+  Host1 --> CentralDb[(Central database)]
+  Host1 --> Store[(Workspace store)]
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Part</th><th>Owns</th><th>Lives in</th><th>Consumers</th><th>Changes when</th></tr></thead>
+<tbody>
+<tr id="c-edge"><th scope="row">Edge</th><td>Who is asking: machine enrollment and credentials, the sign-in contracts (<a href="specification.html#R29">R29</a>), session admission, which workspaces a machine may use</td><td><code>collaboration-central-core</code> (modified), <code>fleet-admission</code> and <code>fleet-identity-protocol</code> (existing)</td><td>Central link, sign-in</td><td>sign-in or enrollment rules change</td></tr>
+<tr id="c-rules"><th scope="row">Workspace rules</th><td>Every rule for areas, projects, roles, deliverables, issues, dependencies, threads, posts, work log, backlog, references, links, inbox and read marks; actor identities; the change log rows each write adds</td><td><code>collaboration-central-core</code>, new module <code>workspace_rules</code></td><td>Edge (requests), Mail (drain)</td><td>a work-model rule changes</td></tr>
+<tr id="c-mail"><th scope="row">Mail and notifications</th><td>Messages and their delivery; draining change logs into notices and batches; cancelling queued notices</td><td><code>collaboration-central-core</code>, module <code>mail</code> (rewritten)</td><td>Edge, Timers</td><td>delivery or notification policy changes</td></tr>
+<tr id="c-timers"><th scope="row">Timers</th><td>Automations, wakes, batch due times, pending drains; the object's one alarm</td><td><code>collaboration-central-core</code>, new module <code>timers</code></td><td>Host alarm callback, every batch that changes a due time</td><td>scheduling rules change</td></tr>
+<tr id="c-host"><th scope="row">Host</th><td>Platform primitives only: object addressing, the SQLx driver, migrations, socket I/O, alarm, clock, ids</td><td><code>collaboration-central-cloudflare</code>, <code>collaboration-central-tokio</code> (modified)</td><td>Central core through <code>CentralPlatform</code> and <code>ObjectHost</code></td><td>a platform API changes</td></tr>
+<tr id="c-store"><th scope="row">Workspace store</th><td>The workspace's tables; runs a batch atomically or a read; runs its migrations on open. No rules.</td><td>The same two host crates: a second object kind</td><td>Central only</td><td>the workspace schema changes</td></tr>
+<tr id="c-router"><th scope="row">Router client</th><td>Turning tool calls into central requests, stamping the calling session, delivering inbound messages to local sessions, the link's state</td><td><code>codex-router-host</code>, <code>collaboration-client</code>, <code>collaboration-mcp</code>, <code>agent-collaboration</code> (modified)</td><td>You and your agents</td><td>a tool surface changes</td></tr>
+</tbody>
+</table></div>
+<p>How these parts map to crates, and the dependency and test rules, is in <a href="#boundaries">Crate boundaries</a> (proposed, for your review).</p>
+<p><strong>Forbidden edges:</strong> Router → workspace store; workspace store → anything; host crates → rules; central core → a concrete driver. This is your 2026-10-16 decision: one async core injected into every runtime through one trait.</p>
+</section>
+
+<section id="storage-boundary">
+<h2>One storage boundary for both hosts</h2>
+<p>Core never picks a database engine. It builds <strong>statements</strong> (SQL text plus typed arguments) and hands a batch to the host, which runs it with SQLx inside one transaction: on Cloudflare through our <code>sqlx-durable-object</code> driver inside the object's storage transaction, on Tokio through stock <code>sqlx</code> SQLite on that object's file. The same statement shape travels to a workspace store as an object call, so central's own database and every workspace store are driven the same way.</p>
+<ex-mermaid id="pd-storage-boundary" label="How a statement batch reaches SQLite on each host"><script type="text/plain">
+flowchart LR
+  Core[Central core builds a StatementBatch] --> Own{Which database}
+  Own -- central's own --> Local[ObjectHost.run_batch in this object]
+  Own -- a workspace --> Call[CentralPlatform.call_store: object call]
+  Call --> StoreObj[Workspace store object] --> Local2[ObjectHost.run_batch there]
+  Local --> D1{Host}
+  Local2 --> D1
+  D1 -- Cloudflare --> DO[sqlx-durable-object inside storage.transaction]
+  D1 -- Tokio --> TK[sqlx SQLite, BEGIN IMMEDIATE on the object file]
+</script></ex-mermaid>
+<p>This keeps the boundary you already settled (<code>CentralPlatform</code> and <code>ObjectHost</code>) and replaces only what sits under it: <code>durable_steps::AtomicStore</code>, the generated query wrappers and Turso go; statement batches and SQLx come in. Both drivers exist: stock <code>sqlx</code> SQLite is already a workspace dependency, and <code>sqlx-durable-object</code> moves from agent-fleet-sync into this repository.</p>
+<pre><code class="language-rust">// collaboration-central-core::storage (new module); the only storage vocabulary core uses.
+pub struct Statement { pub sql: &amp;'static str, pub args: Vec&lt;SqlValue&gt; }
+pub enum SqlValue { Null, Integer(SafeInteger), Text(String), Blob(Vec&lt;u8&gt;) }   // SafeInteger: i64 within ±(2^53−1), checked at construction
+pub enum RowExpectation { Any, Exactly(u64), AtLeastOne }          // a guard on rows affected
+pub struct GuardedStatement { pub statement: Statement, pub expect: RowExpectation }
+pub struct StatementBatch {
+    pub statements: Vec&lt;GuardedStatement&gt;,
+    pub alarm: AlarmUpdate,                 // central's own database only; ignored by workspace stores
+}
+pub enum AlarmUpdate {
+    Unchanged,
+    SetFromQuery(Statement),   // core's Timers module supplies the query; the host runs it last in the same
+                               // transaction and sets the alarm to its one result (or clears it on NULL).
+}                              // The host knows no business table: it only runs the statement and applies the time.
+
+pub enum BatchOutcome {
+    Applied { rows_affected: Vec&lt;u64&gt; },
+    GuardFailed { index: u32, rows_affected: u64 },                   // rolled back
+    ConstraintViolated { index: u32, kind: ConstraintKind },          // rolled back
+}
+pub enum ConstraintKind { Unique, ForeignKey, NotNull, CheckBoolean }
+pub struct ReadOutcome { pub columns: Vec&lt;String&gt;, pub rows: Vec&lt;Vec&lt;SqlValue&gt;&gt; }
+pub enum StoreFailure { Unavailable, AnswerLost, Corrupt { reason: CorruptReason } }
+pub enum CorruptReason { MissingColumn { column: String }, UnknownKind { column: String }, BadValue { column: String } }
+
+// platform_capabilities.rs (modified): replaces `type Store: AtomicStore`.
+pub trait ObjectHost: Send + Sync + 'static {
+    fn run_batch(&amp;self, batch: StatementBatch) -&gt; impl Future&lt;Output = Result&lt;BatchOutcome, StoreFailure&gt;&gt; + Send;
+    fn read(&amp;self, statement: Statement) -&gt; impl Future&lt;Output = Result&lt;ReadOutcome, StoreFailure&gt;&gt; + Send;
+    // socket, clock and id capabilities stay as today; the alarm is set only through AlarmUpdate
+}
+pub trait CentralPlatform: Clone + Send + Sync + 'static {
+    fn call_store(&amp;self, workspace: WorkspaceId, call: StoreCall) -&gt; impl Future&lt;Output = Result&lt;StoreReply, StoreFailure&gt;&gt; + Send;
+    // clock, ids, upgrade_session, access keys, verify_rs256 stay
+}
+pub enum StoreCall { Batch(StatementBatch), Read(Statement) }
+pub enum StoreReply { Batch(BatchOutcome), Read(ReadOutcome) }</code></pre>
+<p><strong>Numbers mean the same thing on both hosts.</strong> A Durable Object's SQLite reaches Rust through JavaScript numbers. So the driver refuses integers outside ±(2<sup>53</sup>−1) (<code>sqlx-durable-object-core/src/js.rs:38</code>, <code>value.rs:95</code>), and it reads a whole-number REAL back as an integer (<code>value.rs:119</code>). The contract is the part both hosts can keep:</p>
+<ul>
+<li><code>SqlValue::Integer</code> holds only values within ±(2<sup>53</sup>−1). Its constructor refuses anything else on both hosts, so Tokio refuses the same values Cloudflare does.</li>
+<li>No schema uses REAL, and <code>SqlValue::Real</code> is removed.</li>
+<li>Ids and timestamps are TEXT.</li>
+<li>Every integer we store is far inside the range: counters, positions, booleans and B2's millisecond times.</li>
+</ul>
+<p>Verification O1 checks that both hosts store and read back the boundary value, and refuse the next one.</p>
+<p><strong>Migrations.</strong> One <code>sqlx::migrate!</code> directory per object kind, <code>migrations/central/</code> and <code>migrations/workspace/</code> in <code>collaboration-central-core</code>. A host runs the SQLx migrator when it opens an object, before the first batch: on Cloudflare inside the storage transaction (SDK change <code>c217f0b</code> moves into our copy of the driver), on Tokio with the stock migrator. No custom runner, journal or receipt table besides SQLx's own <code>_sqlx_migrations</code> (<a href="specification.html#R14">R14</a>, <a href="specification.html#R24">R24</a>). Schemas follow decision 31: CHECK only on booleans, uniqueness as separate indexes, no generated columns.</p>
+<p><strong>Where SQL lives.</strong> Each statement is a <code>const</code> beside the Rust code that builds its arguments and decodes its rows, in the module that owns the rule. No manifests, generators or fingerprint files. Each module's tests run its statements against real SQLite with the real migrations.</p>
+<p><strong>Ids and order.</strong> Ids are UUIDv7 for identity only. The host's id source mints them with <code>Uuid::new_v7</code> from the injected clock (<code>router-clock</code>) and a per-object <code>ContextV7</code>, so no id reads the system clock. <strong>Order never comes from ids.</strong> uuid's ordering guarantee holds only "by the same process" (<code>uuid-1.26.0/src/v7.rs:11–15</code>), and a restarted central can mint a lower id. Every ordered read uses the workspace change log's <code>position</code>, an ordinary integer counter (AGENTS.md: "counters are ordinary columns"). Each write batch assigns it as <code>(SELECT COALESCE(MAX(position), 0) + 1 FROM changes)</code> inside the store's transaction, so it is durable and strictly increasing across restarts and hosts. Drain cursors and read marks hold positions. Posts, work-log entries, references and links are listed in the order of their <code>Created</code> change's position.</p>
+</section>
+
+<section id="bindings">
+<h2>Where each thing lives</h2>
+<p>Org-level things live in central's database; everything about the work lives in the workspace's store. Types live in one crate per side.</p>
+<ex-mermaid id="pd-entity-homes" label="Each entity and its home"><script type="text/plain">
+flowchart LR
+  subgraph CentralDB["Central database"]
+    E1[E1 Organization] --- E2[E2 Machine] --- E3[E3 Workspace directory]
+    E18[E18 Message] --- E19[E19 Notification] --- E20[E20 Automation / wake]
+    E7[E7 Actor identity]
+  end
+  subgraph Store["Workspace store, one per workspace"]
+    E4[E4 Area] --- E5[E5 Project] --- E6[E6 Initiative]
+    E8[E8 Project role] --- E9[E9 Deliverable] --- E10[E10 Deliverable role] --- E11[E11 Issue]
+    E12[E12 Thread] --- E13[E13 Thread member] --- E14[E14 Post] --- E15[E15 Work log entry]
+    E16[E16 Backlog item] --- E17[E17 Reference] --- E21[E21 Link]
+    E22[E22 Change] --- E23[E23 Read mark]
+  end
+</script></ex-mermaid>
+<p>Convention found: Rust enums and validated constructors own every kind, state and limit, with Serde at boundaries (AGENTS.md "SQLite And Rust Validation"); identifiers are UUIDv7 (AGENTS.md "Identifiers"). Every persisted row uses SQLite through SQLx (existing) and SQLx migrations (existing), on both hosts.</p>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>E</th><th>Owner</th><th>Table (home)</th><th>Type home</th><th>Shape at the Router boundary</th><th>Kept as</th></tr></thead>
+<tbody>
+<tr id="b-E1"><th scope="row">E1 Organization</th><td>Edge</td><td><code>organization_identity</code>, at most one row (central; from B2)</td><td><code>collaboration-central-core::organization_authority</code> (B2)</td><td>never crosses; implied by the connection</td><td>persisted</td></tr>
+<tr id="b-E2"><th scope="row">E2 Machine</th><td>Edge</td><td><code>machines</code>, <code>machine_credentials</code>, <code>machine_approvals</code> (central)</td><td><code>fleet-identity-protocol</code>, <code>fleet-admission</code> (existing)</td><td><code>MachineId</code> (UUIDv7) inside the authenticated session</td><td>persisted</td></tr>
+<tr id="b-E3"><th scope="row">E3 Workspace</th><td>Edge (directory), Workspace rules (contents)</td><td><code>workspaces</code> (central); the store object named by its id</td><td><code>workspace-model</code> (new crate, replaces <code>message-board</code>)</td><td><code>Workspace { workspace_id, name, state: Active | Archived }</code></td><td>persisted</td></tr>
+<tr id="b-E4"><th scope="row">E4 Area</th><td>Workspace rules</td><td><code>areas</code></td><td><code>workspace-model</code></td><td><code>Area { area_id, name, state: Open | Archived }</code></td><td>persisted</td></tr>
+<tr id="b-E5"><th scope="row">E5 Project</th><td>Workspace rules</td><td><code>projects</code></td><td><code>workspace-model</code></td><td><code>Project { project_id, area_id, title, status: WorkStatus, lead: ActorIdentityId } · WorkStatus = Backlog | Open | OnHold | Closed</code></td><td>persisted</td></tr>
+<tr id="b-E6"><th scope="row">E6 Initiative</th><td>Workspace rules</td><td><code>initiatives</code>; its projects are references</td><td><code>workspace-model</code></td><td><code>Initiative { initiative_id, name, description, status: WorkStatus }</code></td><td>persisted</td></tr>
+<tr id="b-E7"><th scope="row">E7 Actor identity</th><td>Edge (central)</td><td><code>actor_identities</code> in the central database; workspace rows hold its id with no foreign key, checked by core when written</td><td><code>workspace-model</code></td><td><code>ActorIdentity { actor_identity_id, identity: Identity }</code> (<a href="#shapes">shapes</a>)</td><td>persisted</td></tr>
+<tr id="b-E8"><th scope="row">E8 Project role</th><td>Workspace rules</td><td><code>project_roles</code></td><td><code>workspace-model</code></td><td><code>ProjectRoleAssignment { project_id, role: ProjectRole, holder: ActorIdentityId, granted_at, ended_at: Option&lt;Timestamp&gt; } · ProjectRole = Lead | Advisor</code></td><td>persisted</td></tr>
+<tr id="b-E9"><th scope="row">E9 Deliverable</th><td>Workspace rules</td><td><code>deliverables</code>; blocking in <code>deliverable_dependencies</code></td><td><code>workspace-model</code></td><td><code>Deliverable { deliverable_id, project_id, title, blocked_by: Vec&lt;DeliverableId&gt; }</code>; read as <code>DeliverableView { deliverable, status: DeliverableStatus }</code> · <code>DeliverableStatus = Open | Closed</code>, computed from its issues at read time (R33), never stored</td><td>persisted</td></tr>
+<tr id="b-E10"><th scope="row">E10 Deliverable role</th><td>Workspace rules</td><td><code>deliverable_roles</code></td><td><code>workspace-model</code></td><td>as E8, keyed by <code>deliverable_id</code>, with <code>role: DeliverableRole</code> · <code>DeliverableRole = Implementer | Verifier | Reviewer</code></td><td>persisted</td></tr>
+<tr id="b-E11"><th scope="row">E11 Issue</th><td>Workspace rules</td><td><code>issues</code></td><td><code>workspace-model</code></td><td><code>Issue { issue_id, deliverable_id, title, status: WorkStatus }</code></td><td>persisted</td></tr>
+<tr id="b-E12"><th scope="row">E12 Thread</th><td>Workspace rules</td><td><code>threads</code></td><td><code>workspace-model</code></td><td><code>Thread { thread_id, area_id, title, creator: ActorIdentityId, state: Open | Resolved }</code></td><td>persisted</td></tr>
+<tr id="b-E13"><th scope="row">E13 Thread member</th><td>Workspace rules</td><td><code>thread_members</code></td><td><code>workspace-model</code></td><td><code>ThreadMember { thread_id, actor_identity_id, role: Participant | Observer, notifications: On | Off, left_at: Option&lt;Timestamp&gt; }</code></td><td>persisted</td></tr>
+<tr id="b-E14"><th scope="row">E14 Post</th><td>Workspace rules</td><td><code>posts</code></td><td><code>workspace-model</code></td><td><code>Post { post_id, thread_id, author, body, addressees: Vec&lt;Addressee&gt; }</code></td><td>persisted</td></tr>
+<tr id="b-E15"><th scope="row">E15 Work log entry</th><td>Workspace rules</td><td><code>work_log_entries</code>, <code>work_log_tags</code></td><td><code>workspace-model</code></td><td><code>WorkLogEntry { entry_id, project_id, author, body: Visible(String) | Redacted, tags: Vec&lt;Tag&gt; }</code></td><td>persisted</td></tr>
+<tr id="b-E16"><th scope="row">E16 Backlog item</th><td>Workspace rules</td><td><code>backlog_items</code></td><td><code>workspace-model</code></td><td><code>BacklogItem { item_id, area_id, title, description, creator: ActorIdentityId, status: BacklogStatus, closing_note: Option&lt;String&gt; }</code> · <code>BacklogStatus = Open | Closed</code></td><td>persisted</td></tr>
+<tr id="b-E17"><th scope="row">E17 Reference</th><td>Workspace rules</td><td><code>item_references</code></td><td><code>workspace-model</code></td><td><code>Reference { reference_id, source: ItemRef, target: ItemRef, details: Option&lt;Json&gt; }</code></td><td>persisted</td></tr>
+<tr id="b-E21"><th scope="row">E21 Link</th><td>Workspace rules</td><td><code>links</code></td><td><code>workspace-model</code></td><td><code>Link { link_id, source: ItemRef, url: String, title: String, details: Option&lt;Json&gt; }</code> (kept as given, never checked)</td><td>persisted</td></tr>
+<tr id="b-E22"><th scope="row">E22 Change</th><td>Workspace rules (written), Mail (drained)</td><td><code>changes</code></td><td><code>workspace-model</code></td><td><code>Change { change_id, position: u64, kind: ChangeKind, item: ItemRef, thread_id: Option, project_id: Option, actor, subject_actor: Option&lt;ActorIdentityId&gt;, role: Option&lt;RoleName&gt; }</code> · <code>RoleName = Project(ProjectRole) | Deliverable(DeliverableRole)</code></td><td>persisted</td></tr>
+<tr id="b-E23"><th scope="row">E23 Read mark</th><td>Workspace rules</td><td><code>read_marks</code></td><td><code>workspace-model</code></td><td><code>ReadMark { actor_identity_id, scope: ReadScope, through_position: u64 }</code></td><td>persisted</td></tr>
+<tr id="b-E18"><th scope="row">E18 Message</th><td>Mail</td><td><code>messages</code> (central)</td><td><code>collaboration-mail-protocol</code> (existing, rewritten)</td><td><code>Message { message_id, sender: MessageSender, to: SessionAddress, body, kind: Direct | Notification | Wake | Automation }</code> · <code>MessageSender = Actor(ActorIdentityId) | Central</code>: a direct message is from its caller, an immediate notice from the change's actor; a fired wake or automation and a collated notice are from <code>Central</code>, and a collated notice body names each change's actor</td><td>persisted</td></tr>
+<tr id="b-E19"><th scope="row">E19 Notification</th><td>Mail</td><td><code>notification_windows</code>, <code>messages</code> of kind Notification (central)</td><td><code>collaboration-mail-protocol</code></td><td>arrives as a <code>Message</code> of kind <code>Notification</code></td><td>persisted until handed over</td></tr>
+<tr id="b-E20"><th scope="row">E20 Automation / wake</th><td>Timers</td><td><code>automations</code>, <code>wakes</code> (central)</td><td><code>agent-automation</code> (existing, modified)</td><td><code>Wake { wake_id, target: SessionAddress, due_at, text, state: Active | Done | Disabled }</code>; <code>Automation { automation_id, target, timing: TimingRule, anchor_at, evaluated_through_at: Option, text, next_due_at: Option, state: Active | Done | Disabled }</code></td><td>persisted</td></tr>
+</tbody>
+</table></div>
+<p>Design-only records, each serving a rule: <code>request_log</code> in each store and in central (<a href="specification.html#R31">R31</a>, <a href="#requests">retries</a>); <code>workspace_drains</code> in central (<a href="specification.html#R10">R10</a>, <a href="#notifications">notifications</a>); the per-workspace write turn in central's memory (<a href="specification.html#R3">R3</a>–<a href="specification.html#R7">R7</a>, <a href="#concurrency">concurrency</a>).</p>
+</section>
+
+<section id="schemas">
+<h2>The tables</h2>
+<p>Every table has a UUIDv7 key and <code>created_at</code>/<code>updated_at</code>. Kinds and states are text checked by Rust on write and on read. These are the first migrations of stores that start empty (<a href="specification.html#R15">R15</a>).</p>
+<details open>
+<summary>Workspace store: <code>migrations/workspace/0001_workspace.sql</code></summary>
+<pre><code class="language-sql">
+CREATE TABLE areas (area_id TEXT PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE projects (project_id TEXT PRIMARY KEY, area_id TEXT NOT NULL REFERENCES areas(area_id), title TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE initiatives (initiative_id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+CREATE TABLE project_roles (project_role_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id), role TEXT NOT NULL, holder TEXT NOT NULL, granted_at TEXT NOT NULL, ended_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX project_roles_one_active ON project_roles(project_id, role) WHERE ended_at IS NULL;
+
+CREATE TABLE deliverables (deliverable_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id), title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE deliverable_roles (deliverable_role_id TEXT PRIMARY KEY, deliverable_id TEXT NOT NULL REFERENCES deliverables(deliverable_id), role TEXT NOT NULL, holder TEXT NOT NULL, granted_at TEXT NOT NULL, ended_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX deliverable_roles_one_active ON deliverable_roles(deliverable_id, role) WHERE ended_at IS NULL;
+CREATE TABLE deliverable_dependencies (dependency_id TEXT PRIMARY KEY, blocking_deliverable_id TEXT NOT NULL REFERENCES deliverables(deliverable_id), blocked_deliverable_id TEXT NOT NULL REFERENCES deliverables(deliverable_id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX deliverable_dependencies_pair ON deliverable_dependencies(blocking_deliverable_id, blocked_deliverable_id);
+CREATE INDEX deliverable_dependencies_by_blocked ON deliverable_dependencies(blocked_deliverable_id);
+CREATE TABLE issues (issue_id TEXT PRIMARY KEY, deliverable_id TEXT NOT NULL REFERENCES deliverables(deliverable_id), title TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+CREATE TABLE threads (thread_id TEXT PRIMARY KEY, area_id TEXT NOT NULL REFERENCES areas(area_id), title TEXT NOT NULL, creator TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE thread_members (thread_member_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(thread_id), actor_identity_id TEXT NOT NULL, member_role TEXT NOT NULL, notifications INTEGER NOT NULL CHECK (notifications IN (0, 1)), left_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX thread_members_current ON thread_members(thread_id, actor_identity_id) WHERE left_at IS NULL;
+CREATE TABLE posts (post_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads(thread_id), author TEXT NOT NULL, body TEXT NOT NULL, addressees TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX posts_by_thread ON posts(thread_id, post_id);
+
+CREATE TABLE work_log_entries (entry_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id), author TEXT NOT NULL, body TEXT, redacted INTEGER NOT NULL CHECK (redacted IN (0, 1)), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX work_log_by_project ON work_log_entries(project_id, entry_id);
+CREATE TABLE work_log_tags (work_log_tag_id TEXT PRIMARY KEY, entry_id TEXT NOT NULL REFERENCES work_log_entries(entry_id), tag TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX work_log_tags_by_tag ON work_log_tags(tag, entry_id);
+
+CREATE TABLE backlog_items (item_id TEXT PRIMARY KEY, area_id TEXT NOT NULL REFERENCES areas(area_id), title TEXT NOT NULL, description TEXT NOT NULL, creator TEXT NOT NULL, status TEXT NOT NULL, closing_note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+CREATE TABLE item_references (reference_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL, source_id TEXT NOT NULL, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, details TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX item_references_by_source ON item_references(source_id, reference_id);
+CREATE INDEX item_references_by_target ON item_references(target_kind, target_id);
+CREATE TABLE links (link_id TEXT PRIMARY KEY, source_kind TEXT NOT NULL, source_id TEXT NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, details TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX links_by_source ON links(source_id, link_id);
+
+-- E22: one row per change, in the same batch as the change; ordered by position, never by change_id. No record copy.
+CREATE TABLE changes (change_id TEXT PRIMARY KEY, position INTEGER NOT NULL, change_kind TEXT NOT NULL, item_kind TEXT NOT NULL, item_id TEXT NOT NULL, thread_id TEXT, project_id TEXT, actor TEXT NOT NULL, subject_actor TEXT, role TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX changes_position ON changes(position);
+CREATE INDEX changes_by_thread ON changes(thread_id, position);
+CREATE INDEX changes_by_item ON changes(item_kind, item_id, position);
+-- E23
+CREATE TABLE read_marks (read_mark_id TEXT PRIMARY KEY, actor_identity_id TEXT NOT NULL, scope TEXT NOT NULL, through_position INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX read_marks_scope ON read_marks(actor_identity_id, scope);
+
+-- R31: a write's request id (UUIDv7, minted by the caller), its caller, a digest of its content and its first answer.
+-- Written in the same batch as the write it records, so the write and its record land together. Pruned after 24 hours.
+CREATE TABLE request_log (request_id TEXT PRIMARY KEY, caller TEXT NOT NULL, content_digest TEXT NOT NULL, answer TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX request_log_age ON request_log(created_at);
+</code></pre>
+</details>
+<details>
+<summary>Central database: <code>migrations/central/0001_central.sql</code></summary>
+<pre><code class="language-sql">-- Sign-in (R29): B2's tables exactly as in e847a8886 organization_migrations/0011–0015 (same columns, INTEGER ms
+-- timestamps, so B2's codecs move unchanged); only the two inline UNIQUE constraints become separate indexes (decision 31).
+CREATE TABLE organization_identity (id TEXT NOT NULL PRIMARY KEY, organization_statement TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE organization_change_records (id TEXT NOT NULL PRIMARY KEY, request_id TEXT NOT NULL, kind TEXT NOT NULL, origin TEXT NOT NULL, actor_person_id TEXT, permission_checked TEXT, target_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE UNIQUE INDEX organization_change_records_request ON organization_change_records(request_id);
+CREATE TABLE organization_authorization_floors (id TEXT NOT NULL PRIMARY KEY, minimum_revision INTEGER NOT NULL, state TEXT NOT NULL, permission_policy_digest TEXT NOT NULL, request_reject_through_ms INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE person_organization_authorization_floors (id TEXT NOT NULL PRIMARY KEY, organization_id TEXT NOT NULL, person_id TEXT NOT NULL, minimum_revision INTEGER NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE UNIQUE INDEX person_floors_pair ON person_organization_authorization_floors(organization_id, person_id);
+CREATE TABLE organization_used_requests (id TEXT NOT NULL PRIMARY KEY, organization_id TEXT NOT NULL, request_time_ms INTEGER NOT NULL, operation_id TEXT, actor_person_id TEXT NOT NULL, actor_session_id TEXT NOT NULL, intent_digest TEXT NOT NULL, proof_key_thumbprint TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX organization_used_requests_time ON organization_used_requests(request_time_ms);
+
+-- Machines (E2). machine_approvals is the B3 approval (still to build in B2's lane), stored here.
+-- Who did something, one row per identity per organization (owner, 2026-11-13: central only).
+-- R34: notice_cadence ('m15' | 'm25' | 'm55', default m15, decoded by NoticeCadence), per session.
+CREATE TABLE actor_identities (actor_identity_id TEXT PRIMARY KEY, identity_kind TEXT NOT NULL, identity TEXT NOT NULL, notice_cadence TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX actor_identities_identity ON actor_identities(identity_kind, identity);
+CREATE TABLE machines (machine_id TEXT PRIMARY KEY, installation_id TEXT NOT NULL, label TEXT NOT NULL, state TEXT NOT NULL, allowed_workspaces TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX machines_installation ON machines(installation_id);
+CREATE TABLE machine_credentials (credential_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL REFERENCES machines(machine_id), token_hash TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX machine_credentials_hash ON machine_credentials(token_hash);
+CREATE TABLE machine_approvals (approval_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, machine_id TEXT NOT NULL REFERENCES machines(machine_id), label TEXT NOT NULL, allowed_workspaces TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX machine_approvals_request ON machine_approvals(request_id);
+
+-- Workspace directory and drain progress (E3, R10).
+CREATE TABLE workspaces (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE workspace_drains (workspace_id TEXT PRIMARY KEY REFERENCES workspaces(workspace_id), drained_through_position INTEGER NOT NULL, drain_due_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX workspace_drains_due ON workspace_drains(drain_due_at) WHERE drain_due_at IS NOT NULL;
+
+-- Messages (E18, E19). A notice carries the change and recipient it came from, so a replayed drain can't send it twice.
+CREATE TABLE messages (message_id TEXT PRIMARY KEY, sender TEXT NOT NULL, target_machine_id TEXT NOT NULL REFERENCES machines(machine_id), target_session TEXT NOT NULL, message_kind TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, failure_reason TEXT, source_change_id TEXT, recipient_actor TEXT, source_workspace_id TEXT, source_thread_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX messages_queued_by_machine ON messages(target_machine_id, message_id) WHERE state = 'queued';
+CREATE UNIQUE INDEX messages_one_per_source ON messages(source_change_id, recipient_actor) WHERE source_change_id IS NOT NULL;
+CREATE INDEX messages_queued_by_thread ON messages(source_workspace_id, source_thread_id, recipient_actor) WHERE state = 'queued';
+-- R34: one open window per recipient session, collecting every thread it follows; each item names its source workspace and thread (thread_id is NULL for a thread-less role grant).
+CREATE TABLE notification_windows (window_id TEXT PRIMARY KEY, recipient_actor TEXT NOT NULL, first_activity_at TEXT NOT NULL, due_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX notification_windows_open ON notification_windows(recipient_actor);
+CREATE INDEX notification_windows_due ON notification_windows(due_at);
+CREATE TABLE notification_window_items (window_item_id TEXT PRIMARY KEY, window_id TEXT NOT NULL REFERENCES notification_windows(window_id), workspace_id TEXT NOT NULL, thread_id TEXT, change_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX notification_window_items_change ON notification_window_items(window_id, workspace_id, change_id);
+
+-- Timers (E20).
+CREATE TABLE wakes (wake_id TEXT PRIMARY KEY, target TEXT NOT NULL, due_at TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX wakes_due ON wakes(due_at) WHERE state = 'active';
+CREATE TABLE automations (automation_id TEXT PRIMARY KEY, target TEXT NOT NULL, timing_rule TEXT NOT NULL, anchor_at TEXT NOT NULL, evaluated_through_at TEXT, text TEXT NOT NULL, next_due_at TEXT, expires_at TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX automations_due ON automations(next_due_at) WHERE state = 'active' AND next_due_at IS NOT NULL;
+
+-- R31: the same request log for writes that touch only central (messages, wakes, automations, workspaces, machines).
+CREATE TABLE request_log (request_id TEXT PRIMARY KEY, caller TEXT NOT NULL, content_digest TEXT NOT NULL, answer TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX request_log_age ON request_log(created_at);
+</code></pre>
+</details>
+<p><strong>Proof seam.</strong> Central core's non-default <code>test-support</code> feature adds pause points: after a request's reads, after the store applied, and after notices commit. A test can hold a request there, or drop and restart the object there, to force races and crashes on both hosts (Verification O1 and O4). This is the same pattern as today's <code>conformance</code> fault controls, and it never builds into production.</p>
+<p>Partial unique indexes are separate indexes, so decision 31 holds: dropping or changing one never rebuilds a table. Foreign keys are fixed at creation and never expected to change.</p>
+</section>
+
+<section id="shapes">
+<h2>What crosses the Router–central boundary</h2>
+<p>The link carries four frames. Every operation, result and refusal is a closed list, so a planner never invents one.</p>
+<pre><code class="language-rust">// collaboration-protocol (existing crate, rewritten link module)
+pub enum LinkFrame {
+    Welcome { machine_id: MachineId, central_time: Timestamp },          // first frame after authentication
+    Ping { nonce: u64 }, Pong { nonce: u64 },                           // liveness, every 20 s either way
+    Request { request_id: RequestId, caller: Caller, workspace_id: Option&lt;WorkspaceId&gt;, operation: Operation },
+    Reply   { request_id: RequestId, result: OperationResult },
+    Deliver { message: Message },
+    Ack     { message_id: MessageId },
+}
+pub struct SessionAddress { pub machine_id: MachineId, pub endpoint: EndpointId, pub session_id: SessionId }
+pub enum Caller {                                  // stamped by the Host, never from tool input
+    Session(SessionAddress),                       // an agent session's tool call
+    Person { machine_id: MachineId, person_id: PersonId },   // a person at a terminal, signed in on this Mac (R29)
+}
+
+pub enum Operation {
+    // C1
+    CreateWorkspace { name }, CreateArea { name }, ArchiveArea { area_id },
+    CreateProject { area_id, title, lead: Option&lt;ActorRef&gt; },  SetProjectStatus { project_id, status: WorkStatus },
+    CreateInitiative { name, description }, UpdateInitiative { initiative_id, name, description }, SetInitiativeStatus { initiative_id, status: WorkStatus },
+    AddBacklogItem { area_id, title, description }, UpdateBacklogItem { item_id, title, description }, RemoveBacklogItem { item_id },
+    CloseBacklogItem { item_id, note, link: Option&lt;ItemRef&gt; } /* writes status=closed, closing_note and the optional reference in one batch */,
+    AddReference { source: ItemRef, target: ItemRef, details: Option&lt;Json&gt; }, RemoveReference { reference_id },
+    AddLink { source: ItemRef, url, title, details: Option&lt;Json&gt; }, RemoveLink { link_id },
+    // C2
+    GrantProjectRole { project_id, role: ProjectRole, holder: ActorRef }, ReleaseProjectRole { project_id, role: ProjectRole },
+    GrantDeliverableRole { deliverable_id, role: DeliverableRole, holder: ActorRef }, ReleaseDeliverableRole { deliverable_id, role: DeliverableRole },
+    // C3
+    CreateThread { area_id, title }, JoinThread { thread_id, role: MemberRole } /* anyone, as observer or participant */, AddThreadMember { thread_id, actor: ActorIdentityId, role: MemberRole } /* adding or promoting someone else: creator only, R32 */, LeaveThread { thread_id },
+    SetNotifications { thread_id, on: bool }, ThreadPost { thread_id, body, addressees: Vec&lt;Addressee&gt; }, ResolveThread { thread_id },
+    // C4
+    CreateDeliverable { project_id, title },
+    AddDependency { blocking: DeliverableId, blocked: DeliverableId }, RemoveDependency { dependency_id },
+    CreateIssue { deliverable_id, title }, SetIssueStatus { issue_id, status: WorkStatus },
+    // C5
+    WorkLogAdd { project_id, body, tags }, WorkLogRedact { entry_id },
+    // C6
+    SendMessage { to: SessionAddress, body }, Inbox { after_position: Option&lt;u64&gt;, limit: PageLimit }, MarkRead { scope: ReadScope, through_position: u64 },
+    // C7
+    SetWake { target: SessionAddress, due_at, text }, CancelWake { wake_id },
+    SetAutomation { target: SessionAddress, timing: TimingRule, text }, DisableAutomation { automation_id },
+    // TimingRule: agent-automation's existing enum (timing_calculation.rs: At | After | Interval | Cron { expression, timezone }), unchanged.
+    // R34 admission (central, refused with TimingViolation { field, requirement: FiveMinuteGrid | FutureTime | WithinSevenDays }, or TimeOutOfRange past the portable range; never rounded; a non-session caller of SetNoticeCadence gets NotSession): At on a five-minute UTC mark
+    // with zero seconds; After and Interval positive multiples of 300 s; every selected Cron minute a multiple of 5; one-shot due
+    // within 7 days. Relative timing anchors at the first mark at or after the request: Interval 5 min at :02 fires :05, :10, …;
+    // After N fires at anchor + N. A repeating automation gets expires_at = admission time + 7 days and never schedules past it.
+    SetNoticeCadence { cadence: NoticeCadence }, // R34: the calling session's own cadence; central-only (below)
+    // reads
+    Show(ItemRef), List { query: ListQuery, after_position: Option&lt;u64&gt;, limit: PageLimit },
+}
+pub enum OperationResult {
+    Done(Answer),
+    Refused { reason: RefusalReason },
+    NotFound { item: ItemRef },
+    Conflict,                         // a guard or unique index lost a race; nothing was written
+    OutcomeUnknown,                   // the store's answer was lost; retry with the same request_id
+    CentralUnavailable,               // nothing was attempted
+}
+pub enum RefusalReason {
+    WorkspaceNotAllowed, NotLead, LeadRequired, NotParticipant, NotMember, ThreadResolved,
+    NotCreator { creator: ActorIdentityId },                       // R4, R32: names who may act
+    UnknownActor { actor_identity_id: ActorIdentityId },           // a named holder or member central has no identity for
+    WouldCycle { path: Vec&lt;DeliverableId&gt; }, CrossProject, DuplicateDependency, DependencyNotFound { dependency_id: DependencyId },
+    WakeNotFound { wake_id: WakeId }, AutomationNotFound { automation_id: AutomationId },
+    WakeAlreadyFired { wake_id: WakeId }, AutomationAlreadyDone { automation_id: AutomationId },
+    TimeOutOfRange { field: String },                              // later than 9999-12-31: SQLite unixepoch can't convert it
+    ChildrenNotClosed { blockers: Vec&lt;Blocker&gt; },                // R33: closing a project or initiative
+    ParentClosed { parent: Blocker },                             // R33: reopen, create or add under a closed project or initiative
+    RoleHeldByCaller, EmptyDescription,
+    SourceKindNotAllowed, UnknownSession, MachineRevoked, RequestIdReused, NoOccurrence,
+}
+pub struct Blocker { pub item: ItemRef, pub title: String, pub status: BlockerStatus }
+pub enum BlockerStatus { Work(WorkStatus), Deliverable(DeliverableStatus) }   // an empty deliverable reads Open
+pub enum Answer {
+    Created { item: ItemRef, position: u64 }, Updated { item: ItemRef, position: u64 }, Removed { item: ItemRef, position: u64 },
+    WorkspaceCreated { workspace: Workspace },   // central-only: a workspace has no change-log position
+    Unchanged { item: ItemRef },                 // an admitted no-op (setting a value it already has); no position, nothing written but the request log
+    WakeSet { wake_id: WakeId, due_at: Timestamp }, WakeCancelled { wake_id: WakeId },
+    AutomationSet { automation_id: AutomationId, next_due_at: Option<Timestamp>, state: TimerState }, AutomationDisabled { automation_id: AutomationId },
+    Queued { message_id: MessageId }, Item(ItemView), Page { items: Vec&lt;ItemView&gt;, next_after_position: Option&lt;u64&gt; },
+    Inbox(InboxPage), Marked { scope: ReadScope, through_position: u64 },
+}
+pub struct InboxPage { pub entries: Vec&lt;InboxEntry&gt;, pub next_after_position: Option&lt;u64&gt;, pub read_through: u64 }
+pub struct InboxEntry { pub position: u64, pub change: ChangeKind, pub item: ItemView, pub by: ActorIdentityId }  // item as it is now
+pub enum ChangeKind { Created, Updated, Removed, Posted, Resolved, Joined, Left, NotificationsOff, NotificationsOn, RoleGranted, RoleEnded, Redacted, StateChanged }
+pub enum ReadScope { Inbox, Thread(ThreadId) }
+pub struct PageLimit(NonZeroU16);                   // zero fails to decode; pages read limit+1 rows in a wider internal size to decide continuation
+pub enum ListQuery { Areas, Projects { area_id }, Threads { area_id }, Posts { thread_id }, Deliverables { project_id }, Issues { deliverable_id }, WorkLog { project_id }, Backlog { area_id }, ReferencesTo(ItemRef), ReferencesFrom(ItemRef), Links(ItemRef), SearchPosts { area_id: Option&lt;AreaId&gt;, thread_id: Option&lt;ThreadId&gt;, text: String } }
+// Every list is ordered by the items' Created-change position; Page.next_after_position feeds the next List call. SearchPosts matches body text with LIKE.
+// ItemView: the item's current row, one variant per ItemKind, using the binding table's shapes; a deliverable is a DeliverableView
+// with its computed status. Every ActorIdentityId in a view is sent as ActorView { actor_identity_id, identity: Identity },
+// filled from one central read of the ids the view names.
+pub enum Identity { AgentSession(SessionAddress), RouterComponent { machine_id: MachineId, component: String }, Person { person_id: PersonId } }
+pub enum ActorRef { Me, Actor(ActorIdentityId), Session(SessionAddress) }
+pub enum Addressee { Actor(ActorIdentityId), ProjectRole { project_id: ProjectId, role: ProjectRole }, DeliverableRole { deliverable_id: DeliverableId, role: DeliverableRole } }
+pub enum ProjectRole { Lead, Advisor }                      // a deliverable role on a project, or any other text, fails to decode
+pub enum DeliverableRole { Implementer, Verifier, Reviewer }
+pub enum MemberRole { Participant, Observer }
+pub enum ItemKind { Area, Project, Initiative, Deliverable, Issue, Thread, Post, WorkLogEntry, BacklogItem, Reference, Link }
+// Reference and Link are items so their own Created change carries their position (#ids); they are never a reference source or target.
+pub struct ItemRef { pub kind: ItemKind, pub id: Uuid }</code></pre>
+<p><strong>What a change names.</strong> A change row names its item, plus <code>subject_actor</code> and <code>role</code> where the change is about a person. For <code>RoleGranted</code> and <code>RoleEnded</code> they hold the holder and the role. For <code>Joined</code>, <code>Left</code>, <code>NotificationsOff</code> and <code>NotificationsOn</code> they hold the member. The drain decides from these values as they were written, never from the item's current row, so a later change can't alter what an earlier change meant.</p>
+<p><strong>Which references are allowed.</strong> Sources are thread, post, work-log entry, backlog item, deliverable and initiative; an issue is never a source (<a href="specification.html#R6">R6</a>). Any item kind except a reference or a link may be a target, but only inside the same workspace. Core reads only the current workspace's store, so a target that isn't there gets <code>NotFound</code> naming the workspace it looked in ("no project X in workspace W"), whether it is missing or lives in another workspace. Telling those apart would need a cross-workspace index or a caller-supplied hint, and R22 needs neither. Initiative → project is how an initiative groups projects (<a href="specification.html#R2">R2</a>). Removing an item removes the references whose source or target it is, in the same batch (<a href="specification.html#R22">R22</a>). Adding a reference or link writes a <code>Created</code> change naming the new reference or link, and removing one writes <code>Removed</code>. The change carries the source's thread or project (a post's thread, a work-log entry's project), so readers of a followed thread see it. References and links list in their <code>Created</code> change's position.</p>
+<p><strong>Who the caller is.</strong> The Host stamps <code>caller</code>. A tool call from an agent session becomes <code>Caller::Session</code>. A command a person runs in a terminal, outside any agent session, becomes <code>Caller::Person</code> with the person signed in on that Mac through sign-in (<a href="specification.html#R29">R29</a>). If nobody is signed in, the Host refuses the command locally ("sign in to act as yourself") and sends nothing. Central checks that the person belongs to the org, then resolves either kind to its actor identity (<code>Identity::AgentSession</code> or <code>Identity::Person</code>). Person callers work once slice 4's sign-in exists; before then the Host refuses them. Central resolves it to the organization's actor identity in the central database before the workspace batch: <code>INSERT ... ON CONFLICT(identity_kind, identity) DO NOTHING</code> then read its id, so the first write by a session creates its identity once. Every other actor the operation names (a role holder given as <code>ActorRef::Actor</code> or <code>Session</code>, the actor in <code>AddThreadMember</code>) is resolved the same way before the batch; an <code>ActorIdentityId</code> central has no row for is refused with <code>UnknownActor</code>. The workspace batch never writes identities. <strong>What a rule receives.</strong> Each rule in <code>workspace-rules</code> has its own input struct naming exactly the rows it reads. Core fills it from one workspace read, adds the resolved actor ids, the new ids it minted and the current UTC time, and calls the rule. The rule returns either a refusal or the batch and answer; it does no reading or writing itself (<a href="#BD2-brief">BD2</a>). <strong>Who receives.</strong> A recipient actor identity of kind <code>AgentSession</code> carries its <code>SessionAddress</code>, which is the message target; a <code>Person</code> or <code>RouterComponent</code> identity has no session and is skipped for notices. A role addressee (<code>ProjectRole</code>, <code>DeliverableRole</code>) resolves to the holder when the change is drained; a role nobody holds refuses the post at write time (as today).</p>
+<p><strong>The owner's read route.</strong> The existing owner-only admin API (<code>collaboration-central-admin-protocol</code>, <code>/admin/v1/*</code>) gains one read, <code>GET /admin/v1/messages?machine=&amp;since=</code>, returning message ids, kinds, states and timestamps but not bodies. Verification O3 reads central through it; it is behind the same Access policy as today's admin routes.</p>
+</section>
+
+<section id="request-path">
+<h2>What happens when an agent posts</h2>
+<p>This is the main path; every workspace write follows it. Today the same post is written to a project database on the Mac that holds the project's lease, then copied to central in the background, or forwarded through central to the holder Mac (current-system evidence G3). The new path has no holder, no copy and no forwarding.</p>
+<ex-mermaid id="pd-post-sequence" label="A post, from the tool call to the reply"><script type="text/plain">
+sequenceDiagram
+  participant Agent as Agent session
+  participant Host as Router Host
+  participant C as Central
+  participant S as Workspace store
+  Agent->>Host: thread post (CLI or MCP)
+  Host->>C: Request with request_id, caller, ThreadPost
+  Note over C: authenticate machine, check allowed workspace
+  C->>C: resolve caller to its actor identity (central database)
+  C->>C: take this workspace's write turn
+  C->>C: own batch: drain_due_at = now + 5 s if not already set; alarm from Timers' query
+  C->>S: Read: request_log for request_id
+  S-->>C: none
+  C->>S: Read: thread state, caller membership
+  S-->>C: rows
+  Note over C: rule: thread open, caller a participant (R5)
+  C->>S: Batch: post, change row, request_log row
+  S-->>C: Applied
+  C-->>Host: Reply Done(PostWritten)
+  Host-->>Agent: post_id
+  C->>C: release turn, then drain this workspace's changes
+</script></ex-mermaid>
+<p>The reply goes back as soon as the store has applied the batch. Notices follow from the change row; the flag set before the write guarantees the drain happens even if central stops right after replying (<a href="#keeping-work-moving">below</a>). If anything fails before the batch applies, nothing was written and the agent gets the typed refusal or <code>CentralUnavailable</code> at once; the Router never queues (<a href="specification.html#R16">R16</a>).</p>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Edge</th><th>Today (origin/main 78e0fc3f6)</th><th>Target</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td>Tool → Router</td><td>CLI through <code>collaboration-client</code> to the Host API; MCP calls the application directly (<code>catalog_tools.rs:69–98</code>)</td><td>Same two entries, both ending in the Host's central link</td><td>changed: no local application logic</td></tr>
+<tr><td>Router → storage</td><td>holder Mac writes its project file through <code>ProjectAdmission</code> (<code>project_admission/mod.rs:203–244</code>)</td><td>none</td><td>removed</td></tr>
+<tr><td>Router → central</td><td>background replication and <code>fleet.forward_post</code> (<code>board_forwarded_posts.rs:9–55</code>)</td><td>one request over the central link, answered in place</td><td>replaced</td></tr>
+<tr><td>Central → holder Mac</td><td>forwarded post to the holder's socket (<code>forward_delivery.rs:139–188</code>)</td><td>none</td><td>removed</td></tr>
+<tr><td>Central → store</td><td>Copy object applies replication pieces (<code>copy_write_calls.rs:175–245</code>)</td><td><code>call_store(Batch)</code></td><td>replaced</td></tr>
+<tr><td>Reads, inbox</td><td>local project file or downloaded read generation (<code>central_read_copy.rs:160–312</code>); inbox and post pages over <code>project_feed</code> (<code>board_post_reads.rs:34–118</code>, <code>board_inbox_reads.rs:119–143</code>)</td><td><code>call_store(Read)</code> over current tables and the change log (<a href="#inbox">inbox</a>)</td><td>replaced; nothing downloaded (R12)</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="requests">
+<h2>Retries and lost answers</h2>
+<p>The caller (the CLI or MCP tool) mints a request id, a UUIDv7, once per write and sends the same one on every retry (<a href="specification.html#R31">R31</a>). Central mints the ids of anything the write creates (<a href="#BD3-brief">BD3</a>). Before the rule runs, central reads the request log in the place the write will land: the workspace store for a workspace write, its own database for a write that touches only central (messages, wakes, automations, the workspace directory, machines).</p>
+<ul>
+<li>An entry older than 24 hours counts as absent: the lookup is <code>WHERE request_id = ? AND created_at &gt; now − 24 h</code>, so an expired id is treated as new even if no write has pruned it yet, and the new write replaces the old row (<code>INSERT … ON CONFLICT(request_id) DO UPDATE</code>) in its batch.</li>
+<li><strong>No entry:</strong> the write runs, and its <code>request_log</code> row (request id, caller, content digest, answer) goes in the same batch, so the write and its record land together or not at all.</li>
+<li><strong>Entry with the same caller and digest:</strong> the stored answer is returned and nothing runs again. A retried <code>ResolveThread</code> gets its first <code>Updated</code>, not <code>ThreadResolved</code>; a retried lead replacement gets its first answer even though the caller is no longer lead.</li>
+<li><strong>Entry with another caller or digest:</strong> <code>RequestIdReused</code>.</li>
+<li><strong>Which answers are kept:</strong> every decided answer, including a refusal or an <code>Unchanged</code> no-op (written in a batch holding only the request-log row and the expiry delete). <code>Conflict</code>, <code>OutcomeUnknown</code> and <code>CentralUnavailable</code> are not decided answers and are never stored, so a retry runs again. A caller who wants a new attempt after a refusal sends a new request id.</li>
+</ul>
+<p>The digest is a SHA-256 of the operation's canonical JSON; the payload itself isn't kept. Core adds a delete of rows older than 24 hours to each batch it sends, using <code>request_log_age</code>; no timer is needed. <code>OutcomeUnknown</code> is distinct from <code>CentralUnavailable</code>, so a caller knows to retry with the same request id. Reads take no request id. Order never comes from ids; it comes from <code>changes.position</code>.</p>
+</section>
+
+<section id="concurrency">
+<h2>Two requests at once</h2>
+<p>Central is one object, but it waits on the store between reading and writing, and a Durable Object lets other events run while it waits on another object. Central therefore gives each workspace one write turn at a time: a request takes the turn, reads what its rule needs, writes its batch, then releases. Reads that decide nothing don't take it. The turn is an in-memory async lock per workspace; on Cloudflare there is exactly one live instance of the central object, and on Tokio one process owns the central file, so there is never a second holder. At about one request a second the queue is almost always empty.</p>
+<ex-mermaid id="pd-write-turn" label="Writes to one workspace take turns; other workspaces run in parallel"><script type="text/plain">
+flowchart LR
+  R1([Request: add dependency A blocks B in W1]) --> Q1[W1 write turn]
+  R2([Request: add dependency B blocks A in W1]) --> Q1
+  R3([Request: post in W2]) --> Q2[W2 write turn]
+  Q1 -- one at a time: the second sees the first's edge --> S1[(W1 store)]
+  Q2 --> S2[(W2 store)]
+</script></ex-mermaid>
+<p>Rules that no index can enforce rely on the turn: the dependency-cycle walk (<a href="specification.html#R7">R7</a>), "exactly one lead" (<a href="specification.html#R3">R3</a>), and backlog-editor checks. Unique indexes stay as a backstop: if a bug ever let two writes overlap, a second active lead or implementer insert fails with <code>ConstraintViolated</code> and rolls back, and central answers <code>Conflict</code>. If central restarts mid-turn, the turn vanishes with the request; the batch either applied or didn't.</p>
+</section>
+
+<section id="states">
+<h2>How things move through their states</h2>
+<p>Every state change is one guarded statement, so a transition the rule doesn't allow can't be written by accident. For example "resolve" is <code>UPDATE threads SET state = 'resolved' ... WHERE thread_id = ? AND creator = ? AND state = 'open'</code> with <code>Exactly(1)</code>; a second resolve or a non-creator gets <code>GuardFailed</code>, which central reports as <code>Refused</code>.</p>
+<ex-mermaid id="pd-state-thread" label="Thread and membership"><script type="text/plain">
+stateDiagram-v2
+  [*] --> open: created in an area by its creator, who joins as participant
+  open --> resolved: creator resolves (guard creator and open)
+  resolved --> [*]
+  state Member {
+    [*] --> joined
+    joined --> joined: notifications on or off
+    joined --> left
+  }
+</script></ex-mermaid>
+<ex-mermaid id="pd-state-lead" label="A project's lead: always exactly one"><script type="text/plain">
+stateDiagram-v2
+  [*] --> led: CreateProject writes the project and its lead in one batch
+  led --> led: GrantProjectRole lead to someone else ends the old row and adds the new one in one batch
+  led --> led: ReleaseProjectRole lead is refused with LeadRequired
+  led --> closed: SetProjectStatus closed (refused while a deliverable is open)
+</script></ex-mermaid>
+<ex-mermaid id="pd-state-work" label="Work status: issues, projects and initiatives share one lifecycle; a deliverable is computed"><script type="text/plain">
+stateDiagram-v2
+  [*] --> backlog
+  backlog --> open
+  open --> on_hold
+  on_hold --> open
+  open --> closed: project or initiative refused while children are open
+  on_hold --> closed
+  backlog --> closed
+  closed --> open: refused while the parent is closed
+</script></ex-mermaid>
+<p>A deliverable has no stored status. It reads <strong>closed</strong> when it has at least one issue and every issue is closed, and <strong>open</strong> otherwise (<a href="specification.html#R33">R33</a>). Each refusal names what blocks it.</p>
+<p>Other roles (advisor, deliverable roles) go <code>active → ended</code> by release or by being granted to someone else, with at most one active holder (partial unique index). Issues, projects and initiatives move between <code>backlog</code>, <code>open</code>, <code>on_hold</code> and <code>closed</code> (<a href="specification.html#R33">R33</a>), each a guarded update; a deliverable has no stored status. A work-log redaction sets <code>redacted = 1</code> and clears <code>body</code> in one statement; the row stays (<a href="specification.html#R8">R8</a>). Posts are only inserted.</p>
+<ex-mermaid id="pd-state-message" label="A message, a wake and an automation"><script type="text/plain">
+stateDiagram-v2
+  state Message {
+    [*] --> queued: each kind is queued when produced
+    queued --> delivered: the target Mac acks
+    queued --> cancelled: a notice whose thread the recipient left, unsubscribed or saw resolved
+    queued --> failed: target session unknown or machine revoked
+  }
+  state Wake {
+    [*] --> active
+    active --> done: fired once at due time
+    active --> disabled
+  }
+  state Automation {
+    [*] --> a_active
+    a_active --> a_active: fires, next due moves forward
+    a_active --> a_done: fires its last occurrence (next_due returns none)
+    a_active --> a_disabled
+  }
+</script></ex-mermaid>
+</section>
+
+<section id="inbox">
+<h2>Inbox and read marks</h2>
+<p>Every write batch adds one <code>changes</code> row: the item, its thread or project, the kind of change, who made it, and, for changes about a person, that person and role. It never holds a copy of the record. An agent's inbox lists the changes in threads it follows, after its <code>Inbox</code> read mark, in <code>position</code> order (a supplied <code>after_position</code> never goes behind the read mark: the effective cursor is the larger of the two), each shown with the item as it is now. Threads it follows are its current memberships with notifications on, plus threads it created. <code>MarkRead</code> moves a mark forward with a guarded update (<code>WHERE through_position &lt; ?</code>), so it never moves back. Posts, work-log entries, references and links list in the order of their <code>Created</code> change's position. "Thread resolved" shows in the inbox as a <code>Resolved</code> change, without a past snapshot (decision 15). A change whose item no longer exists (a removed reference, link or backlog item) shows as <code>ItemView::Removed { item: ItemRef }</code>: what was removed and by whom, with no copy of what it said. This is today's inbox, kept on the slim log decision 13 kept (<a href="specification.html#R30">R30</a>).</p>
+<ex-mermaid id="pd-inbox" label="How an inbox page is built"><script type="text/plain">
+flowchart LR
+  M[Inbox read mark: through_position] --> Q[changes with position after the mark, in followed threads]
+  F[thread_members: current, notifications on] --> Q
+  Q --> J[join each change to the item's current row]
+  J --> P[InboxPage]
+  P -. MarkRead through the last position .-> M
+</script></ex-mermaid>
+</section>
+
+<section id="messages">
+<h2>Messages</h2>
+<p>Every message goes through central, even between two sessions on one Mac (<a href="specification.html#R9">R9</a>); today's same-Mac branch (<code>message_operations.rs:218–241</code>) is removed. Central writes the message as <code>queued</code> and replies. The <strong>hand-off point</strong> is central sending the <code>Deliver</code> frame: before that the message is central's and can be cancelled, after it the message is the Mac's.</p>
+<p><strong>A notice is sent inside its workspace's turn.</strong> To send a queued notice from workspace W, central:</p>
+<ol>
+<li>takes W's write turn;</li>
+<li>drains W if its <code>drain_due_at</code> is set;</li>
+<li>re-reads the notice's state;</li>
+<li>sends the <code>Deliver</code> frame only if the notice is still <code>queued</code>;</li>
+<li>releases the turn.</li>
+</ol>
+<p>A leave, notifications-off or resolve also takes W's turn, and sets <code>drain_due_at</code> before its store write. So a cancellation and a send are always ordered: either the frame went out before the leave was accepted, or the send sees the pending drain, which cancels the notice first. Direct messages, wakes and automations have no source workspace and are sent without a turn. The Router hands the message to the target session and sends <code>Ack</code>; central marks it <code>delivered</code>. A Mac that reconnects receives its queued messages oldest first.</p>
+<ex-mermaid id="pd-message-sequence" label="A message between two sessions, on any Macs"><script type="text/plain">
+sequenceDiagram
+  participant A as Sender session
+  participant MA as Sender's Router
+  participant C as Central
+  participant MB as Target's Router
+  participant B as Target session
+  A->>MA: message send
+  MA->>C: Request SendMessage
+  C->>C: insert messages row, state queued
+  C-->>MA: Reply Done(Queued)
+  MA-->>A: queued
+  alt target Mac connected
+    C->>C: drain pending workspaces first (cancellations land)
+    C->>MB: Deliver message (hand-off point)
+    MB->>B: hand to session, one at a time per session
+    MB->>C: Ack message_id
+    C->>C: state delivered
+  else not connected
+    Note over C: stays queued until that Mac connects
+  end
+</script></ex-mermaid>
+<p><strong>The delivery guarantee, boundary by boundary.</strong></p>
+<ul>
+<li><strong>Central → Router: at least once.</strong> A lost <code>Ack</code> means the message is sent again on the next connection.</li>
+<li><strong>Router → session: the session's acknowledgement counts as delivered</strong> (<a href="specification.html#R9">R9</a>; owner: "if acp acks, why? just trust and move on"). The Router hands messages to a session one at a time and acks central once the session accepts. It keeps no delivered list and does no history lookup. If the session's answer is lost, the Router doesn't ack; central still holds the message as <code>queued</code> and hands it over again, so the session may see it twice. Codex sessions still receive the message id as the client message id, as stored pushes already do.</li>
+</ul>
+<p>Central's side is exact: each wake, automation firing and notice is written once. The non-destructive <code>queued_for_session(session)</code> read returns <code>SessionQueue { session, messages }</code> for that exact session, containing all queued kinds in stable message UUIDv7 order. UUID order is stable across reads, but does not promise admission order across process reopen or clock rollback. The read has no time cutoff and performs no hand-off or acknowledgement; those belong to C/D.</p>
+</section>
+
+<section id="notifications">
+<h2>Notifications</h2>
+<p>Central turns each workspace's change log into notices by <strong>draining</strong> it:</p>
+<ul>
+<li>It reads the changes after <code>workspace_drains.drained_through_position</code>, in position order.</li>
+<li>In one transaction of its own database, it writes the resulting messages and window items, sets <code>drained_through_position</code> to the last position it handled, clears <code>drain_due_at</code>, and sets the alarm from Timers' query.</li>
+<li>A crash before that commit leaves no notices and the old position, so the drain repeats. A crash after it leaves both written, so nothing repeats.</li>
+<li>The unique index on <code>(source_change_id, recipient_actor)</code> makes a repeated notice impossible, even across overlapping drains. Drains of one workspace also take its write turn, so they don't overlap.</li>
+</ul>
+<ex-mermaid id="pd-notification-flow" label="From a stored change to a notice"><script type="text/plain">
+flowchart LR
+  B[Workspace batch: change rows with positions] --> L[(changes)]
+  L --> D[Drain: positions after the cursor, in order]
+  D -- addressees, new role holder, other notified members --> W[(one recipient window; next shared cadence slot)]
+  W -- slot arrives --> M[messages queued now]
+  D -- Left, NotificationsOff, Resolved --> X[delete that member's open windows; cancel its queued notices for the thread]
+  M -. sent during the workspace write turn, only while still queued .-> Mac([Mac])
+  M --> T[same central transaction: cursor, drain_due_at cleared, alarm]
+  W --> T
+  X --> T
+</script></ex-mermaid>
+<p><strong>Where cadence is set (R34).</strong> Cadence is a property of the session, not of one subscription, so it lives on central's <code>actor_identities</code> row and is set by its own central-only operation, <code>SetNoticeCadence</code>, through central's request log in the same transaction, the same path as <code>SetWake</code>. Membership changes (<code>JoinThread</code>, <code>SetNotifications</code>) commit in the workspace store and never carry cadence: a cadence update after a workspace commit could be lost in a crash, and a replay could overwrite a newer value. A subscribe tool that offers a cadence sends <code>SetNoticeCadence</code> first, then the join; if the join is refused the session keeps the cadence it asked for. Changing cadence recomputes every pending window for that actor from now to the next shared slot of the new cadence, in the same transaction as the policy write and preserving the source items. The retained first-activity timestamp is provenance; after a clock rollback it can be later than the recomputed deadline. Window creation also chooses the next slot from its decision time. Direct messages are immediately written <code>queued</code> and deliverable; notices become queued messages when their slot fires, and wakes and automations when their due work fires. Queued messages add nothing to <code>EARLIEST_DUE</code>. Per-minute batching belongs to the recipient Router, in the C/D delivery design. Approval requests and decisions remain immediate.</p>
+<p>The four kinds you kept:</p>
+<ul>
+<li><strong>@-addressees</strong> get an item in their session's window (R34: no immediate notice). A role addressee resolves to whoever holds the role when the change is drained.</li>
+<li><strong>A new role holder</strong> gets an item the same way, from the <code>RoleGranted</code> change's <code>subject_actor</code>.</li>
+<li><strong>Batches:</strong> every other current member with notifications on (participants and observers, never the author) gets an item in its one window. The window is due at the <strong>next shared clock slot</strong> of the session's cadence (a multiple of the cadence counted from the Unix epoch, always on a five-minute mark, never at or before now), and later items don't move it, so one collated notice goes out per session per cadence (<a href="specification.html#R10">R10</a>, <a href="specification.html#R34">R34</a>). The cadence is the session's <code>notice_cadence</code>.</li>
+<li><strong>Cancel:</strong> leaving, turning notifications off, and resolving are changes too. The drain handles them in position order: it deletes that member's open windows for the thread and marks its <code>queued</code> notices for the thread <code>cancelled</code>.
+  <ul>
+  <li>Central drains pending workspaces before sending any queued notice (above), so a notice queued before an accepted leave never reaches the Mac.</li>
+  <li>A notice whose <code>Deliver</code> frame was already sent is past the hand-off point. Cancelling it while its Ack is outstanding only stops a resend.</li>
+  </ul>
+</li>
+</ul>
+<p>Today the quiet period is 2 minutes and the cap 15 minutes (<code>thread_subscriptions.rs:16–25</code>); this design defaults to shared 15-minute slots, preserving your "default should be 15 min, work should be collated".</p>
+</section>
+
+<section id="keeping-work-moving">
+<h2>Keeping work moving: the one alarm</h2>
+<p>Several kinds of due work live in central's database:</p>
+<ul>
+<li>wakes, automations and notification windows;</li>
+<li>workspaces waiting to be drained.</li>
+</ul>
+<p>Central keeps exactly one alarm. Central core's <strong>Timers module owns what counts as due</strong>, through a single <code>EARLIEST_DUE</code> query: the minimum of active wakes' <code>due_at</code>, active automations' <code>next_due_at</code>, windows' <code>due_at</code>, and <code>workspace_drains.drain_due_at</code>. Request-log pruning needs no alarm (<a href="#requests">retries</a>). Every batch that changes a due time ends with <code>AlarmUpdate::SetFromQuery(EARLIEST_DUE)</code>, and the host runs that statement last in the same transaction and sets the alarm to its result:</p>
+<ul>
+<li>On Cloudflare, <code>setAlarm</code> is a storage write, so it commits with the batch or not at all.</li>
+<li>On Tokio, the host keeps the time in memory after commit, and runs the same query once at startup before serving.</li>
+<li>The host learns no business table; a new kind of due work changes only the query in core.</li>
+</ul>
+<p><strong>A pending drain can't be pushed back.</strong> Before writing to a workspace store, central sets that workspace's <code>drain_due_at</code> to now plus 5 seconds, but only if it is empty (<code>COALESCE</code>). The deadline is fixed when the work becomes pending: other workspaces' traffic recomputes the alarm, and the minimum still includes the first deadline. A successful drain clears it. A failed drain sets it to now plus a backoff of 1 to 30 seconds, for that workspace only.</p>
+<ex-mermaid id="pd-alarm" label="The drain deadline and the alarm"><script type="text/plain">
+sequenceDiagram
+  participant Req as A write request
+  participant C as Central
+  participant DB as Central database
+  participant S as Workspace store
+  participant H as Host alarm
+  Req->>C: workspace write
+  C->>DB: drain_due_at = COALESCE(drain_due_at, now + 5 s); alarm = EARLIEST_DUE
+  C->>S: write batch with change rows
+  C->>C: drain now (usually finishes here)
+  C->>DB: notices + cursor + drain_due_at cleared + alarm = EARLIEST_DUE (one transaction)
+  Note over H: if central stopped anywhere above, the alarm is still set at the fixed deadline
+  H->>C: on_alarm(now)
+  C->>DB: fire due wakes and automations, send due windows, alarm = EARLIEST_DUE
+  C->>C: drain every workspace whose drain_due_at has passed
+</script></ex-mermaid>
+<p>When the alarm fires, central handles every due item in one transaction:</p>
+<ul>
+<li>it writes a <code>messages</code> row for each due wake, automation or window;</li>
+<li>it marks each wake <code>done</code>, advances each automation, and deletes each sent window;</li>
+<li>it resets the alarm.</li>
+</ul>
+<p><strong>How an automation advances</strong> keeps today's behaviour (<code>automation-storage/wakeup_evaluation.rs:197–207</code>): it fires once, sets <code>evaluated_through_at = now</code>, and sets <code>next_due_at = timing_rule.next_due(anchor_at, Some(now))</code>. If the alarm was late and several occurrences passed, they collapse into one message, and the next due time is the first occurrence after now. When <code>next_due</code> returns no further occurrence (a one-shot <code>At</code> or <code>After</code> rule, or a cron with no future match), the same transaction sets <code>next_due_at</code> to NULL and the state to <code>done</code>. <code>EARLIEST_DUE</code> ignores NULLs. Setting an automation whose first occurrence is already none is refused (<code>Refused{NoOccurrence}</code>). A second run finds nothing due, so each item fires once (<a href="specification.html#R11">R11</a>). Then central drains workspaces whose drain deadline has passed, then delivers queued messages to connected Macs.</p>
+<ul>
+<li><strong>Retries:</strong> Cloudflare runs alarm handlers at least once and retries failures. The Tokio host retries a failed drive after 1 to 30 seconds (<code>alarm_owner.rs:10–55</code>).</li>
+<li><strong>No cron:</strong> the Durable Object alarm is the only timer; there's no Worker cron (L7).</li>
+<li><strong>One clock:</strong> both hosts read time only from the injected clock.</li>
+<li><strong>Removed:</strong> the Mac's wake and schedule workers and <code>automation.sqlite</code> (<a href="specification.html#R28">R28</a>).</li>
+</ul>
+</section>
+
+<section id="link">
+<h2>The Mac's connection to central</h2>
+<p>Each Router keeps one authenticated WebSocket to its org's central. It reuses today's enrollment, credential and edge authentication (<code>central_router.rs:231–300</code>) and today's reconnect backoff of 1 to 30 seconds (<code>machine_session.rs:112–148</code>); what runs over it changes to the four frames above. The WebSocket client itself is rewritten, because today's lives in <code>board-fleet-sync</code>, which is removed.</p>
+<ex-mermaid id="pd-link-state" label="The link's states, and what a tool call sees in each"><script type="text/plain">
+stateDiagram-v2
+  [*] --> connecting
+  connecting --> connected: authenticated, Welcome received
+  connected --> connecting: socket closed or two missed pings
+  connecting --> refused: credential refused or machine revoked
+  refused --> connecting: re-enrolled
+  note right of connected: tool calls go to central
+  note right of connecting: tool calls fail at once with CentralUnavailable
+</script></ex-mermaid>
+<p>The link pings every 20 seconds and treats two missed answers as closed, as the link-health work defined. <code>codex-router host status</code> shows the link's state.</p>
+</section>
+
+<section id="failure">
+<h2>When something fails</h2>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Failure</th><th>Detected by</th><th>What happens</th><th>Owner</th></tr></thead>
+<tbody>
+<tr><td>Central can't be reached</td><td>Link state <code>connecting</code></td><td>Each tool call fails at once with <code>CentralUnavailable</code>; nothing is queued on the Mac (<a href="specification.html#R16">R16</a>).</td><td>Router client</td></tr>
+<tr><td>The store's answer is lost</td><td><code>StoreFailure::AnswerLost</code></td><td>Central answers <code>OutcomeUnknown</code>; a retry with the same id returns the first answer (<a href="#requests">retries</a>).</td><td>Workspace rules</td></tr>
+<tr><td>The store can't be reached</td><td><code>StoreFailure::Unavailable</code></td><td><code>CentralUnavailable</code>; nothing was written.</td><td>Workspace rules</td></tr>
+<tr><td>A guard fails or a unique index is hit</td><td><code>GuardFailed</code>, <code>ConstraintViolated</code></td><td>The whole batch rolls back; central answers <code>Refused { reason }</code> or <code>Conflict</code>.</td><td>Workspace rules</td></tr>
+<tr><td>Central stops after a store write, before draining</td><td><code>drain_due_at</code> set, with the alarm at that fixed deadline</td><td>The alarm drains within seconds of it, however much other traffic arrives; the cursor makes the drain exact.</td><td>Mail, Timers</td></tr>
+<tr><td>Central stops mid-drain</td><td>cursor unchanged</td><td>The drain repeats; the unique source index makes repeated notices impossible.</td><td>Mail</td></tr>
+<tr><td>A delivery ack is lost</td><td>Message still <code>queued</code></td><td>Sent again on the next connection; the session may see it twice (<a href="specification.html#R9">R9</a>).</td><td>Mail, Router client</td></tr>
+<tr><td>The alarm fires twice, late, or not at all after a restart</td><td>Rows already marked; Tokio startup recomputes</td><td>A second run finds nothing due; a late run sends everything overdue.</td><td>Timers</td></tr>
+<tr><td>A stored row fails to decode</td><td>Rust decoder</td><td>The read is refused as <code>Corrupt { reason }</code> and never coerced (AGENTS.md).</td><td>Whoever owns that read</td></tr>
+<tr><td>A migration fails when an object opens</td><td>SQLx migrator error</td><td>The object refuses every call with <code>Unavailable</code> until fixed; each migration runs in a transaction.</td><td>Host</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="trust">
+<h2>Trust boundaries</h2>
+<ex-mermaid id="pd-trust" label="What each boundary checks"><script type="text/plain">
+flowchart LR
+  Mac([Router]) -- machine credential, Access assertion --> Edge{Edge checks}
+  Edge -- allowed workspace, caller session --> Rules
+  SignIn([Sign-in]) -- signed stamp, revision floor --> Edge
+  Owner([You]) -- Access, admin routes --> Edge
+  Rules -- binding only, no public route --> Store[(Workspace store)]
+</script></ex-mermaid>
+<ul>
+<li>Only central holds a binding to the workspace store object; the store has no HTTP route.</li>
+<li>The edge keeps today's Access assertion and machine-credential checks.</li>
+<li>A request may touch a workspace only if that workspace is in the machine's <code>allowed_workspaces</code>, which comes from the sign-in approval.</li>
+<li>The caller session in a request is stamped by the Router Host from the authenticated local session, never taken from tool arguments.</li>
+</ul>
+</section>
+
+<section id="signin">
+<h2>Sign-in contracts</h2>
+<p>The four contracts in <a href="specification.html#R29">R29</a> exist today on the Fleet access Lead's unmerged B2 branch <code>item2/b2-central-on-d1</code> (e847a8886), on top of the old Fleet object. In this design they move into the Edge, over central's database, keeping each behaviour:</p>
+<ul>
+<li><strong>Code moved over:</strong> <code>organization_authority/</code> (identity, provisioning, statement replacement, change records, stamp store), <code>organization_provisioning_calls.rs</code> and <code>organization_admin_calls.rs</code>. Their SQL moves from <code>organization-queries.json</code> and the generated wrappers into <code>const</code> statements on the new boundary.</li>
+<li><strong>Tables:</strong> the five above, from B2's <code>organization_migrations/0011–0015</code>.</li>
+<li><strong>Contracts:</strong> the JSON schemas, fixtures and negatives in B2's <code>contracts/</code> (ProvisionOrganization, AuthorizationRevision, EnrollmentAuthorization, OrganizationStanding and their results). These become Verification O6's cases.</li>
+<li><strong>One addition:</strong> an unknown organization reads as "no stamp", per the Fleet access Lead's question.</li>
+<li><strong>Machine approval (B3):</strong> not built yet. It lands as <code>machine_approvals</code> with its idempotent request id.</li>
+</ul>
+<p>B2 must merge, or be carried onto deliverable B's branch, before B is done; the Fleet access Lead knows.</p>
+</section>
+
+<section id="boundaries">
+<h2>Crate boundaries, dependency direction and where tests go</h2>
+<ex-callout title="Decided by you on 2026-11-13: BD1–BD5" tone="note">
+<p>You asked to decide domain and crate design yourself. You chose (a) for all five <a href="#boundary-decisions">boundary decisions</a>; your notes are recorded under each. Measurements are from <code>main</code> 504616f06 and the stack's last green CI run (43370731582).</p>
+</ex-callout>
+
+<h3 id="boundaries-today">What the code looks like today</h3>
+<ul>
+<li><strong>One crate everything leans on.</strong> <code>message-board</code> sits under almost every collaboration crate, including some that only need an id type: <code>codex-native-integration</code>, <code>session-event-model</code>, <code>fleet-admission</code>, <code>fleet-identity-protocol</code>. Changing it rebuilds nearly the whole workspace.</li>
+<li><strong>Two composition roots that depend on everything.</strong> <code>codex-router-host</code> and <code>codex-router-cli</code> each pull in most collaboration crates. The CLI also pulls in central core and the Tokio host.</li>
+<li><strong>Test support that builds the world.</strong> <code>board-central-test-support</code> and <code>collaboration-application-test-support</code> each depend on around 20 crates. Any test that uses them compiles nearly everything.</li>
+<li><strong>Module cycles concentrate in the code being replaced</strong> (<code>architecture/module-cycle-baseline.json</code>):
+  <ul>
+  <li><code>automation-storage</code>: 35 modules in cycles</li>
+  <li><code>collaboration-central-core</code>: 31 modules, 392 edges</li>
+  <li><code>message-board</code>: 23</li>
+  <li><code>message-board-storage</code>: 18</li>
+  <li><code>collaboration-protocol</code>: 13</li>
+  </ul>
+</li>
+<li><strong>Where CI time goes:</strong> shard 1 builds every test binary once (about 16 min of a 23–25 min shard), and "Rust local end-to-end" takes 31 min, the longest job. The layer check (<code>crate_layers.rs</code> <code>LAYER_POLICY</code>) covers 18 crates today, and none of the central crates are among them.</li>
+</ul>
+
+<h3 id="boundaries-proposed">Proposed layers</h3>
+<ex-mermaid id="pd-crate-layers" label="Proposed crates; arrows point to what a crate may depend on"><script type="text/plain">
+flowchart TB
+  subgraph ProxySide["Proxy side: never depends on collaboration"]
+    Proxy[codex-router-proxy, state, quota, selection, auth]
+  end
+  subgraph Router["Router on each Mac"]
+    Cli[codex-router-cli, collaboration-mcp] --> HostApp[codex-router-host: composition root]
+    HostApp --> LinkClient[central-link-client]
+    HostApp --> Delivery[session adapters: native, ACP, Claude peer]
+  end
+  LinkClient --> LinkProto[central-link-protocol: wire frames]
+  subgraph Central["Central"]
+    HostTokio[central-host-tokio] --> CoreC[central-core: request path, turns, mail, timers, edge]
+    HostCf[central-host-cloudflare] --> CoreC
+    CoreC --> Rules[workspace-rules: pure]
+    CoreC --> LinkProto
+    Rules --> StorageV[central-storage: statement batches]
+    Rules --> Model[workspace-model: entities, commands, refusals]
+  end
+  LinkProto --> Model
+  Model --> Ids[workspace-ids: id types only]
+  HostApp --> Proxy
+  Clock[router-clock] 
+  CoreC --> Clock
+  HostTokio --> StorageV
+  HostCf --> StorageV
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Crate</th><th>Its one job</th><th>May depend on</th><th>Tests, and where they go</th></tr></thead>
+<tbody>
+<tr><td><code>workspace-ids</code> (new)</td><td>The id types: workspace, area, project and the rest. Nothing else.</td><td>nothing in the workspace</td><td>unit only</td></tr>
+<tr><td><code>workspace-model</code> (new; replaces <code>message-board</code>'s types)</td><td>The entities, commands, results and refusals in the Specification's terms (E1–E23), as closed enums</td><td><code>workspace-ids</code></td><td>unit: construction and validation</td></tr>
+<tr><td><code>central-storage</code> (split from central core)</td><td>The statement-batch vocabulary: <code>Statement</code>, <code>StatementBatch</code>, <code>BatchOutcome</code>, <code>StoreFailure</code></td><td>nothing in the workspace</td><td>unit only</td></tr>
+<tr><td><code>workspace-rules</code> (new)</td><td>Every work-model rule as a pure function: the rows it read and a command in, statements and a result out. No IO and no async.</td><td><code>workspace-model</code>, <code>central-storage</code>, <code>router-clock</code></td><td>unit tests with no database. This is where most behaviour tests live, and they compile fast.</td></tr>
+<tr><td><code>central-link-protocol</code> (new; replaces <code>collaboration-protocol</code> and <code>board-sync-protocol</code> for the link)</td><td>Wire frames between the Router and central</td><td><code>workspace-model</code></td><td>unit: serde round-trips and fixed wire fixtures</td></tr>
+<tr><td><code>central-core</code> (today's <code>collaboration-central-core</code>, slimmed)</td><td>The request path, workspace turns, retries, mail and notices, timers, the edge (sign-in). It runs rules and hands batches to a host through <code>ObjectHost</code>.</td><td>rules, storage, protocol, model, clock</td><td>integration, against an in-memory <code>ObjectHost</code> from its own <code>test-support</code> feature</td></tr>
+<tr><td><code>central-host-tokio</code>, <code>central-host-cloudflare</code></td><td>Platform only: SQLite or Durable Objects, alarms, sockets</td><td><code>central-core</code>, <code>central-storage</code></td><td>integration on real SQLite; workerd cases in their own CI job</td></tr>
+<tr><td><code>central-link-client</code> (new)</td><td>The Router's side of the link: connect, frames, its states</td><td><code>central-link-protocol</code></td><td>integration against a protocol stub, with no central</td></tr>
+<tr><td><code>codex-router-host</code>, <code>codex-router-cli</code></td><td>Composition roots on the Mac. The only crates that depend on both the proxy side and collaboration (until the Host split).</td><td>everything below them</td><td>e2e only: whole-process journeys, kept few</td></tr>
+</tbody>
+</table></div>
+
+<h3 id="boundaries-enforcement">How it stays this way</h3>
+<ul>
+<li><strong>Crate direction:</strong> every crate above goes into <code>LAYER_POLICY</code> in <code>crate_layers.rs</code>. An upward dependency then fails CI's architecture check. Cargo already refuses crate cycles.</li>
+<li><strong>Module cycles:</strong> every new crate starts with an empty entry in the ratchet baseline, so a single module cycle fails. Inside a crate, modules go types → rules → effects.</li>
+<li><strong>Test support:</strong> a test-support crate or feature may depend only on its own layer and the layers below (enforced next to <code>test_support_policy.rs</code>). A test that needs the whole system is an e2e test in a composition root, not a support crate that pulls everything in.</li>
+<li><strong>CI cost:</strong> most behaviour tests live in <code>workspace-rules</code>, which has no database and no async. Each crate has at most one integration and one e2e binary (AGENTS.md). Heavy targets (workerd, whole-process) stay in their own jobs, as today.</li>
+</ul>
+
+<h3 id="boundary-decisions">Decisions for you</h3>
+<p><strong>Decided 2026-11-13.</strong> There are five choices. Each one shows how things are today, then each option drawn as a change to that, what it gains and costs, my recommendation, and what waits if you defer. Pick one option per question; Comments (press <kbd>C</kbd>) → Copy hands your answers back to me.</p>
+
+<h4 id="BD1-brief">BD1 · How finely should central be split into crates?</h4>
+<p><strong>Why it's open:</strong> the current design puts every central part (edge, rules, mail, timers) in one crate, <code>collaboration-central-core</code>, as modules. Nothing you've said settles crates versus modules. Today that crate has 31 modules caught in cycles, joined by 392 edges.</p>
+<ex-mermaid id="BD1-today" label="Today: one central crate; every part is a module of it"><script type="text/plain">
+flowchart LR
+  subgraph Core["collaboration-central-core (one crate)"]
+    Edge[edge] <--> Rules[rules]
+    Rules <--> Mail[mail]
+    Mail <--> Timers[timers]
+    Timers <--> Store[storage vocabulary]
+    Edge <--> Mail
+  end
+  Tokio[central-tokio] --> Core
+  Cf[central-cloudflare] --> Core
+</script></ex-mermaid>
+<ex-compare label="BD1 options" data-width="canvas">
+  <section id="BD1-a" label="(a) Separate crates" icon="stack">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="BD1-a-pic" label="Option a: each layer is its own crate, and arrows only point down"><script type="text/plain">
+flowchart TB
+  Hosts[central-host-tokio / cloudflare] --> Core[central-core: edge, mail, timers]
+  Core --> Rules[workspace-rules]
+  Rules --> Storage[central-storage]
+  Rules --> Model[workspace-model]
+  Model --> Ids[workspace-ids]
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Cargo itself refuses an upward or circular dependency between layers. Rule tests compile without core or the hosts, so they're small and fast.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>About five more <code>Cargo.toml</code> files to keep versioned, and some types become <code>pub</code> across crates. That cost falls on whoever writes B.</p></section>
+  </section>
+  <section id="BD1-b" label="(b) One crate, layered modules" icon="package">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="BD1-b-pic" label="Option b: the same layers, as modules inside one crate"><script type="text/plain">
+flowchart TB
+  subgraph Core["central-core (one crate)"]
+    E[edge, mail, timers] --> R[rules]
+    R --> S[storage]
+    R --> M[model]
+  end
+  Hosts[hosts] --> Core
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Fewer crates and fewer manifests, and everything sits in one place.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Only the module-cycle ratchet holds the direction, which is how today's tangle grew. Every rule test compiles all of central core.</p></section>
+  </section>
+</ex-compare>
+<p><strong>My recommendation: (a).</strong> The compiler enforces the direction, and the fast rule tests are where most behaviour gets tested. What would change my mind: if, on B's next slice, the extra crates measurably slow the build. <strong>If you defer:</strong> B's rules slice can't start, because it doesn't know which crate the rules live in. The stack and the other work carry on.</p>
+<ex-callout title="Decided by you (2026-11-13): (a) separate crates" tone="note"><p>ids, model, storage, rules, core and hosts each get their own crate.</p></ex-callout>
+
+<h4 id="BD2-brief">BD2 · Do the workspace rules do their own reading and writing?</h4>
+<p><strong>Why it's open:</strong> the current design says "rules → statement batches" but not whether a rule calls storage itself. That decides how every rule is written and tested, and you haven't said.</p>
+<ex-mermaid id="BD2-today" label="Today: a rule handler reads and writes the store itself, mid-flight"><script type="text/plain">
+sequenceDiagram
+  participant Core as central core
+  participant Rule as rule handler
+  participant Store as store
+  Core->>Rule: command
+  Rule->>Store: read
+  Rule->>Store: write
+  Rule->>Store: read again
+  Rule-->>Core: result
+</script></ex-mermaid>
+<ex-compare label="BD2 options" data-width="canvas">
+  <section id="BD2-a" label="(a) Pure rules" icon="code">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="BD2-a-pic" label="Option a: core reads, the rule decides, core writes once"><script type="text/plain">
+sequenceDiagram
+  participant Core as central core
+  participant Rule as rule (pure)
+  participant Store as store
+  Core->>Store: read the rows the rule declares
+  Core->>Rule: command + rows
+  Rule-->>Core: statements + result
+  Core->>Store: one atomic batch
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>A rule test is plain data in, data out: no database, no async, milliseconds each. A rule can't hide a side effect.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Each rule declares its reads up front. A rule that needs a second read based on the first must be split into two steps.</p></section>
+  </section>
+  <section id="BD2-b" label="(b) Rules call storage" icon="database">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="BD2-b-pic" label="Option b: the rule talks to the store through a trait"><script type="text/plain">
+sequenceDiagram
+  participant Core as central core
+  participant Rule as rule
+  participant Store as storage trait
+  Core->>Rule: command
+  Rule->>Store: read / write as needed
+  Rule-->>Core: result
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Closest to how today's code is written, and a rule can read whatever it needs, whenever it needs it.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Every rule test needs a store (real or fake) and async. More of the IO path is mixed into the rules.</p></section>
+  </section>
+</ex-compare>
+<p><strong>My recommendation: (a).</strong> It makes most of the behaviour tests fast and keeps the rules honest about what they read. What would change my mind: try three real rules (post, resolve, add a deliverable dependency); if declaring reads up front is clumsy for them, switch to (b). <strong>If you defer:</strong> B's rules slice waits.</p>
+<ex-callout title="Decided by you (2026-11-13): (a) pure rules" tone="note"><p>Your note: "all required data should be passed into the rules. all required data to make a good decision. it should be decently efficient. pure is best." So central core loads exactly the rows a rule declares, in one read before the rule runs, and the rule returns statements and a result.</p></ex-callout>
+
+<h4 id="BD3-brief">BD3 · Do the id types get their own tiny crate?</h4>
+<p><strong>Why it's open:</strong> today <code>message-board</code> holds both the ids and the whole board model, so crates that only need an id still depend on all of it. The new model would repeat that unless the ids are split out.</p>
+<ex-mermaid id="BD3-today" label="Today: many crates lean on message-board just for an id"><script type="text/plain">
+flowchart BT
+  Native[codex-native-integration] --> MB[message-board: ids + whole board model]
+  Events[session-event-model] --> MB
+  Admission[fleet-admission] --> MB
+  Identity[fleet-identity-protocol] --> MB
+  Mail[collaboration-mail-protocol] --> MB
+  Central[central crates] --> MB
+</script></ex-mermaid>
+<ex-compare label="BD3 options" data-width="canvas">
+  <section id="BD3-a" label="(a) workspace-ids crate" icon="key">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="BD3-a-pic" label="Option a: adapters lean on a tiny ids crate only"><script type="text/plain">
+flowchart BT
+  Native[adapters] --> Ids[workspace-ids]
+  Events[session events] --> Ids
+  Model[workspace-model] --> Ids
+  Rules[rules, core] --> Model
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Changing the model rebuilds only what uses the model, not every adapter.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>One more small crate.</p></section>
+  </section>
+  <section id="BD3-b" label="(b) ids inside the model" icon="package">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="BD3-b-pic" label="Option b: everything leans on workspace-model"><script type="text/plain">
+flowchart BT
+  Native[adapters] --> Model[workspace-model: ids + model]
+  Events[session events] --> Model
+  Rules[rules, core] --> Model
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>One fewer crate.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>It recreates today's hub: any model change rebuilds every adapter.</p></section>
+  </section>
+</ex-compare>
+<p><strong>My recommendation: (a).</strong> <strong>If you defer:</strong> B's rules slice waits on where ids live.</p>
+<ex-callout title="Decided by you (2026-11-13): (a) a workspace-ids crate" tone="note"><p>It holds one type per kind of id (<code>WorkspaceId</code>, <code>AreaId</code>, <code>ProjectId</code> and the rest). Each wraps a UUIDv7 value from the existing <code>uuid</code> crate, and parsing refuses anything that isn't v7. New ids are still minted only by central, from the injected clock (<code>ClockIds</code>).</p></ex-callout>
+
+<h4 id="BD4-brief">BD4 · Must the proxy side stay independent of collaboration?</h4>
+<p><strong>Why it's open:</strong> you said the proxy should be segregated and later split out of the Host. Today nothing enforces that, and only the composition roots tie the two together.</p>
+<ex-mermaid id="BD4-today" label="Today: separate in practice, but nothing enforces it"><script type="text/plain">
+flowchart BT
+  Host[codex-router-host and cli: composition roots] --> Proxy[codex-router-proxy, state, quota, selection, auth]
+  Host --> Collab[collaboration crates]
+  Proxy -.->|nothing forbids this| Collab
+</script></ex-mermaid>
+<ex-compare label="BD4 options" data-width="canvas">
+  <section id="BD4-a" label="(a) Enforced" icon="shield-check">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="BD4-a-pic" label="Option a: the layer check forbids proxy → collaboration"><script type="text/plain">
+flowchart BT
+  Host[composition roots] --> Proxy[proxy side]
+  Host --> Collab[collaboration side]
+  Proxy -.-x|CI fails| Collab
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>The proxy stays ready to run as its own process, and the Host split becomes a move instead of an untangling.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>A few lines in <code>LAYER_POLICY</code>. A shared need between the two must go below both, or through the Host.</p></section>
+  </section>
+  <section id="BD4-b" label="(b) No rule" icon="gear">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p><p>Same as today.</p></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Nothing to maintain.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>One convenient import can tie them together again, and that tie surfaces when the Host is split.</p></section>
+  </section>
+</ex-compare>
+<p><strong>My recommendation: (a).</strong> <strong>If you defer:</strong> nothing is blocked; it's just unguarded.</p>
+<ex-callout title="Decided by you (2026-11-13): (a) enforced" tone="note"><p>Your note: "proxy needs to be split out and segregated." The layer check forbids any proxy-side crate from depending on a collaboration crate. Splitting the proxy out of the Host remains its own deliverable after E.</p></ex-callout>
+
+<h4 id="BD5-brief">BD5 · Should test support be limited to its own layer?</h4>
+<p><strong>Why it's open:</strong> it decides where tests may live and what each one builds, which is most of CI's 16-minute test build. Neither the existing test rules nor anything you've said settles it.</p>
+<ex-mermaid id="BD5-today" label="Today: one test-support crate pulls in about 20 crates"><script type="text/plain">
+flowchart LR
+  T[a test] --> S[board-central-test-support]
+  S --> A[central-core]
+  S --> B[central-tokio]
+  S --> C[board-fleet-sync]
+  S --> D[message-board-storage]
+  S --> E[collaboration-service]
+  S --> F[... about 15 more]
+</script></ex-mermaid>
+<ex-compare label="BD5 options" data-width="canvas">
+  <section id="BD5-a" label="(a) Scoped support" icon="test-tube">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="BD5-a-pic" label="Option a: each layer has its own small support; whole-system tests are e2e"><script type="text/plain">
+flowchart LR
+  RT[rules test] --> RS[rules fakes]
+  CT[core test] --> CS[core test-support: in-memory host]
+  E2E[e2e journey] --> Root[codex-router-host / cli]
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Most tests build only their own layer. Whole-system tests are few and kept in their own e2e targets and jobs.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>A few small fakes per layer instead of one big helper.</p></section>
+  </section>
+  <section id="BD5-b" label="(b) Broad support" icon="package">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p><p>Same as today.</p></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>One helper gives any test the whole system.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Any test builds nearly everything. This is the main reason the test build takes 16 minutes.</p></section>
+  </section>
+</ex-compare>
+<p><strong>My recommendation: (a).</strong> <strong>If you defer:</strong> B's next slice writes its tests the old way and pays for it in build time.</p>
+<ex-callout title="Decided by you (2026-11-13): (a) scoped and composed" tone="note"><p>Your note: "the integration test crates can import what's necessary for fixtures, we can layer it ... or compose it." Each layer keeps its own small fixtures behind its <code>test-support</code> feature. A higher-layer integration test composes the fixtures it needs from the layers below as dev-dependencies. There's no single helper crate that depends on everything.</p></ex-callout>
+</section>
+
+<section id="trace">
+<h2>From each rule to its owner and proof</h2>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>U</th><th>R</th><th>E</th><th>Owner</th><th>Interface</th><th>Shape and home</th><th>State</th><th>Failure</th><th>Proof</th></tr></thead>
+<tbody>
+<tr><td>U1, U4</td><td>R1: each project, thread and backlog item in one area; each area in one workspace; each workspace in one org</td><td>E3, E4, E5, E12, E16</td><td>Workspace rules; Edge for the directory</td><td>create operations</td><td>NOT NULL FKs in <code>workspace/0001</code>; one store per workspace; <code>workspace-model</code></td><td>fixed at creation</td><td>FK violation: <code>ConstraintViolated</code></td><td>O1 cases R1-a to R1-d</td></tr>
+<tr><td>U2</td><td>R2: initiatives reference projects in any area; references never move a project</td><td>E6, E17</td><td>Workspace rules</td><td><code>AddReference</code>, <code>RemoveReference</code></td><td><code>item_references</code></td><td>none: no state</td><td>missing target: <code>NotFound</code></td><td>O1 case R2</td></tr>
+<tr><td>U3</td><td>R3: exactly one lead always; optional single advisor; only the lead grants; replace not release</td><td>E5, E8</td><td>Workspace rules</td><td><code>CreateProject</code>, <code>GrantProjectRole</code>, <code>ReleaseProjectRole</code></td><td><code>project_roles</code> + partial unique index</td><td>lead state machine</td><td><code>NotLead</code>, <code>LeadRequired</code>, <code>Conflict</code></td><td>O1 cases R3-a to R3-e with held turns</td></tr>
+<tr><td>U4</td><td>R4: only the creator resolves</td><td>E12</td><td>Workspace rules</td><td><code>ResolveThread</code></td><td>guarded update</td><td>open → resolved</td><td><code>NotCreator</code>, <code>ThreadResolved</code></td><td>O1 case R4; O2</td></tr>
+<tr><td>U5</td><td>R5: only participants post</td><td>E13, E14</td><td>Workspace rules</td><td><code>ThreadPost</code></td><td><code>thread_members.member_role</code></td><td>joined → left</td><td><code>NotParticipant</code></td><td>O1 case R5; O2</td></tr>
+<tr><td>U6</td><td>R6: every issue in one deliverable; never a reference source</td><td>E11</td><td>Workspace rules</td><td><code>CreateIssue</code>, <code>AddReference</code></td><td><code>issues.deliverable_id</code>; allowed sources</td><td>issue states</td><td><code>SourceKindNotAllowed</code></td><td>O1 case R6</td></tr>
+<tr><td>U7</td><td>R7: dependencies within one project, no cycles, no duplicate pair</td><td>E9</td><td>Workspace rules</td><td><code>AddDependency</code></td><td><code>deliverable_dependencies</code> + unique pair</td><td>none</td><td><code>WouldCycle</code>, <code>CrossProject</code>, <code>DuplicateDependency</code></td><td>O1 cases R7-a to R7-d with held turns</td></tr>
+<tr><td>U8</td><td>R8: ordered log with authors; redaction hides text</td><td>E15</td><td>Workspace rules</td><td><code>WorkLogAdd</code>, <code>WorkLogRedact</code></td><td><code>work_log_entries</code></td><td>written → redacted</td><td>decode refuses a body on a redacted row</td><td>O1 case R8; O2</td></tr>
+<tr><td>U9</td><td>R9: every message through central; written once, delivered at least once; the session's acknowledgement counts as delivered</td><td>E18</td><td>Mail, Router client</td><td><code>SendMessage</code>, <code>Deliver</code>, <code>Ack</code></td><td><code>messages</code>; <code>collaboration-mail-protocol</code></td><td>message states</td><td>lost answer: handed over again, possible duplicate</td><td>O2 cases R9-a to R9-c; O3</td></tr>
+<tr><td>U10</td><td>R10: immediate notices for addressees and new holders; 15-minute collated batches; cancel on leave, notifications off, resolve</td><td>E13, E19, E22</td><td>Mail</td><td>drain, window alarm</td><td><code>changes.position</code>, <code>workspace_drains</code>, <code>notification_windows</code>, <code>messages</code> source index; drain before delivery</td><td>window open → sent or deleted; notice queued → cancelled</td><td>crash cuts: repeat is harmless</td><td>O4 cases R10-a to R10-h</td></tr>
+<tr><td>U11, L7</td><td>R11: fires once at due time, from central, no Worker cron</td><td>E20</td><td>Timers</td><td><code>on_alarm</code>, <code>AlarmUpdate</code></td><td><code>wakes</code>, <code>automations</code></td><td>wake and automation states</td><td>double or late alarm; restart</td><td>O4 cases R11-a to R11-f; O5 config check</td></tr>
+<tr><td>U12, L1</td><td>R12: a newly enrolled Mac reads and writes at once</td><td>E2</td><td>Edge, Router client</td><td>enroll, link</td><td><code>machines</code></td><td>link states</td><td><code>refused</code></td><td>O3 fresh root</td></tr>
+<tr><td>L1, L2</td><td>R13: no project data on Macs; one central per org; one store per workspace</td><td>none: placement rule</td><td>Host, Router client</td><td><code>ObjectAddress { Central(OrganizationId), WorkspaceStore(WorkspaceId) }</code>, mapped the same way on both hosts</td><td>host object mapping</td><td>none</td><td>none</td><td>O2 root listing; O1 case R13</td></tr>
+<tr><td>L3, L4</td><td>R14: SQLite through SQLx; SQLx migrations; no rebuild-forcing schema</td><td>none: platform rule</td><td>Host</td><td><code>run_batch</code>, migrator</td><td><code>migrations/central</code>, <code>migrations/workspace</code></td><td>none</td><td>migration error: object refuses calls</td><td>O5</td></tr>
+<tr><td>L5</td><td>R15: start empty; Mac project databases backed up; nothing downloaded from Cloudflare</td><td>none: cutover rule</td><td>Release (E)</td><td>backup step</td><td><a href="program-design-cleanup.html#release">cleanup page</a></td><td>none</td><td>backup fails: release stops</td><td>E checklist</td></tr>
+<tr><td>L6</td><td>R16: offline fails visibly; nothing queued</td><td>none</td><td>Router client</td><td>link state</td><td><code>CentralUnavailable</code></td><td>link states</td><td>immediate error</td><td>O2 case R16</td></tr>
+<tr><td>L8</td><td>R17: nothing on the rip-out list remains</td><td>none</td><td>Clean up, across A–E</td><td>none</td><td><a href="program-design-cleanup.html#rip-out">rip-out table</a></td><td>none</td><td>none</td><td>O5 per deliverable; final at E</td></tr>
+<tr><td>U9</td><td>R18: ~1 request/s per org with room to spare (threshold proposed)</td><td>none</td><td>Central core</td><td>none</td><td>none</td><td>none</td><td>none</td><td>O3 load case</td></tr>
+<tr><td>L9</td><td>R19: current state only</td><td>E22</td><td>Workspace rules</td><td>reads</td><td>no history tables; changes hold no record copy; reads join current rows</td><td>none</td><td>none</td><td>O1 case R19; O5</td></tr>
+<tr><td>U13</td><td>R20: one active implementer, verifier, reviewer per deliverable</td><td>E9, E10</td><td>Workspace rules</td><td><code>GrantDeliverableRole</code></td><td><code>deliverable_roles</code> + partial unique index</td><td>role states</td><td><code>Conflict</code></td><td>O1 case R20 with held turns</td></tr>
+<tr><td>U14</td><td>R21: backlog items with title, description, references, links; anyone in the workspace adds, updates and removes them</td><td>E16</td><td>Workspace rules</td><td><code>AddBacklogItem</code>, <code>UpdateBacklogItem</code>, <code>RemoveBacklogItem</code></td><td><code>backlog_items</code></td><td>none</td><td><code>EmptyDescription</code></td><td>O1 cases R21-a, R21-b</td></tr>
+<tr><td>U15</td><td>R22: references inside the workspace and must exist; links kept as given, never checked; removal cascades</td><td>E17, E21</td><td>Workspace rules</td><td><code>AddReference</code>, <code>AddLink</code>, removals</td><td><code>item_references</code>, <code>links</code></td><td>none</td><td><code>NotFound</code> (scoped to the workspace)</td><td>O1 cases R22-a to R22-d</td></tr>
+<tr><td>L10</td><td>R23: the store only stores</td><td>none</td><td>Workspace store</td><td><code>StoreCall</code></td><td>host store object</td><td>none</td><td>none</td><td>O5 dispatch reading</td></tr>
+<tr><td>U16</td><td>R24: stock SQLx; no cruft</td><td>none</td><td>Clean up</td><td>none</td><td>rip-out table</td><td>none</td><td>none</td><td>O5 at B; final at E</td></tr>
+<tr><td>U17</td><td>R25: no replication or Turso</td><td>none</td><td>Clean up</td><td>none</td><td>rip-out table</td><td>none</td><td>none</td><td>O5 at C (board stack replaced), D (all)</td></tr>
+<tr><td>U18</td><td>R26: dropped entities gone</td><td>none</td><td>Clean up</td><td>none</td><td>rip-out table</td><td>none</td><td>none</td><td>O5 at C</td></tr>
+<tr><td>U19</td><td>R27: no durable-steps; migrations in the real transaction</td><td>none</td><td>Clean up, Host</td><td>migrator</td><td>rip-out table</td><td>none</td><td>none</td><td>O5 at D; O1 case R27</td></tr>
+<tr><td>U20</td><td>R28: no Mac wake stores</td><td>E20</td><td>Clean up, Timers</td><td>none</td><td>rip-out table</td><td>none</td><td>none</td><td>O5 at D; O2 root listing</td></tr>
+<tr><td>U12</td><td>R29: sign-in contracts kept; unknown org reads "no stamp"</td><td>E1, E2</td><td>Edge</td><td>the four sign-in calls</td><td>B2 tables in <code>central/0001</code>; <code>organization_authority</code></td><td>stamp valid → expired; floors rise only</td><td>typed refusals from B2</td><td>O6</td></tr>
+<tr><td>U21</td><td>R30: inbox after the read mark, in order; marks only move forward; current state only</td><td>E22, E23</td><td>Workspace rules</td><td><code>Inbox</code>, <code>MarkRead</code></td><td><code>changes.position</code>, <code>read_marks.through_position</code></td><td>mark moves forward</td><td>stale mark: guarded update leaves it</td><td>O1 cases R30-a to R30-c; O2</td></tr>
+<tr><td>L6</td><td>R31: same request id returns the first answer for 24 h; reuse with other content refused; unknown outcome is distinct</td><td>none</td><td>Workspace rules, Mail</td><td>request handling</td><td><code>request_log</code> (store and central)</td><td>none</td><td><code>OutcomeUnknown</code>, <code>RequestIdReused</code></td><td>O1 cases R31-a to R31-d</td></tr>
+<tr><td>U5</td><td>R32: only the creator adds or promotes participants; anyone joins as an observer</td><td>E12, E13</td><td>Workspace rules</td><td><code>AddThreadMember</code>, <code>JoinThread</code></td><td><code>threads.creator</code>, <code>thread_members.member_role</code></td><td>observer → participant</td><td><code>NotCreator { creator }</code>, <code>UnknownActor</code></td><td>O1 case R32</td></tr>
+<tr><td>U6, U7, U2</td><td>R33: issues, projects and initiatives hold a status; a deliverable's is computed; closing needs closed children; nothing reopens, is created or (unless already closed) is added under a closed parent</td><td>E5, E6, E9, E11</td><td>Workspace rules</td><td><code>SetIssueStatus</code>, <code>SetProjectStatus</code>, <code>SetInitiativeStatus</code>, <code>CreateDeliverable</code>, <code>CreateIssue</code>, <code>AddReference</code> (initiative → project), <code>Show</code>/<code>List</code> of deliverables</td><td><code>status</code> columns; <code>DeliverableView</code>; <code>Blocker</code></td><td>backlog / open / on hold / closed</td><td><code>ChildrenNotClosed { blockers }</code>, <code>ParentClosed { parent }</code></td><td>O1 cases R33-a to R33-d</td></tr>
+<tr><td>U3, U5, U13</td><td>E7: one actor identity per identity across the org, in central; workspace rows hold its id</td><td>E7</td><td>Edge (central)</td><td>caller and named-actor resolution</td><td>central <code>actor_identities</code></td><td>none</td><td><code>UnknownActor</code></td><td>O1 cases E7-a, E7-b</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="open">
+<h2>Still open in this design</h2>
+<p>These wait on you. Nothing below is built until you answer.</p>
+<ul>
+<li><strong>Backlog pickup</strong> (owner, 2026-11-14: keep and link; "backlog item would be closed with comment and link"). The storage shape for "closed with a comment" is waiting on the owner's OK.</li>
+</ul>
+</section>
+</ex-document>
+</body>
+</html>

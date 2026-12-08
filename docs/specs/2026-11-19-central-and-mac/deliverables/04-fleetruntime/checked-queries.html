@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Design: client, service, repo, and explicit machines in central</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="index.html">Back to this set's home</a></p>
+    <h1>Design: client, service, repo, and explicit machines in central</h1>
+    <p>Written by the central Lead on 21 November 2026, rewritten at 08:00 EST after we talked it through. It is a design: nothing here is built. The requests and sign-in builds wait on it, so each crate is converted once.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p>Types are shared with the client and the logic sits in the server. Central calls a typed client; the client hides one fetch; the fetch reaches a service living in the object that owns the data; the service calls a repo of SQL that SQLx has checked at compile time. Lifecycles that matter are explicit state machines with Hegel tests. An earlier version of this page kept SQL travelling between objects and built machinery to make that safe. That is gone: SQL no longer crosses between objects, so the machinery has nothing to protect.</p>
+    </ex-callout>
+
+    <h2 id="words">What you asked for</h2>
+    <ul>
+      <li>"its litreally sharing types in clidnet andputting logic in server. we can call it a service or antoeh rname -&gt;  central -&gt; our rpc whtever types and cleint -&gt; fetch abstracted -&gt; logic or serce or antoehr postfix name for the theng -&gt; calls sql repo"</li>
+      <li>"a little like hono rpc does Its basycaly liek trpc types in client and code in server"</li>
+      <li>"make srue we use generics and traitns and we ocmpsoe thigs we cant this shoud be vpreally easy and good bokudnaries and no slopy network calsle3 verywehre"</li>
+      <li>"native is nto important, but hte dx of rpc and common tykpes shared and call to other duabl bojec is important"</li>
+      <li>"our our qurieis shodu ahve been sqlx" and "isnt the point to use it for compile time safety?"</li>
+      <li>"i want and prefer compile tiem safety i strucutr emyd atabase choices an dsystem chocies this way"</li>
+      <li>"i need stamehicne sfor major impcikclit statemahcines dont for get this and hegal tests"</li>
+      <li>"make sure your sol hlper inventored and we remove any cruft"</li>
+    </ul>
+
+    <h2 id="design">The design</h2>
+    <ex-mermaid id="chain" data-width="canvas" label="PROPOSED. One call from central to a workspace. Four layers, one name ending for each"><script type="text/plain">
+flowchart LR
+  subgraph central[central object]
+    direction TB
+    caller[a request handler<br/>in central]
+    client[RpcClient of WorkspaceServiceRpc<br/>one generic client,<br/>fetch hidden inside]
+  end
+  api[WorkspaceServiceRpc<br/>a trait: one method per call,<br/>shared request and reply types,<br/>defined once]
+  subgraph ws[workspace object]
+    direction TB
+    service[WorkspaceService<br/>the logic and its state machines]
+    repo[WorkspaceRepo<br/>SQL checked by SQLx, typed rows]
+    db[(the object's own SQLite)]
+    service --> repo --> db
+  end
+  caller --> client
+  client -- "one fetch per method call" --> service
+  client -. "implements" .-> api
+  service -. "implements" .-> api
+  class api slot6
+  class client slot2
+  class caller slot1
+  class service slot4
+  class repo slot2
+  class db slot2
+</script></ex-mermaid>
+    <ex-markdown id="layers" label="The four layers"><script type="text/markdown">
+| Layer | Name ends in | What it is | Where it lives |
+| --- | --- | --- | --- |
+| The service's interface | `ServiceRpc` | A trait: one method per call, with shared request and reply types. No logic and no network. Defined once. Your words: "it hsoud be RpcCli8ent WorkspaceServiceRpc wihich is the trait worpace seric eimpements" | A shared crate both sides depend on |
+| Typed caller | `RpcClient` | One generic client, written once in the helper crate, typed by the trait you pass in ("the client is generic and wee pas sint eh tyeps"). It has the trait's own methods; each one sends one typed message and returns the typed reply. The fetch is inside it and nowhere else | The helper crate; used from the calling object |
+| Logic | `Service` | Implements the trait. Does the reads, the rule and the write for one request, and owns the lifecycle's state machine | The object that owns the data |
+| SQL | `Repo` | Plain functions: checked queries in, typed rows and domain values out | Beside its service |
+</script></ex-markdown>
+    <ex-code title="PROPOSED shape" lang="rust"><script type="text/plain">
+// shared crate: the service's interface, defined once
+pub trait WorkspaceServiceRpc {
+    async fn read_request_status(&self, request: ReadRequestStatus)
+        -> Result<RetainedStatus, CallFailure>;
+}
+
+// in the workspace object: the logic
+impl WorkspaceServiceRpc for WorkspaceService { /* calls WorkspaceRepo on its own SQLite */ }
+
+// helper crate: ONE generic client, written once, typed by the trait you pass in
+pub struct RpcClient<S: ?Sized, T: Transport> { /* target identity, transport */ }
+
+// in central: the same method the service implements; one fetch, hidden
+let workspace: RpcClient<dyn WorkspaceServiceRpc, _> = clients.for_workspace(&workspace_id);
+let status = workspace.read_request_status(request).await?;
+</script></ex-code>
+
+    <h3 id="rules">The rules, and what enforces each</h3>
+    <ex-markdown id="rules-table" label="Six rules"><script type="text/markdown">
+| Rule | What enforces it |
+| --- | --- |
+| Calls are defined once; types in the client, code in the server | Both sides use the same call types. A changed request or reply type stops the other side compiling, and a call the service does not handle does not compile |
+| One place touches the network: the fetch inside the client's transport, in each host crate | Core and the job crates cannot name the host's fetch or stub types; the crate dependency check already denies those edges |
+| SQL does not cross between objects | The trait's methods are whole requests. Nothing in it takes a statement |
+| The client is generic over the set of calls and over how a message travels | A test gives the same client a transport that calls the service directly, with no fetch, and nothing else changes |
+| The target's identity travels with every call and the object checks it | The client is made for one workspace and carries its identity; the caller cannot pass another |
+| A failed call says which of two things is known: it certainly never reached the object, or it was sent and the outcome is uncertain (it may have run) | One typed failure with those two cases, as the code has today |
+</script></ex-markdown>
+
+    <h3 id="helper">The helper crate</h3>
+    <p>A small crate of our own, with no Tokio and no Worker types in it: the envelope that carries the target's identity, one transport trait (send a message, get a reply), the typed failure, and a generic client and dispatcher. The fetch transport lives in the Cloudflare host crate and is the code that exists today in <code>cloudflare_transport.rs</code>, made generic. On the Tokio host, where a workspace is a SQLite file in the same process, the transport is a direct function call.</p>
+    <ul>
+      <li><strong>Why our own.</strong> A Sol session looked at tarpc and ten other crates from their released manifests and source. tarpc requires Tokio with timers and OpenTelemetry; you ruled it out: "if tokio is a reqkuried dependcy we cant use that". None of the others gives one service trait, a typed client and a dispatcher, over independent request-and-reply exchanges, with no async runtime. tarpc is the model for the shape.</li>
+      <li><strong>Why not Cloudflare's native method calls.</strong> From Rust they are still marked experimental at the library's latest release (0.9.0, 11 November): hand-written JavaScript bindings, primitive arguments, and no returned class instances, which is what the <code>RpcTarget</code> pattern needs. If that changes it is one more transport and nothing above it moves.</li>
+      <li><strong>No macro to start.</strong> TypeScript gives a client the trait's methods for free; Rust does not. Someone has to write, once per method, "this method sends this message", and the matching dispatch in the object: about three lines each. For the first service that glue is written by hand, in one module, in exactly the shape a macro on the trait would generate. The macro is added when a second service exists; the sign-in service's entry into central is the likely one.</li>
+    </ul>
+
+    <h2 id="split">What stays in central, what moves into the workspace object</h2>
+    <ex-mermaid id="split-gate" data-width="canvas" label="PROPOSED. One workspace request, split at the database boundary"><script type="text/plain">
+flowchart TB
+  c1[central: admit the caller,<br/>arm the drain<br/>central's own SQLite]
+  w[WorkspaceService in the workspace object:<br/>check the request log, read, decide, write<br/>one turn, the object's own SQLite]
+  c2[central: drain, notices, reply<br/>central's own SQLite]
+  c1 -- "apply_request: the admitted request, as data" --> w
+  w -- "the outcome, as data" --> c2
+  class c1 slot2
+  class c2 slot2
+  class w slot4
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Central keeps</strong> what needs central's database: admission, the directory, sign-in, machine login, mail, notices, wakes, schedules, the engine.</li>
+      <li><strong>The workspace object gains</strong> its own requests: the request log, the rules in <code>workspace-rules</code>, and its tables. This replaces "the durable object for workspace does not have any logic its just a store".</li>
+      <li><strong>What goes in and comes out is plain data.</strong> What central decides first (who the caller is, that they are admitted, the request's id) goes in as values.</li>
+    </ul>
+    <ex-markdown id="calls-table" label="Calls from central to a workspace object, per request. Today's column is from the request gate on main, read by the Implementer and checked by the Verifier"><script type="text/markdown">
+| Request | Today | The design |
+| --- | --- | --- |
+| A read | 1: the operation's read, as SQL text | 1 typed call |
+| A fresh write | 3: the request-log lookup, the operation's read, then the batch, each as SQL text | 1 typed call; the object checks the log, reads, decides and writes in one turn |
+| A replayed write | 1: the lookup finds the stored answer | 1 typed call |
+</script></ex-markdown>
+
+    <h2 id="sql">The repo: SQL checked at compile time</h2>
+    <p>Your Rust standard, on SQLx: rows are read "with <code>query!</code> or <code>query_as!</code> into a private row struct", never by "reading columns by position", with the query metadata committed and checked. Central does not meet it today: it has no checked queries at all, while the Mac side has 62.</p>
+    <ul>
+      <li><strong>Each query is a <code>.sql</code> file beside its repo.</strong> SQLx checks it against the migrated schema: tables, columns, the number of arguments, and the result columns with their types and nullability.</li>
+      <li><strong>Rows are private typed structs.</strong> The repo builds domain values from them through fallible constructors; validating values stays in Rust.</li>
+      <li><strong>Each object runs its own queries on its own SQLite.</strong> Stock SQLx on the Tokio host; the Durable Object SQLx driver on Cloudflare.</li>
+      <li><strong>CI checks the metadata</strong> for the two fleet schemas the way it already does for the Mac side.</li>
+    </ul>
+    <ex-markdown id="stops" label="OBSERVED in the first spike (local commit d3def9adc, never pushed, compiled and not run). What the build refuses"><script type="text/markdown">
+| Mistake | The compiler said |
+| --- | --- |
+| A column that is not in the schema | "no such column: updated_at_typo" |
+| The wrong number of arguments | "expected 1 parameters, got 2" |
+| A row field the query does not return | "missing field updated_at" |
+</script></ex-markdown>
+    <ex-markdown id="limits-table" label="What compile time does not cover, and what covers it instead"><script type="text/markdown">
+| Limit | Why | What covers it |
+| --- | --- | --- |
+| The schema check runs when the native build compiles, and in CI; not inside the Cloudflare compile | SQLx's macros produce code for its built-in databases, and the Durable Object driver cannot describe a query | Both hosts run the identical checked SQL file. CI fails when metadata and migrations disagree |
+| SQLx on SQLite checks how many arguments a query takes, not each one's type or meaning | SQLite reports only the count | Typed arguments on the repo function, and for every query a test on real SQLite with a different value in each position |
+| Whether a guard matched, what the alarm query selects, which query an operation uses | These are facts about data and routing | Repo and service tests on migrated in-memory SQLite, and the existing host suites on both hosts |
+</script></ex-markdown>
+    <ex-callout title="OBSERVED on 21 November: it runs on both hosts" tone="note">
+      <p>A second spike (local commit <code>aa1411b97</code>, never pushed; report read whole) wrote one repo, generic over the SQLx database, with one private row struct using SQLx's own row derive and two <code>.sql</code> files. The same code read and wrote the directory table on stock SQLite in a native test and inside a real SQLite-backed Durable Object under local workerd. No statement type, no wire type and no hand-written row decoding took part.</p>
+      <ul>
+        <li><strong>The build refused all four mistakes:</strong> a misspelled column, a wrong argument count, a row field the query does not return, and a row field of the wrong Rust type ("the trait bound i64: From&lt;String&gt; is not satisfied").</li>
+        <li><strong>Transactions and guards work directly.</strong> On both hosts a second insert with a deliberately wrong row-count expectation rolled back the first. In the Durable Object, an alarm set inside a transaction that committed was published, and one set inside a transaction that aborted was not.</li>
+        <li><strong>The Cloudflare build gained no stock SQLite driver</strong>, and the repo crate depends on neither Tokio nor any Worker type.</li>
+        <li><strong>Its limits:</strong> one table, valid rows only. It did not test how a damaged stored row is reported, and it is not a served request. SQLx's generic bounds make the repo's function signatures long; a small host-side trait can hide them if that becomes a burden.</li>
+      </ul>
+    </ex-callout>
+
+    <h2 id="cruft">What this removes</h2>
+    <p>Today central builds SQL as text plus positional values, ships it to a workspace store that only executes it, and decodes untyped rows by hand. A second Sol inventory is listing everything that exists only for that: the statement and batch types and their wire copies, the workspace store's generic executor, the row-decoding helpers, the query files that fold many kinds of row into two columns so that one statement can carry them, and traits and source-reading tests added while splitting crates that have one implementation and one caller. Dead code goes first; the rest goes with the crate that is converted. The list comes to you when it is in.</p>
+
+    <h2 id="machines">State machines</h2>
+    <p>I had not checked this while moving crates. A Sol session inventoried central from source on 21 November (nothing was run); I read all of it and confirmed two of its findings in the code.</p>
+    <ex-mermaid id="machines-today" data-width="canvas" label="OBSERVED at 17b77d35f. A reducer that is not the only writer of its own state: the wake"><script type="text/plain">
+flowchart LR
+  due[due mark from the engine] --> reducer[WakeTimer reducer<br/>Active to Done, queues one message]
+  admin[admin discard] --> finish[WakeFinish reducer<br/>Active to Disabled]
+  cancel[ordinary cancel request] --> sql[plain SQL:<br/>UPDATE automation_wakes<br/>SET state = disabled]
+  reducer --> row[(automation_wakes.state)]
+  finish --> row
+  sql --> row
+  class reducer slot2
+  class finish slot2
+  class sql slot3
+  class row slot6
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Four production machines exist</strong> (direct mail, system-mail expiry, wake, schedule), and each has its state also written by plain SQL outside its reducer.</li>
+      <li><strong>Twelve lifecycles ranked major have no reducer:</strong> machine login and approval; authorization floors; the organization stamp; the request log and replay; alarm publication; the proof marker; central socket authority; the workspace drain; mail settlement; work attempts; notice windows; schedule runs.</li>
+      <li><strong>Hegel today:</strong> an in-memory property test per reducer, and one stateful test on real storage, on the Tokio host only, with no seeds recorded. <strong>Turmoil today:</strong> used nowhere in central.</li>
+    </ul>
+    <p><strong>The rule.</strong> A lifecycle's state has one writer, its reducer, and the reducer lives in the service that owns that data. The repo function that changes a lifecycle's state column is private to that service, so a request handler cannot write <code>state = 'disabled'</code> itself; it sends the reducer an event. Each converted lifecycle gets a reducer in the state machine crate, a Hegel property test, a place in a stateful Hegel test on real storage, and recorded seeds. Turmoil starts with the lifecycles that cross the socket, planned with the link work and agreed with the Mac Lead.</p>
+    <p>The full list, with what is wrong today and the slice that fixes each, is on <a href="plan.html#machines-owed">the plan page</a>.</p>
+
+    <h2 id="order">Order of work</h2>
+    <p>One crate at a time, each touched once for all of it: client and service where it has a caller in another object, repo with checked queries, its machines.</p>
+    <ex-markdown id="order-table" label="PROPOSED order"><script type="text/markdown">
+| Step | What | Machines and tests |
+| --- | --- | --- |
+| 1 | The helper crate; <code>WorkspaceServiceRpc</code>, its client and service with one real procedure end to end on both hosts; the first repo with checked queries; CI's metadata check gains the two fleet schemas | none |
+| 2 | Requests: the request gate split; the workspace's requests run in <code>WorkspaceService</code>; its query files become separate checked queries | Request log and replay; the drain and its cursor |
+| 3 | Directory, already a crate: its four queries checked | none: two states, guarded writes |
+| 4 | Sign-in | Organization stamp; floors and revision delivery |
+| 5 | Machine login and admin | Machine login and approval; the proof marker |
+| 6 | Wakes and schedules | Cancel and disable become reducer events; schedules join the stateful test |
+| 7 | Mail and notices | Mail settlement in one reducer; notice window and cadence |
+| 8 | Engine and runtime | Work attempts; alarm publication and the due batch, on both hosts |
+</script></ex-markdown>
+
+    <h2 id="assumptions">What I decided, for you to overturn</h2>
+    <ul>
+      <li><strong>Names:</strong> the trait is <code>WorkspaceServiceRpc</code> (yours), implemented by <code>WorkspaceService</code>; <code>RpcClient</code>; <code>WorkspaceRepo</code>.</li>
+      <li><strong>The schema check lives in the native build and CI,</strong> not in the Cloudflare compile. Someone compiling only that target sees a schema error in CI, not before.</li>
+      <li><strong>No macro to start:</strong> the per-method glue for the first service is written by hand; the macro comes with the second service.</li>
+      <li><strong>Order:</strong> the crates still in core first, then the ones already on main, which keep unchecked SQL and their side doors until steps 6 to 8.</li>
+    </ul>
+
+    <h2 id="unverified">What is not verified</h2>
+    <ul>
+      <li>The repo shape was run on both hosts for one table with valid rows. How a damaged stored row is reported, and a real served request through the client and service, are not yet tried.</li>
+      <li>The helper crate is designed here and not written. Native futures must be <code>Send</code> and Worker futures are not; our existing ports already bridge that, and the helper is meant to follow them, but that is untried.</li>
+      <li>The state machine inventory read source only; "none" means none found at that commit.</li>
+      <li>Cloudflare's price per call between objects. The call counts above are from the code.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

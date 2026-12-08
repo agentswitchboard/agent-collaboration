@@ -1,0 +1,45 @@
+   Experiment S3e                +
+
+  ┃                                                                                                 Experiment S3e
+  ┃  Run the example checks on src/example.ts
+  ┃                                                                                                 Context
+                                                                                                    4,100 tokens
+     Before the bad event.                                                                          41% used
+
+     Update sent after the bad event.
+
+     Fixture · Fixture model · 2m 7s
+
+     ◈ Synthetic with a good id
+
+     Second assistant after the bad event.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                      ⬖ Getting started                ✕
+
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+
+                                                                                                        Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/exp-screen/runs/S3e-070011/tmp/agentswitchboard-tui-Ry9G4m/cwd  4.1K (41%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-Ry9G4m/cwd
+

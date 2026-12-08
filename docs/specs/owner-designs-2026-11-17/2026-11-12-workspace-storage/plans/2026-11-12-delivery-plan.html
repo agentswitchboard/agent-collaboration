@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivery plan · Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="../navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Delivery plan</h1>
+<p>The system changes in place (<a href="../program-design-cleanup.html#rule">how we decide what stays</a>). The work lands as one stacked set of PRs: two small cleanup layers that remove what nothing needs today, then B, C and D, each removing the old code its replacement makes dead. Each layer has a Sol Implementer working directly with a Sol Verifier; I accept the result against its gates, a fresh Sol reviewer checks it, then you merge. Nothing here changes production until E, and only with your go-ahead.</p>
+
+<ex-mermaid id="plan-map" label="Deliverables, their lanes and what each waits on"><script type="text/plain">
+flowchart LR
+  A1[Layer 1: central system migration out] --> A2[Layer 2: board upgrade import out]
+  A2 --> B[B Central and workspace stores]
+  B --> C[C Router as client]
+  B --> D[D Messages, notices, timers]
+  C --> E[E Release and fresh start]
+  D --> E
+  B2([Fleet access Lead: B2 merged or carried, B3 approval]) -.-> B
+  Owner([Your answers: backlog editor, R18, R9, U21]) -.-> B
+  Owner -.-> D
+  Owner -.-> E
+</script></ex-mermaid>
+
+<section id="a">
+<h2>A · Clean up: layers 1 and 2 (in progress)</h2>
+<p>A was first planned as one PR removing the old board stack whole; that was PR #254, which you closed. It is now two small layers at the bottom of the stack, built in parallel from <code>main</code>.</p>
+<ul>
+<li><strong>Layer 1</strong>, central-side system migration: branch <code>chore/remove-central-system-migration</code>. Cut sheet approved; removal and gates running.</li>
+<li><strong>Layer 2</strong>, the Router's board upgrade import, keeping the updater: branch <code>chore/remove-router-upgrade-import</code>. Cut sheet in progress.</li>
+<li><strong>Next layer</strong>, debug hosts out of <code>examples/</code> into proper bins (item 3), after layers 1 and 2 are verified.</li>
+<li><strong>Reads:</strong> <a href="../program-design-cleanup.html#stack">the stack</a>, <a href="../program-design-cleanup.html#gates">the check every removal passes</a>.</li>
+</ul>
+</section>
+
+<section id="b">
+<h2>B · Central and workspace stores</h2>
+<p>This builds the new central core on the new storage boundary, on both hosts, with every rule tested against real SQLite. No Router uses it yet. It's the largest deliverable, so it's cut into slices the Implementer can land and the Verifier can check one at a time:</p>
+<ol>
+<li><strong>Storage boundary (built and verified; being carried onto <code>main</code> by cherry-pick, branch <code>feat/central-storage-boundary-on-main</code>, because its first base was #254).</strong> Statement batches, <code>ObjectHost.run_batch</code> and <code>read</code>, <code>CentralPlatform.call_store</code>, <code>AlarmUpdate::SetFromQuery</code>, and the SQLx migrator on both hosts. <code>sqlx-durable-object</code> moves into this repo with the in-transaction migration. The Tokio host moves to stock SQLx SQLite. Object addresses become <code>Central(OrganizationId)</code> (one central object per org, added in slice 2b) and <code>WorkspaceStore(id)</code>. Also: the id source on the injected clock, and the test-support pause points. Reads: <a href="../program-design.html#storage-boundary">storage boundary</a>, <a href="../program-design.html#schemas">tables</a>.</li>
+<li><strong>Workspace model and rules for C1–C5,</strong> plus actor identities, the change log and positions, read marks and inbox, and retries (<code>request_log</code>). Where <code>message-board</code>'s rules cover an entity the new model keeps, they move onto the storage layer with their tests; rules over dropped entities go with theirs (<a href="../program-design-cleanup.html#keep">what moves</a>). <strong>Split in two:</strong> 2a, the model and pure rules (PR #262, in review); 2b, central running them on real stores (migrations, request path, request log, central actor identities). Anyone in the workspace edits the backlog (your P4). The inbox is built unless you say otherwise on U21. Reads: <a href="../program-design.html#shapes">shapes</a>, <a href="../program-design.html#concurrency">concurrency</a>, <a href="../program-design.html#inbox">inbox</a>, <a href="../program-design.html#requests">retries</a>.</li>
+<li><strong>Central's tables:</strong> mail, drains, windows, wakes and automations, with the Timers <code>EARLIEST_DUE</code> query. Delivery to Macs waits for C's link; this slice writes and drains only. Reads: <a href="../program-design.html#notifications">notifications</a>, <a href="../program-design.html#keeping-work-moving">the alarm</a>.</li>
+<li><strong>Sign-in:</strong> port B2's organization layer onto the new boundary with its tables unchanged, and port its behaviour tests. Needs B2 merged, or carried onto this branch, coordinated with the Fleet access Lead. Approval waits for B3.</li>
+<li><strong>Removals:</strong> items 1 and 2, and central's use of <code>durable-steps</code>, Turso and the SDK session crates (<a href="../program-design-cleanup.html#rip-out">goes when</a>). Central's roughly 500 tests are the list of behaviour the rebuild keeps.</li>
+</ol>
+<p><strong>Gate:</strong> <a href="../verification.html#deliverables">B's row</a> (O1, O4, O6, O5-B), on the Tokio host in tests and on Cloudflare in workerd.</p>
+</section>
+
+<section id="c">
+<h2>C · Router as client</h2>
+<ul>
+<li><strong>What:</strong>
+  <ul>
+  <li>The new central link: the WebSocket client, the four frames plus Welcome, Ping and Pong, and its states.</li>
+  <li>The Host API calls that carry each operation to the link, with the caller stamped by the Host, plus a small test client that proves them. The CLI and MCP tools on top belong to the Session/MCP Lead (owner, 2026-11-13: "i agree with your change of cli").</li>
+  <li><code>CentralUnavailable</code> at once when the link is down.</li>
+  <li>Then replication comes out (item 9): Mac project files, <code>message-board-storage</code>, <code>board-fleet-sync</code>, Copy objects, and the dropped entities with their tests.</li>
+  </ul>
+</li>
+<li><strong>Reads:</strong> <a href="../program-design.html#link">link</a>, <a href="../program-design.html#request-path">request path</a>, <a href="../program-design.html#trust">trust</a>.</li>
+<li><strong>Gate:</strong> O2's work cases; builds the new <em>central workspace</em> journey.</li>
+</ul>
+</section>
+
+<section id="d">
+<h2>D · Messages, notices, timers</h2>
+<ul>
+<li><strong>What:</strong>
+  <ul>
+  <li>Message delivery over the link: <code>Deliver</code> and <code>Ack</code>, sending inside the workspace's turn, the Router's delivered list, and the Codex client-id check.</li>
+  <li>Wakes and automations through central.</li>
+  <li>The interaction store moves to stock SQLx after a compatibility check; the Mac wake workers and <code>automation-storage</code>, today's mail, <code>durable-steps</code>, the last agent-fleet-sync crates and the pin are removed (<a href="../program-design-cleanup.html#rip-out">goes when</a>).</li>
+  </ul>
+</li>
+<li><strong>Held:</strong> dropping the dead interaction mail tables waits for your OK.</li>
+<li><strong>Gate:</strong> O2's message cases, O4 on the integrated build, and O5-D.</li>
+</ul>
+</section>
+
+<section id="e">
+<h2>E · Release and fresh start</h2>
+<ul>
+<li><strong>What:</strong> back up each Mac's project databases; bump the version; revert #253 when CI time allows; deploy staging with your go-ahead and run O3; deploy production only with your go-ahead; publish to Homebrew; run O5-final. The updater stays throughout, so E proves the upgrade from 0.1.125 on a copy of a real root (accounts, settings and approval routes survive).</li>
+<li><strong>Held:</strong> the R18 threshold must be OK'd before O3's load case counts. Deleting the old Cloudflare central's data is your later decision.</li>
+<li><strong>Gate:</strong> E's row.</li>
+</ul>
+</section>
+
+<section id="seats">
+<h2>Who works each lane</h2>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Lane</th><th>Implementer</th><th>Verifier</th><th>Reviewer</th></tr></thead>
+<tbody>
+<tr><td>Layer 1</td><td>Sol medium (running)</td><td>Sol high (waiting for the final commit)</td><td>Sol high, fresh session</td></tr>
+<tr><td>Layer 2</td><td>Sol medium (running)</td><td>Sol high (waiting for the final commit)</td><td>Sol high, fresh</td></tr>
+<tr><td>B</td><td>Sol medium (slice 1 move running)</td><td>Sol high (the Verifier that passed slice 1)</td><td>Sol high, fresh</td></tr>
+<tr><td>C, D, E</td><td>Sol medium</td><td>Sol high (E runs O3 with Sunclaw's agent)</td><td>Sol high, fresh</td></tr>
+</tbody>
+</table></div>
+<p>Each layer gets its own worktree from <code>main</code>, created with the Agent Studio CLI, and is stacked onto the layer below with <code>gh stack</code>. You chose Sol for these lanes (2026-11-12).</p>
+</section>
+</ex-document>
+</body>
+</html>

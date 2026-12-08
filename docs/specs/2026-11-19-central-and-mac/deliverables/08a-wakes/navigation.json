@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "8a · Wakes", "href": "index.html", "icon": "clock" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ]
+}

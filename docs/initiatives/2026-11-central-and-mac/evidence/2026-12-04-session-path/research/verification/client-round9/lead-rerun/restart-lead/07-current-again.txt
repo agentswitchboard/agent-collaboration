@@ -1,0 +1,45 @@
+   probe restart                 +
+
+  ┃
+  ┃  question a0000001z
+  ┃
+
+     ROUND9-CACHED-LIVE-TAIL
+
+     Fixture · Fixture model · 1.0s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  FIRST-REFUSED-DRAFT
+  ┃
+  ┃  Fixture · Fixture model
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/agent…/cwd  shift+tab agents  ctrl+p commands
+

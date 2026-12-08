@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-12, the approval core on the Mac</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../2026-11-approvals/index.html#DEL-12">Back to the records</a></p>
+<h1>DEL-12 · The approval core on the Mac</h1>
+<p><strong>In one sentence:</strong> when a Claude or Cursor agent asks for a permission or asks a question on a session the Router manages, the Router raises it to central, keeps the agent's waiting request, and starts at most one reply on it: the ending central decided, or the Mac's own refusal when the ask could not be raised or the wait ended on the Mac first while the agent's request could still be answered. A request that is already gone gets nothing.</p>
+<p>Written by the Mac Lead on 22 November 2026; third revision the same evening, after one independent review (fail, 9; all nine taken) and its one confirmation (two closed, seven narrowed; all seven applied by me, and it is not being reviewed again). Changed again that night where the review of the contract types showed the page loose: who makes the last check, what "let go" means, and who owns the session read. Both are in my worktree under <code>tmp/2026-11-22-del-12-design-review/</code>. Scope is the core you set that afternoon. The two state machines at its centre are built and tested on a local branch and are being brought onto main; nothing else here is built. It carries out rule R44 and is checked by V11. Names of crates and types are proposals.</p>
+
+<ex-callout title="What it stands on" tone="risk">
+<p>Four things, none of them on this page:</p>
+<ul>
+<li><a href="del-13-mac-connection.html">The Mac's connection to central</a>: in build.</li>
+<li>Sessions created through central, so every agent session has an id central knows, kept on the Mac beside the session: central's types are written; the Mac's half is the next design.</li>
+<li>The approval types: on main since this evening.</li>
+<li><strong>The parent's side.</strong> Your rule is that a delegate's ask goes to its parent, and to you if the parent passes it on. That needs the parent session to learn of the ask and to answer or pass it on. Central routes it and owns the two calls; on the Mac it needs a notice reaching the parent session and two tools on the session's interface. It is not designed on the Mac yet. The core is not finished until that path works too.</li>
+</ul>
+<p>Until they exist, this deliverable is built up to its own edges and tested against them in tests only. The shipped Router never falls back to a substitute for a missing one: it keeps today's refusal.</p>
+</ex-callout>
+
+<h2 id="decided">What you decided that governs it</h2>
+<ex-card id="c-whole" title="The approval system, the real one, by components, no stand-in rule" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"Just build the approval system or some part to fit. Please don't do shortcuts." and "Focus on what we need to have a central based approval system."</p>
+</ex-card>
+<ex-card id="c-parent" title="A delegate's approval is answered by its parent, otherwise by you" tone="decision" tag="Owner selected · 22 Nov, through the Central Lead" pick>
+<p>"A delegate's approval is answered by parent. The lead, if the lead cannot answer or has to raise, it goes to owner." Who answers is central's to work out. The Mac's part is to say which session is asking, by the id central gave it.</p>
+</ex-card>
+<ex-card id="c-wait" title="With central unreachable the wait continues" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"Yes, it's fine, this is what we want. Central control for multi-system machines."</p>
+</ex-card>
+
+<h2 id="today">Today, and after</h2>
+<p>Today, on a session the Router manages, an agent's permission request, question, form or plan approval is refused on the spot and the Router then asks for that turn to be stopped. The code that could ask someone is there but the Router never uses it. Its shape is "ask once, wait for one answer, write it": it has no place for raising to central, for central's answer arriving separately, for a stop that must not cross an answer, or for knowing what happened to the write.</p>
+<ex-card id="c-auto" title="Auto mode: an agent acts alone inside its project and its scratch folder" tone="decision" tag="Owner selected · 13 Nov" pick>
+<p>"ACP Claude should always start with auto, as does Codex, and they should have access to temp directories"; "by auto I mean auto permission mode". Your design of 13 November says what auto is: act alone inside the project and the session's own scratch folder; everything else becomes an approval, never a silent refusal. A delegate started with no mode starts in auto.</p>
+</ex-card>
+<p><strong>What that is in today's code, and how it sits beside this page.</strong> The rule applies to a tool permission (never a question, form or plan) that belongs to the session's current run and turn. With the connection's state locked, the Router checks again that the request is for that exact session and turn, that the tool is one it may decide, and that the session is not closing. It requires that the session was put in the Router's auto mode and that the agent is confirmed in the matching mode (Claude's own auto, or accept-edits where that was accepted in its place; Cursor's agent mode). Then the request must offer exactly one "allow once" option, and every path the tool names must be inside that session's working folder, its scratch folder or the Router's configured work folders (for a command: only a small set of file commands, on the scratch and work folders). The Router then selects that one option. Nothing lasting is ever selected.</p>
+<p>That allowance is your auto rule applied on the Mac, confined to that session's own folders. It is not an approval, it has no record at central, and it is not counted as central deciding. Of everything else an agent asks, what can be carried and admitted goes to central: the "everything else becomes an approval" half of your rule, which today is a refusal. A Lead allowed to start a delegate can choose auto for a working folder that the session's start accepts; which folders a start accepts belongs to the session-start design, not to this page.</p>
+<ex-mermaid id="parts-pic" label="After: who holds what when an agent asks" data-width="canvas"><script type="text/plain">
+flowchart TB
+  agent["Claude or Cursor agent<br/>asks, and waits"]
+  harness["The ACP harness<br/>keeps the agent's reply handle · turns asks and replies into the agent's words"]
+  custody["SERVICE · approval custody<br/>the only one allowed to have a reply written"]
+  machines["The two state machines<br/>built · decide every step"]
+  link["The link to central<br/>typed calls both ways"]
+  sessions["The session's own record<br/>the id central gave it"]
+  central["Central<br/>decides the one ending"]
+  agent --> harness
+  harness --> custody
+  custody --> machines
+  custody --> link
+  custody --> sessions
+  link --> central
+</script></ex-mermaid>
+
+<h2 id="seams">The seams, named</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Seam</th><th scope="col">What crosses</th><th scope="col">Contract</th><th scope="col">Owner each side</th></tr></thead>
+<tbody>
+<tr><td>Harness to custody: an ask</td><td>What is asked, already checked and in the approval system's own types (a title, what it is about, the options or the fields, in order), the exact session as its current owner holds it, its run and its turn, and a name for this one waiting request that is never reused</td><td>One call that returns at once and always hands the right to reply to custody: also when the session is not known to central or there is no room, in which case custody writes the refusal through the same last check. The harness keeps the agent's reply handle and the table that turns central's option and field numbers back into the agent's own ids; it will use the handle only when custody tells it to, once. An ask the harness cannot carry faithfully never crosses: it gets today's refusal</td><td>Mac Lead, both sides</td></tr>
+<tr><td>Harness to custody: something ended</td><td>For exact waiting requests: this turn was told to stop; this session closed; the agent's connection is gone; the agent took this request back</td><td>Typed events, one per waiting request, sent by the part that owns the fact (the session's owner for a stop or a close, the connection for its loss). Never a shared flag. A "took it back" that cannot be matched to exactly one waiting request selects none</td><td>Mac Lead, both sides</td></tr>
+<tr><td>Custody to the harness: submit, or let go</td><td>"Hand this started reply to that waiting request's connection now", and "let that waiting request go"</td><td>Submit is called in line from custody's start step; it returns only what the Mac can know: the request was already gone; not handed over; handed to the connection's queue; cannot tell. Letting go first takes away the harness's way to find the request, which always works, and then disposes of an unused reply handle, which may not be possible silently (below); a blocked disposal stays with the harness as an unsettled item and is never a reply, a receipt or a new right to write</td><td>Mac Lead, both sides</td></tr>
+<tr><td>Custody to the link</td><td>Raise; stop; the handler for "deliver this ending"; and the run's registration, which the link carries and the run gate decides</td><td>The approval calls the Central Lead typed, on main. A call ends as answered, refused, not reached or answer lost, as the link defines. There is one "ready": the gate's</td><td>Central Lead (the calls, central) · Mac Lead (custody, the link)</td></tr>
+<tr><td>Custody to the session's record</td><td>"Which central session is this agent session?" The read belongs to the session work (<a href="del-14-sessions-through-central.html#seams">DEL-14</a>), not to the approval contract</td><td>A read of what the Router already holds for that session; no call to central at that moment. No id means the ask is refused on the Mac and nothing is raised</td><td>Mac Lead, both sides (the session work supplies it)</td></tr>
+<tr><td>Session's owner to custody, and back</td><td>The owner tells custody when an exact turn was told to stop or a session closed. Custody never decides that a turn stops</td><td>The session's owner decides whether a stop applies; custody only carries out what the machines say about waiting requests</td><td>Mac Lead, both sides</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="one-ask">One ask, start to end</h2>
+<ex-mermaid id="ask-pic" label="An agent asks for a permission and a person answers" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant H as ACP harness
+  participant C as Custody on the Mac
+  participant L as Central
+  A->>H: may I run this command?
+  H->>C: an ask, checked, for this exact turn
+  C->>C: read the session's id, make the request id, fix the contents
+  C->>L: raise
+  L-->>C: saved
+  Note over A,L: the agent waits. A person answers at central
+  L->>C: deliver this ending
+  C->>C: claim it for this exact request
+  C-->>L: received
+  C->>C: last check and start, in one step
+  C->>H: hand this reply over now
+  H-->>A: allowed
+  H-->>C: handed to the agent's connection
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td>The request's id and contents</td><td>The Router makes one id per waiting request, of central's kind, and fixes the whole request (id, kind, session, run, contents, order) before it raises. Every raise attempt carries that same body with a new call number. A stop has its own body: the same request id, run and fingerprint, with the proved cause. The agent's own request number is never the id: agents reuse numbers</td></tr>
+<tr><td>Which session is asking</td><td>Read from the session's own record on the Mac. A session with no central id gets the Mac's refusal and nothing is raised. This is different from central being unreachable</td></tr>
+<tr><td>Central unreachable, or the run not yet registered</td><td>An ask on a session that has its central id is <strong>held</strong>: the agent keeps waiting, nothing is raised yet, nothing is decided, and no clock on the Mac ends the wait. When the link is ready again the held asks are raised. This is the agent's own waiting request being kept, not a queue of calls: the link still refuses and never stores a call made while it is not ready</td></tr>
+<tr><td>Raise</td><td>Only when the gate says ready. A raise that central has not acknowledged is sent again after a reconnect, once its earlier attempt is finished, with a new call number and the same body. A raise central has acknowledged is never sent again</td></tr>
+<tr><td>How many at once</td><td>Custody has 256 places in a run, the number central admits. A place is taken when an ask is accepted and given back only when both its reply right and any owed stop are settled. With none free, the extra ask gets the Mac's own "no room" refusal through the same last check and hand-over as any reply: nothing is raised, and it is never dressed up as central's "too many". Central saying "too many" is also a refusal to the agent. Nothing is queued for later</td></tr>
+<tr><td>An ending arrives</td><td>Checked against the exact request and its fingerprint; an answer must be one that was offered. A valid ending is claimed first and only then acknowledged "received"; "received" says the Mac holds it, not that the agent was told. The same ending again, while the claim is still held, gets "received" and changes nothing; once the request is finished and let go, the answer is "not held". A different ending for a claimed request changes nothing, is recorded as a conflict, and is answered "differs". No such request in this run: "not held". The gate not ready: "not ready". A stop still owed for it: "stop owed". An ending from an earlier connection or run is ignored</td></tr>
+<tr><td>Something ends on the Mac first</td><td>A stop before the write starts blocks the reply central decided. Never raised: the agent gets the Mac's refusal if its request can still be answered, and central hears nothing. May have been raised, no ending claimed yet: the same, and the Mac owes central one "stop" for that exact request with its cause, kept across reconnects until central answers it, also after the agent's request is gone. An ending already claimed, write not started: the Mac's refusal replaces the claimed answer and no stop is owed. Write started: nothing is undone or repeated, and that writer still reports its own outcome. A request that is known gone, or fenced because central's authority ended, gets nothing written at all</td></tr>
+<tr><td>What the Mac knows afterwards</td><td>Only: not handed over; handed to the agent's connection; cannot tell. Never that the agent received it or acted on it. In the core this stays on the Mac</td></tr>
+<tr><td>A restart, or the holding part replaced</td><td>A new run. Central retires the old one and cancels what it was waiting for; an ending still in flight for the old run reaches nothing. Nothing about a waiting request is stored on the Mac. A reconnect with the same holder keeps the run, its waiting requests and its owed stops</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="write">The write, exactly</h2>
+<p>The agent's reply handle is the client library's: it can be used once, and using it puts the reply in that connection's queue (not yet on the wire). Dropping a single handle unused sends nothing. A request that arrived inside a batch is different: the library answers the whole batch together, waits for every member, and sends an error by itself for a member whose handle was dropped. So "one writer, once" has to be arranged, not assumed.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td>Who holds what</td><td>The harness holds the handle, wrapped so it cannot be copied, together with the request's number in the agent's protocol and the count the harness uses to know when a stopped turn has no replies left. Custody holds the only right to have it used. The old "ask once, wait" path is not kept beside it for these requests</td></tr>
+<tr><td>The last check</td><td>Custody makes it, not the harness. Under the one authority that also orders stops, take-backs and fences, custody takes the machine's final permit, checks it is still the same waiting request and the same reply, and commits the start. In the same step, with nothing awaited and nothing queued in between, it calls the harness to hand the reply to the agent's connection. The harness does only that: it holds no permit, makes no decision and never calls back into custody. A stop or take-back that was ordered before the start wins; one ordered after it changes nothing</td></tr>
+<tr><td>What is reported</td><td>The queue refused it: not handed over. The queue took it: handed to the agent's connection. Anything unclear: cannot tell. Whether it reached the wire, and whether the agent acted, are separate facts this deliverable does not claim</td></tr>
+<tr><td>Letting go without a reply</td><td>For a single request: the handle is dropped and nothing is sent. For a member of a batch, the harness must settle that exact member without sending anything that is forbidden and without holding back the replies its siblings are due. Suppressing the library's error alone leaves the batch waiting; closing the whole connection loses the siblings' replies. If the library cannot do both on a live connection, that case is held for a decision about the library or the protocol, and is not papered over. A connection is retired only when its own life ends</td></tr>
+<tr><td>The stopped-turn count</td><td>Released when the Mac's own handling of that request is finished, as today. Stopping a turn never waits on central. A batch's members wait only for each other's own replies, never for central to finish with a member that is already settled</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="executors">Who carries out each step the machines decide</h2>
+<p>The two machines are pure: they take an input and say what must happen. Each thing they say has exactly one part that does it.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">The machine says</th><th scope="col">Done by</th><th scope="col">And reported back as</th></tr></thead>
+<tbody>
+<tr><td>Register this run</td><td>The link, as the one registration call of that connection</td><td>Welcome, registration answered, refused or failed, connection lost, authority ended: all fed to the gate, which alone says "ready". If central later answers any call "this run is not registered", custody feeds that to the gate too: readiness is withdrawn, the waiting requests and owed stops are kept, the link retires that connection, and the same run is registered on the next one. Results from an earlier connection are ignored</td></tr>
+<tr><td>Fence every wait of this run</td><td>Custody, on all of that run's waiting requests, before any queued write or raise starts</td><td>Nothing; later inputs for that run find the fence</td></tr>
+<tr><td>Raise; stop</td><td>Custody, as a typed call on the link, matched to its own attempt</td><td>That attempt's answer, or "this attempt ended with no answer". A call disappearing from the wire is not an answer</td></tr>
+<tr><td>Answer central's "deliver this ending"</td><td>Custody, after the claim is recorded, through the link's handler</td><td>Nothing further</td></tr>
+<tr><td>Record a conflicting ending</td><td>Custody, before it answers "differs"</td><td>Nothing further; the claimed ending stands</td></tr>
+<tr><td>This run is refused for good</td><td>Custody tells the gate before any other work, and every wait of that run is fenced</td><td>The gate stops. Custody does not make a replacement run by itself: a new run comes only with a new holder</td></tr>
+<tr><td>Submit this reply; let this request go</td><td>The harness, called in line by custody</td><td>The submission's outcome, for the writer that started it. A let-go that could not be done silently is reported as that, and nothing else follows from it</td></tr>
+<tr><td>A stop is settled; a writer is finished</td><td>Custody, each on its own: a settled stop does not wait for a writer and a finished writer does not settle a stop</td><td>The waiting request can be forgotten when both are done</td></tr>
+</tbody>
+</table>
+</div>
+<p>Two things the machines do not do, and who does: checking an ask and turning it into the approval types is the harness's, before the ask crosses; the limit of 256 is custody's.</p>
+
+<h2 id="causes">What can end a wait on the Mac, and what the Mac can prove</h2>
+<p>A stop sent to central must say why. Today's code can tie some causes to one exact waiting request and not others.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What happened</th><th scope="col">What the Mac can prove</th><th scope="col">What is done</th></tr></thead>
+<tbody>
+<tr><td>The turn was told to stop</td><td>Exact for a permission and a Cursor question, which name their tool and so their run and turn. A form names only its session; its turn is the one current when it was admitted, fixed at that moment and never moved to a newer turn. This is "the turn was told to stop", not "the agent stopped"</td><td>Every waiting request registered for that exact turn gets the event before any queued write for it can start. Cause to central: the turn was stopped</td></tr>
+<tr><td>The session closed</td><td>Exact, from the session's owner</td><td>The same, for that session's waiting requests. Cause: the session closed</td></tr>
+<tr><td>The agent's connection is gone</td><td>Exact for every request open on that connection</td><td>The same; there is nothing to write. Cause: the agent's connection was lost</td></tr>
+<tr><td>The agent took one request back</td><td>Only when the notice can be matched to exactly one open request. It carries a bare number and no reason; the Router renumbers requests on the way in but does not yet renumber this notice, so today it can miss or hit the wrong request. If two open requests share the number, or the number was reused, it cannot be matched</td><td>The notice is renumbered only on an exact match to the original open request; a notice that matches none or several selects nothing. A proven take-back takes away that request's reply right before anything is written, in every position: never raised, central hears nothing; possibly raised and no ending claimed, one stop is owed with the cause "the agent withdrew the ask"; an ending claimed but not started, nothing is written and no stop is owed; started, nothing is undone. The machines on main do this and central's types carry the cause. It is the same path as a Codex request that Codex resolves itself (<a href="decision-remote-control-and-approvals.html">D35</a>). "Not held" is only ever the answer to a later ending</td></tr>
+<tr><td>The link to central dropped</td><td>Exact</td><td>Nothing ends. Raising pauses; the agent keeps waiting</td></tr>
+<tr><td>A request that could not be tied to a session, tool or turn</td><td>Nothing</td><td>It never becomes a waiting request: today's refusal, and there is no exact turn to stop</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="translate">What each agent request becomes, and what is written back</h2>
+<p>Only an ask whose offer <strong>and</strong> whose every possible answer can be carried without loss is raised. Anything else gets today's refusal before it is raised.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Agent request</th><th scope="col">Raised as</th><th scope="col">A decision is written as</th><th scope="col">Cancelled, timed out, or refused on the Mac</th><th scope="col">In the first cut?</th></tr></thead>
+<tbody>
+<tr><td>Claude: permission for a tool</td><td>An approval: a bounded, reviewed title, description and subject; each offered option in its order with its kind, numbered one to one against the agent's own ids</td><td>The agent's own id for the chosen option, allow or reject alike</td><td>The agent's "cancelled", if it can still be written</td><td>Yes</td></tr>
+<tr><td>Cursor: permission for a tool</td><td>The same, with Cursor's own ids and its own facts about each option</td><td>The same</td><td>The same</td><td>Yes</td></tr>
+<tr><td>Cursor: a question</td><td>A question: each question required, single or multiple choice as offered, in order</td><td>Each question's id with the chosen ids, in the questions' own order; "declined" as the agent's "skipped". A missing or unknown id is a fault, never a fallback</td><td>The agent's "cancelled"</td><td>Yes</td></tr>
+<tr><td>A form on a session (how Claude asks a question)</td><td>A question, only when every field's kind, whether it is required, its choices and its limits can be carried exactly</td><td>"accept" with the values. A form whose fields are all optional may be answered with none: that is "accept" with nothing in it (today's code would write "decline"; that is corrected). "Declined" is "decline"</td><td>The agent's "cancel"</td><td>Yes, narrowly. Forms with a number field are refused until an exact number can be shown to pass both ways; so are forms with a limit the types cannot carry (a range, a pattern, a length). A form that is not for a session is refused as today</td></tr>
+<tr><td>Cursor: approve this plan</td><td>Not raised</td><td>—</td><td>—</td><td>No. Central's types carry a short description, not the plan and its tasks, so whoever answers would not see what they approve; a summary or a cut-off plan is not the same thing. It keeps today's refusal</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>"Always" options, and what that means for a parent.</strong> Central's types ask of each option what it does, how long it lasts and where the agent keeps it. A "once" option is "this request only". Claude's and Cursor's "always allow" and "always reject" do not say how long or where, and it differs by tool, so the Mac states them as <strong>not verified</strong> and never guesses from a label. Central accepts such an option only from an admitted person who has just proved themselves again (a fresh factor), not from a sign-in that is merely still valid. A delegate's parent can choose an eligible "once" option, or pass the ask to you; it cannot choose an "always". The Central Lead confirms that is intended.</li>
+<li><strong>"Once" is about the permission, not the tool.</strong> Allowing a tool once does not promise the tool itself changes nothing for the rest of the session.</li>
+<li><strong>Why the Mac's refusal and central's cancel look the same to the agent.</strong> The agents have one word for "no answer" and none for "timed out". The cause is kept on the Mac and at central.</li>
+<li><strong>After central cancels or times out a request,</strong> the Router writes the agent's "cancelled" and does nothing more: it does not also stop the turn. Today's "refuse, then stop the turn" stays only where it is today, for requests this deliverable does not carry.</li>
+</ul>
+
+<h2 id="crates">Where the code lives, and what the build refuses</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Crate</th><th scope="col">Holds</th><th scope="col">May depend on</th></tr></thead>
+<tbody>
+<tr><td><code>switchboard-approval-holder</code> (built, coming onto main)</td><td>The two state machines: the run gate, and one waiting request. Pure; no clock, no I/O</td><td>The approval types, the identifier crate, the state machine library</td></tr>
+<tr><td><code>switchboard-approval-ports</code> (new, small)</td><td>Declarations only, and the single home for them: the exact scope of an ask (session, run, turn), the name of a waiting request, the ask, the reply, "write" and "let go", the ended events and the write's outcome. The harness interfaces of <a href="index.html#DEL-07">DEL-07</a> use these and declare no second set</td><td>The approval types, the identifier crate. No runtime, no Host, no link, no machines</td></tr>
+<tr><td><code>switchboard-approval-custody</code> (new)</td><td>The service that carries out what the machines say, in the order they say it: makes request ids, keeps the current run's waiting requests and its limit, owns the run gate, makes the raise and stop calls, handles "deliver this ending", tells the harness to write or let go, records the outcome. It makes no decision of its own about an ending, a winner or a deadline</td><td>The two crates above, the link's handle, the session record's read interface</td></tr>
+<tr><td>The ACP harness (exists)</td><td>Checking an ask and turning it into the approval types; the reply handle and the hand-over point; the agent's words for each reply; the ended events for exact requests; renumbering the "took it back" notice. Everything that is the agent's protocol or the client library stays here</td><td>The ports crate. Not custody, not the link</td></tr>
+<tr><td>The link (DEL-13)</td><td>Carries the one registration call per connection and reports its result to the gate; shows the gate's "ready" as its own "connected"</td><td>Declares the small interface it needs from the run's owner; does not depend on custody</td></tr>
+<tr><td>The Host</td><td>Starts custody with the part that holds waiting approvals and connects it to the harness, the link, the session record and the session owner's commands. No logic</td><td>The crates above</td></tr>
+</tbody>
+</table>
+</div>
+<p>The build's dependency check refuses: a harness depending on custody or on the link; custody depending on a harness; the link depending on custody; the ports crate depending on anything with logic.</p>
+
+<h2 id="proof">How we will know it holds (V11)</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Check</th><th scope="col">What is done and seen</th><th scope="col">The wrong build it catches</th></tr></thead>
+<tbody>
+<tr><td>The machines alone (built)</td><td>Generated orders of raise, saved, ending, duplicate ending, stop, take-back, link loss and return, and authority ending, against an independent model; the model's own traces as fixed tests; a lost "stop" answer across two reconnects</td><td>A reply started twice or after a stop; a "stop" forgotten across a reconnect; a finished request answered "received"</td></tr>
+<tr><td>Ids, contents and the session</td><td>Custody, with a scripted link: the agent's same request number used again after the first finished, with a different offer; a retry and a stop of one request; an ask on a session with no central id; a wrong session id and a damaged number table</td><td>One Router id for two asks; a body or fingerprint that changes between attempts; a raise for a session central does not know; a reply turned into the wrong option</td></tr>
+<tr><td>Held while not ready</td><td>An ask arrives before registration; an attempt is dropped before and after central could have saved it; the gate becomes ready again; the injected clock passes central's hour with central silent; a 257th ask; central's "too many"</td><td>A refusal just because the link is down; a second raise after an acknowledgement; a wait ended by the Mac's clock; a queue or a retry timer</td></tr>
+<tr><td>Endings</td><td>Each answer forced: not ready, not held, stop owed, differs, the same ending twice, an ending from an old connection. The order "claim recorded, then received" is observed</td><td>"Received" before the claim; a second write for a repeated ending; "received" counted as the agent having been told</td></tr>
+<tr><td>The write, on the real client library</td><td>A stop, a take-back and an end of authority placed just before and just after the hand-over point; the queue refusing; the queue accepting and the connection then failing before the reply leaves; a batch with a sibling request; a batch member let go with the connection still open</td><td>A reply that slips past a stop; a second reply; the library's automatic error sent where nothing may be sent; a sibling's reply or a stopped turn's count held up by central</td></tr>
+<tr><td>Ending on the Mac first</td><td>Never raised, may have been raised, claimed but not started, and started; a stop whose answer is lost, then a new registration; the agent's request already gone</td><td>A stop that is lost with its request; a refusal attempted on a request that is gone; a claim that the agent received something nobody watched it receive</td></tr>
+<tr><td>Translation, per agent request</td><td>For each of the four: a real request body in, the ask compared field by field; each ending in, the exact bytes written compared with the agent's protocol; an all-optional form answered with nothing; a number field; a field with a range; an "always" option</td><td>"accept with nothing" written as "decline"; a rounded number; a form raised that cannot be answered exactly; an "always" claimed as kept somewhere it was not shown to be</td></tr>
+<tr><td>The ended events, on the real harness path</td><td>Through the real ACP client with a scripted agent: the turn told to stop during a wait; the session closed; the connection lost; a take-back for a renumbered request; a take-back that matches two requests</td><td>An event that reaches the wrong request or a newer turn; a take-back that guesses</td></tr>
+<tr><td>A restart and a replaced holder</td><td>With a real registration: the Router restarts during a wait; the holding part is replaced; the same holder reconnects</td><td>A wait restored from disk; an old run's ending reaching a new run; a reconnect that loses an owed stop</td></tr>
+<tr><td>A real session, with central</td><td>On a debug Router enrolled against staging, with central's real authority: a Claude session on Haiku asks for a permission and you answer it at central, and the reply is seen at the agent; a delegate asks, its parent answers, and in a second run passes it on to you; a Cursor question is answered. With the turn stopped first: central shows the request stopped with its cause, and the agent got the Mac's refusal only if its request could still be answered. Nothing is made up on the Mac. The same on the second host is recorded with the delivery</td><td>Anything that only works against scripts. This is the first approval counted as working, and nothing earlier is</td></tr>
+</tbody>
+</table>
+</div>
+<p>No test waits on real time, none reads source text, and each is shown failing on its wrong build.</p>
+
+<h2 id="order">Build order</h2>
+<ex-trace id="del12-order" label="Each step is one pull request with its own proof">
+<details open><summary>1 · The two state machines (built; being brought onto main)</summary><p>One review, then a pull request.</p></details>
+<details open><summary>2 · The ports, as types</summary><p>Compiling declarations and their reading tests. No behaviour. DEL-07's request part points at them.</p></details>
+<details open><summary>3 · Custody, against a scripted link and a scripted harness side</summary><p>Needs the link's handle as a type, not the link itself.</p></details>
+<details open><summary>4 · The ACP harness: checking and translation for the four requests, the hand-over point, the ended events, the renumbering repair</summary><p>Today's on-the-spot refusal stays in force for these requests until step 5 connects custody. Needs two small additions to the machines first: a take-back while no ending has arrived (with central's new cause), and the Mac's own "no room" refusal.</p></details>
+<details open><summary>5 · The Host connects them; the real link, the real session record</summary><p>Needs DEL-13 and the session work. If either is missing in a shipped build, the refusal stays.</p></details>
+<details><summary>6 · A real session against staging, then the parent's path</summary><p>A verifier's journey with you answering at central; then a delegate with its parent, once the parent's side exists.</p></details>
+</ex-trace>
+
+<h2 id="unchecked">What is not settled or not checked</h2>
+<ul>
+<li><strong>Auto mode's own in-folder allowance</strong> is your decision of 13 November and is unchanged. It leaves no record when it is used; adding one is not in this deliverable.</li>
+<li><strong>Whether central's cancel or time-out should also stop the agent's turn.</strong> This page does not. Say if you want it to.</li>
+<li><strong>A cause for "the agent withdrew its request"</strong> is being added to central's types; the machines then need one more step for it, and one for the Mac's "no room" refusal.</li>
+<li><strong>A batch member that must be let go without a reply</strong> may not be possible on a live connection with today's library; if so it comes back as a decision.</li>
+<li><strong>The parent's side on the Mac</strong> is not designed.</li>
+<li><strong>Codex</strong> is not on this page. You decided Remote Control is left alone (<a href="decision-remote-control-and-approvals.html">D35</a>): when Codex resolves a request itself, the Mac writes nothing and stops that request at central as withdrawn. Codex's part waits on on the Schema Lead's connection work.</li>
+<li><strong>A plan's approval</strong> waits until the plan itself can be shown to whoever answers.</li>
+<li>The facts about today's code are in <code>tmp/2026-11-22-del-12-callback-wiring-input/input.md</code>, <code>tmp/2026-11-22-approvals-mac-half/</code>, the machine builder's hand-back and the review, in my worktree, with file and line. I opened the client library's reply handle and today's refusal path myself; the rest is not re-checked by me line by line.</li>
+</ul>
+</ex-document>
+</body>
+</html>

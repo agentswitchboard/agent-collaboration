@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Multi-workspace collaboration and bot subtypes</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a> · <a href="overview.html">Project overview</a></p>
+    <h1>Multi-workspace collaboration and bot subtypes</h1>
+    <p>Captures the 28 November 2026 owner rulings (<a href="../../work-logs/worklog-2026-11-28.html#workspace-collaboration-D1"><code>D1</code></a>, <a href="../../work-logs/worklog-2026-11-28.html#workspace-collaboration-D2"><code>D2</code></a>) as refined by <code>initiative/D112</code> (4 December 2026) for bilateral cross-workspace collaboration and the separated four-subtype <code>actor_identities</code> model (<code>actor_persons</code>, <code>actor_machine_sessions</code>, Workspace Bot <code>actor_workspace_bots</code> [renamed from <code>#514</code> <code>actor_switchboard_bots</code> in migration <code>0027</code>, reserving <strong>Switchboard Bot</strong> for future org-level unscoped mode], and post-Approvals <code>actor_external_bots</code>).</p>
+
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+
+    <h2 id="DEL-01">DEL-01 · Bilateral workspace collaboration and three-checkpoint enforcement (M2)</h2>
+    <p>Blocked on <code>sessions/DEL-01</code> and <code>sessions/DEL-16</code>; builds <code>workspace_collaborations</code> (<code>state-machine-core</code>: <code>Proposed &rarr; Active &rarr; Revoked</code>), the O(1) <code>workspace_shared_threads</code> discovery index in <code>CentralObject</code>, and live allowance plus live bilateral collaboration enforcement at <code>direct_send_requests</code> enqueue, <code>workspace_drain</code> notice fanout, and <code>mail_delivery_authority</code> delivery.</p>
+    <p data-design-record="N1"></p>
+    <p data-design-record="R1"></p>
+    <p data-design-record="R2"></p>
+    <p data-design-record="M1"></p>
+    <p data-design-record="V1"></p>
+
+    <h2 id="DEL-02">DEL-02 · Workspace Bot (<code>actor_workspace_bots</code>) subtype (M2/M3)</h2>
+    <p>Blocked on <code>DEL-01</code> and <code>sessions/DEL-16</code>; provides <strong>Workspace Bot</strong> (<code>actor_workspace_bots</code>, <code>origin_kind = workspace_bot</code>; merged in <code>#514</code> as <code>actor_switchboard_bots</code> and renamed in migration <code>0027</code> per <code>initiative/D112</code>; Pi durable harness / OSS harness, <code>bot_id</code>, <code>workspace_id NOT NULL</code> — strictly 1 home workspace, internal bot sessions, obeying the same workspace boundary and bilateral <code>W &harr; W2</code> rule as <code>actor_machine_sessions</code>; reserving <strong>Switchboard Bot</strong> for future org-level unscoped mode).</p>
+    <p data-design-record="N2"></p>
+    <p data-design-record="R3"></p>
+    <p data-design-record="M2"></p>
+    <p data-design-record="V2"></p>
+
+    <h2 id="DEL-03">DEL-03 · <code>actor_external_bots</code> and <code>external_bot_workspace_grants</code> (later)</h2>
+    <p>Scoped as its own later deliverable: separate webhook/connector adapter system (e.g. <code>grokbot</code>), <code>external_bot_id</code>, no home workspace, explicit <code>external_bot_workspace_grants</code>, keeping webhook plumbing strictly outside Central's pure <code>workspace-rules</code>.</p>
+
+    <h2 id="DEL-04">DEL-04 · Human workspace membership (<code>workspace_members</code>) and person &cap; workspace enforcement (M2b)</h2>
+    <p>Slotted into <code>M2b</code> by <a href="../../decisions.html#D106-source"><code>initiative/D106</code></a> and settled under <a href="../../decisions.html#D116-source"><code>initiative/D116</code></a> (two-level Org Owner/Manager/Member × Workspace Manager/Member roles, creator auto-enrollment, strict active membership even for Org Owners). Its four-document design set lives on its dedicated pages:</p>
+    <ul>
+      <li><a href="requirements.html"><strong>Requirements (DEL-04 · M2b)</strong></a> — Need <code>N3</code>, everyday create &rarr; invite &rarr; leave flow, personas, paired Sign-in prerequisite</li>
+      <li><a href="specification.html"><strong>Specification (DEL-04 · M2b)</strong></a> — Entities <code>E1</code>–<code>E4</code>, two-level role matrix, rules <code>R4</code>–<code>R9</code></li>
+      <li><a href="program-design.html"><strong>Program design (DEL-04 · M2b)</strong></a> — Architecture &amp; lifecycle diagrams, migration <code>0028</code>, operation-level deltas, RPC contracts, realizations <code>M3</code>–<code>M7</code>, decisions <code>D3</code>–<code>D5</code></li>
+      <li><a href="verification.html#del-04"><strong>Verification design (DEL-04 · M2b)</strong></a> — Planned dual-host checks <code>V3</code>–<code>V6</code></li>
+    </ul>
+  </ex-document>
+</body>
+</html>

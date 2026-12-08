@@ -1,0 +1,151 @@
+# Part 1 our shim: 11 steps
+negative control: {"P vs P":0,"E vs E":0,"E vs E, every intermediate state":0}
+
+## final state versus P: differences per delivery (value / key-present-as-undefined)
+E=4/5 C(1)=4/5 C(2)=4/5 C(3)=4/3 C(4)=4/3 C(5)=4/3 C(6)=4/3 C(7)=2/3 C(8)=2/2 C(9)=2/2 C(10)=2/2 P=0/0
+
+### value differences at the end, and the deliveries that show them (k = steps already in the page; 0 = E)
+  k=0-6  .messages[msg_p1_a1].cost: page="«absent»" delivery=0
+  k=0-6  .messages[msg_p1_a1].tokens: page="«absent»" delivery={"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  k=0-10  .messages[msg_p1_a2].cost: page="«absent»" delivery=0
+  k=0-10  .messages[msg_p1_a2].tokens: page="«absent»" delivery={"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+
+### key-present-as-undefined differences at the end, and the deliveries that show them (k = steps already in the page; 0 = E)
+  k=0-2  .messages[msg_p1_a1].metadata: page="«absent»" delivery="«undefined»"
+  k=0-2  .messages[msg_p1_a1].snapshot: page="«absent»" delivery="«undefined»"
+  k=0-7  .messages[msg_p1_n1].metadata: page="«absent»" delivery="«undefined»"
+  k=0-10  .messages[msg_p1_a2].metadata: page="«absent»" delivery="«undefined»"
+  k=0-10  .messages[msg_p1_a2].snapshot: page="«absent»" delivery="«undefined»"
+
+## burst delivery [] rows differing from settled: 0
+
+## client refetches after open {}
+
+## reachability: 66 (k,j) pairs, 54 differ, 39 differ by value
+  .messages[msg_p1_a1].cost
+      page="«absent»" events=0
+      page cut k=0-6; seen at j=7-11 (7:assistant entry, completed .. 11:second assistant entry, first seen already completed); at end: true
+  .messages[msg_p1_a1].tokens
+      page="«absent»" events={"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      page cut k=0-6; seen at j=7-11 (7:assistant entry, completed .. 11:second assistant entry, first seen already completed); at end: true
+  .messages[msg_p1_a2].cost
+      page="«absent»" events=0
+      page cut k=0-10; seen at j=11 (11:second assistant entry, first seen already completed .. 11:second assistant entry, first seen already completed); at end: true
+  .messages[msg_p1_a2].tokens
+      page="«absent»" events={"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      page cut k=0-10; seen at j=11 (11:second assistant entry, first seen already completed .. 11:second assistant entry, first seen already completed); at end: true
+
+## omit one step (value differences in the final state)
+  - 1:user entry: 5 diffs
+      .messages[msg_p1_u1]: {"id":"msg_p1_u1","time":{"created":1800000101000},"text":"prompt p0000001z p0000002z","type":"user"} | "«absent»"
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 2:turn busy: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 3:assistant entry, first text: 3 diffs
+      .messages[msg_p1_a1]: {"id":"msg_p1_a1","type":"assistant","time":{"created":1800000102000,"completed":1800000102000},"agent":"fixture","model":{"id":"fixture","providerID":"fixture"},"content":[{"type":"text","text":"s0000001z s0000002z s0000003z s0000004z"}],"finish":"stop"} | "«absent»"
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 4:assistant entry, text grows: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 5:progress: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 6:assistant entry, text grows again: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 7:assistant entry, completed: 5 diffs
+      .messages[msg_p1_a1].time.completed: 1800000102000 | 1800000105000
+      .messages[msg_p1_a1].content[0:text].text: "s0000001z s0000002z s0000003z s0000004z" | "s0000001z s0000002z s0000003z"
+      .messages[msg_p1_a1].finish: "stop" | "«absent»"
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 8:notice entry: 5 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_n1]: {"id":"msg_p1_n1","time":{"created":1800000103000},"text":"notice n0000001z","type":"synthetic","description":"notice n0000001z"} | "«absent»"
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 9:turn idle: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 10:second user entry: 5 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_u2]: {"id":"msg_p1_u2","time":{"created":1800000104000},"text":"prompt p0000003z","type":"user"} | "«absent»"
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 11:second assistant entry, first seen already completed: 3 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2]: {"id":"msg_p1_a2","type":"assistant","time":{"created":1800000105000,"completed":1800000105000},"agent":"fixture","model":{"id":"fixture","providerID":"fixture"},"content":[{"type":"text","text":"s0000005z s0000006z"}],"finish":"stop"} | "«absent»"
+  no effect: 
+
+## swap neighbours (value differences in the final state)
+  - 1:user entry <-> 2:turn busy: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 2:turn busy <-> 3:assistant entry, first text: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 3:assistant entry, first text <-> 4:assistant entry, text grows: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 4:assistant entry, text grows <-> 5:progress: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 5:progress <-> 6:assistant entry, text grows again: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 6:assistant entry, text grows again <-> 7:assistant entry, completed: 5 diffs
+      .messages[msg_p1_a1].content[0:text].text: "s0000001z s0000002z s0000003z s0000004z" | "s0000001z s0000002z s0000003z"
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 7:assistant entry, completed <-> 8:notice entry: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 8:notice entry <-> 9:turn idle: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 9:turn idle <-> 10:second user entry: 4 diffs
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  - 10:second user entry <-> 11:second assistant entry, first seen already completed: 5 diffs
+      .messages.«order»: ["msg_p1_u1","msg_p1_a1","msg_p1_n1","msg_p1_u2","msg_p1_a2"] | ["msg_p1_u1","msg_p1_a1","msg_p1_n1","msg_p1_a2","msg_p1_u2"]
+      .messages[msg_p1_a1].cost: "«absent»" | 0
+      .messages[msg_p1_a1].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+      .messages[msg_p1_a2].cost: "«absent»" | 0
+      .messages[msg_p1_a2].tokens: "«absent»" | {"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}
+  no effect: 0 of 10

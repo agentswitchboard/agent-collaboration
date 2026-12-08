@@ -1,0 +1,73 @@
+PRIORITY WEB RESEARCH — full report (2026-12-04)
+Notes: /private/tmp/claude-501/research-2026-12-04/priority/web/rex/ (NOTES-rex-builder-posts.txt) and .../web/b/ (notes-http.txt)
+
+== TASK A — Rex ==
+Conclusion: focus-priority is advertised and, by the builder's own word, NOT shipped. No public mechanism, wire field or measurement. Documented instead: one data WebSocket per block, tickets at bootstrap only for visible blocks, pty backpressure, an 8 MiB event-lag cutoff, compression, resume after a drop.
+
+SOURCE, Mitchell Hashimoto, 11 Nov 2026, https://x.com/mitchellh/status/2120381785603543435 (read via mirror https://teapaw.org/mitchellh/status/2120381785603543435; x.com gave 402):
+"QUIC isn't a silver bullet. It has pros/cons. We are doing some novel stuff but not reinventing a new protocol. Think like... utilizing smart clients to help measure (on both sides) network properties and dynamically adjusting streams based on that information. For example, migrating connections between QUIC and direct TCP when it benefits us. Unlike mosh/ssh, the unification of transport+terminal+multiplexer lets us do some clever things like knowing what terminal is focused. When we detect poor network conditions, we can degrade _everything else_ to prioritize traffic for your focused terminal. Mosh/ssh/tmux can't do this. Etc. Note: this isn't shipped yet. Its all in the mad science lab, but showing great promise."
+SOURCE, 2 Dec 2026, https://x.com/mitchellh/status/2128264539456278960: "Rex has full visibility into what you're doing across terminals, so we can do things like prioritize network traffic for the focused terminal in poor network conditions." Not said whether shipped. His reply in the thread: "based on opt-in tester reports specifically around network shapes, internet speed is most certainly not solved in the west". No numbers published.
+
+API (SOURCE, https://www.superlogical.com/rex/docs/reference/api):
+- session.bootstrap data_tickets: "The response has a ticket for each visible block in an attached session that matches one. At most 8 entries." (the only mention of visibility in the API)
+- data.connect: "A data connection streams a block's content as it changes"; the ticket is sent in HELLO on a WebSocket to /api/data. No priority, throttle or visibility field.
+- "If the connection falls more than 8 MiB of events behind, the server closes it rather than skip events."
+- block.event focus payload {"action":"in"|"out"}. INFERRED: focus reporting to the program, not a network signal.
+- Focus is per session: "Focus moves to what came back, for every client attached to the session." / "Each window keeps its own focused block".
+- A dropped client stays listed with connection_state lost "for up to 60 seconds".
+- Unfocused blocks: status arrives as events (terminal.program_status_changed); unfocused tab headers show a spinner. Nothing says output bytes are throttled or withheld.
+
+Changelog (SOURCE, https://www.superlogical.com/rex/changelog):
+- Mac 0.1.0-preview.11, 7 Oct 2026: "The authoritative terminal applies backpressure on the pty when all connected clients have a queue." Events "rate limited and coalesced to 10/s". Chunk size 64KB -> 1MB.
+- Mac 0.1.0-preview.7, 17 Sep 2026: "survive network hiccups that are less than 60 seconds long. Previously, the client would have to do a full resync". UI changes applied optimistically.
+- Server 1.0.0, 3 Dec 2026: "no longer closes a busy connection just because a keepalive ping is stuck behind output that's still arriving" (INFERRED: output and keepalive share one ordered path). Compression. Fix for a catch-up stall. Slow readers no longer dropped by keepalive.
+- Advertised only: "every keystroke stays responsive however much is streaming".
+- UNRESOLVED: the iOS Debug Hub shows "sessions and demands"; nothing explains what "demands" are.
+
+Pages checked: all 35 site-map docs, plus build/program-status, build/program-resume, features/session-restore, windows/running, /updates (both posts), /rex, /rex/changelog, /vision, both X threads, the typecraft interview (YouTube -lD7PGHfwZ0).
+
+== TASK B — builders of focus- and viewport-driven delivery ==
+Conclusions:
+1. The receiver says what it is looking at; the sender schedules.
+2. A mid-flight change reaches only work not yet handed to the transport; builders shrink the buffer (Cloudflare 16KB; MoQ: buffered data "can no longer be timed out").
+3. Starvation: a minimum for everyone first, pause the lowest priority last (LiveKit, Jitsi, RFC 9218 sec 10.1). MoQ only expects every subscription to send some data.
+4. Out-of-view work is cancelled or paused, not reranked: MapLibre aborts, LiveKit pauses hidden tracks, RDP sends nothing while minimised, Figma sends nothing outside the subscription.
+5. Chrome never lowers priority, to avoid churn.
+
+RFC 9218 https://www.rfc-editor.org/rfc/rfc9218: the client states priority; "Servers MUST NOT send PRIORITY_UPDATE frames."; sec 4.3 "a graphical user agent could send a visible priority parameter to indicate if the resource being requested is within the viewport."; "Expressing priority is only a suggestion."; sec 10 "It is RECOMMENDED that servers avoid such starvation where possible."; sec 10.1 "allocate small amounts of bandwidth for all the requests that they are forwarding, so that every request can make some progress over time." RFC 9113 sec 5.3.1: "the prioritization signaling in RFC 7540 was not successful."
+Cloudflare https://blog.cloudflare.com/http-2-prioritization-with-nginx/: with tcp_notsent_lowat=16384, "at most 16KB of lower priority data will be buffered before a higher priority response can interrupt it"; without it, high-priority data "has no choice but to follow at the back of the line".
+Chrome https://web.dev/articles/fetch-priority: "Images by default start at "Low" priority and then at layout time are boosted to "High" if within the viewport." LCP 2.6s -> 1.9s (Google Flights); Oodle 2 s faster. Chromium resource_fetcher.cc UpdateImagePrioritiesAndSpeculativeDecodes: "Only boost the priority of an image, never lower it. This ensures that there isn't priority churn if images move in and out of the viewport, or are displayed more than once, both in and out of the viewport." LEAD: HTTP/3 PRIORITY_UPDATE behind a flag (DeepWiki, unverified).
+MoQ draft-ietf-moq-transport-23 https://www.ietf.org/archive/id/draft-ietf-moq-transport-23.txt: subscriber then publisher priority, updatable or pausable via REQUEST_UPDATE; sec 5.1.1 "When subscriber priority is changed, a best effort SHOULD be made to apply the change to all objects that have not been scheduled, but it is implementation dependent what happens to objects that have already been scheduled."; "the expectation is that all subscriptions will be able to send some data."; control streams first; sec 5.2 delivery timeouts reset stale streams, "SHOULD minimize the amount of data buffered at the underlying transport layer, as any data buffered at this layer can no longer be timed out".
+Jitsi https://github.com/jitsi/jitsi-videobridge/blob/master/doc/allocation.md: the receiver sends ReceiverVideoConstraints (lastN, selectedSources, onStageSources, maxHeight; maxHeight 0 = no video); "All fields are optional. The ones which are included will be updated"; "When conditions change, the algorithm is re-run"; order on-stage > selected > speech; round-robin improve(); on-stage greedy to 360p. Last N paper https://jitsi.org/wp-content/uploads/2016/12/nossdav2015lastn.pdf: "45% less CPU and 63% less bandwidth when forwarding media for 10 of the endpoints in a 30-participant conference"; K=30 gains 72/82/89% for N=8/5/3.
+LiveKit https://docs.livekit.io/transport/media/subscribe: "If the element is hidden, the SDK automatically pauses the associated track on the server side until the element becomes visible." streamallocator.go: "Stream as many tracks as possible, i.e. no pauses... Start with the lowest layer and give each track a chance at that layer... If there is not enough bandwidth even for the lowest layer, tracks at lower priorities will be paused." Screenshare default max priority; maybeBoostDeficientTracks. INFERRED: no bounded-wait guarantee.
+Figma https://www.figma.com/blog/speeding-up-file-load-times-one-page-at-a-time: "only loading the selected page and loads additional pages on demand"; edits sent "as a function of the session's subscription set"; prototypes preload reachable frames; rejected background backfill ("bump a page to the front of the loading queue ... frame hitching"). 33% faster slowest loads, 70% fewer nodes in memory, 33% fewer OOM.
+MapLibre (code): tile_manager.ts _removeTile -> out-of-view cache if it has data, else aborted=true, _abortTile, _unloadTile; image_request.ts FIFO queue capped at 16 (8 per frame while moving), skips aborted requests; covering_tiles.ts sorts by distance from centre.
+VNC RFC 6143: "The update protocol is demand-driven by the client... The slower the client and the network are, the lower the rate of updates... transient states of the framebuffer can be ignored"; the client requests an area.
+RDP https://learn.microsoft.com/en-us/azure/virtual-desktop/rdp-bandwidth: "When remote desktop client window is minimized, no graphical updates are sent from the session host." Nothing about focus.
+Zed: MessagePriority Foreground/Background = handler ordered vs spawn_detached (collab rpc.rs). INFERRED: not network priority.
+
+TABLE (system | who states priority | changes mid-flight? | queued work on change | starvation handling)
+Rex | server (advertised) | unknown | unknown; pty backpressure when all clients queue | 8 MiB lag closes the connection
+RFC 9218 | client | yes, PRIORITY_UPDATE | unsent bytes only; buffer finishes (16KB at Cloudflare) | advisory; small share for all
+Chrome | browser | raise only | continues | never lowered
+MoQ | subscriber, then publisher | yes | best effort for unscheduled; timeouts reset | all send some data
+Jitsi | receiver | yes, re-run | layers reselected; maxHeight 0 stops | round-robin
+LiveKit | receiver SDK visibility + track priority | yes | hidden track paused | lowest layer for all first
+Figma | client page + server dependency graph | yes | content outside subscription not sent | not stated
+MapLibre | client viewport | yes | unloaded tiles aborted | cap 16
+VNC | client area request | yes | sent only on request | client paces
+RDP | window state | yes | nothing sent while minimised | not described
+
+SEARCHES THAT FOUND NOTHING NEW
+- Tavily: "Rex" Superlogical "focused terminal" bandwidth throttle background terminals (from 2026-09-01)
+- Perplexity: Superlogical Rex video network protocol Mitchell Hashimoto follow-up QUIC streams prioritization (past month)
+- Typecraft interview extract: only "much more responsive and reactive than standard SSH"
+- Grep of all Rex docs for priority/throttle/backpressure/bandwidth/flow control/slow client/visible: only bootstrap visible-block, keybinding precedence, the 8 MiB rule
+- Perplexity: remote desktop protocol prioritize focused window or active window updates over background windows bandwidth engineering blog -> no builder write-up; only patent US 7895521 (LEAD) and the RDP doc
+- DeepWiki Chromium: no HTTP/2 PRIORITY path shown. DeepWiki Zed: no viewport priority.
+- Not searches: x.com returned 402; MapLibre old file paths returned 404 (now src/tile/tile_manager.ts).
+
+COULD NOT ESTABLISH
+- Whether Rex has shipped focus priority since 11 Nov; what Rex sends for a block with no open data connection; whether it throttles per block; what "demands" means; the exact meaning of "visible block" under zoom or floating layers.
+- Whether Chrome's image boost goes on the wire.
+- Not covered: Mapbox native, Linear/Notion, Parsec/game streaming, Zed worktree chunking.

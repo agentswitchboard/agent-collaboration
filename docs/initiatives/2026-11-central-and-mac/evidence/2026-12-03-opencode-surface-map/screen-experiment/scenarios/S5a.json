@@ -1,0 +1,57 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "capture": "0-idle-baseline"
+    },
+    {
+      "event": {
+        "type": "session.status",
+        "data": {
+          "status": {
+            "type": "busy"
+          }
+        }
+      }
+    },
+    {
+      "capture": "1-after-session-status-busy",
+      "delay": 1500
+    },
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "capture": "2-after-execution-started",
+      "delay": 1000
+    },
+    {
+      "capture": "3-after-execution-started-later",
+      "delay": 2000
+    },
+    {
+      "event": {
+        "type": "session.execution.succeeded",
+        "data": {}
+      }
+    },
+    {
+      "capture": "4-after-execution-succeeded",
+      "delay": 1000
+    }
+  ],
+  "name": "S5a",
+  "sessionID": "ses_exp0001"
+}

@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daemon, Gateway, and TUI · Program design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a> · <a href="../2026-11-session-stream/specification.html">Session stream</a></p>
+<h1>Daemon, Gateway, and TUI · Program design</h1>
+<ex-callout id="superseded-2026-12-06" title="This page's prose is older than its records" tone="risk">
+<p>The rules, checks and decisions shown on this page by their ids are current: the typed records were brought up to the M3 and M4 design on 6 December. The prose and pictures around them on this page are older and have not been rewritten yet. For the current explanation read <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>, its four parts, <a href="../2026-11-session-stream/m4-driving.html">M4 · Driving</a> and <a href="../2026-11-session-stream/m3-m4-deliverables.html">the deliverables</a>.</p>
+</ex-callout>
+
+<p>Written on 1 December 2026; the link designed on 6 December 2026.</p>
+<p>Code anchors for today: the TUI repository's working tree has no QUIC code. The quinn proof is only on branch <code>origin/phase-2b/fixture-transport</code> (<code>crates/agentstudio-gateway-proof</code>, quinn 0.11.12, one two-way stream per call, calls <code>Inspect</code> and <code>Observe</code> only). The gateway's source interface is <code>SessionSource</code> with <code>inspect</code> and <code>observe</code> (<code>crates/agentstudio-gateway/src/session_source.rs:264</code>). No daemon exists. The vendored OpenCode is at <code>521ceac</code>.</p>
+<ex-callout title="The answer" tone="tldr">
+  <p>The link is one tokio-quiche connection with one stream per request. Four small state machines decide everything and touch no socket, thin adapters connect them to tokio-quiche, the Router and the TUI's socket, and the daemon has exactly one place that chooses what to send. Limits are fixed numbers, set so history can never crowd out control messages or live text.</p>
+</ex-callout>
+
+<h2 id="who-does-what">Who does what</h2>
+<ex-mermaid id="pd-parts" label="The parts on each Mac and the one connection between them" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph tuiBox["This Mac · TUI"]
+    screen["OpenCode screen<br/>(unchanged)"]
+    shimPart["Shim"]
+  end
+  subgraph gatewayBox["This Mac · Gateway"]
+    socketServer["Socket server"]
+    pageMachine["Page machine"]
+    followMachine["Follow machine"]
+    connMachine["Connection machine"]
+    gwAdapter["tokio-quiche adapter"]
+  end
+  wireCrate["Link wire crate"]
+  subgraph daemonBox["The session's Mac · Daemon"]
+    dmAdapter["tokio-quiche adapter"]
+    offerLoop["Offer machine"]
+    routerBridge["Router bridge"]
+  end
+  subgraph routerBox["The session's Mac · Router"]
+    routerNode["/mcp/session<br/>session reads"]
+  end
+  screen --> shimPart --> socketServer
+  socketServer --> pageMachine
+  socketServer --> followMachine
+  pageMachine --> gwAdapter
+  followMachine --> gwAdapter
+  connMachine --> gwAdapter
+  gwAdapter <-->|"one connection,<br/>tokio-quiche"| dmAdapter
+  gwAdapter -.-|"messages, classes, limits"| wireCrate
+  wireCrate -.-|"messages, classes, limits"| dmAdapter
+  dmAdapter --> offerLoop --> routerBridge --> routerNode
+  class screen,shimPart slot6
+  class socketServer slot5
+  class pageMachine,followMachine,connMachine,offerLoop slot4
+  class gwAdapter,dmAdapter slot3
+  class wireCrate slot2
+  class routerBridge,routerNode slot1
+</script></ex-mermaid>
+<p>Violet boxes are the four state machines, teal boxes are the tokio-quiche adapters, and amber is the one crate both ends read their messages and limits from. The table says what each part owns and which design item it realizes.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Part</th><th>Owns</th><th>Lives in</th><th>Today</th><th>Realizes</th></tr></thead>
+<tbody>
+<tr><td>TUI shim and generated client</td><td>The item-to-OpenCode mapping; reading numbers by place</td><td><code>apps/agentswitchboard-tui/src/opencode/</code>, <code>src/session/</code>; <code>packages/agentstudio-gateway-client</code></td><td>Text-only transcript entries (<code>session-attachment.ts</code>); a global number reviver (<code>exact-u64.ts</code>)</td><td><span data-design-record="M1"></span></td></tr>
+<tr><td>Shim paging</td><td>Answering each of the screen's page requests through the gateway; building whole messages from items</td><td><code>apps/agentswitchboard-tui</code> (modified)</td><td>Answers from the whole history held in memory (<code>open-code-shim.ts:243</code>)</td><td><span data-design-record="M11"></span></td></tr>
+<tr><td>Gateway socket and source interface</td><td>The private socket; one source interface; frame limits; cancellation</td><td><code>crates/agentstudio-gateway</code> (modified)</td><td><code>SessionSource</code> with <code>inspect</code> and <code>observe</code>; fixture source only</td><td><span data-design-record="M3"></span></td></tr>
+<tr><td>Link wire crate</td><td>Every message, its endings, the classes, the fixed limits; each item carried as bytes it never opens</td><td>New; repository per <a href="#D12">D12</a></td><td>Does not exist</td><td><span data-design-record="M4"></span></td></tr>
+<tr><td>Connection machine</td><td>Which connection is the current one; when to dial</td><td>Link machines crate (new; repository per <a href="#D12">D12</a>), run by the gateway</td><td>Does not exist</td><td><span data-design-record="M5"></span></td></tr>
+<tr><td>Follow machine</td><td>Each live follow's last event number and repair</td><td>Link machines crate, run by the gateway</td><td>Does not exist</td><td><span data-design-record="M6"></span></td></tr>
+<tr><td>Page machine</td><td>Each page request from asked to ended; the room set aside for it</td><td>Link machines crate, run by the gateway</td><td>Does not exist</td><td><span data-design-record="M7"></span></td></tr>
+<tr><td>Offer machine</td><td>What the daemon sends next</td><td>Link machines crate, run by the daemon</td><td>Does not exist</td><td><span data-design-record="M8"></span></td></tr>
+<tr><td>tokio-quiche adapters</td><td>The fixed windows; draining control and live streams; waking themselves</td><td>One in the gateway, one in the daemon (new)</td><td>The draft uses quinn on a branch</td><td><span data-design-record="M9"></span></td></tr>
+<tr><td>Daemon acceptor</td><td>Accepting the gateway's connection for its machine; checking the peer</td><td>Daemon (new; repository per <a href="#D12">D12</a>)</td><td>Not built</td><td><span data-design-record="M2"></span></td></tr>
+<tr><td>Router bridge</td><td>One cancellable Router read per request</td><td>Daemon (new)</td><td>Not built</td><td><span data-design-record="M10"></span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="link">The link</h2>
+<p>One connection carries everything between the gateway and the daemon. These three parts describe how it is divided: into streams, into three ranks that decide whose turn it is, and into fixed limits.</p>
+
+<h3 id="streams">One stream per request</h3>
+<ex-mermaid id="pd-streams" label="The streams inside the one connection"><script type="text/plain">
+flowchart TB
+  subgraph oneConnection["One connection"]
+    direction TB
+    controlStream["Control stream<br/>(one, opened first)"]
+    followStream["Live follow stream<br/>(one per followed session)"]
+    pageStream["Page stream<br/>(one per page request)"]
+  end
+  controlStream --- followStream --- pageStream
+  class controlStream slot1
+  class followStream slot2
+  class pageStream slot3
+</script></ex-mermaid>
+<p>Every stream is opened by the gateway; the daemon opens none. Cancelling a request is stopping its stream, so there is one way to cancel and one way to end. Why one stream per request, and not one stream for everything: <a href="#D13">D13</a>.</p>
+
+<h3 id="classes">Three ranks, one table</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Rank</th><th>What it carries</th><th>Turn</th></tr></thead>
+<tbody>
+<tr><td>1 · Control</td><td>Hello, a switch, endings</td><td>Always first</td></tr>
+<tr><td>2 · The session on the screen</td><td>Its live text and its page</td><td>Live text is offered first; the page goes in pieces of at most 16 KiB; the two take turns so neither starves</td></tr>
+<tr><td>3 · Everything else</td><td>Other sessions' live text and pages</td><td>Last, taking turns</td></tr>
+</tbody>
+</table>
+</div>
+<p>Three places read this table: the gateway choosing which page to ask for, the daemon's offer machine, and the rank the daemon gives each stream for quiche's packet order. Nothing else ranks; why three places and not one arbiter of our own: <a href="#D14">D14</a>.</p>
+<p>A request names the session on the screen and its switch number, so the daemon applies a switch from whichever of the switch message and the request arrives first. That live text and the page can share one rank is assumption <a href="#A12">A12</a>.</p>
+
+<h3 id="limits">The fixed limits</h3>
+<ex-mermaid id="pd-window" label="How the connection's 1 MiB window is divided"><script type="text/plain">
+flowchart TB
+  subgraph connWindow["The connection's window: 1 MiB"]
+    halfNotGiven["512 KiB<br/>the half quiche may not<br/>have given back yet"]
+    unreadRoom["384 KiB at most<br/>everything unread at once<br/>(3 page streams + 2 live follows<br/>+ control, 64 KiB each)"]
+    reserveRoom["128 KiB<br/>reserve, never offered<br/>to history"]
+  end
+  halfNotGiven --- unreadRoom --- reserveRoom
+  class halfNotGiven slot5
+  class unreadRoom slot2
+  class reserveRoom slot1
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Limit</th><th>Value</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Window per stream, at start and at most</td><td>64 KiB, never grows</td><td>A stalled stream holds at most this much unread</td></tr>
+<tr><td>Window per connection, at start and at most</td><td>1 MiB, never grows</td><td>Twice what everything unread plus the reserve can take</td></tr>
+<tr><td>Page streams open or being abandoned</td><td>At most 3</td><td>With 2 live follows and control: 6 × 64 KiB = 384 KiB</td></tr>
+<tr><td>Live follows open or being closed</td><td>At most 2</td><td>The current one, and one being closed after a switch</td></tr>
+<tr><td>Reserve</td><td>128 KiB</td><td>Never offered to history</td></tr>
+<tr><td>Stream numbers</td><td>32 handed out at the start; more as streams finish</td><td>A request waits in "asked" for a free number, or ends by its time limit</td></tr>
+<tr><td>History written per turn of the offer machine</td><td>At most 16 KiB, and never more than send room less 16 KiB</td><td>A switch never waits behind a long write</td></tr>
+<tr><td>History held back</td><td>While control or on-screen live text is ready, or send room is under 16 KiB</td><td>What is already sent cannot be recalled</td></tr>
+<tr><td>Gateway memory for one link</td><td>3 MiB: 1 MiB for pages being read, 512 KiB for one live frame, 512 KiB waiting for the TUI's socket, 1 MiB the transport's window</td><td>Counted separately so one cannot eat another</td></tr>
+<tr><td>Daemon memory for one link</td><td>4 MiB</td><td>One frame per open request plus the transport's send buffers</td></tr>
+</tbody>
+</table>
+</div>
+<p>A page sets aside the size its first frame declares, not always the largest. If the 1 MiB for pages is taken, the next page waits in "asked".</p>
+<p>The reason for these numbers: quiche sends a new allowance for the connection only once less than half the window is left (<code>flowcontrol.rs:95</code>, quiche 0.30.1). So at the worst moment only half the window is usable, and everything unread must fit in that half with a reserve to spare for control and live text. The ruling is <a href="#D15">D15</a>; whether the sizes are enough is assumption <a href="#A6">A6</a>.</p>
+
+<h2 id="machines">The four state machines</h2>
+<p>Each machine is pure code: events go in, decisions come out, and the clock is passed in (<a href="#D16">D16</a>, from the owner's <a href="requirements.html#D6">D6</a>). That is what lets them be tested with generated events in any order.</p>
+
+<h3 id="connection-machine">Connection machine (gateway)</h3>
+<ex-mermaid id="pd-connection-machine" label="Connection machine states"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Down" as DownAgain
+  [*] --> Down
+  Down --> Connecting: destination known
+  Connecting --> Connected: authenticated
+  Connecting --> DownAgain: refused or timed out
+  Connected --> Lost: closed or idle
+  Lost --> DownAgain: old one closed
+  DownAgain --> Connecting: next number
+</script></ex-mermaid>
+<p>Down is drawn twice so the picture reads from top to bottom; it is one state, and from it the gateway dials again with the next number.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>State</th><th>Holds</th><th>Leaves when</th></tr></thead>
+<tbody>
+<tr><td>Down</td><td>Nothing</td><td>The gateway has a destination: to Connecting, with the next connection number</td></tr>
+<tr><td>Connecting</td><td>One connection being dialled</td><td>Authenticated: to Connected. Refused or timed out: to Down, with the reason shown to the TUI</td></tr>
+<tr><td>Connected</td><td>The current connection's number; only data naming that number is let through</td><td>Transport closed or idle timeout: to Lost</td></tr>
+<tr><td>Lost</td><td>The old connection while it closes; nothing from it is let through; live follows wait; open page requests go back to asked</td><td>The old connection is closed: to Down, then Connecting with the next number</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="follow-machine">Follow machine (gateway, one per live follow)</h3>
+<ex-mermaid id="pd-follow-machine" label="Follow machine states"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Live" as LiveAgain
+  state "Waiting" as WaitingAgain
+  [*] --> Opening
+  Opening --> Live: first frame
+  Opening --> Ended: refused
+  Live --> Repairing: gap found
+  Live --> Waiting: connection lost
+  Live --> Ended: ending frame
+  Repairing --> LiveAgain: stretch read again
+  Repairing --> Ended: cannot repair
+  Repairing --> WaitingAgain: connection lost
+  Waiting --> Opening: connected again
+  Ended --> [*]
+</script></ex-mermaid>
+<p>Live and Waiting are each drawn twice so the picture reads from top to bottom; each is one state.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>State</th><th>Holds</th><th>Leaves when</th></tr></thead>
+<tbody>
+<tr><td>Opening</td><td>The request: "fresh" or "after event N"</td><td>The first frame (the cut, "live from event N"): to Live. Refused: to Ended. No first frame within its time limit: to Waiting, and the connection machine treats the connection as lost</td></tr>
+<tr><td>Live</td><td>The last event number handed on, the text length of each open item, and a bounded queue to the TUI's socket</td><td>A break in the follow's own frame count, the Router saying the reader fell behind, or a piece of live text that does not continue from the text held: to Repairing. An ending frame: to Ended. Connection lost: to Waiting</td></tr>
+<tr><td>Repairing</td><td>The last good number; later events are held up to the bound</td><td>The missing stretch has been read again: to Live. It cannot be read, or the bound is passed: to Ended as start again. Connection lost: to Waiting</td></tr>
+<tr><td>Waiting</td><td>The last event number</td><td>The next connection is Connected: to Opening, "after event N"</td></tr>
+<tr><td>Ended</td><td>Continue, start again or stop, each passed to the TUI as the session stream says</td><td>Does not leave</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="page-machine">Page machine (gateway, one per page request)</h3>
+<ex-mermaid id="pd-page-machine" label="Page machine states"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Asked" as AskedAgain
+  state "Handing over" as HandingOver
+  [*] --> Asked
+  Asked --> Reading: number and room free
+  Asked --> Gone: cancel (no stream yet)
+  Asked --> Failed: time limit
+  Reading --> HandingOver: whole and checked
+  Reading --> Failed: failure
+  Reading --> Abandoning: cancel
+  Reading --> AskedAgain: connection lost
+  HandingOver --> Shown: handed over
+  HandingOver --> Abandoning: cancel, stopped whole
+  Abandoning --> Gone: stream finished
+  Shown --> [*]
+  Failed --> [*]
+  Gone --> [*]
+</script></ex-mermaid>
+<p>Asked is drawn twice so the picture reads from top to bottom; it is one state, and a request that goes back to it is read again on the next connection.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>State</th><th>Holds</th><th>Leaves when</th></tr></thead>
+<tbody>
+<tr><td>Asked</td><td>The request and nothing else; it waits for a free stream number and for room</td><td>A stream number is free and the room can be set aside: to Reading. Cancel: to Gone, since no stream was opened. The page time limit: to Failed</td></tr>
+<tr><td>Reading</td><td>One stream and the room set aside</td><td>The whole page has arrived and passed its check: to Handing over. A bad frame, a refusal, an "expired" ending or the page time limit: to Failed. Cancel: to Abandoning. Connection lost: back to Asked</td></tr>
+<tr><td>Handing over</td><td>The whole, checked page being given to the TUI's socket</td><td>Handed over: to Shown. A cancel here either loses to the hand-over or stops it whole, never a part: to Abandoning</td></tr>
+<tr><td>Shown</td><td>The page was handed to the socket once</td><td>End</td></tr>
+<tr><td>Failed</td><td>The reason was handed to the socket</td><td>End</td></tr>
+<tr><td>Abandoning</td><td>The stream is stopped and the room is freed at once; the stream is still counted against the open-stream limit</td><td>The transport says the stream is finished: to Gone</td></tr>
+<tr><td>Gone</td><td>Nothing; the open-stream count drops</td><td>End</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="offer-machine">Offer machine (daemon, one per connection)</h3>
+<ex-mermaid id="pd-offer-machine" label="One turn of the daemon's offer machine"><script type="text/plain">
+flowchart TB
+  wakeUp(["Woken by a packet, new data<br/>from the Router, a switch,<br/>or a timer"])
+  stepStopped["1 · stopped streams:<br/>cancel their Router reads"]
+  stepControl["2 · control"]
+  stepScreen["3 · the session on the screen:<br/>live text first, then one<br/>piece of its page"]
+  stepRest["4 · everything else,<br/>in turn"]
+  noRoom["Then wait<br/>until woken again"]
+  wakeUp --> stepStopped --> stepControl --> stepScreen --> stepRest --> noRoom
+  class wakeUp slot6
+  class stepStopped,stepControl slot1
+  class stepScreen slot2
+  class stepRest slot4
+  class noRoom slot5
+</script></ex-mermaid>
+<p>The offer machine is the only code in the daemon that writes to the connection. It is a machine with state, drawn here as one turn; this is what it holds between turns.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>It holds</th></tr></thead>
+<tbody>
+<tr><td>The applied switch number and the session on the screen</td></tr>
+<tr><td>Which streams are stopped and not yet handled</td></tr>
+<tr><td>What is ready, per rank</td></tr>
+<tr><td>Which Router reads are open</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="path">One page request, end to end</h2>
+<ex-mermaid id="pd-page-path" label="One page request from the screen to the Router and back"><script type="text/plain">
+sequenceDiagram
+  participant S as Screen and shim
+  participant G as Gateway
+  participant D as Daemon
+  participant R as Router
+  S->>S: scroll to the top
+  S->>G: page request (session, before, limits)
+  Note over G: asked, then room set aside
+  G->>D: open a stream with the request
+  D->>R: read one page
+  R-->>D: items
+  D-->>G: frames
+  Note over G: whole and checked
+  G-->>S: the page, once
+  Note over S: 20 older messages drawn
+  Note over S,R: cancel at any point: the stream is stopped,<br/>the Router read is cancelled, the room is freed
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What</th><th>Today</th><th>Proposed</th></tr></thead>
+<tbody>
+<tr><td>History at open</td><td>All of it pushed, then a marker</td><td>The newest page only, asked for</td></tr>
+<tr><td>Older history</td><td>Sliced from memory in the shim</td><td>A page request per scroll</td></tr>
+<tr><td>QUIC library</td><td>quinn on a branch</td><td>Stock tokio-quiche; the quinn proof deleted</td></tr>
+<tr><td>Streams</td><td>One per call; calls inspect and observe</td><td>One control stream, one per live follow, one per page request</td></tr>
+<tr><td>Limits</td><td>quinn stream credit 16 KiB, connection credit 256 KiB in the proof</td><td>Fixed windows that never grow, and caps on open streams (<a href="#limits">the limits</a>)</td></tr>
+<tr><td>Daemon</td><td>None</td><td>Acceptor, offer machine, Router bridge</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="switch-path">A switch, end to end</h2>
+<ex-mermaid id="pd-switch-path" label="Switching the session on the screen"><script type="text/plain">
+sequenceDiagram
+  participant Y as You
+  participant S as Shim
+  participant G as Gateway
+  participant D as Daemon
+  Y->>S: keypress
+  S->>G: session on the screen (switch number)
+  G->>D: Switch, on the control stream
+  G->>D: ask for the new session's newest page
+  Note over D: applies the switch:<br/>re-ranks its streams
+  D-->>G: new session's page and live text first
+  G-->>S: new session's page and live text
+  D-->>G: old session's page continues behind
+  Note over S,D: or the old page is cancelled, if the screen cancels it
+</script></ex-mermaid>
+<p>The shim alone knows which session is on the screen, so the switch starts there and carries a switch number. The daemon re-ranks its streams when it applies the switch; history already sent cannot be recalled, which is why the <a href="#limits">limits</a> keep room for the session on the screen.</p>
+
+<h2 id="bindings">Where each entity lives</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>E</th><th>Owner</th><th>Home</th><th>Shape declared in</th><th>Shape at each boundary</th><th>Kept as</th><th>Storage</th></tr></thead>
+<tbody>
+<tr><td><a href="specification.html#E1">E1</a> Attachment</td><td>Gateway</td><td><code>crates/agentstudio-gateway</code> (modified)</td><td>The generated client from the Router's read-call types (session stream M13)</td><td>Socket: HTTP with the wire-version header, one watch per request; QUIC: one bidirectional stream per watch</td><td>Derived, in memory</td><td>None</td></tr>
+<tr><td><a href="specification.html#E2">E2</a> Screen part</td><td>TUI shim</td><td><code>apps/agentswitchboard-tui</code> (modified)</td><td>Vendored OpenCode <code>packages/schema/src/session-message.ts</code> (existing)</td><td>OpenCode session events, the full list in <a href="#contracts">the contracts table</a></td><td>Derived</td><td>None</td></tr>
+<tr><td><a href="specification.html#E3">E3</a> Frame</td><td>Gateway and daemon adapters</td><td>Gateway and daemon</td><td>Link wire crate for the envelope; the bytes inside are the session stream's frame, unopened</td><td>An envelope (kind, position, and for a piece of live text the item and where it starts) around the item's bytes, unopened, within the frame limit (session stream D22); one SSE event on the socket and one length-prefixed frame on a request stream</td><td>Transient</td><td>None</td></tr>
+<tr><td><a href="specification.html#E4">E4</a> Daemon destination</td><td>Central</td><td>Central's machine records (existing)</td><td>gap: the lookup call is designed with the daemon in Stage 2</td><td>Machine id from Central to the gateway</td><td>Persisted by Central</td><td>Central's store (existing)</td></tr>
+<tr><td><a href="specification.html#E5">E5</a> Link</td><td>Connection machine (gateway); acceptor (daemon)</td><td>Link machines crate (new; repository per <a href="#D12">D12</a>)</td><td>Link wire crate (new)</td><td>Control stream, first message <code>Hello</code>: wire version (number), connection number (number), both required</td><td>Derived, in memory</td><td>None</td></tr>
+<tr><td><a href="specification.html#E6">E6</a> Live follow</td><td>Follow machine</td><td>Link machines crate (new)</td><td>Link wire crate for the envelope; the events inside are the session stream's bytes, unopened</td><td>Request <code>Follow</code>: session; start = <code>Fresh</code> or <code>After(event number)</code>; on screen (yes or no); switch number. Frames: <code>Cut(event number)</code>, then <code>Event</code>, <code>TextSoFar</code>, <code>Addition</code>, each carrying the follow's own frame count. Ending <code>FollowEnd</code>: <code>Continue</code>, <code>StartAgain(reason)</code>, <code>Stop(reason)</code></td><td>Derived, in memory</td><td>None</td></tr>
+<tr><td><a href="specification.html#E7">E7</a> History page</td><td>The Router (gap: the source is decision <a href="specification.html#D11">D11</a>)</td><td>gap: <a href="specification.html#D11">D11</a></td><td>gap: <a href="specification.html#D11">D11</a> (the page answer belongs in the Router's published read contract)</td><td>Answer <code>Page</code>: session; as of (event number); items; older = <code>More(cursor)</code> or <code>End</code>. The answer's first frame declares the page's size</td><td>Transient</td><td>None</td></tr>
+<tr><td><a href="specification.html#E8">E8</a> Page request</td><td>Page machine</td><td>Link machines crate (new)</td><td>Link wire crate (new)</td><td>Request <code>PageRequest</code>: request number; session; as of = <code>Latest</code> or <code>At(event number)</code>; before = <code>Newest</code> or <code>Cursor</code>; most messages; most bytes; on screen (yes or no); switch number; attempt number. Ending <code>PageEnd</code>: <code>Whole</code>, <code>Refused(reason)</code>, <code>Expired</code>, <code>Cancelled</code>, <code>Failed(reason)</code></td><td>Derived, in memory</td><td>None</td></tr>
+<tr><td><a href="specification.html#E9">E9</a> Session on the screen</td><td>The shim (it alone knows the screen)</td><td><code>apps/agentswitchboard-tui</code> (modified)</td><td>Link wire crate (new)</td><td>Socket call from shim to gateway, then control message <code>Switch</code>: session; switch number</td><td>Derived</td><td>None</td></tr>
+<tr><td><a href="specification.html#E10">E10</a> Gap</td><td>Follow machine</td><td>Link machines crate (new)</td><td>Not on the wire: a repair is a new <code>Follow</code> with <code>After(event number)</code></td><td>None</td><td>Derived</td><td>None</td></tr>
+</tbody>
+</table>
+</div>
+<p>The wire carries each item as bytes it never opens, inside an envelope; the daemon's Router bridge (DEL-02) fills the envelope. Nothing here is stored: the gateway and the daemon keep no session data on disk (session stream D30).</p>
+
+<h2 id="contracts">The contracts at each boundary</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Boundary</th><th>Today (draft <code>2c09749</code>)</th><th>Proposed</th></tr></thead>
+<tbody>
+<tr><td>Gateway source interface</td><td><code>SessionSource</code> with <code>inspect</code> and <code>observe</code>; errors <code>Denied</code> or <code>Unavailable</code> (<code>session/session_source.rs</code>)</td><td>The read calls the Router publishes: <code>inspect</code>, <code>load</code>, <code>watch</code>, plus <code>page</code>, answered with a page or one of the named endings. Each returns the read slice's answer or its one refusal; each watch ends in continue, start again or stop; a source failure is <code>Unavailable</code> and reaches the TUI as a lost connection. Shapes come from the session stream's export, never redeclared</td></tr>
+<tr><td>Socket wire (TUI ↔ gateway)</td><td>Text-only transcript records (<code>agentstudio-gateway-contract/src/observation_records.rs</code>), SSE events up to 1 MiB (<code>local_gateway_wire.rs</code> <code>SSE_DATA_BYTES</code>)</td><td>One read-slice watch frame per SSE event; the text-only records are deleted, not translated. The event size limit is the frame limit from the session stream's size choice (D22), one constant shared with the Router's export. Plus one page call per screen page request, and one call telling the gateway which session is on the screen</td></tr>
+<tr><td>QUIC wire (gateway ↔ test peer or daemon)</td><td>One bidirectional stream per call, replies up to 4 MiB (<code>agentstudio-gateway-proof/src/fixture_wire.rs</code> <code>REPLY_LIMIT</code>), loopback only</td><td>Stock tokio-quiche; one control stream and one stream per request, opened by the gateway; one length-prefixed frame per message, refused above the frame limit; stopping a stream cancels the Router read behind it</td></tr>
+<tr><td>Generated client → TUI shim</td><td>A global number reviver keyed on field names (<code>exact-u64.ts</code>); text-only transcript entries</td><td>Numbers read by their place in the generated types; the reviver is deleted. The shim receives items</td></tr>
+<tr><td>TUI shim → OpenCode</td><td>Text, step, status, synthetic and inbox events only (<code>open-code-stream.ts</code>)</td><td>OpenCode's own session events: message lifecycle, <code>session.step.started</code> and <code>ended</code> (with token usage), <code>session.text.started</code> and <code>ended</code>, <code>session.reasoning.started</code> and <code>ended</code>, <code>session.tool.input.started</code>, <code>session.tool.called</code>, <code>session.tool.success</code>, <code>session.tool.failed</code>, and <code>session.synthetic</code>. Event shapes follow the vendored OpenCode's Effect schemas at <code>521ceac</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="failure">What fails, and what happens</h2>
+<ex-mermaid id="pd-connection-lost" label="What happens when the connection is lost"><script type="text/plain">
+flowchart TB
+  lostConn["Connection lost"]
+  showsNothing["Old connection<br/>shows nothing more"]
+  tuiLost["TUI shows lost"]
+  dialAgain["Dial again"]
+  followResumes["Follow continues<br/>after the last event"]
+  pagesAgain["Open pages<br/>asked again"]
+  lostConn --> showsNothing
+  lostConn --> tuiLost
+  lostConn --> dialAgain
+  dialAgain --> followResumes
+  dialAgain --> pagesAgain
+  class lostConn slot5
+  class showsNothing,tuiLost slot2
+  class dialAgain,followResumes,pagesAgain slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Failure</th><th>How it is noticed</th><th>What happens</th><th>Who recovers</th></tr></thead>
+<tbody>
+<tr><td>The connection is lost</td><td>Transport closed, or no packet for the idle time</td><td>Nothing more from it is shown; the TUI shows lost</td><td>The connection machine dials again; the follow machine resumes; the page machine asks again</td></tr>
+<tr><td>The daemon cannot reach the Router</td><td>The Router bridge's read fails</td><td>The request ends as failed with the reason</td><td>The screen may ask again</td></tr>
+<tr><td>A page stalls</td><td>The page time limit passes</td><td>Failed</td><td>The screen may ask again</td></tr>
+<tr><td>The TUI stops reading its socket</td><td>The follow's queue to the socket passes its bound</td><td>The follow is cut off and told so (session stream R39); a write to the socket is not a receipt</td><td>The TUI reopens and says where it is: its last event number</td></tr>
+<tr><td>A frame over the limit, or a frame that fails its check</td><td>The adapter or the page machine</td><td>Protocol error for the stream; nothing partial is shown</td><td>None: it is a bug to report</td></tr>
+<tr><td>The Router restarted</td><td>The follow ends as start again</td><td>The TUI starts the session's view again</td><td>The shim</td></tr>
+<tr><td>The daemon restarted</td><td>Seen as a lost connection</td><td>As the first row</td><td>As the first row</td></tr>
+<tr><td>The daemon goes silent after taking a request</td><td>No first frame within the time limit</td><td>The connection is treated as lost</td><td>As the first row</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every read here can be asked again safely, because reading changes nothing. There is no outcome that could have happened without our knowing.</p>
+
+<h2 id="concurrency">Two things at once</h2>
+<ul>
+  <li>Each connection's events are handled one at a time, in order, by its machines.</li>
+  <li>The offer machine is the daemon's only writer.</li>
+  <li>A cancel is the stopping of that request's own stream, so it cannot be mistaken for another request or lost behind a switch. A switch carries a number, and the receiver ignores a lower one.</li>
+</ul>
+
+<h2 id="trust">Who is trusted with what</h2>
+<ul>
+  <li>The private socket is open only to the signed-in macOS user.</li>
+  <li>The daemon is trusted only for its own machine, reached at the destination Central supplies, with the peer's identity checked; a caller is admitted at the Router's <code>/mcp/session</code> edge under M2's rules.</li>
+  <li>Agent text is data: shown, never run.</li>
+  <li>The gateway and the daemon check each other with the machine identities Central issues (<a href="#A10">A10</a>). Until that is settled, the first journey uses test certificates, a stand-in that proves nothing about identity.</li>
+</ul>
+
+<h2 id="home">For you to decide: where the daemon and the shared link code live</h2>
+<ex-mermaid id="pd-home-options" label="Which repository holds what, under each option" data-width="canvas"><script type="text/plain">
+flowchart TB
+  question["Where do the daemon<br/>and the link crates live?"]
+  subgraph homeRouter["The Router's repository"]
+    tuiRepoA["TUI repository<br/>gateway, TUI"]
+    routerRepoA["Router repository<br/>Router, daemon,<br/>link crates"]
+  end
+  subgraph homeTui["The TUI's repository"]
+    tuiRepoB["TUI repository<br/>daemon, link crates,<br/>gateway, TUI"]
+    routerRepoB["Router repository<br/>Router"]
+  end
+  subgraph homeOwn["Its own repository"]
+    tuiRepoC["TUI repository<br/>gateway, TUI"]
+    routerRepoC["Router repository<br/>Router"]
+    ownRepoC["Own repository<br/>daemon, link crates"]
+  end
+  question --> homeRouter
+  question --> homeTui
+  question --> homeOwn
+  tuiRepoA -.->|"session shapes,<br/>link crates (pinned)"| routerRepoA
+  tuiRepoB -.->|"session shapes"| routerRepoB
+  tuiRepoC -.->|"session shapes"| routerRepoC
+  routerRepoC -.-> ownRepoC
+  tuiRepoC -.-> ownRepoC
+  class routerRepoA,routerRepoB,routerRepoC slot1
+  class tuiRepoA,tuiRepoB,tuiRepoC slot6
+  class ownRepoC slot4
+</script></ex-mermaid>
+<p>Dotted arrows show what one repository takes from another. In every option the TUI already takes the published session shapes from the Router's repository.</p>
+<p>The daemon is not built and has no home yet, and its repository decides where the link wire and link machines crates live, because the gateway and the daemon both use them. The recommendation is the Router's repository.</p>
+<ex-section id="pd-open" title="For you to decide" icon="user" holds="needs-owner"></ex-section>
+<ex-section-item record="D12">
+  <ex-choice>
+    <ex-option data-option="router-repository">
+      <template slot="summary">
+- **Gain:** the daemon ships and is versioned with the Router it fronts, and admission code is beside it.
+- **Cost:** the TUI's gateway takes the link crates at a pinned revision of the Router's repository, as it already takes the published session shapes, and the TUI's builds must be able to fetch the Router's repository.
+      </template>
+    </ex-option>
+    <ex-option data-option="tui-repository">
+      <template slot="summary">
+- **Gain:** the gateway and the link crates build together.
+- **Cost:** a machine-side service lives in a client's repository and is released from there.
+      </template>
+    </ex-option>
+    <ex-option data-option="its-own-repository">
+      <template slot="summary">
+- **Gain:** neither side owns the other's dependency.
+- **Cost:** a third repository to version, release and keep in step for two small crates.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="decisions">Structure decisions</h2>
+<p>These were decided without you, within the Lead's remit. Each says what it means in practice and what would reopen it.</p>
+<ex-section id="pd-agent" title="Decided without you" icon="robot" holds="decided-by-agent"></ex-section>
+<ex-section id="pd-settled" title="You decided" icon="user" holds="settled"></ex-section>
+<ex-section-item record="D1">
+  <ex-choice>
+    <ex-option data-option="shim-in-tui">
+      <template slot="summary">
+- **Gain:** OpenCode lives in one place; the gateway and daemon can serve any client.
+- **Cost:** each new screen writes its own shim.
+      </template>
+    </ex-option>
+    <ex-option data-option="translate-in-gateway">
+      <template slot="summary">
+- **Gain:** the TUI stays thinner.
+- **Cost:** the gateway learns OpenCode and every OpenCode update touches it.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D3">
+  <p>In practice both ends depend on tokio-quiche as published, with quiche's BBR v2 controller and nothing patched or hidden, and the quinn proof on the draft branch is deleted rather than kept beside it. It reopens if BBR v2 misbehaves on a real path (<a href="#A5">A5</a>).</p>
+</ex-section-item>
+<ex-section-item record="D9">
+  <ex-choice>
+    <ex-option data-option="serial-reconnect">
+      <template slot="summary">
+- **Gain:** only one connection can ever publish, and the memory for a second is never needed.
+- **Cost:** when the network changes under a live session, as on a phone, the screen waits for the old connection to close before the next is dialled.
+      </template>
+    </ex-option>
+    <ex-option data-option="overlap-reconnect">
+      <template slot="summary">
+- **Gain:** a new connection can take over while the old one still carries text.
+- **Cost:** two connections exist at once, so both need memory and the gateway must make sure only one publishes; two Macs on one home network rarely need it.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D13">
+  <ex-choice>
+    <ex-option data-option="one-stream-per-request">
+      <template slot="summary">
+- **Gain:** one pattern for every request, so one way to cancel and one way to end, already proven with stream stop and reset; a stalled page holds only its own stream's window.
+- **Cost:** the daemon cannot start a stream unasked.
+      </template>
+    </ex-option>
+    <ex-option data-option="daemon-opened-live-streams">
+      <template slot="summary">
+- **Gain:** the daemon can open live text streams itself.
+- **Cost:** requests travel in more than one pattern, so there is more than one way to cancel and to end.
+      </template>
+    </ex-option>
+    <ex-option data-option="one-multiplexed-stream">
+      <template slot="summary">
+- **Gain:** one stream to manage at the transport.
+- **Cost:** our own framing to tell requests apart, and a stalled page sits in front of live text, the failure the owner's bridge had.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D14">
+  <ex-choice>
+    <ex-option data-option="one-class-table-three-places">
+      <template slot="summary">
+- **Gain:** works with quiche's own per-stream packet order instead of against it, and one shared table keeps the three places from disagreeing.
+- **Cost:** three places decide order, so a case could appear where the daemon's offers and quiche's packet order pull apart.
+      </template>
+    </ex-option>
+    <ex-option data-option="one-arbiter">
+      <template slot="summary">
+- **Gain:** one place of our own owns every byte's turn.
+- **Cost:** quiche cannot be told to stop ranking through public interfaces, so it becomes a second scheduler fighting quiche, which is how the owner's bridge came to have four places deciding order.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D15">
+  <p>In practice the numbers in <a href="#limits">the limits table</a> are constants in the link wire crate that both ends read, so tests can check them. It reopens with measurements from a poor link; limits that adapt to the path are left to the hardening deliverable.</p>
+</ex-section-item>
+<ex-section-item record="D16">
+  <p>In practice the four machines take events and a clock and return decisions, so Hegel can drive them with generated events in any order, and the same machines run unchanged under a simulated network. It would be reopened if a decision turned out to need something only the transport knows in the middle of a step.</p>
+</ex-section-item>
+<ex-section id="pd-assumed" title="Assumed" holds="assumed"></ex-section>
+<ex-section-item record="A5">
+  <p>If BBR v2 stalls or collapses between two Macs on a home network, live text or a page stalls with no fault injected, and <a href="#D3">D3</a> reopens.</p>
+</ex-section-item>
+<ex-section-item record="A6">
+  <p>If these sizes are not enough, a stalled page can crowd out control messages and live text, or memory passes its declared limit, and <a href="#limits">the limits</a> change.</p>
+</ex-section-item>
+<ex-section-item record="A12">
+  <p>If it is false, live text gets a rank of its own.</p>
+</ex-section-item>
+<ex-section-item record="A10">
+  <p>If the machine identities Central issues cannot be used on the link, the daemon's design must name another credential, and until then nothing proves who is on either end.</p>
+</ex-section-item>
+<ex-section-item record="A11">
+  <p>If tokio-quiche cannot wake its connection from its own side, reading after room returns waits for the daemon's next packet, and a freed page can hold up control and live text until the daemon sends something.</p>
+</ex-section-item>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central and the two Macs: the design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Central and the two Macs: the design</h1>
+    <p>Superseded on 20 November 2026. Kept for the record. <a href="../overview.html">Start from the overview.</a></p>
+    <p>What the system does when the whole sequence is finished, one objective at a time. Each objective has a picture of how it will work, the words of yours it rests on, where the code is today, what builds it, and how you will see that it works. Written 19 November 2026.</p>
+
+    <ex-callout title="What works when this is done" tone="tldr">
+      <p>Agents on your two Macs collaborate through central. They send each other messages, work on shared boards (workspaces, areas, projects, threads), start sessions on the other Mac, ask for approvals that you can answer from anywhere, and set wakes and schedules. Central is the only judge. Each Mac keeps four small databases and one identity.</p>
+    </ex-callout>
+
+    <h2 id="objectives">The objectives</h2>
+    <ex-markdown id="objective-table" label="Objectives"><script type="text/markdown">
+| Id | Objective | State of its design |
+| --- | --- | --- |
+| [O1](#o1) | Messages between agents on two Macs | All four documents written. Sol's integrated review: needs revision before anything is planned from it; one decision of yours needed (question 6) |
+| [O2](#o2) | Boards: workspaces, areas, projects, threads, posts and notices | Central side built and designed earlier; tools not designed |
+| [O3](#o3) | Starting a session on the other Mac | Not designed; one decision of yours needed |
+| [O4](#o4) | Approvals and questions answered from any client | Routing designed by the MCP Lead; central side not designed; one decision of yours needed |
+| [O5](#o5) | Wakes and schedules run by central | Wakes: to write by hand. Schedules: discussed with you on 19 Nov; to write |
+| [F1](#f1) | One identity per Mac, admitted to central by sign-in | Inside the O1 set; contract with the Sign-in Lead to write |
+| [F2](#f2) | Central is one clean codebase on two hosts | Designed 17 Nov (rip-out, crate split); needs your build-order answer |
+| [F3](#f3) | The Mac keeps four databases; the rest is deleted | Inventory done; set to write |
+| [F4](#f4) | Staging, then one switch of production | Not designed |
+</script></ex-markdown>
+
+    <h2 id="shape">What lives where</h2>
+    <ex-mermaid id="shape-map" label="The system when finished"><script type="text/plain">
+flowchart TB
+  subgraph macA[Mac A]
+    agentsA[Agent sessions: Codex,<br/>Claude Code, others]
+    toolsA[Tools: MCP and CLI]
+    routerA[Router A: identity,<br/>outbox, inbox,<br/>provider sessions]
+    agentsA --> toolsA --> routerA
+  end
+  subgraph cloud[Central, one<br/>per organization]
+    rules[Rules and records:<br/>machines, sign-in,<br/>messages, notices,<br/>wakes, schedules,<br/>approvals]
+    stores[Workspace stores:<br/>data only, one<br/>per workspace]
+    rules --> stores
+  end
+  subgraph macB[Mac B]
+    routerB[Router B: identity,<br/>outbox, inbox,<br/>provider sessions]
+    agentsB[Agent sessions]
+    routerB --> agentsB
+  end
+  signin[Sign-in: issues<br/>machine tokens]
+  routerA -- one connection --> rules
+  routerB -- one connection --> rules
+  signin --> routerA
+  signin --> routerB
+  class rules,stores slot1
+  class routerA,routerB slot2
+  class signin slot3
+</script></ex-mermaid>
+    <p>Every rule and every decision lives in central. A workspace store holds data and runs what central gives it. A Router is a client: it knows who it is, what its agents are sending, what central has delivered for its agents, and which provider sessions run on its Mac.</p>
+    <p>Rests on: "all messages go through central"; "all ws requirements go through central; storage is what we are using second durable objects for"; "the durable object for workspace does not have any logic its just a store" (record 9, 10, 48).</p>
+
+    <h2 id="o1">O1. Messages between agents on two Macs</h2>
+    <ex-mermaid id="o1-sequence" label="One message, start to finish"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent on Mac A
+  participant RA as Router A
+  participant C as Central
+  participant RB as Router B
+  participant B as Agent on Mac B
+  A->>RA: send to machine B, session S
+  RA-->>A: in outbox, with a receipt
+  Note over RA: waits for the next minute mark
+  RA->>C: all waiting writes together
+  C-->>RA: accepted, message id
+  C->>RB: deliver at once if B is connected
+  RB->>RB: save in inbox
+  RB-->>C: I have it, on B's next minute mark
+  Note over C: message is now delivered
+  RB->>B: hand over, at most once a minute
+  B-->>RB: accepted
+</script></ex-mermaid>
+    <ex-mermaid id="o1-states" label="A message at central"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Queued: central accepts it
+  Queued --> Delivered: recipient Router has saved it
+  Queued --> Cancelled: 15 minutes from the send, not delivered
+  Queued --> Failed: recipient Router refuses for good
+  Cancelled --> Delivered: proof arrives late that it was saved in time
+  Delivered --> [*]
+  Failed --> [*]
+</script></ex-mermaid>
+    <ul>
+      <li><strong>How it works.</strong> A message or thread post waits in the sender's outbox and leaves on the minute mark. Central stores it, answers, and pushes it to the recipient's Router straight away if that Router is connected; if not, it waits for that Router to reconnect. The recipient's Router saves it, tells central, and hands it to the agent exactly once. If it cannot be delivered within 15 minutes of the send, central stops trying, records the cancel on its next 5-minute pass, and tells the sender. A message to a session on the same Mac takes the same path.</li>
+      <li><strong>Two separate facts.</strong> "Delivered" at central means the recipient's Router has saved the message. The agent seeing it is a second event on that Mac. Both are shown in the proof.</li>
+      <li><strong>Rests on.</strong> "yes i think flushing is an important piece of this"; "'in outbox' is fine"; "no, it goes to b's inbox"; "a is fine, lets move on" (reconnect is the only resend); "15 minutes you can't send in central or machine then tell the sender and cancel send"; "ok no shortcircuit then. but we need outbox" (record 197, 297, 299, 358, 198).</li>
+      <li><strong>Today.</strong> The central side is built on the central link branch. On the Mac link branch the outbox and inbox are built and tested. Neither hands a message to the agent, and no message tool calls this path yet.</li>
+      <li><strong>Built by.</strong> C2 (central half), M5 (Mac core and hand-over), M6 (message tools).</li>
+      <li><strong>You will see.</strong> Proof 1: two real Macs through staging central. A message arrives once. With Mac B off for 16 minutes the sender is told it was cancelled. Restart Router B mid-delivery and nothing is lost or doubled.</li>
+      <li><strong>Not decided.</strong> Whether the agent gets a short notice and loads the text, or is handed the full text: question 6 on the <a href="decisions.html#q6">Decisions page</a>. The sequence above shows hand-over without choosing.</li>
+      <li><strong>Detail.</strong> <a href="../deliverables/05-06-messages-across-the-link/link-and-mac-core/index.html">Link and Mac core design set</a>.</li>
+    </ul>
+
+    <h2 id="o2">O2. Boards: workspaces, areas, projects, threads and notices</h2>
+    <ex-mermaid id="o2-structure" label="What a workspace contains"><script type="text/plain">
+flowchart TB
+  ws[Workspace] --> area[Areas]
+  area --> project[Projects: one lead,<br/>optional advisor]
+  area --> thread[Threads: participants<br/>and observers]
+  area --> backlog[Backlog items]
+  project --> deliverable[Deliverables:<br/>implementer, verifier,<br/>reviewer]
+  deliverable --> issue[Issues: a title and a status]
+  deliverable -. blocked by .-> deliverable
+  thread --> post[Posts]
+  initiative[Initiative: a name<br/>and description] -. links projects across areas .-> project
+  worklog[Work log entries] --> ws
+  class ws slot1
+  class area,project,deliverable,issue slot2
+  class thread,post slot3
+</script></ex-mermaid>
+    <ex-mermaid id="o2-notice" label="How a post becomes a notice"><script type="text/plain">
+flowchart TB
+  post[An agent posts<br/>to a thread] --> change[Workspace store records<br/>the change in order]
+  change --> collect[Central collects changes<br/>for each session<br/>that follows the thread]
+  collect --> slot[Waits for that<br/>session's slot: every<br/>15, 25 or 55 minutes<br/>on a shared clock]
+  slot --> notice[One combined notice<br/>per session]
+  notice --> deliver[Delivered like a message]
+  notice -. not delivered in 24 hours .-> drop[Dropped]
+  class collect,slot,notice slot1
+</script></ex-mermaid>
+    <ul>
+      <li><strong>How it works.</strong> A workspace holds areas; an area holds projects, threads and a backlog. A project has deliverables, a deliverable has issues, and only deliverables block each other. Creating things is immediate; posts go through the outbox like messages. A session that follows threads gets one combined notice per slot, never one per post.</li>
+      <li><strong>Rests on.</strong> Record 17 to 39 and 103 to 130 for the structure ("yes conversation is about an area"; "call project tasks issues: deliverable and issues"; "project has one lead"); "default should be 15 min, work should be collated"; "15, 25, 55"; "for notifications we can drop them after 24h" (record 25, 138, 377).</li>
+      <li><strong>Today.</strong> Central's board operations (about 45) and the notice path are built and tested on main; the link branch adds required descriptions and open lead-taking. One bad notice row still stops the others. No tool reaches any of it: the Mac's board tools use the old replicated board.</li>
+      <li><strong>Built by.</strong> C2 (the remaining central pieces), C8 (one bad notice set aside), T1 (board tools on central).</li>
+      <li><strong>You will see.</strong> Proof 2: an agent on each Mac creates a project and a thread in one workspace, each posts, each sees the other's post and receives one combined notice.</li>
+      <li><strong>Detail.</strong> The 12 Nov workspace design (in the <code>feat-sqlx-do-clean</code> worktree) for central; a tools set to write.</li>
+    </ul>
+
+    <h2 id="o3">O3. Starting a session on the other Mac</h2>
+    <ex-mermaid id="o3-sequence" label="Remote session start: the parts decided so far"><script type="text/plain">
+sequenceDiagram
+  participant A as Session or owner on Mac A
+  participant RA as Router A
+  participant C as Central
+  participant RB as Router B
+  participant S as New session on Mac B
+  A->>RA: start a session on machine B
+  RA->>C: request, sent at once
+  Note over C: checks the asking machine and who asked
+  C->>RB: start it
+  RB->>S: session control starts the session
+  RB-->>C: started, with its address
+  Note over C: records creator, approver, kind and machine
+  C-->>RA: the new session's address
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Decided by you so far.</strong> Without central there is no new session ("no central, no new session"). There is no local stopgap for minting session secrets. Full-access modes need your own sign-in proof, not a session's. Central records each Router-owned session and its tree (record 321 to 323).</li>
+      <li><strong>Not decided.</strong> How central knows which session is asking. You said you want a secret per session minted by central, then parked it (record 324). This is question 3 on the <a href="decisions.html#q3">Decisions page</a>.</li>
+      <li><strong>Today.</strong> Session control on one Mac is the MCP Lead's work, being wrapped up. Central has no start-session operation.</li>
+      <li><strong>Built by.</strong> S1, jointly with the Mac Lead under contract 4.</li>
+      <li><strong>You will see.</strong> Proof 3: from Mac A, start a session on Mac B, send it a message, and get its reply.</li>
+    </ul>
+
+    <h2 id="o4">O4. Approvals and questions</h2>
+    <ex-mermaid id="o4-flow" label="Who can answer an approval"><script type="text/plain">
+flowchart TB
+  ask[A session asks<br/>permission] --> router[Its Router holds the<br/>waiting request,<br/>in memory only]
+  router --> central[Central records it]
+  central --> parent[Parent session,<br/>when the asker<br/>is a delegate]
+  central --> watchers[Clients watching<br/>that session]
+  central --> owner[You: the CLI now,<br/>a UI later]
+  parent --> decide[First answer wins]
+  watchers --> decide
+  owner --> decide
+  decide --> back[Central sends the<br/>decision to the asker's<br/>Router at once and<br/>tells the others<br/>who decided]
+  class central,decide,back slot1
+  class router slot2
+</script></ex-mermaid>
+    <ex-mermaid id="o4-states" label="An approval at central"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Pending
+  Pending --> Forwarded: parent passes it up
+  Pending --> Approved: first yes
+  Pending --> Denied: first no
+  Forwarded --> Approved: first yes
+  Forwarded --> Denied: first no
+  Pending --> Cancelled: asker gone
+  Forwarded --> Cancelled: asker gone
+  Pending --> TimedOut: waited too long
+  Forwarded --> TimedOut: waited too long
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Rests on.</strong> "Approvals live in central" (record 134); "approvals immediate" (record 142); "all the approval system is yours"; "delegates will send approvals to parent"; "the reason approval list is purely central is because approval can be in any client" (19 Nov). The states and who may answer come from the session-control design you approved on 14 Nov.</li>
+      <li><strong>Not decided.</strong> Whether questions (a session asking for typed input) live in central too: question 1 on the <a href="decisions.html#q1">Decisions page</a>. How long "waited too long" is.</li>
+      <li><strong>Today.</strong> Nothing in central. The Mac has a local approval path in the store that the Mac cleanup deletes.</li>
+      <li><strong>Built by.</strong> C7 (central), T3 (the Mac side and the delegate path), under contracts 2 and 3.</li>
+      <li><strong>You will see.</strong> Two clients answer the same approval; the first wins and both are told. A delegate on Mac B asks, its parent on Mac A answers, and the delegate continues.</li>
+    </ul>
+
+    <h2 id="o5">O5. Wakes and schedules</h2>
+    <ex-mermaid id="o5-wake" label="A wake"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Active: set, on a 5-minute mark
+  Active --> Paused: paused
+  Paused --> Active: resumed
+  Active --> Cancelled: cancelled
+  Paused --> Cancelled: cancelled
+  Active --> Finished: fired its last time, or reached its time limit
+</script></ex-mermaid>
+    <ex-mermaid id="o5-fire" label="What happens when a wake or schedule fires"><script type="text/plain">
+flowchart TB
+  due[Due on a 5-minute mark] --> fire[Central records<br/>the firing]
+  fire --> msg[A message for<br/>the target session]
+  msg --> online{Target Mac connected?}
+  online -- yes --> deliver[Delivered like a message]
+  online -- no --> retry[Tried again at the<br/>next mark: once for a<br/>wake, three times<br/>for a schedule]
+  retry --> give[Then skipped,<br/>and shown in health]
+  fire --> log[Schedules only:<br/>a run log row saying<br/>what ran, where and when]
+  class fire,log slot1
+</script></ex-mermaid>
+    <ul>
+      <li><strong>How it works.</strong> Wakes and schedules are items due on 5-minute marks; a time off the grid is refused, never rounded. A session has one wake slot, and the creator is recorded. A wake lives at most 7 days. A schedule runs until disabled unless the agent gives an end; the end is a required input that may be "none".</li>
+      <li><strong>Rests on.</strong> "they are 9 or 9:05, or 9:10"; "one slot per session, creator recorded"; "we know when machine is connected ... retry once, then retire"; "expired can be combined with finished"; "i need to know where the automation logs are gonna be stored ... what ran where"; "they do not expire by default the agent can set it"; "automation should be tried 3 times" (record 137, 217, 267, 268, 231, 333, 386).</li>
+      <li><strong>Today.</strong> The engine that runs timed work is merged. Central's wake is one-shot only, with three states, several per session and no creator. Central's schedule is a timed text message with a forced 7-day end. When either fires, central stores a message for the target and then never offers it to the target's Router: the delivery step leaves these kinds out, so a wake set through central today would fire and not arrive. Your schedule design on the Mac does much more than send text: each firing is a run that prepares a session, prompts it, watches it finish and keeps a summary for the next run. None of that is in central.</li>
+      <li><strong>Not decided.</strong> Where a schedule run lives while it executes: question 5 on the <a href="decisions.html#q5">Decisions page</a>.</li>
+      <li><strong>Built by.</strong> C4 (time library), C5 (wakes), C6 (schedules and run log).</li>
+      <li><strong>Detail.</strong> The wakes design set is not written yet.</li>
+      <li><strong>You will see.</strong> A wake set from Mac A fires on Mac B. With Mac B off, it is tried once more and then shows as retired in health. A schedule's run log shows each firing.</li>
+    </ul>
+
+    <h2 id="f1">F1. One identity per Mac, admitted by sign-in</h2>
+    <ex-mermaid id="f1-sequence" label="How a Mac joins and stays connected"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant S as Sign-in
+  participant C as Central
+  R->>R: first start creates one machine id
+  R->>S: machine login, which you approve
+  S-->>R: machine token, good for 10 minutes
+  R->>C: connect, with the token
+  Note over C: checks the token against sign-in's keys and that the machine is still enrolled
+  C-->>R: welcome, and anything waiting for this Mac
+  R->>S: get a fresh token before the old one ends
+  R->>C: renew on the same connection
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Rests on.</strong> "there should be no v4 ever"; "why is it machine id and service id why not just one?"; "lets just use always 10 minutes"; a session is addressed by machine and session only (record 378, 385, 159, 384).</li>
+      <li><strong>Today.</strong> Central's checks and renewal are built on the link branch. The Mac still has three ids and three identity files in most of its code.</li>
+      <li><strong>Built by.</strong> C2 and M5, under contract 1 with the Sign-in Lead, who owns sign-in and machine login.</li>
+    </ul>
+
+    <h2 id="f2">F2. Central is one clean codebase on two hosts</h2>
+    <ex-mermaid id="f2-engine" label="How central runs work"><script type="text/plain">
+flowchart TB
+  traffic[A Router's traffic,<br/>a Router connecting,<br/>or the alarm] --> own[Central handles that<br/>event and answers<br/>in the same event]
+  own --> batch[Then, at most every<br/>30 seconds: the due batch]
+  batch --> items[Everything due up to<br/>50 seconds ahead,<br/>at most 250 per kind,<br/>each item isolated]
+  items --> alarm[Next alarm: the<br/>earliest due time,<br/>never now, none when<br/>nothing is due]
+  items -. a failure .-> attempts[One attempts table:<br/>retired after 2 failures,<br/>shown in health]
+  class own,batch,items,alarm slot1
+</script></ex-mermaid>
+    <ul>
+      <li><strong>How it works.</strong> One core, written once, runs on two hosts: Cloudflare Durable Objects and a self-hosted Tokio server with SQLite files. Every kind of timed work is a pure state machine. Idle costs nothing.</li>
+      <li><strong>Rests on.</strong> Record 269 to 289 (the engine), 11 and 12 (SQLite and SQLx everywhere, no bespoke migrations), and the rip-out list at 74 to 92.</li>
+      <li><strong>Today.</strong> The engine is merged. The old central, Turso and the old workflow engine are still on main; the rip-out branch removes them; the crate split is on a third branch.</li>
+      <li><strong>Built by.</strong> C1, C3. Question 2 on the <a href="decisions.html#q2">Decisions page</a> sets their order.</li>
+    </ul>
+
+    <h2 id="f3">F3. The Mac keeps four databases</h2>
+    <ex-mermaid id="f3-storage" label="The Mac's storage when finished · kept"><script type="text/plain">
+flowchart TB
+  subgraph keep[Kept]
+    proxy[Model proxy: accounts,<br/>quotas, routing]
+    provider[Provider sessions<br/>on this Mac]
+    core[Core: machine identity,<br/>outbox, inbox]
+    ui[UI preferences]
+  end
+  class proxy,provider,core,ui slot6
+</script></ex-mermaid>
+    <ex-mermaid id="f3-storage-deleted" label="The Mac's storage when finished · deleted"><script type="text/plain">
+flowchart TB
+  subgraph gone[Deleted, in this order]
+    board[1 Old boards<br/>and replication]
+    auto[2 Local wakes<br/>and schedules]
+    delivery[3 Old delivery store]
+    journal[4 Session journal<br/>and identity files]
+  end
+  class board,auto,delivery,journal slot5
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Rests on.</strong> "multiple project [databases] are mistakes"; "no providers database is different from our core database"; "its delete first because we not release and updating until we are ready" (record 7, 210; 19 Nov).</li>
+      <li><strong>Today.</strong> Eight storage crates and about 97 tables. Nothing has been deleted.</li>
+      <li><strong>Built by.</strong> M1 to M4 (deletions), M5 (the core database).</li>
+      <li><strong>You will see.</strong> A fresh Router's data folder holds four database files and no identity file.</li>
+    </ul>
+
+    <h2 id="f4">F4. Staging, then one switch</h2>
+    <ul>
+      <li><strong>How it works.</strong> Every deliverable is proven on staging. Production stays on 0.1.125. At the end: back up the project databases on each Mac, start production central empty, give each Mac a fresh identity, upgrade both.</li>
+      <li><strong>Rests on.</strong> "fyi im gonna stay on 125 until its all done"; "we dont need to migrate"; "i think 5/s p99 &lt;1s" (record 298, 21, 123).</li>
+      <li><strong>Built by.</strong> C9 (central on staging), X1 (the switch).</li>
+    </ul>
+
+    <h2 id="organised">How these documents are organised</h2>
+    <ex-markdown id="organised-table" label="Document structure"><script type="text/markdown">
+| Layer | Pages | For | Changes when |
+| --- | --- | --- | --- |
+| Read these | **The design** (this page), **The plan**, **Decisions** | You. Each objective, deliverable and decision appears once, with a stable id | An objective's design, the order of work, or a decision changes |
+| Reference | **Today** | Anyone checking what the code does now, by branch | A branch lands |
+| Design sets, one per group of deliverables | Audit, Requirements, Specification, Program Design, Verification Design | Builders, checkers and reviewers. You open one when you want the detail | The detail of that group changes |
+</script></ex-markdown>
+    <ul>
+      <li><strong>One home for each fact.</strong> A rule lives in its design set. This page shows the picture and links to it. The plan holds the only numbered list of deliverables. The decisions page holds the only list of decisions.</li>
+      <li><strong>Changes flow one way.</strong> The Lead changes the design set first, then this page's section for that objective, then the plan if the order moved.</li>
+      <li><strong>Every design set is reviewed by Sol</strong> before anything is built from it, and its state is shown in the table at the top of this page.</li>
+      <li><strong>Your words stay yours.</strong> Quotes are spell-corrected and otherwise unchanged, each with its line in the decision record. Anything the Lead inferred is labelled as the Lead's.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

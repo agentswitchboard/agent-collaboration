@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project overview</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../index.html">The project</a></p>
+<h1>Project overview</h1>
+<p>Drawn from the typed records (<code>project.generated.json</code>) on Tuesday 24 November 2026, 19:58 Eastern. The first section, the two focuses, is the Lead's list of what you chose on 24 November; its items point at your typed deliverables and take their state from them. Everything below it is drawn straight from the typed records: the areas, deliverables, their states and what each depends on come from <code>design.ts</code>, <code>design-delivery.ts</code> and the deliverable files. In the first picture, click a milestone to jump to it. Under each milestone, every deliverable links to its design.</p>
+<h2 id="focuses">The two things being worked on now</h2>
+<p>You chose these on 24 November 2026. Each has something you can check. The two run side by side; neither waits on the other. Click a focus for the detail of every item.</p>
+<p><strong>For your review:</strong> <a href="one-way-doors.html">one-way doors, each with a default and a time</a> · <a href="../work-logs/worklog-2026-11-24.html">work logs for the pull requests of 24 November</a> · <a href="session-life.html">the life of a session</a>, with three decisions · <a href="big-rocks.html">the big rocks</a>.</p>
+<p><strong>How far the typed files can be trusted today:</strong> <a href="audit.html">what you said, and where it is recorded</a>. Five of twelve decisions about the system are missing from them, and this week's work is recorded against no deliverable.</p>
+<h3 id="f1"><a href="focus-1.html">Focus 1 · Cruft removed</a></h3>
+<p><strong>What you check:</strong> A list of things to remove. An item counts only when it is gone from main and you have been shown the deletion.</p>
+<p><ex-progress label="Items done" value="1" max="10"></ex-progress></p>
+<ex-mermaid id="f1-pic" data-width="canvas" label="Focus 1 · Cruft removed: its items, with an arrow only where one cannot start before another"><script type="text/plain">
+flowchart TB
+  f1_1["1.1 · Sign-in passes<br/>a person's<br/>websocket<br/>through"]
+  f1_2["1.2 · Central admits<br/>a person and<br/>answers calls"]
+  f1_3["1.3 · A command-line<br/>client for a<br/>person"]
+  f1_4["1.4 · Each thing a<br/>person does<br/>becomes a call<br/>on the<br/>websocket"]
+  f1_5["1.5 · Sign-in's pages<br/>use the<br/>websocket"]
+  f1_6["1.6 · The relay's<br/>files and its<br/>generated<br/>TypeScript are<br/>deleted"]
+  f1_7["1.7 · The old<br/>identity files<br/>and the second<br/>service ID are<br/>gone"]
+  f1_8["1.8 · The session<br/>registry<br/>database is<br/>deleted"]
+  f1_9["1.9 · Logic leaves<br/>the Host crate"]
+  f1_10["1.10 · The old client<br/>interfaces and the<br/>Tailscale<br/>exposure are<br/>removed"]
+  f1_1 --> f1_3
+  f1_2 --> f1_3
+  f1_3 --> f1_4
+  f1_1 --> f1_5
+  f1_4 --> f1_6
+  f1_5 --> f1_6
+  f1_9 --> f1_10
+  class f1_1 slot2
+  class f1_2 slot2
+  class f1_3 slot2
+  class f1_4 slot2
+  class f1_5 slot3
+  class f1_6 slot2
+  class f1_7 slot3
+  class f1_8 slot1
+  class f1_9 slot2
+  class f1_10 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th></th><th>Item</th><th>Stands</th><th>In your typed files</th><th>Detail</th></tr></thead>
+<tbody>
+<tr id="f1_1"><td>1.1</td><td>Sign-in passes a person's websocket through</td><td><ex-badge tone="note">partly done</ex-badge></td><td><a href="../projects/2026-11-people-without-relay/index.html#DEL-06">sign-in/DEL-06</a> (awaiting verification)</td><td><a href="focus-1.html#f1_1">open</a></td></tr>
+<tr id="f1_2"><td>1.2</td><td>Central admits a person and answers calls</td><td><ex-badge tone="note">partly done</ex-badge></td><td><strong>not in your typed files</strong></td><td><a href="focus-1.html#f1_2">open</a></td></tr>
+<tr id="f1_3"><td>1.3</td><td>A command-line client for a person</td><td><ex-badge tone="note">partly done</ex-badge></td><td><strong>not in your typed files</strong></td><td><a href="focus-1.html#f1_3">open</a></td></tr>
+<tr id="f1_4"><td>1.4</td><td>Each thing a person does becomes a call on the websocket</td><td><ex-badge tone="note">partly done</ex-badge></td><td><strong>not in your typed files</strong></td><td><a href="focus-1.html#f1_4">open</a></td></tr>
+<tr id="f1_5"><td>1.5</td><td>Sign-in's pages use the websocket</td><td><ex-badge tone="risk">not started</ex-badge></td><td><strong>not in your typed files</strong></td><td><a href="focus-1.html#f1_5">open</a></td></tr>
+<tr id="f1_6"><td>1.6</td><td>The relay's files and its generated TypeScript are deleted</td><td><ex-badge tone="note">partly done</ex-badge></td><td><a href="../projects/2026-11-people-without-relay/index.html#DEL-16">central-path/DEL-16</a> (planned)</td><td><a href="focus-1.html#f1_6">open</a></td></tr>
+<tr id="f1_7"><td>1.7</td><td>The old identity files and the second service ID are gone</td><td><ex-badge tone="risk">not started</ex-badge></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-01">link-and-mac-core/DEL-01</a> (implementation in progress)</td><td><a href="focus-1.html#f1_7">open</a></td></tr>
+<tr id="f1_8"><td>1.8</td><td>The session registry database is deleted</td><td><ex-badge tone="done">done</ex-badge></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-12">link-and-mac-core/DEL-05</a> (dependency blocked)</td><td><a href="focus-1.html#f1_8">open</a></td></tr>
+<tr id="f1_9"><td>1.9</td><td>Logic leaves the Host crate</td><td><ex-badge tone="note">partly done</ex-badge></td><td><a href="../projects/2026-11-mac-side/index.html#DEL-06">mac-side/DEL-06</a> (implementation in progress)</td><td><a href="focus-1.html#f1_9">open</a></td></tr>
+<tr id="f1_10"><td>1.10</td><td>The old client interfaces and the Tailscale exposure are removed</td><td><ex-badge tone="risk">not started</ex-badge></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-04">mac-side/DEL-04</a> (dependency blocked)</td><td><a href="focus-1.html#f1_10">open</a></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="f2"><a href="focus-2.html">Focus 2 · Messages work the way you designed them</a></h3>
+<p><strong>What you check:</strong> The journey in your First message design passes on staging, and the departures from your decisions go to zero.</p>
+<p><ex-progress label="Items done" value="0" max="6"></ex-progress></p>
+<ex-mermaid id="f2-pic" data-width="canvas" label="Focus 2 · Messages work the way you designed them: its items, with an arrow only where one cannot start before another"><script type="text/plain">
+flowchart LR
+  f2_1["2.1 · The sender is<br/>told at fifteen<br/>minutes"]
+  f2_2["2.2 · A slow answer<br/>cannot cost the<br/>next batch its<br/>minute"]
+  f2_3["2.3 · One short entry<br/>per sender per<br/>minute"]
+  f2_4["2.4 · The notice<br/>arrives in a<br/>Claude session<br/>the Router<br/>runs, on<br/>staging"]
+  f2_5["2.5 · The whole<br/>journey from<br/>your First<br/>message design,<br/>on staging"]
+  f2_6["2.6 · This week's<br/>work is<br/>recorded<br/>against your<br/>deliverables"]
+  f2_4 --> f2_5
+  class f2_1 slot3
+  class f2_2 slot3
+  class f2_3 slot3
+  class f2_4 slot3
+  class f2_5 slot2
+  class f2_6 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th></th><th>Item</th><th>Stands</th><th>In your typed files</th><th>Detail</th></tr></thead>
+<tbody>
+<tr id="f2_1"><td>2.1</td><td>The sender is told at fifteen minutes</td><td><ex-badge tone="risk">not started</ex-badge></td><td><a href="../projects/2026-11-messages/index.html#DEL-03">link-and-mac-core/DEL-02</a> (dependency blocked)</td><td><a href="focus-2.html#f2_1">open</a></td></tr>
+<tr id="f2_2"><td>2.2</td><td>A slow answer cannot cost the next batch its minute</td><td><ex-badge tone="risk">not started</ex-badge></td><td><a href="../projects/2026-11-messages/index.html#DEL-03">link-and-mac-core/DEL-02</a> (dependency blocked)</td><td><a href="focus-2.html#f2_2">open</a></td></tr>
+<tr id="f2_3"><td>2.3</td><td>One short entry per sender per minute</td><td><ex-badge tone="risk">not started</ex-badge></td><td><a href="../projects/2026-11-messages/index.html#DEL-03">link-and-mac-core/DEL-02</a> (dependency blocked)</td><td><a href="focus-2.html#f2_3">open</a></td></tr>
+<tr id="f2_4"><td>2.4</td><td>The notice arrives in a Claude session the Router runs, on staging</td><td><ex-badge tone="risk">not started</ex-badge></td><td><a href="../projects/2026-11-messages/index.html#DEL-04">link-and-mac-core/DEL-03</a> (dependency blocked)</td><td><a href="focus-2.html#f2_4">open</a></td></tr>
+<tr id="f2_5"><td>2.5</td><td>The whole journey from your First message design, on staging</td><td><ex-badge tone="note">partly done</ex-badge></td><td><a href="../projects/2026-11-messages/index.html#DEL-05">first-message/DEL-01</a> (dependency blocked)</td><td><a href="focus-2.html#f2_5">open</a></td></tr>
+<tr id="f2_6"><td>2.6</td><td>This week's work is recorded against your deliverables</td><td><ex-badge tone="risk">not started</ex-badge></td><td><a href="../projects/2026-11-messages/index.html#DEL-03">link-and-mac-core/DEL-02</a> (dependency blocked)</td><td><a href="focus-2.html#f2_6">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="areas">Your typed project: the nine areas and every deliverable</h2>
+<ex-mermaid id="key" label="Colours"><script type="text/plain">
+flowchart LR
+  k1["Accepted"]
+  k2["Planned or being built"]
+  k3["Blocked"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+<h2 id="milestones">The milestones, and which waits on which</h2>
+<p>An arrow from A to B means a deliverable in B depends on a deliverable in A. No arrow means no dependency.</p>
+<ex-mermaid id="milestones-pic" data-width="canvas" label="Milestones and the dependencies between them, from dependsOn; click a milestone to jump to it"><script type="text/plain">
+flowchart TB
+  messages["Messages across<br/>the link<br/>1 of 2 accepted"]
+  central_path["Central's path<br/>13 of 14 accepted"]
+  mac_side["The Mac side<br/>2 of 14 accepted"]
+  sessions["Sessions in<br/>central<br/>0 of 3 accepted"]
+  sign_in["Switchboard<br/>sign-in<br/>2 of 6 accepted"]
+  staging["Staging<br/>0 of 3 accepted"]
+  first_message["The first<br/>message<br/>0 of 2 accepted"]
+  approvals["Approvals<br/>0 of 7 accepted"]
+  link_and_mac_core["Link and Mac<br/>core<br/>0 of 5 accepted"]
+  sign_in --> central_path
+  messages --> central_path
+  messages --> sessions
+  central_path --> sessions
+  sessions --> mac_side
+  approvals --> mac_side
+  mac_side --> sessions
+  central_path --> sign_in
+  central_path --> staging
+  messages --> staging
+  staging --> sign_in
+  sign_in --> staging
+  staging --> first_message
+  messages --> first_message
+  central_path --> first_message
+  central_path --> approvals
+  sessions --> approvals
+  staging --> approvals
+  sign_in --> approvals
+  mac_side --> approvals
+  central_path --> link_and_mac_core
+  class messages slot2
+  class central_path slot2
+  class mac_side slot2
+  class sessions slot3
+  class sign_in slot2
+  class staging slot3
+  class first_message slot3
+  class approvals slot3
+  class link_and_mac_core slot3
+</script></ex-mermaid>
+
+<h2 id="messages">Messages across the link</h2>
+<p><ex-progress label="Deliverables accepted" value="1" max="2"></ex-progress></p>
+<p><a href="../projects/2026-11-messages/index.html">Open this milestone's design</a> · 1 of 2 deliverables accepted</p>
+<ex-mermaid id="messages-pic" data-width="canvas" label="Messages across the link: deliverables and what each depends on"><script type="text/plain">
+flowchart LR
+  messages_DEL_01["DEL-01 · Central's half<br/>of the message<br/>contract<br/>(accepted)"]
+  messages_DEL_02["DEL-02 · The Mac's half<br/>of the message<br/>contract<br/>(implementation-in-progress)"]
+
+  messages_DEL_01 --> messages_DEL_02
+  class messages_DEL_01 slot1
+  class messages_DEL_02 slot2
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-01 · Central's half of the message contract</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="4" max="4"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-18">open</a></td></tr>
+<tr><td>DEL-02 · The Mac's half of the message contract</td><td><ex-badge tone="note">implementation in progress</ex-badge></td><td><ex-progress label="Tasks" value="3" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-messages/index.html#DEL-02">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="central_path">Central's path</h2>
+<p><ex-progress label="Deliverables accepted" value="13" max="14"></ex-progress></p>
+<p><a href="../projects/2026-11-central-path/index.html">Open this milestone's design</a> · 13 of 14 deliverables accepted · needs from other milestones: sign-in/DEL-01, messages/DEL-01</p>
+<ex-mermaid id="central_path-pic" data-width="canvas" label="Central's path: deliverables and what each depends on"><script type="text/plain">
+flowchart TB
+  central_path_DEL_01["DEL-01 · Sign-in trust<br/>and the<br/>organization<br/>stamp<br/>(accepted)"]
+  central_path_DEL_02["DEL-02 · One transaction<br/>per write and<br/>the checked<br/>alarm<br/>(accepted)"]
+  central_path_DEL_07["DEL-07 · Central's wire<br/>types for<br/>TypeScript<br/>(accepted)"]
+  central_path_DEL_10["DEL-10 · The new<br/>allowance<br/>record on the<br/>wire, ahead of<br/>what writes it<br/>(accepted)"]
+  central_path_DEL_03["DEL-03 · Machine login,<br/>with the typed<br/>close code<br/>(accepted)"]
+  central_path_DEL_06["DEL-06 · The engine<br/>crate's names<br/>say what things<br/>do<br/>(accepted)"]
+  central_path_DEL_08["DEL-08 · The workspace<br/>list for<br/>sign-in's<br/>approval picker<br/>(accepted)"]
+  central_path_DEL_09["DEL-09 · The engine's<br/>administration<br/>statements are<br/>checked, and<br/>its pager fixed<br/>(accepted)"]
+  central_path_DEL_11["DEL-11 · The<br/>no-test-code<br/>check covers<br/>every central<br/>crate and the<br/>running program<br/>(accepted)"]
+  central_path_DEL_12["DEL-12 · The<br/>verification<br/>tests no longer<br/>depend on a<br/>clock<br/>(accepted)"]
+  central_path_DEL_13["DEL-13 · The engine's<br/>wake, schedule<br/>and mail-expiry<br/>statements are<br/>checked<br/>(accepted)"]
+  central_path_DEL_14["DEL-14 · The re-check of<br/>one direct<br/>message's due<br/>mark reads that<br/>one message<br/>(accepted)"]
+  central_path_DEL_15["DEL-15 · Central finds<br/>what is due<br/>from one<br/>engine-owned<br/>table<br/>(accepted)"]
+  central_path_DEL_16["DEL-16 · The generated<br/>types are cut<br/>to the internal<br/>calls between<br/>central and the<br/>authentication<br/>system<br/>(planned)"]
+  sign_in_DEL_01(["needs sign-in/DEL-01"])
+  messages_DEL_01(["needs messages/DEL-01"])
+  central_path_DEL_01 --> central_path_DEL_07
+  central_path_DEL_07 --> central_path_DEL_10
+  central_path_DEL_01 --> central_path_DEL_03
+  central_path_DEL_10 --> central_path_DEL_03
+  sign_in_DEL_01 --> central_path_DEL_03
+  central_path_DEL_02 --> central_path_DEL_06
+  central_path_DEL_01 --> central_path_DEL_08
+  central_path_DEL_02 --> central_path_DEL_09
+  central_path_DEL_09 --> central_path_DEL_13
+  messages_DEL_01 --> central_path_DEL_14
+  central_path_DEL_13 --> central_path_DEL_15
+  central_path_DEL_07 --> central_path_DEL_16
+  class central_path_DEL_01 slot1
+  class central_path_DEL_02 slot1
+  class central_path_DEL_07 slot1
+  class central_path_DEL_10 slot1
+  class central_path_DEL_03 slot1
+  class central_path_DEL_06 slot1
+  class central_path_DEL_08 slot1
+  class central_path_DEL_09 slot1
+  class central_path_DEL_11 slot1
+  class central_path_DEL_12 slot1
+  class central_path_DEL_13 slot1
+  class central_path_DEL_14 slot1
+  class central_path_DEL_15 slot1
+  class central_path_DEL_16 slot2
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-01 · Sign-in trust and the organization stamp</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="4" max="4"></ex-progress></td><td><ex-progress label="Checks" value="2" max="2"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-01">open</a></td></tr>
+<tr><td>DEL-02 · One transaction per write and the checked alarm</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="4" max="4"></ex-progress></td><td><ex-progress label="Checks" value="2" max="2"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-02">open</a></td></tr>
+<tr><td>DEL-07 · Central's wire types for TypeScript</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-07">open</a></td></tr>
+<tr><td>DEL-10 · The new allowance record on the wire, ahead of what writes it</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="2" max="2"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-10">open</a></td></tr>
+<tr><td>DEL-03 · Machine login, with the typed close code</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="4" max="4"></ex-progress></td><td><ex-progress label="Checks" value="3" max="3"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-03">open</a></td></tr>
+<tr><td>DEL-06 · The engine crate's names say what things do</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-06">open</a></td></tr>
+<tr><td>DEL-08 · The workspace list for sign-in's approval picker</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="2" max="2"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-08">open</a></td></tr>
+<tr><td>DEL-09 · The engine's administration statements are checked, and its pager fixed</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="2" max="2"></ex-progress></td><td><ex-progress label="Checks" value="2" max="2"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-09">open</a></td></tr>
+<tr><td>DEL-11 · The no-test-code check covers every central crate and the running program</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="2" max="2"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-11">open</a></td></tr>
+<tr><td>DEL-12 · The verification tests no longer depend on a clock</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-12">open</a></td></tr>
+<tr><td>DEL-13 · The engine's wake, schedule and mail-expiry statements are checked</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="2" max="2"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-13">open</a></td></tr>
+<tr><td>DEL-14 · The re-check of one direct message's due mark reads that one message</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="2" max="2"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-14">open</a></td></tr>
+<tr><td>DEL-15 · Central finds what is due from one engine-owned table</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-15">open</a></td></tr>
+<tr><td>DEL-16 · The generated types are cut to the internal calls between central and the authentication system</td><td><ex-badge tone="note">planned</ex-badge></td><td><ex-progress label="Tasks" value="0" max="3"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-people-without-relay/index.html#DEL-16">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="mac_side">The Mac side</h2>
+<p><ex-progress label="Deliverables accepted" value="2" max="14"></ex-progress></p>
+<p><a href="../projects/2026-11-mac-side/index.html">Open this milestone's design</a> · 2 of 14 deliverables accepted · needs from other milestones: sessions/DEL-01, approvals/DEL-01</p>
+<ex-mermaid id="mac_side-pic" data-width="canvas" label="The Mac side: deliverables and what each depends on"><script type="text/plain">
+flowchart TB
+  mac_side_DEL_08["DEL-08 · The interface tells<br/>a watcher where<br/>the kept<br/>history ends,<br/>and says what<br/>its records are<br/>(accepted)"]
+  mac_side_DEL_01["DEL-01 · The session<br/>store and the<br/>session events<br/>become crates<br/>of their own<br/>(accepted)"]
+  mac_side_DEL_09["DEL-09 · One session<br/>address on the<br/>Mac, in a crate<br/>that holds<br/>types and<br/>nothing else<br/>(design-blocked)"]
+  mac_side_DEL_06["DEL-06 · The controller<br/>and the request<br/>code leave the<br/>Host for a<br/>crate of their<br/>own, as they<br/>are<br/>(implementation-in-progress)"]
+  mac_side_DEL_07["DEL-07 · One interface<br/>between the<br/>controller and<br/>a harness; the<br/>controller<br/>stops using the<br/>ACP client<br/>directly<br/>(dependency-blocked)"]
+  mac_side_DEL_02["DEL-02 · Codex behind<br/>the provider<br/>interface<br/>(Schema Lead)<br/>(dependency-blocked)"]
+  mac_side_DEL_03["DEL-03 · One interface<br/>that does<br/>everything the<br/>old ones did<br/>(dependency-blocked)"]
+  mac_side_DEL_04["DEL-04 · The old client<br/>interfaces and the<br/>Tailscale<br/>exposure<br/>removed<br/>(dependency-blocked)"]
+  mac_side_DEL_05["DEL-05 · Two programs<br/>the service<br/>manager starts,<br/>and the Host as<br/>commands<br/>(dependency-blocked)"]
+  mac_side_DEL_10["DEL-10 · An interface<br/>for the store,<br/>and the event<br/>hub stops<br/>reading it<br/>(planned)"]
+  mac_side_DEL_11["DEL-11 · The read slice:<br/>inspect, load<br/>and watch a<br/>session through<br/>types-only<br/>crates<br/>(implementation-in-progress)"]
+  mac_side_DEL_13["DEL-13 · The Mac's<br/>connection to<br/>central<br/>(planned)"]
+  mac_side_DEL_14["DEL-14 · Sessions<br/>through<br/>central, on the<br/>Mac<br/>(dependency-blocked)"]
+  mac_side_DEL_12["DEL-12 · The approval<br/>core on the Mac<br/>(dependency-blocked)"]
+  sessions_DEL_01(["needs sessions/DEL-01"])
+  approvals_DEL_01(["needs approvals/DEL-01"])
+  mac_side_DEL_08 --> mac_side_DEL_01
+  mac_side_DEL_08 --> mac_side_DEL_09
+  mac_side_DEL_01 --> mac_side_DEL_06
+  mac_side_DEL_06 --> mac_side_DEL_07
+  mac_side_DEL_07 --> mac_side_DEL_02
+  mac_side_DEL_06 --> mac_side_DEL_03
+  mac_side_DEL_02 --> mac_side_DEL_04
+  mac_side_DEL_03 --> mac_side_DEL_04
+  mac_side_DEL_06 --> mac_side_DEL_05
+  mac_side_DEL_01 --> mac_side_DEL_10
+  mac_side_DEL_08 --> mac_side_DEL_11
+  sessions_DEL_01 --> mac_side_DEL_14
+  mac_side_DEL_06 --> mac_side_DEL_14
+  mac_side_DEL_07 --> mac_side_DEL_14
+  mac_side_DEL_13 --> mac_side_DEL_14
+  approvals_DEL_01 --> mac_side_DEL_12
+  mac_side_DEL_13 --> mac_side_DEL_12
+  mac_side_DEL_14 --> mac_side_DEL_12
+  class mac_side_DEL_08 slot1
+  class mac_side_DEL_01 slot1
+  class mac_side_DEL_09 slot3
+  class mac_side_DEL_06 slot2
+  class mac_side_DEL_07 slot3
+  class mac_side_DEL_02 slot3
+  class mac_side_DEL_03 slot3
+  class mac_side_DEL_04 slot3
+  class mac_side_DEL_05 slot3
+  class mac_side_DEL_10 slot2
+  class mac_side_DEL_11 slot2
+  class mac_side_DEL_13 slot2
+  class mac_side_DEL_14 slot3
+  class mac_side_DEL_12 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="9" max="9"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-mac-side/index.html#DEL-08">open</a></td></tr>
+<tr><td>DEL-01 · The session store and the session events become crates of their own</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="9" max="9"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-mac-side/index.html#DEL-01">open</a></td></tr>
+<tr><td>DEL-09 · One session address on the Mac, in a crate that holds types and nothing else</td><td><ex-badge tone="risk">design blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="7"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-mac-side/index.html#DEL-09">open</a></td></tr>
+<tr><td>DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are</td><td><ex-badge tone="note">implementation in progress</ex-badge></td><td><ex-progress label="Tasks" value="3" max="10"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-mac-side/index.html#DEL-06">open</a></td></tr>
+<tr><td>DEL-07 · One interface between the controller and a harness; the controller stops using the ACP client directly</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="2" max="9"></ex-progress></td><td><ex-progress label="Checks" value="0" max="5"></ex-progress></td><td><a href="../projects/2026-11-mac-side/index.html#DEL-07">open</a></td></tr>
+<tr><td>DEL-02 · Codex behind the provider interface (Schema Lead)</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="5"></ex-progress></td><td><ex-progress label="Checks" value="0" max="4"></ex-progress></td><td><a href="../projects/2026-11-harness-contract/moved-records.html#DEL-02">open</a></td></tr>
+<tr><td>DEL-03 · One interface that does everything the old ones did</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="3"></ex-progress></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-03">open</a></td></tr>
+<tr><td>DEL-04 · The old client interfaces and the Tailscale exposure removed</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="5"></ex-progress></td><td><ex-progress label="Checks" value="0" max="2"></ex-progress></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-04">open</a></td></tr>
+<tr><td>DEL-05 · Two programs the service manager starts, and the Host as commands</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="5"></ex-progress></td><td><ex-progress label="Checks" value="0" max="3"></ex-progress></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-05">open</a></td></tr>
+<tr><td>DEL-10 · An interface for the store, and the event hub stops reading it</td><td><ex-badge tone="note">planned</ex-badge></td><td><ex-progress label="Tasks" value="0" max="5"></ex-progress></td><td><ex-progress label="Checks" value="0" max="2"></ex-progress></td><td><a href="../projects/2026-11-harness-contract/moved-records.html#DEL-10">open</a></td></tr>
+<tr><td>DEL-11 · The read slice: inspect, load and watch a session through types-only crates</td><td><ex-badge tone="note">implementation in progress</ex-badge></td><td><ex-progress label="Tasks" value="1" max="9"></ex-progress></td><td><ex-progress label="Checks" value="0" max="2"></ex-progress></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-11">open</a></td></tr>
+<tr><td>DEL-13 · The Mac's connection to central</td><td><ex-badge tone="note">planned</ex-badge></td><td><ex-progress label="Tasks" value="0" max="7"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-link-calls/moved-records.html#DEL-13">open</a></td></tr>
+<tr><td>DEL-14 · Sessions through central, on the Mac</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="8"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-sessions/index.html#DEL-14">open</a></td></tr>
+<tr><td>DEL-12 · The approval core on the Mac</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="2" max="6"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-approvals/index.html#DEL-12">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="sessions">Sessions in central</h2>
+<p><ex-progress label="Deliverables accepted" value="0" max="3"></ex-progress></p>
+<p><a href="../projects/2026-11-sessions/index.html">Open this milestone's design</a> · 0 of 3 deliverables accepted · needs from other milestones: messages/DEL-01, central-path/DEL-03, mac-side/DEL-03, mac-side/DEL-04</p>
+<ex-mermaid id="sessions-pic" data-width="canvas" label="Sessions in central: deliverables and what each depends on"><script type="text/plain">
+flowchart LR
+  sessions_DEL_01["DEL-01 · Central's half<br/>of sessions<br/>(planned)"]
+  sessions_DEL_02["DEL-02 · The Mac's half<br/>of sessions<br/>(dependency-blocked)"]
+  sessions_DEL_03["DEL-03 · The switch to<br/>live-session<br/>admission<br/>(dependency-blocked)"]
+  messages_DEL_01(["needs messages/DEL-01"])
+  central_path_DEL_03(["needs central-path/DEL-03"])
+  mac_side_DEL_03(["needs mac-side/DEL-03"])
+  mac_side_DEL_04(["needs mac-side/DEL-04"])
+  messages_DEL_01 --> sessions_DEL_01
+  central_path_DEL_03 --> sessions_DEL_01
+  sessions_DEL_01 --> sessions_DEL_02
+  mac_side_DEL_03 --> sessions_DEL_02
+  mac_side_DEL_04 --> sessions_DEL_02
+  sessions_DEL_01 --> sessions_DEL_03
+  sessions_DEL_02 --> sessions_DEL_03
+  class sessions_DEL_01 slot2
+  class sessions_DEL_02 slot3
+  class sessions_DEL_03 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-01 · Central's half of sessions</td><td><ex-badge tone="note">planned</ex-badge></td><td><ex-progress label="Tasks" value="0" max="5"></ex-progress></td><td><ex-progress label="Checks" value="0" max="3"></ex-progress></td><td><a href="../projects/2026-11-sessions/index.html#DEL-01">open</a></td></tr>
+<tr><td>DEL-02 · The Mac's half of sessions</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-sessions/index.html#DEL-02">open</a></td></tr>
+<tr><td>DEL-03 · The switch to live-session admission</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-sessions/index.html#DEL-03">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="sign_in">Switchboard sign-in</h2>
+<p><ex-progress label="Deliverables accepted" value="2" max="6"></ex-progress></p>
+<p><a href="../projects/2026-11-sign-in/index.html">Open this milestone's design</a> · 2 of 6 deliverables accepted · needs from other milestones: central-path/DEL-03, staging/DEL-01, staging/DEL-02</p>
+<ex-mermaid id="sign_in-pic" data-width="canvas" label="Switchboard sign-in: deliverables and what each depends on"><script type="text/plain">
+flowchart TB
+  sign_in_DEL_01["DEL-01 · Sign-in reads<br/>every change<br/>record central<br/>writes<br/>(accepted)"]
+  sign_in_DEL_02["DEL-02 · Machine login<br/>on Switchboard<br/>main, both<br/>hosts<br/>(accepted)"]
+  sign_in_DEL_05["DEL-05 · Sign-in's<br/>values for<br/>central's<br/>private<br/>configuration,<br/>per pair<br/>(planned)"]
+  sign_in_DEL_03["DEL-03 · Sign-in<br/>staging,<br/>Cloudflare<br/>pair, at the<br/>Cloudflare<br/>staging address<br/>(dependency-blocked)"]
+  sign_in_DEL_04["DEL-04 · Sign-in<br/>staging, Tokio<br/>pair: the Node<br/>sign-in service<br/>on the second<br/>Mac<br/>(dependency-blocked)"]
+  sign_in_DEL_06["DEL-06 · Sign-in's one<br/>forward route<br/>for a person's<br/>link (C8 part<br/>B)<br/>(awaiting-verification)"]
+  central_path_DEL_03(["needs central-path/DEL-03"])
+  staging_DEL_01(["needs staging/DEL-01"])
+  staging_DEL_02(["needs staging/DEL-02"])
+  sign_in_DEL_01 --> sign_in_DEL_02
+  central_path_DEL_03 --> sign_in_DEL_02
+  sign_in_DEL_02 --> sign_in_DEL_03
+  sign_in_DEL_05 --> sign_in_DEL_03
+  staging_DEL_01 --> sign_in_DEL_03
+  sign_in_DEL_02 --> sign_in_DEL_04
+  sign_in_DEL_05 --> sign_in_DEL_04
+  staging_DEL_02 --> sign_in_DEL_04
+  sign_in_DEL_02 --> sign_in_DEL_06
+  class sign_in_DEL_01 slot1
+  class sign_in_DEL_02 slot1
+  class sign_in_DEL_05 slot2
+  class sign_in_DEL_03 slot3
+  class sign_in_DEL_04 slot3
+  class sign_in_DEL_06 slot2
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-01 · Sign-in reads every change record central writes</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="2" max="2"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-16">open</a></td></tr>
+<tr><td>DEL-02 · Machine login on Switchboard main, both hosts</td><td><ex-badge tone="done">accepted</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-17">open</a></td></tr>
+<tr><td>DEL-05 · Sign-in's values for central's private configuration, per pair</td><td><ex-badge tone="note">planned</ex-badge></td><td><ex-progress label="Tasks" value="0" max="1"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-staging/index.html#DEL-05">open</a></td></tr>
+<tr><td>DEL-03 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-staging/index.html#DEL-06">open</a></td></tr>
+<tr><td>DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="2"></ex-progress></td><td><a href="../projects/2026-11-staging/index.html#DEL-04">open</a></td></tr>
+<tr><td>DEL-06 · Sign-in's one forward route for a person's link (C8 part B)</td><td><ex-badge tone="note">awaiting verification</ex-badge></td><td><ex-progress label="Tasks" value="4" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-people-without-relay/index.html#DEL-06">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="staging">Staging</h2>
+<p><ex-progress label="Deliverables accepted" value="0" max="3"></ex-progress></p>
+<p><a href="../projects/2026-11-staging/index.html">Open this milestone's design</a> · 0 of 3 deliverables accepted · needs from other milestones: central-path/DEL-02, central-path/DEL-03, messages/DEL-01, sign-in/DEL-03, sign-in/DEL-04</p>
+<ex-mermaid id="staging-pic" data-width="canvas" label="Staging: deliverables and what each depends on"><script type="text/plain">
+flowchart LR
+  staging_DEL_01["DEL-01 · Central on the<br/>Cloudflare<br/>pair, ready for<br/>sign-in<br/>(implementation-in-progress)"]
+  staging_DEL_02["DEL-02 · Central on the<br/>second Mac,<br/>ready for<br/>sign-in<br/>(planned)"]
+  staging_DEL_03["DEL-03 · Both pairs<br/>accepted<br/>together,<br/>through the<br/>real sign-in<br/>(dependency-blocked)"]
+  central_path_DEL_02(["needs central-path/DEL-02"])
+  central_path_DEL_03(["needs central-path/DEL-03"])
+  messages_DEL_01(["needs messages/DEL-01"])
+  sign_in_DEL_03(["needs sign-in/DEL-03"])
+  sign_in_DEL_04(["needs sign-in/DEL-04"])
+  central_path_DEL_02 --> staging_DEL_01
+  central_path_DEL_03 --> staging_DEL_01
+  messages_DEL_01 --> staging_DEL_01
+  central_path_DEL_02 --> staging_DEL_02
+  central_path_DEL_03 --> staging_DEL_02
+  messages_DEL_01 --> staging_DEL_02
+  staging_DEL_01 --> staging_DEL_03
+  staging_DEL_02 --> staging_DEL_03
+  sign_in_DEL_03 --> staging_DEL_03
+  sign_in_DEL_04 --> staging_DEL_03
+  class staging_DEL_01 slot2
+  class staging_DEL_02 slot2
+  class staging_DEL_03 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-01 · Central on the Cloudflare pair, ready for sign-in</td><td><ex-badge tone="note">implementation in progress</ex-badge></td><td><ex-progress label="Tasks" value="5" max="6"></ex-progress></td><td><ex-progress label="Checks" value="0" max="4"></ex-progress></td><td><a href="../projects/2026-11-staging/index.html#DEL-01">open</a></td></tr>
+<tr><td>DEL-02 · Central on the second Mac, ready for sign-in</td><td><ex-badge tone="note">planned</ex-badge></td><td><ex-progress label="Tasks" value="0" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-staging/index.html#DEL-02">open</a></td></tr>
+<tr><td>DEL-03 · Both pairs accepted together, through the real sign-in</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="2"></ex-progress></td><td><ex-progress label="Checks" value="0" max="2"></ex-progress></td><td><a href="../projects/2026-11-staging/index.html#DEL-03">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="first_message">The first message</h2>
+<p><ex-progress label="Deliverables accepted" value="0" max="2"></ex-progress></p>
+<p><a href="../projects/2026-11-first-message/index.html">Open this milestone's design</a> · 0 of 2 deliverables accepted · needs from other milestones: staging/DEL-03, messages/DEL-01, messages/DEL-02, central-path/DEL-03</p>
+<ex-mermaid id="first_message-pic" data-width="canvas" label="The first message: deliverables and what each depends on"><script type="text/plain">
+flowchart LR
+  first_message_DEL_01["DEL-01 · The journey on<br/>the Cloudflare<br/>pair<br/>(dependency-blocked)"]
+  first_message_DEL_02["DEL-02 · The journey on<br/>the second<br/>Mac's pair<br/>(dependency-blocked)"]
+  staging_DEL_03(["needs staging/DEL-03"])
+  messages_DEL_01(["needs messages/DEL-01"])
+  messages_DEL_02(["needs messages/DEL-02"])
+  central_path_DEL_03(["needs central-path/DEL-03"])
+  staging_DEL_03 --> first_message_DEL_01
+  messages_DEL_01 --> first_message_DEL_01
+  messages_DEL_02 --> first_message_DEL_01
+  central_path_DEL_03 --> first_message_DEL_01
+  first_message_DEL_01 --> first_message_DEL_02
+  class first_message_DEL_01 slot3
+  class first_message_DEL_02 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-01 · The journey on the Cloudflare pair</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="3"></ex-progress></td><td><ex-progress label="Checks" value="0" max="2"></ex-progress></td><td><a href="../projects/2026-11-messages/index.html#DEL-05">open</a></td></tr>
+<tr><td>DEL-02 · The journey on the second Mac's pair</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="3"></ex-progress></td><td><ex-progress label="Checks" value="0" max="2"></ex-progress></td><td><a href="../projects/2026-11-messages/index.html#DEL-06">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="approvals">Approvals</h2>
+<p><ex-progress label="Deliverables accepted" value="0" max="7"></ex-progress></p>
+<p><a href="../projects/2026-11-approvals/index.html">Open this milestone's design</a> · 0 of 7 deliverables accepted · needs from other milestones: central-path/DEL-15, central-path/DEL-03, sessions/DEL-01, staging/DEL-03, sign-in/DEL-06, mac-side/DEL-12, sessions/DEL-02</p>
+<ex-mermaid id="approvals-pic" data-width="canvas" label="Approvals: deliverables and what each depends on"><script type="text/plain">
+flowchart TB
+  approvals_DEL_01["DEL-01 · The shared<br/>request types<br/>(design-blocked)"]
+  approvals_DEL_02["DEL-02 · The lifecycle<br/>machine<br/>(dependency-blocked)"]
+  approvals_DEL_03["DEL-03 · Central's<br/>store, its only<br/>writer and the<br/>one-hour limit<br/>(dependency-blocked)"]
+  approvals_DEL_04["DEL-04 · Approvals on<br/>the machine<br/>link<br/>(dependency-blocked)"]
+  approvals_DEL_05["DEL-05 · A person's<br/>signed way to<br/>list, read and<br/>answer<br/>(dependency-blocked)"]
+  approvals_DEL_06["DEL-06 · Destinations,<br/>sessions<br/>answering,<br/>passing on, and<br/>notices<br/>(dependency-blocked)"]
+  approvals_DEL_08["DEL-08 · The whole<br/>system<br/>accepted, on<br/>each host<br/>(dependency-blocked)"]
+  central_path_DEL_15(["needs central-path/DEL-15"])
+  central_path_DEL_03(["needs central-path/DEL-03"])
+  sessions_DEL_01(["needs sessions/DEL-01"])
+  staging_DEL_03(["needs staging/DEL-03"])
+  sign_in_DEL_06(["needs sign-in/DEL-06"])
+  mac_side_DEL_12(["needs mac-side/DEL-12"])
+  sessions_DEL_02(["needs sessions/DEL-02"])
+  approvals_DEL_01 --> approvals_DEL_02
+  approvals_DEL_02 --> approvals_DEL_03
+  central_path_DEL_15 --> approvals_DEL_03
+  approvals_DEL_03 --> approvals_DEL_04
+  central_path_DEL_03 --> approvals_DEL_04
+  approvals_DEL_03 --> approvals_DEL_05
+  approvals_DEL_04 --> approvals_DEL_06
+  approvals_DEL_05 --> approvals_DEL_06
+  sessions_DEL_01 --> approvals_DEL_06
+  approvals_DEL_05 --> approvals_DEL_08
+  approvals_DEL_06 --> approvals_DEL_08
+  staging_DEL_03 --> approvals_DEL_08
+  sign_in_DEL_06 --> approvals_DEL_08
+  mac_side_DEL_12 --> approvals_DEL_08
+  sessions_DEL_02 --> approvals_DEL_08
+  class approvals_DEL_01 slot3
+  class approvals_DEL_02 slot3
+  class approvals_DEL_03 slot3
+  class approvals_DEL_04 slot3
+  class approvals_DEL_05 slot3
+  class approvals_DEL_06 slot3
+  class approvals_DEL_08 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-01 · The shared request types</td><td><ex-badge tone="risk">design blocked</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-approvals/index.html#DEL-01">open</a></td></tr>
+<tr><td>DEL-02 · The lifecycle machine</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="2" max="2"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-approvals/index.html#DEL-02">open</a></td></tr>
+<tr><td>DEL-03 · Central's store, its only writer and the one-hour limit</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="5"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-approvals/index.html#DEL-03">open</a></td></tr>
+<tr><td>DEL-04 · Approvals on the machine link</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="4" max="4"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-approvals/index.html#DEL-04">open</a></td></tr>
+<tr><td>DEL-05 · A person's signed way to list, read and answer</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="4" max="4"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-approvals/index.html#DEL-05">open</a></td></tr>
+<tr><td>DEL-06 · Destinations, sessions answering, passing on, and notices</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="1" max="1"></ex-progress></td><td><a href="../projects/2026-11-approvals/index.html#DEL-06">open</a></td></tr>
+<tr><td>DEL-08 · The whole system accepted, on each host</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="0" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-approvals/index.html#DEL-08">open</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="link_and_mac_core">Link and Mac core</h2>
+<p><ex-progress label="Deliverables accepted" value="0" max="5"></ex-progress></p>
+<p><a href="../projects/2026-11-link-and-mac-core/index.html">Open this milestone's design</a> · 0 of 5 deliverables accepted · needs from other milestones: central-path/DEL-03</p>
+<ex-mermaid id="link_and_mac_core-pic" data-width="canvas" label="Link and Mac core: deliverables and what each depends on"><script type="text/plain">
+flowchart TB
+  link_and_mac_core_DEL_01["DEL-01 · K1 · One<br/>machine<br/>identity and<br/>the session<br/>address<br/>(implementation-in-progress)"]
+  link_and_mac_core_DEL_04["DEL-04 · K4 · One link<br/>driver,<br/>admitted and<br/>renewed<br/>(awaiting-verification)"]
+  link_and_mac_core_DEL_02["DEL-02 · K2 · Sending:<br/>the outbox on<br/>the minute mark<br/>(dependency-blocked)"]
+  link_and_mac_core_DEL_03["DEL-03 · K3 · Receiving:<br/>the inbox and<br/>the hand-over<br/>to a session<br/>(dependency-blocked)"]
+  link_and_mac_core_DEL_05["DEL-05 · K5 · One core<br/>database,<br/>prefixed<br/>tables, old<br/>storage deleted<br/>(dependency-blocked)"]
+  central_path_DEL_03(["needs central-path/DEL-03"])
+  central_path_DEL_03 --> link_and_mac_core_DEL_04
+  link_and_mac_core_DEL_04 --> link_and_mac_core_DEL_02
+  link_and_mac_core_DEL_04 --> link_and_mac_core_DEL_03
+  link_and_mac_core_DEL_01 --> link_and_mac_core_DEL_05
+  link_and_mac_core_DEL_02 --> link_and_mac_core_DEL_05
+  link_and_mac_core_DEL_03 --> link_and_mac_core_DEL_05
+  class link_and_mac_core_DEL_01 slot2
+  class link_and_mac_core_DEL_04 slot2
+  class link_and_mac_core_DEL_02 slot3
+  class link_and_mac_core_DEL_03 slot3
+  class link_and_mac_core_DEL_05 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>State</th><th>Tasks done</th><th>Checks passed</th><th>Design</th></tr></thead>
+<tbody>
+<tr><td>DEL-01 · K1 · One machine identity and the session address</td><td><ex-badge tone="note">implementation in progress</ex-badge></td><td><ex-progress label="Tasks" value="2" max="4"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-01">open</a></td></tr>
+<tr><td>DEL-04 · K4 · One link driver, admitted and renewed</td><td><ex-badge tone="note">awaiting verification</ex-badge></td><td><ex-progress label="Tasks" value="3" max="3"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">open</a></td></tr>
+<tr><td>DEL-02 · K2 · Sending: the outbox on the minute mark</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="2" max="8"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-messages/index.html#DEL-03">open</a></td></tr>
+<tr><td>DEL-03 · K3 · Receiving: the inbox and the hand-over to a session</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="6" max="6"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-messages/index.html#DEL-04">open</a></td></tr>
+<tr><td>DEL-05 · K5 · One core database, prefixed tables, old storage deleted</td><td><ex-badge tone="risk">dependency blocked</ex-badge></td><td><ex-progress label="Tasks" value="2" max="3"></ex-progress></td><td><ex-progress label="Checks" value="0" max="1"></ex-progress></td><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-12">open</a></td></tr>
+</tbody>
+</table>
+</div>
+</ex-document>
+</body>
+</html>

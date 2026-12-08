@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Router side: the structural choices, with evidence and the case against each</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Router side: the structural choices, with evidence and the case against each</h1>
+<p><strong>In one sentence:</strong> seven structural choices for the Router side, each with the evidence it rests on, the strongest case for it, the strongest case against it, and what I conclude, including two places where the evidence says an earlier claim of mine was wrong and one where I think your Phase 1 design needs a guard it doesn't state.</p>
+<ex-callout title="Why this page" tone="tldr">
+<p>You said: base things on evidence, use references properly, and argue the other side with my own thinking, because not thinking is what caused this. In one morning I proposed a controller per harness from a hunch, then a crate plan without reading your Phase 1 design, then copied that design without weighing it. This page does the weighing. Where I have read the source myself I say so; where a fact comes from an inventory a helper wrote from the code, I link the inventory.</p>
+</ex-callout>
+
+<section id="sources">
+<h2>Sources</h2>
+<ex-markdown id="sources-table" label="What each claim on this page rests on"><script type="text/markdown">
+| Short name | What it is | Where |
+| --- | --- | --- |
+| **Phase 1 design** | Your "Router session control and TUI composition", 18 November: requirements, specification, program design | `docs/wip/2026-11-18-session-and-tui-control/` in the worktree `codex-router.feat-codex-app-server-contract`. I have read the requirements in full and the program design's sections on wiring, injection, owners, types, the MCP endpoints, the shared guarantees and where obligations are realized. Not yet the specification |
+| **October crate design** | Your crate layering of 26 October | [program-design.md, options table](https://github.com/agentswitchboard/agent-collaboration/blob/c172f363b4de0497966bb05ec034db7b861f42d2/docs/specs/2026-10-26-rust-crate-dag/program-design.md#L26-L34) and [the Host as composition](https://github.com/agentswitchboard/agent-collaboration/blob/c172f363b4de0497966bb05ec034db7b861f42d2/docs/specs/2026-10-26-rust-crate-dag/program-design.md#L46) |
+| **Host inventory** | Every module of the Host crate and of twelve neighbouring crates at main `c172f363b`, by a Sol helper, anchored to file and line | `codex-router.feat-acp-cli-actions/tmp/2026-11-21-host-inventory/inventory.md` (1,079 lines; parts 1 to 9) |
+| **Request inventory** | Every mechanism around a request, its history and whether it would survive one owner, by the builder | `codex-router.feat-sessions/tmp/d1/receipts/host-request-inventory/inventory.md` |
+| **The reviews** | Seven independent checks of pull request 291 | `codex-router.feat-sessions/tmp/d1/review-code-f93beab71/` |
+| **The code** | main at `c172f363b` | links below |
+</script></ex-markdown>
+</section>
+
+<section id="facts">
+<h2>The facts, first</h2>
+<ex-markdown id="facts-table" label="Session control is in six crates"><script type="text/markdown">
+| Crate | Production lines | Of which session control, alone or mixed with something else | Source |
+| --- | --- | --- | --- |
+| `codex-router-host` | 29,418 | about 19,350 in modules that do session control or delivery | Host inventory, part 1 |
+| `provider-session-machines` | 10,256 | 10,256, all pure rules | Host inventory, part 9 |
+| `acp-client-runtime` | about 10,500 | 3,214 session control; 2,471 session control mixed with ACP wire; 2,150 starting the program mixed with wire | part 9 |
+| `collaboration-service` | about 3,600 | 1,968 front door mixed with session control | part 9 |
+| `collaboration-runtime` | 11,601 | 1,062 session control mixed with Codex specifics; 1,553 stores; 4,140 the Router's own sockets mixed with harness wire | part 9 |
+| `collaboration-protocol` | about 4,100 | 1,498 front-door and session-control shapes | part 9 |
+</script></ex-markdown>
+<ul>
+<li><strong>The Host's own description of its largest module</strong> is "Host-owned admission and settlement for external ACP provider operations" (<a href="https://github.com/agentswitchboard/agent-collaboration/blob/c172f363b4de0497966bb05ec034db7b861f42d2/crates/codex-router-host/src/external_provider_supervisor.rs#L1">external_provider_supervisor.rs:1</a>). It entered the Host on 23 September in <a href="https://github.com/agentswitchboard/agent-collaboration/commit/30ebb31c7831bde69d7dba185a6b1b00d4d611a9">pull request 72</a> (Host inventory, part 6).</li>
+<li><strong>Pull request 291 changed the Host by +14,550 and −2,870 production lines</strong> (<code>git diff --numstat 188fb3d55 c172f363b -- crates/codex-router-host/src</code>, tests excluded; I ran it).</li>
+<li><strong>One MCP server exists</strong>, <code>CollaborationMcpServer</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/blob/c172f363b4de0497966bb05ec034db7b861f42d2/crates/collaboration-mcp/src/mcp_server.rs#L279">mcp_server.rs:279</a>), serving one combined endpoint. Your Phase 1 design proposes three endpoints in that crate (program design, "Where the three MCP endpoints and future TUI plugins fit"). They are not built.</li>
+</ul>
+<ex-callout title="A claim of mine that the evidence corrects" tone="changed">
+<p>I told you "49 serialized types are defined in the Host" as if session schema lived there. The inventory's part 2 lists them, and most are not session schema: 22 are the Host's own control socket to the CLI (<code>host.sock</code>, the Host status snapshot), 7 are the Tailscale command's JSON, 6 are a readiness probe of the MCP endpoint, 5 are the Host's section of <code>settings.jsonc</code>, 6 are Codex sign-in checks. So the session logic in the Host mostly uses types declared elsewhere. What is true is narrower: the Host has its own wire to the CLI and its own config shapes, and they are declared inside the Host and imported from it by the CLI.</p>
+</ex-callout>
+</section>
+
+<section id="d1">
+<h2>1 · Is "session control" one component, as your Phase 1 design says?</h2>
+<p><strong>Evidence.</strong> Your design gives session control "session identity and binding, authorized lifecycle operations, command admission, and the operation result", constructed by the Host from a harness directory, a session store and an event sink (program design, "Give each piece one job" and "What startup injects into the Gateway"). In the code, admission and the operation result are done by the Host's supervisor, and everything else about a session by the per-session controller behind it. Seven reviews found a defect at that seam every time. The request inventory, mechanism by mechanism, answers "would this still be needed under one owner": request ids, the durable record, write custody, reconcile and lookup by id stay; the in-flight index of other sessions, the conflict rule and the shared fence are needed "only for" a cross-session policy that has no stated reason (its section B traces that policy to pull request 72).</p>
+<p><strong>The case for.</strong> One owner of admission and result removes the seam the reviews kept hitting. It is what your design says.</p>
+<p><strong>The case against.</strong> "Session control" as a component that sits above per-session controllers is exactly the shape that failed: a layer in front that admits, and a controller behind that decides. A <code>SessionControl</code> struct with its own admission logic would be the supervisor again, in a new crate. The design text does not say which of the two decides; "command admission" in the component and "the owner task serializes decisions for one session" in the Schema Lead's proposal can both be read as two deciders.</p>
+<p><strong>What I conclude.</strong> Adopt session control as the one component the Host constructs, with one rule your design doesn't state: <strong>the component holds no state about any request.</strong> It routes a command to the session's controller (creating a provisional one for a new session), answers lookups by request id from the store when no controller is live, and collects shutdown. Every admission decision and every record write is the controller's. That keeps your design's boundary and closes the hole in it.</p>
+<p><strong>What would change it.</strong> A real need for one request to block a different session. The request inventory found two true shared effects (a Claude provider-configuration update; Cursor's shared model and effort) and no evidence that a new-session request or an unknown outcome must block other sessions.</p>
+</section>
+
+<section id="d2">
+<h2>2 · One harness boundary for Codex, the Claude SDK and ACP?</h2>
+<p><strong>Evidence.</strong> Your design: "Provide one typed harness boundary for the session controller", with "the protocol-specific Codex, Claude SDK, and ACP operations" behind it; and it records that putting the Claude SDK behind today's hook "would still leave the runtime speaking ACP". The code agrees: the controller's task lives in <code>acp-client-runtime</code>, where 2,471 lines mix session control with ACP wire (Host inventory, part 9), and the per-harness hook, <code>ProviderBehavior</code>, only covers quirks (<a href="https://github.com/agentswitchboard/agent-collaboration/blob/c172f363b4de0497966bb05ec034db7b861f42d2/crates/acp-client-runtime/src/provider_behavior.rs#L39">provider_behavior.rs:39</a>). Codex is not behind it at all. The repository's README says of Codex: "Codex still owns native threads, queues, permissions, and agent execution" (<a href="https://github.com/agentswitchboard/agent-collaboration/blob/c172f363b4de0497966bb05ec034db7b861f42d2/README.md#L9">README.md:9</a>).</p>
+<p><strong>The case for.</strong> Without it Claude cannot move to its SDK, Antigravity cannot be added cleanly, and each harness grows its own copy of session rules.</p>
+<p><strong>The case against.</strong> The three are not the same shape, and the controller I built was shaped by ACP. Its send rule (design T2: "the take is the enqueue" onto one ordered writer per connection) assumes a shared connection where the Router orders frames. A Claude SDK program is one child per session. Codex's app-server owns its own queue and turns. If the boundary is ACP's shape with other names, Codex ends up with two things that queue a turn, the Router's controller and the app-server, which is the two-authorities fault again in a new place.</p>
+<p><strong>What I conclude.</strong> One boundary, yes, but defined as commands and observed facts with declared capabilities, and one of those capabilities has to be "this harness queues input itself". Where it does, the controller must hand over and not queue. I do not yet know the Codex route well enough to say how much of the controller's queue and send logic survives for Codex; the Host inventory's part on every place the app-server is started or addressed is not written yet. <strong>This is the riskiest choice on the page</strong> and I would prove the boundary on the harness least like ACP before moving code to it.</p>
+<p><strong>What would change it.</strong> If Codex-through-the-controller needs the controller to give up most of what it does, then Codex is better served by a thinner path that shares the front doors and the record keeping but not the queue.</p>
+</section>
+
+<section id="d3">
+<h2>3 · More crates, or a few large ones?</h2>
+<p><strong>Evidence.</strong> Your October design rejected "many small crates" (cost: "large <code>pub</code> surface; more cross-crate generic copies; churn") and chose three buckets with a module-cycle ratchet and lints, with the Host as composition. Three weeks later the Host has 19,350 lines of session and delivery logic. The Host inventory's part 5 shows the Host is imported only by the CLI, and imports thirteen crates.</p>
+<p><strong>The case for more crates.</strong> Cargo enforces what a ratchet only discourages: a session crate that cannot name ACP, adapters that cannot name each other.</p>
+<p><strong>The case against.</strong> Your own reasons, and one more that I think matters most: <strong>a crate boundary cannot stop code landing in the top crate.</strong> The Host can depend on everything, so anything can be written there. The logic did not get into the Host because a crate was missing; it got there because nothing checks what the Host is allowed to contain. Eight new crates would not have prevented it.</p>
+<p><strong>What I conclude.</strong> My eight-crate proposal was against your October decision and I withdraw it. Add a crate only where a direction of dependency must hold and a ratchet can't hold it:</p>
+<ul>
+<li><strong>Session rules, pure</strong> (exists: <code>provider-session-machines</code>). Must not gain I/O.</li>
+<li><strong>Session control, running</strong> (does not exist). It must not depend on any harness, and today it can't be separated from one because it lives inside the ACP crate. This one is necessary.</li>
+<li><strong>Harness adapters.</strong> One crate each only where their heavy dependencies differ (the ACP SDK, a Node program for the Claude SDK, the Codex protocol); otherwise modules.</li>
+<li><strong>The protocol package</strong> (in progress).</li>
+</ul>
+<p>And the thing that actually fixes the Host: <strong>a test in the architecture check that fails when the Host crate declares a state machine, spawns a long-lived session task, or grows past a ceiling.</strong> The workspace already has that check for module cycles.</p>
+<p><strong>What would change it.</strong> If the ratchet can express "this module may not import that crate", fewer crates still.</p>
+</section>
+
+<section id="d4">
+<h2>4 · One protocol package, and where schema lives</h2>
+<p><strong>Evidence.</strong> Your requirement: "Use one package for vendor formats, translations, and declared overrides… Keep the Router vocabulary as a separate contract" (Phase 1 requirements, "Maintain a protocol definition once"). The Schema Lead's pull requests 316, 317 and 323 put Codex and ACP bindings in <code>vendor-protocol</code> and touch no Host file. Wire shapes are also declared today in <code>acp-client-runtime</code> (1,654 lines of harness wire) and <code>collaboration-protocol</code> (Host inventory, part 9).</p>
+<p><strong>The case for.</strong> One place to fix a translation and see drift, which is the requirement.</p>
+<p><strong>The case against.</strong> "Schema" is three different things and one package only owns the first: (a) a vendor's wire format; (b) the Router's own vocabulary, which your requirement keeps separate; (c) stored shapes, the rows. If the protocol package also converts to Router types, it depends on the vocabulary, so the vocabulary must sit below it. And the Host's own control socket and config file are a fourth kind that is nobody's vendor format.</p>
+<p><strong>What I conclude.</strong> Follow your requirement as written: vendor formats and their translations in the one package; the Router vocabulary in its own contract crates; stored shapes declared with the store. For the Host's 49 types: the control-socket shapes move to a small contract the CLI and the Host both import, so the CLI stops importing from the Host; its config shapes can stay with the code that reads the config. I would ask the Schema Lead to confirm this split, since schema consolidation is that Lead's job.</p>
+</section>
+
+<section id="d5">
+<h2>5 · Who starts a harness program?</h2>
+<p><strong>Evidence.</strong> You: the Host "orchestrates other processes and starts them up", and "it shouldnt even be started the app server like this". Today the Claude and Cursor programs are spawned by <code>acp-client-runtime</code> with launch details prepared in the Host (request inventory, section D); the Host itself starts the Codex app-server and carries its lifecycle; process-group and diagnostics code is in the Host (Host inventory, part 1: 1,330 lines in nine pure process modules, more in mixed ones).</p>
+<p><strong>The case for the adapter starting it.</strong> The adapter owns the connection, and for these programs the connection is the program's standard input and output. When to start, and what its exit means for sessions, are harness questions.</p>
+<p><strong>The case for the Host starting it.</strong> One place that knows every child process: process groups, clean-up when the Host exits, diagnostics, the environment and credentials a child is given. That is operating-system work, and it is what you said the Host is for.</p>
+<p><strong>What I first concluded, and your correction.</strong> I concluded "both": the Host provides a process launcher and the adapters use it. You then reviewed the plan page and said: "host should not start any harness, another layer start the harness. host cannot be responsible for harness directly." So the Host is out of it entirely: <strong>the harness layer starts, watches and stops its own programs.</strong> The process-group and diagnostics helpers the Host has today become a small shared utility that the harness layer uses; the Host does not hand anything harness-shaped to anyone. The Codex app-server stops being a special thing the Host manages.</p>
+</section>
+
+<section id="d6">
+<h2>6 · What happens to the request layer</h2>
+<p><strong>Evidence.</strong> The request inventory's verdicts, which correct a claim on my earlier page. I wrote that custody, the two holds and the waiting queue head "have nothing left to do" under one owner. The inventory says otherwise: write custody is still needed ("keep work independent of its caller, and do not equate an answer with writer release"), the caller's busy policy and "reservation is not permission to send" are still needed, and an acknowledged waiting place in the queue is still needed. What goes is their shared, cross-component form: the fence between two writers ("No"), the dispatch permit ("No"), a Host index of other sessions' holds ("only for" a cross-session policy).</p>
+<p><strong>What I conclude.</strong> Those ideas move inside the session's controller as ordinary states of its own machine; they stop being tickets passed between two authorities. The work of review rounds 6 to 8 is therefore not thrown away as I said: its rules and tests carry over, its plumbing doesn't.</p>
+</section>
+
+<section id="d7">
+<h2>7 · What starts our programs: the system's own service manager (decided)</h2>
+<p><strong>Decided by you, 21 November:</strong> you chose "B · The system's launcher starts it". Your requirement, in your words: "the idea is to ssh install their program, whatever that is, and have it run with any startups for that machine or, if it's in a VM, have the VM spin up and boot up with the program". I had recommended the other option first; with that requirement stated, I was wrong to, and the reasons are below.</p>
+<p><strong>Decided by you, 21 November, as I read it:</strong> session work is its own program, and the Host does not launch it as a subprocess. Your words, against the Host box on the plan page: "I don't want this to launch subprocess. It should be controlling starting process that it can control, for decoupling." My earlier version of this choice asked whether the Host should start session work as a child; that question is gone.</p>
+<p><strong>How I know which is more resilient.</strong> Whatever starts and restarts our programs has to be started itself when the machine boots, and restarted itself if it dies. Only one thing on a machine meets that with no help: the system's own service manager, because it is the first program the machine runs and the machine does not run without it. A Host of ours that started programs would have to be registered with the service manager anyway to come up at boot, which leaves two supervisors, one inside the other, and more ways to be half up. Tools that manage processes themselves end up in the same place: they install a service-manager entry to start themselves at boot.</p>
+<ex-markdown id="d7-scenarios" label="What happens in each situation"><script type="text/markdown">
+| Situation | If a Host of ours started the programs | With the system's service manager (chosen) |
+| --- | --- | --- |
+| The machine or VM boots and nobody logs in | Nothing runs, unless something starts the Host; that something is the service manager | The programs start |
+| Installed over SSH | Someone must also arrange for the Host to start at boot | The install command registers the programs once |
+| A program crashes | Restarted only if the Host is alive and notices | Restarted by the system |
+| The Host crashes | The programs keep running, but nothing restarts them or the Host | There is no Host to crash |
+| A program hangs without exiting | The Host's health check could notice | systemd can be told to watch for this. launchd cannot. Each program checks itself and exits if its own main loop is dead, and the system then restarts it |
+| Upgrade | The Host restarts the programs | A command replaces the files and asks the service manager to restart. It must never restart on its own; that is your rule for the production Router |
+| Logs | We would build it | The system collects each program's output |
+| Debug runs and tests | Unchanged | Programs are started by hand, with no registration. This works because each program stands alone |
+</script></ex-markdown>
+<p><strong>Evidence.</strong> Today the Host spawns the harness provider proxy and the Codex app-server as children it holds handles on (<code>lifecycle_owner/startup_convergence.rs:154</code>, <code>lifecycle_convergence.rs:98</code>), and "stops its children and re-execs itself" on an update (README). It can already accept a harness provider proxy that something else started, by probing its socket (<code>startup_convergence.rs:19</code>). The README says of the Host: "This is a foreground runtime, not a background service or launchd agent." The only use of the Mac's launcher today is setting one environment value for Codex Desktop, and isolated debug Hosts skip even that (<code>codex-router-cli/src/host_command/foreground_launch.rs:338</code> and its test at line 429).</p>
+<p><strong>What each program must do so that anything can start it</strong>, which is the actual decoupling: each of our programs takes its settings from files, holds its own single-instance lock, answers health and version on its own socket, stops when asked over that socket, and keeps running when the Host stops. The Host holds no handle on any of them. The plan page lists this under "What 'stands alone' requires".</p>
+<ex-mermaid id="d7-pic" label="Chosen. Solid: is the parent of. Dashed: asks or checks" data-width="canvas"><script type="text/plain">
+flowchart TB
+  boot["The machine or VM boots"]
+  sm["THE SYSTEM'S SERVICE MANAGER<br/>systemd on Linux · launchd on a Mac"]
+  proxy["HARNESS PROVIDER PROXY"]
+  sess["SESSION PROCESS"]
+  cmds["Host commands<br/>install · status · upgrade"]
+  boot --> sm
+  sm -->|"starts at boot,<br/>restarts after a crash"| proxy
+  sm -->|"starts at boot,<br/>restarts after a crash"| sess
+  sess --> h["harness programs"]
+  cmds -.->|"registers the programs once;<br/>asks for a restart on upgrade"| sm
+  cmds -.->|"asks health and version"| proxy
+  cmds -.->|"asks health and version"| sess
+</script></ex-mermaid>
+<p><strong>What it costs, and what I have not tested.</strong></p>
+<ex-markdown id="d7-costs" label="Costs and unknowns"><script type="text/markdown">
+| Item | State |
+| --- | --- |
+| The Mac is the goal now; Linux is a later deliverable (your comment, 21 November) | launchd is written first. Nothing exists yet: there is no service definition in the repository, and the README says of the Host "not a background service or launchd agent" |
+| Nothing about start-up or boot is hardcoded (your comment: "make sure to use traits and don't hardcode things for startup and service boot") | Registration goes through one interface, sketched below. launchd is its first implementation; systemd is added later without touching any program or command |
+| A Mac with nobody logged in | A registration that starts at boot, before any login, cannot read the login Keychain, and the Router keeps the key to its credentials there (`codex-router-secret-store/src/keychain_data_key.rs`). A per-user registration starts at login. So a headless Mac needs either automatic login or the key kept in a file (a file store exists: `file_backend.rs`). Already known from the second Mac in October, in your words: "ssh has no access to the keychain". So an install over SSH can register a program, but the program has to be started by launchd inside your login session, not from the SSH shell, to read the Keychain. Not yet tested: whether registering into the login session works from an SSH shell, and what happens with nobody logged in. I will test the first on the second Mac before the design depends on it; the second needs a logout or restart and I will not do that without asking |
+| Each debug Host has its own folder today and stays away from the launcher on purpose | Debug runs keep starting programs by hand |
+</script></ex-markdown>
+<p><strong>The stages, since you asked which are better.</strong> Each one works on its own and is needed by the next.</p>
+<ol>
+<li><strong>Each program stands alone.</strong> Settings from files, its own lock, its own socket answering health and version, stops when asked. Proved by starting the programs by hand in any order, and stopping any one without the others noticing. No service manager involved yet.</li>
+<li><strong>Register with the service manager.</strong> One definition per program and one install command that registers them. From here a boot starts everything and a crash restarts it. This is the stage your SSH and VM requirement needs.</li>
+<li><strong>The Host stops being a running program.</strong> Once the system starts and restarts the programs, nothing is left that needs a Host running all the time. What remains is three commands: install, status, upgrade. You confirmed this on 21 November: "your launchd is good for now then host is a cli".</li>
+<li><strong>Linux and VM images</strong>, later: a systemd implementation of the same interface, and the registrations enabled in the image so the first boot brings everything up.</li>
+</ol>
+<ex-code id="service-registration" label="The registration interface, as a sketch (names not final)" lang="rust"><script type="text/plain">
+/// What a program needs in order to be registered. Plain data, the same on every
+/// system: nothing here mentions launchd or systemd.
+struct ProgramDefinition {
+    name: ProgramName,
+    executable: PathBuf,
+    settings_file: PathBuf,
+    socket: PathBuf,
+}
+
+/// How a program is registered to start at boot and be restarted after a crash.
+/// One implementation per system: launchd now, systemd later, and one that starts
+/// programs by hand for debug runs and tests.
+trait ServiceRegistration {
+    fn register(&self, program: &ProgramDefinition) -> Result<(), RegistrationFailure>;
+    fn unregister(&self, program: &ProgramName) -> Result<(), RegistrationFailure>;
+    fn request_restart(&self, program: &ProgramName) -> Result<(), RegistrationFailure>;
+    fn observed_state(&self, program: &ProgramName) -> RegisteredState; // not registered, registered, running
+}
+</script></ex-code>
+<p>The install, status and upgrade commands are written against this interface only. Which implementation they get is chosen once, where the command starts.</p>
+</section>
+
+<section id="summary">
+<h2>Where that leaves the plan</h2>
+<ex-mermaid id="summary-pic" label="The structure after weighing it" data-width="canvas"><script type="text/plain">
+flowchart TB
+  host["HOST COMMANDS · install, status, upgrade.<br/>The system's service manager starts and restarts our programs"]
+  doors["FRONT DOOR · MCP endpoints, one protocol for agents, the CLI and the AgentStudio daemon"]
+  sessioncontrol["HARNESS CONTROLLER · finds the session's controller and hands it the command.<br/>Holds no state about any request itself"]
+  ctl["One controller per session · the only thing that decides what happens in that session,<br/>and the only thing that saves its records (explained below)"]
+  rules["Session rules · pure"]
+  harness["HARNESS PROVIDERS · Codex app-server, Claude SDK, ACP (Cursor, Antigravity),<br/>behind the controller's trait. They start and talk to harness programs"]
+  proto["The protocol package · vendor formats and translations"]
+  vocab["Router vocabulary · our own types"]
+  doors --> sessioncontrol
+  sessioncontrol --> ctl
+  ctl --> rules
+  ctl --> harness
+  harness --> proto
+  proto --> vocab
+  rules --> vocab
+  class sessioncontrol,ctl slot1
+  class harness,proto slot2
+  class host slot3
+</script></ex-mermaid>
+<h3 id="controller-meaning">What "decides" and "saves its records" mean for a session's controller</h3>
+<p>You asked what "every decision and every record write" means. In plain terms: for one session, there is one place that makes each of the choices below, and the same place is the only one allowed to save what happened.</p>
+<ex-markdown id="controller-decides" label="What one session's controller decides"><script type="text/markdown">
+| The choice | Example |
+| --- | --- |
+| Whether a command is taken now, made to wait, or refused | A prompt arrives while a turn is running. Steer it into the running turn, queue it behind it, or refuse it, according to what the caller asked for |
+| What is sent to the harness, and when | A queued prompt is sent only when the running turn ends |
+| What a report from the harness means | "Turn finished" ends the turn and releases the next queued prompt. "Needs approval" raises an approval for a person |
+| What to do when the harness does not answer | After the deadline, the request is recorded as "outcome unknown". It is never resent on a guess |
+| When the session is over | A caller closed it, or the harness program exited |
+</script></ex-markdown>
+<ex-markdown id="controller-saves" label="What it saves, and nothing else is allowed to"><script type="text/markdown">
+| The record | Today's file |
+| --- | --- |
+| The session itself: which harness, its identity there, its settings, whether it can be reopened | `collaboration-runtime/src/provider_session_record.rs` |
+| Each request and what became of it: accepted, sent, finished, failed, unknown | `collaboration-runtime/src/provider_operation_store.rs` |
+| Requests whose outcome is unknown, with what is needed to settle them later | `collaboration-runtime/src/provider_uncertain_operations.rs` |
+</script></ex-markdown>
+<p><strong>Why it is worth saying.</strong> Today two things do both: a request layer in the Host in front, and the session's controller behind it, and both save the request records. The review rounds on PR 291 were mostly about keeping those two in step. One decider and one saver per session removes that whole class of fault.</p>
+<ex-markdown id="summary-table" label="Each choice"><script type="text/markdown">
+| Choice | Conclusion | Rests on | Still open |
+| --- | --- | --- | --- |
+| Session control as one component | Yes, holding no request state; the per-session controller decides | Phase 1 design; seven reviews; request inventory | Whether any real cross-session block exists |
+| One harness boundary | Yes, as commands, facts and capabilities, including "this harness queues itself" | Phase 1 design; README on Codex; Host inventory part 9 | How much of the controller applies to Codex. Riskiest |
+| Crates | Few. One new necessary crate (session control, running). A check on the Host | October design; the Host's growth | Adapters as crates or modules |
+| Protocol package | As your requirement says; vocabulary and stored shapes separate; Host control-socket shapes to a small contract | Phase 1 requirements; Host inventory part 2 | The Schema Lead's confirmation |
+| Starting harness programs | The harness layer starts its own programs; the Host never does (your correction) | your words; inventories | The Codex app-server's present lifecycle code |
+| The Gateway | Not on this machine and not injected by the Host: it is on the client machine, in a separate project; the AgentStudio daemon is what the Host talks to (your correction) | your review of the plan page | What the Router exposes to that daemon |
+| Request layer | Its ideas move inside the controller; its cross-component plumbing goes | request inventory | None |
+</script></ex-markdown>
+<p><strong>What I have not done:</strong> read your Phase 1 specification; read the inventory's parts 3 to 7 (state, tasks, dependencies) beyond their totals; and seen its part on the Codex app-server, which isn't written. Choice 2 should not be settled before that last one exists.</p>
+</section>
+</ex-document>
+</body>
+</html>

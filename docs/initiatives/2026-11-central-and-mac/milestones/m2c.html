@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M2c · Switchboard Web Performance &amp; Observability (Parallel after M2b · D128) — Central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="demistify-reader-page" content="ex-milestone-overview:M2c"></head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <h1>M2c · Switchboard Web Performance &amp; Observability (Parallel after M2b · D128) — Central and the Mac</h1><div><p><strong>Outcome &amp; Proof of Done (<code>initiative/D128</code>, Review <code>c7d70662</code>):</strong> Parallel Switchboard-only milestone after M2b. Product repositories are separate from Router/TUI M3 (<code>agentswitchboard/switchboard</code> vs <code>codex-router</code> and <code>agentswitchboard-tui</code>). <strong>Persisted shared-surface writer serialization &amp; typed status:</strong> All three M2c deliverables are authored, merged on Switchboard <code>main</code> (<code>people-without-relay/DEL-22</code> PR <code>#67</code> <code>fa19e62db</code>, <code>people-without-relay/DEL-23</code> PR <code>#69</code> <code>5ae0e3d27</code>, <code>people-without-relay/DEL-24</code> PR <code>#72</code> <code>5e517fa</code>), and carry recorded Lead acceptance candidates in <code>design.ts</code>; in the typed dependency graph below, all three currently display <code>dependency-blocked</code> (<code>DEL-22</code> and <code>DEL-23</code> await upstream <code>people-without-relay/DEL-19</code>, and <code>DEL-24</code> awaits <code>DEL-23</code>), so <strong>M2c is not formally closed</strong> until upstream <code>DEL-19</code> typed acceptance clears. The separate Switchboard Verification &amp; Review Hardening track (PRs <code>#68/#71/#73/#74/#75</code>) merged and retired cleanly at <code>87334a20b</code>, releasing all write locks in <code>scripts/verify-auth/</code>. Switchboard UI Lead (<code>f680c58d</code>) now holds the sole active write surface on Switchboard Web UI for P1 <code>D119</code> approval cards (<code>session_admission</code> + <code>session_full_access</code>) in <code>switchboard-public.feat-p1-d119-session-approval-cards</code>. Closes the 3,040&nbsp;ms <code>/organization-admin</code> first-list latency captured in the 2026-12-07 production HAR across all three registered slices: (1) <code>people-without-relay/DEL-22</code> Cloudflare Workers OTel &amp; scrubbed <code>SignInTracer</code> (<code>fa19e62db</code>); (2) <code>people-without-relay/DEL-23</code> all-pages performance verification loop in <code>verify-auth</code> (<code>5ae0e3d27</code>); (3) <code>people-without-relay/DEL-24</code> Vite route-level bundle splitting, HTML <code>viewerPersonId</code> bootstrap, and WS token pre-boot (<code>5e517fa</code> — <code>/sign-in</code> −41.5% JS, <code>/approvals</code> −83.5% WS mint start, <code>/organization-admin</code> <code>getSessionCount</code> 1→0).</p><p><a href="../decisions.html#D128">Owner approval (D128)</a> · <a href="../milestones-directory.html">All milestones</a></p></div>
+<nav class="ex-project-links" aria-label="Related initiative directories">
+<a href="../index.html"><i class="ph ph-rocket" aria-hidden="true"></i><span>Initiative Overview</span></a>
+<a href="../projects-directory.html?milestone=M2c"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects Directory</span></a>
+<a href="../milestones-directory.html"><i class="ph ph-flag" aria-hidden="true"></i><span>Milestones Directory</span></a>
+<a href="../decisions-directory.html?milestone=M2c"><i class="ph ph-scales" aria-hidden="true"></i><span>Decisions Directory</span></a>
+<a href="../work-log-directory.html?milestone=M2c"><i class="ph ph-clock" aria-hidden="true"></i><span>Work Log Directory</span></a>
+</nav><div id="delivery-progress" class="ex-project-overview-status">
+<strong>Core deliveries</strong>
+<div class="ex-badge-row"><ex-progress compact label="Core deliveries accepted" value="0" max="3"></ex-progress></div>
+<strong>Status key</strong>
+<div class="ex-badge-row"><ex-badge tone="planned">Not started</ex-badge> <ex-badge tone="note">In progress</ex-badge> <ex-badge tone="risk">Blocked</ex-badge> <ex-badge tone="done">Done</ex-badge> <ex-badge>Later</ex-badge></div>
+</div>
+<ex-tabs label="Milestone overview" data-width="canvas">
+<section label="Diagrams" icon="stack"><h2 id="delivery-graph">Deliverables by project</h2><p>Select a deliverable to inspect its work and evidence. Rounded nodes are prerequisites outside this milestone.</p><ex-mermaid id="delivery-diagram" label="Switchboard Web Performance &amp; Observability (Parallel after M2b · D128) delivery dependencies"><template>
+flowchart LR
+subgraph project_people_2d_without_2d_relay["People reach central without the relay"]
+delivery_people_2d_without_2d_relay_2f_DEL_2d_22["DEL-22 · M2c-1: Cloudflare Workers OTel&lt;br/>observability.traces and scrubbed&lt;br/>SignInTracer spans"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_22 risk
+delivery_people_2d_without_2d_relay_2f_DEL_2d_23["DEL-23 · M2c-2: All-pages performance&lt;br/>verification loop in verify-auth"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_23 risk
+delivery_people_2d_without_2d_relay_2f_DEL_2d_24["DEL-24 · M2c-3: Route-level bundle&lt;br/>splitting, HTML viewerPersonId bootstrap,&lt;br/>and WS token pre-boot"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_24 risk
+end
+delivery_people_2d_without_2d_relay_2f_DEL_2d_19(["DEL-19 · Browser person pages connect&lt;br/>directly to central over the person&lt;br/>WebSocket （no auth-service client routing）"])
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_19 risk
+delivery_people_2d_without_2d_relay_2f_DEL_2d_19 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_22
+delivery_people_2d_without_2d_relay_2f_DEL_2d_19 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_23
+delivery_people_2d_without_2d_relay_2f_DEL_2d_23 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_24
+classDef done fill:var(--tone-added-surface),stroke:var(--tone-added)
+classDef current fill:var(--tone-note-surface),stroke:var(--accent)
+classDef risk fill:var(--tone-risk-surface),stroke:var(--tone-risk)
+classDef planned fill:var(--surface-content),stroke:var(--ink-soft)
+</template></ex-mermaid></section>
+<section label="Deliverables Directory" icon="package"><h2 id="deliverables">Deliverables directory</h2><section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-people-without-relay/overview.html">People reach central without the relay</a></strong> <span>(0/3)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-22</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-22">M2c-1: Cloudflare Workers OTel observability.traces and scrubbed SignInTracer spans</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: people-without-relay/DEL-19.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-23</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-23">M2c-2: All-pages performance verification loop in verify-auth</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: people-without-relay/DEL-19.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-24</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-24">M2c-3: Route-level bundle splitting, HTML viewerPersonId bootstrap, and WS token pre-boot</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: people-without-relay/DEL-23.</small></th></tr></tbody>
+</table></div>
+</section></section>
+</ex-tabs>
+
+<h2 id="pending-decisions">Pending decisions</h2>
+<div class="ex-table-scroll ex-reader-table" id="pending-decisions-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-scales" aria-hidden="true"></i><span>Decision</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Central&#39;s engine and machine login</ex-badge><ex-badge icon="kanban">People reach central without the relay</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#D7">central-foundation/D7 · One allowance change record, with named fields</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M0</ex-badge><ex-badge icon="flag">M1</ex-badge><ex-badge icon="flag">M2</ex-badge><ex-badge icon="flag">M2c</ex-badge></div></th></tr></tbody>
+</table></div>
+<nav class="ex-project-links" aria-label="Related decisions">
+<a href="../decisions-directory.html?milestone=M2c"><i class="ph ph-scales" aria-hidden="true"></i><span>Open Decisions Directory</span></a>
+</nav>
+<h2 id="work-logs">Work logs</h2>
+<p>No work logs registered.</p>
+<nav class="ex-project-links" aria-label="Related work logs">
+<a href="../work-log-directory.html?milestone=M2c"><i class="ph ph-clock" aria-hidden="true"></i><span>Open Work Log Directory</span></a>
+</nav>
+<div hidden><ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_22" label="DEL-22 · M2c-1: Cloudflare Workers OTel observability.traces and scrubbed SignInTracer spans"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-19.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-19">DEL-19 · Browser person pages connect directly to central over the person WebSocket (no auth-service client routing)</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Enable native Cloudflare Workers observability.traces in wrangler config and worker-tracer.ts fail-open adapter</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add SignInTracer port with strict zero-secret attribute scrubbing across 6 hot-path spans</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Verify scrubbed tracing spans and fail-open behavior on both Node and Cloudflare workerd</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>PR #67 (fa19e62db13862c9483f0ba1a8f79b03b7e04b15) verified by cross-lineage Gemini Neon Verifier (cad58689, VERIFIED) and reviewed by separate Gemini Neon Reviewer (7330c2b4, APPROVED P0:0 P1:0) with 5/5 GitHub Actions CI green. Native cloudflare:workers tracing.enterSpan wraps worker setup and 5 hot-path spans with strict attribute scrubbing and fail-open fallback; direct person-link and dual-host Node/workerd proofs remain green. Live Cloudflare staging trace export awaits staging deploy. <a href="../projects/2026-11-people-without-relay/index.html#DEL-22">Read evidence</a> <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-22">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_23" label="DEL-23 · M2c-2: All-pages performance verification loop in verify-auth"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-19.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-19">DEL-19 · Browser person pages connect directly to central over the person WebSocket (no auth-service client routing)</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add pnpm verify:sign-in:perf CLI measuring signed-out deployed routes with deterministic median/p95 summaries and 0o600 zero-secret JSON reports</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add Playwright Chromium page-performance.host.e2e.test.ts covering all 6 routes (/sign-in, /me, /organization-admin, /people, /approvals, /device) on Node and workerd with structural invariants</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Document page-performance CLI and dual-host E2E invariants in .agents/skills/verify-auth/references/page-performance.md and SKILL.md</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>PR #69 (5ae0e3d2743077de18b2ab85bea0c9590281477f) verified by cross-lineage OpenAI Terra Verifier (01a250ef, VERIFIED, 37/37 unit tests + inline chunk-interleaving probe) and reviewed by OpenAI Sol Reviewer (01a250dc, APPROVED P0:0 P1:0 P2:0) with 5/5 GitHub Actions CI green. Dual-host page-performance.host.e2e.test.ts passed 2/2 on Node and Cloudflare workerd measuring all 6 routes with zero console/page/asset errors and asserting wsTokenMintCount === 1 and wsConnectCount === 1 on /organization-admin. <a href="../projects/2026-11-people-without-relay/index.html#DEL-23">Read evidence</a> <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-23">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_24" label="DEL-24 · M2c-3: Route-level bundle splitting, HTML viewerPersonId bootstrap, and WS token pre-boot"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-23.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-23">DEL-23 · M2c-2: All-pages performance verification loop in verify-auth</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Split monolithic sign-in-pages-island into 6 Rolldown ESM route entries + content-addressed in-memory chunks under strict nonce CSP</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Bootstrap authenticated viewerPersonId into /organization-admin HTML state, eliminating redundant GET /api/auth/get-session (1 -&gt; 0)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Emit Central &lt;link rel=preconnect&gt; and nonced inline POST /ws/web-token pre-boot on WS-backed pages, consumed once on initial person-link dial</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Prove JS payload reduction (-14% to -41.5%) and WS mint start offset reduction (-78.5% to -86.3%) on Node and workerd with zero CSP/console/asset errors</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>PR #72 (5e517fa3495b6541b276e7c6e2517101d86d0aed) verified by cross-lineage Gemini Neon Verifier (23f521d6, VERIFIED: 12/12 pnpm check, 126/126 targeted unit tests, 8/8 dual-host E2E) and reviewed by separate Gemini Neon Reviewer (7debc4cd, APPROVED P0:0 P1:0 P2:0) with 5/5 GitHub Actions CI green. On Cloudflare workerd: /sign-in JS 965 KB -&gt; 564 KB (-41.5%), /device 965 KB -&gt; 666 KB (-31.0%), /approvals 965 KB -&gt; 790 KB (-18.1%) with wsMintStartOffsetMs 111.81 ms -&gt; 18.48 ms (-83.5%), /organization-admin 965 KB -&gt; 811 KB (-15.9%) with getSessionCount 1 -&gt; 0 and wsMintStartOffsetMs 115.84 ms -&gt; 24.89 ms (-78.5%); strict script-src &#39;nonce-&lt;hex&gt;&#39; CSP preserved with 0 console/page/asset errors. <a href="../projects/2026-11-people-without-relay/index.html#DEL-24">Read evidence</a> <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-24">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_19" label="DEL-19 · Browser person pages connect directly to central over the person WebSocket (no auth-service client routing)"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-17.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-17">DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="2" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Move browser person pages directly onto central&#39;s person WebSocket after auth (no client routing through auth service, per D1)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Use hand-written browser WebSocket TypeScript shapes checked against real central (owner decision D1, 28 Nov)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>Case 1 (Switchboard f44e320c1 plus #62 at 38ea3e3, Verifier codex-local 01a24c0b, Reviewer codex-local 01a24ca7): the browser pages (/organization-admin, /approvals, /device) mint a single-use person-ws-web token (60 s, configured centralWebLinkAudience, no cnf) and connect straight to Central&#39;s /ws/web; the auth service does not route client frames. Unit 133/133 and 253/253, host e2e N10 2/2 and person-link 8/8, Switchboard CI green. A live run on the a03 staging pair at tree-identical 359fc360 decided an approval in real Chromium over Central&#39;s /ws/web, and the Mac received the ending. Case 2 (Central main CI 47682116121, product-identical to 959fac3cd, Verifier codex-local 01a24c4b): on both Tokio and workerd, wrong or missing Origin returns 403; missing, expired, replayed or wrong-audience tokens return 401; a non-member returns 401; a non-upgrade request returns 405. Case 3 (DEL-20): no push from Central to sign-in on revocation; a revoked machine&#39;s next token decision returns enrollmentNotActive. Limits: a cnf claim is refused only structurally (PersonLinkClaims uses deny_unknown_fields and has no cnf field, fleet-signin/src/person_proof/link_token.rs:56-88), with no dedicated host test. Replay and non-member refusals are shown on the Web route only, not the CLI route. Switchboard&#39;s 8 real-Central host e2e cases were skipped locally. <a href="../projects/2026-11-people-without-relay/index.html#DEL-19">Read evidence</a> <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-19">Open deliverable</a></footer>
+</div></ex-overview-details></div>
+  </ex-document>
+</body>
+</html>

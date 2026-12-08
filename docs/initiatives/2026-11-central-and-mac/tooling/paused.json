@@ -1,0 +1,16 @@
+{
+  "about": "Deliverables that are started and that nobody is working on. The typed states cannot say this, so the Lead keeps this list by hand and the overview generators read it. Key: deliverable id. Value: since when and why, in one short phrase. Remove an entry the day work resumes.",
+  "asOf": "2026-12-01",
+  "paused": {
+    "harness-contract/DEL-07": "paused 27 Nov by the owner's stop, until the layout is agreed",
+    "harness-contract/DEL-06": "paused 27 Nov by the owner's stop, until the layout is agreed",
+    "session-stream/DEL-11": "D20 & D22 decided 1 Dec; awaiting owner Stage 1 sign-off & acceptance line (Round 3 review clean)",
+    "people-without-relay/DEL-06": "superseded/withdrawn by direct person WebSocket under D1 (28 Nov) — historical forwarder merged at 79d4b4a79, awaiting Demistify P0 withdrawn status",
+    "people-without-relay/DEL-09": "paused: nobody on it on 27 Nov",
+    "people-without-relay/DEL-18": "paused: nobody on it on 27 Nov",
+    "sessions/DEL-02": "superseded/withdrawn by sessions/DEL-14 and DEL-16 — awaiting Demistify P0 withdrawn status",
+    "sessions/DEL-16": "PR 4a merged (7dbb84f29); PR 4b awaiting owner table choice in session-persistence-step-2.html",
+    "approvals/DEL-05": "superseded/withdrawn by people-without-relay/DEL-09 — awaiting Demistify P0 withdrawn status",
+    "mac-cutover/DEL-09": "superseded/withdrawn by mac-cutover/DEL-11/R43 — awaiting Demistify P0 withdrawn status"
+  }
+}

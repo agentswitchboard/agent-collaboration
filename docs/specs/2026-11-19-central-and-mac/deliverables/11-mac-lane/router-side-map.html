@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Router side: what is where, what the Host is doing, and where it should be</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Router side: what is where, and where it should be</h1>
+<p><strong>In one sentence:</strong> the Host crate is supposed to start and orchestrate other processes and wire components together, and today it holds about 19,000 lines of session and delivery logic, of which pull request 291, my pull request, added about 14,500.</p>
+<ex-callout title="This is mine" tone="risk">
+<p>The separation on the Mac side is the Mac Lead's job. Pull request 291 put the Host half of the session controller, its database writes, four state machines and a larger request layer into the Host crate, and I accepted the request layer that was already there without asking whether it belonged. This page is the first cut of the map, written from sizes I measured and one inventory I commissioned; a second, independent inventory of the whole Host crate is running now and its facts replace anything here that they contradict.</p>
+</ex-callout>
+
+<section id="programs">
+<h2>The programs on the Mac</h2>
+<ex-mermaid id="programs-pic" label="Which programs run, and who starts them" data-width="canvas"><script type="text/plain">
+flowchart LR
+  you["You, or an agent"] --> cli["agent-collaboration<br/>agent-sessions<br/>(command-line programs)"]
+  you --> mcp["MCP tools<br/>(the collaboration API)"]
+  cli --> host
+  mcp --> host
+  subgraph host["codex-router host: ONE PROCESS. Everything about sessions runs in here."]
+    w["Start-up and wiring"]
+    s["Session control, requests,<br/>delivery, the MCP server"]
+  end
+  host -->|"starts"| proxy["codex-router serve<br/>(the model-traffic router)"]
+  host -->|"starts"| app["Codex app-server"]
+  host -->|"starts"| claude["Claude ACP program"]
+  host -->|"starts"| cursor["Cursor ACP program"]
+  class s slot2
+</script></ex-mermaid>
+<ex-markdown id="programs-table" label="Programs"><script type="text/markdown">
+| Program | Started by | Entry crate | What it is for |
+| --- | --- | --- | --- |
+| `codex-router serve` | the Host, or by hand | `codex-router-cli`, logic in `codex-router-proxy` | Model traffic: accounts, quota, forwarding |
+| `codex-router host` | you | `codex-router-cli`, then `codex-router-host` | Starts and owns the programs below. Today it also runs all session logic in its own process |
+| Codex app-server | the Host | upstream Codex | Codex's own threads |
+| Claude ACP program | the Host | upstream Node package, launched through `acp-client-runtime` | One per harness; hosts many Claude sessions |
+| Cursor ACP program | the Host | Cursor's own, launched through `acp-client-runtime` | Same for Cursor |
+| `agent-collaboration`, `agent-sessions` | you, or an agent | the `agent-collaboration` crate | Command-line clients of the collaboration API |
+| The MCP server | runs inside the Host process | `collaboration-mcp` | The collaboration API as tools |
+</script></ex-markdown>
+<p>The process table comes from the builder's reading of start-up at main <code>c172f363b</code>; it is not an observed list of running processes. <strong>You said "3 MCP services". I found one MCP server in the workspace</strong> (<code>collaboration-mcp</code>) and three installed programs (<code>codex-router</code>, <code>agent-collaboration</code>, <code>agent-sessions</code>). If you mean three other things, name them and I'll map those; the independent inventory is listing every MCP server and every installed program.</p>
+</section>
+
+<section id="onion">
+<h2>The onion today: the outside ring is the biggest</h2>
+<p>Dependencies should point inward: the outer ring knows the inner rings, never the reverse. The outer ring should be the thinnest, because it only starts things and wires them. Lines are production code, not counting tests.</p>
+<ex-mermaid id="onion-now" label="Today, by ring" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph r4["RING 4, OUTSIDE: programs and wiring. Should be thin."]
+    host["codex-router-host · 33,900 lines<br/>about 19,000 of them are session and delivery logic"]
+    cli["codex-router-cli · 15,600"]
+    subgraph r3["RING 3: the application (use cases, tools)"]
+      svc["collaboration-service · 4,000"]
+      mcp["collaboration-mcp · 3,800"]
+      subgraph r2["RING 2: runtimes and adapters (tasks, I/O)"]
+        acr["acp-client-runtime · 13,300<br/>runs the session controller's task"]
+        apa["acp-provider-adapters · 1,300"]
+        crt["collaboration-runtime · 13,000"]
+        caa["codex-acp-adapter · 5,800"]
+        cni["codex-native-integration · 4,900"]
+        subgraph r1["RING 1, CENTRE: types and pure rules"]
+          psm["provider-session-machines · 10,400<br/>session state machines and the controller's reducer"]
+          sem["session-event-model · 2,200"]
+          cp["collaboration-protocol · 4,300"]
+          cc["collaboration-contracts · 1,200"]
+          smc["state-machine-core · 200"]
+        end
+      end
+    end
+  end
+  class host slot2
+</script></ex-mermaid>
+<p>The session controller is split across three rings: its pure rules in the centre (<code>provider-session-machines</code>), its task in ring 2 (<code>acp-client-runtime</code>), and everything that connects it to callers and to the database in the outside ring, in the Host. The Host depends on thirteen of these crates and is depended on only by the command-line crate, which is right for a wiring crate; what is wrong is what it holds.</p>
+</section>
+
+<section id="inside">
+<h2>What is inside the Host crate</h2>
+<p>Every top-level module, grouped by what it does. I grouped them from their names, their first lines and their sizes; the independent inventory will confirm each one against the code. Sizes add up to the crate's 32,700 lines.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Kind</th><th scope="col">Lines</th><th scope="col">Modules</th><th scope="col">Belongs in the Host?</th></tr></thead>
+<tbody>
+<tr><td><strong>Session control and requests</strong></td><td><strong>about 17,200</strong></td><td>the operation supervisor (7,300); the session controller's Host half: door, execution, storage, registry, calls, publication, ingress, recovery, evidence (3,900); its database lane and dispatch (1,100); four state machines, custody, settlement, the dispatch permit, the queue registry (2,000); the session command port, session loading and setup (1,600); cache warming (800); work folders, model catalog, settings section, the approval port (500)</td><td><strong>No.</strong> None of it starts a process or wires a component.</td></tr>
+<tr><td><strong>Message delivery and routing</strong></td><td>about 2,100</td><td>delivery to Claude, Cursor and Codex sessions (1,300); Claude Code peer delivery (450); route claims and route composition (330)</td><td><strong>No.</strong></td></tr>
+<tr><td>Starting, stopping and watching other programs</td><td>about 7,000</td><td>the lifecycle owner (2,850); the managed app-server, restarts, shutdown, replacement; starting the harness programs; finding the Claude executable and its launch environment; child diagnostics; update preparation; lifecycle state and telemetry</td><td><strong>Yes.</strong> This is the Host's job.</td></tr>
+<tr><td>Wiring</td><td>about 2,500</td><td>the collaboration runtime's start-up composition and lifecycle (2,000); provider start-up composition (480)</td><td><strong>Yes</strong>, to the extent it only constructs and injects. Not yet checked line by line.</td></tr>
+<tr><td>The Host program's own configuration and files</td><td>about 1,800</td><td>host configuration, the single-instance lock, ports, router settings, operator messages and connection</td><td>Yes.</td></tr>
+<tr><td>Network exposure</td><td>about 1,300</td><td>Tailscale: exposure, its process, its status</td><td>Its process, yes. The rest: to decide.</td></tr>
+<tr><td>Credentials</td><td>about 730</td><td>auth file reload, login reload, credential migration, identity resolution</td><td>To decide.</td></tr>
+</tbody>
+</table>
+</div>
+<ex-callout title="What pull request 291 added to the Host" tone="changed">
+<p>Between main before it (<code>188fb3d55</code>) and after it (<code>c172f363b</code>), production code in the Host crate changed by <strong>+14,550 and −2,870 lines</strong>. That is the session controller's door, registry, storage, execution and database lane; the growth of the request layer through eight review rounds; and the state machines I moved in on 21 November. All of it is in the first row above.</p>
+</ex-callout>
+<p><strong>Schema in the Host.</strong> You said none of the schema work should be in the Host. I have not yet listed the serialized, stored or wire types defined in this crate; the independent inventory is doing exactly that (every type that is serialized, stored or sent, and every SQL statement). The Schema Lead's current work (pull requests 316, 317, 323) sits in a vendor-protocol crate and touches no Host file.</p>
+</section>
+
+<section id="how">
+<h2>How it got there</h2>
+<ul>
+<li><strong>23 September, pull request 72.</strong> The Host already launched the harness programs. The first code that accepted and settled a request to them, 1,144 lines, was put beside the launcher, described as "Host-owned admission and settlement".</li>
+<li><strong>September to November.</strong> Delivery routes and the session command port were added next to it. The request layer grew to 7,300 lines.</li>
+<li><strong>26 October, your crate design.</strong> It says the Host is composition: it builds every component once and injects. It placed the collaboration modules; the harness logic already in the Host was not in its list and stayed.</li>
+<li><strong>21 November, pull request 291.</strong> I added the session controller's Host half to the Host crate, because the request layer it talks to was there, and then moved four state machines in after you told me machines live with their logic.</li>
+</ul>
+<p>Each change went next to the code it needed to call. The question "should that code be in the Host at all" was mine to ask, and I didn't ask it.</p>
+</section>
+
+<section id="target">
+<h2>Where things should be</h2>
+<ex-mermaid id="onion-target" label="Target, by ring" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph t4["OUTSIDE: programs and wiring. Thin."]
+    thost["codex-router-host · about 10,000<br/>starts and watches programs; builds components and injects them; nothing else"]
+    subgraph t3["The application"]
+      tsvc["collaboration-service, collaboration-mcp<br/>use cases and tools"]
+      subgraph t2["Runtimes: tasks and I/O"]
+        tsr["Harness session runtime:<br/>the controller's task, its door and registry,<br/>its database lane, the command port, cache warming"]
+        tdel["Delivery and routing between sessions"]
+        tad["Harness adapters (one per harness)<br/>and the wire decoding the Schema Lead owns"]
+        subgraph t1["CENTRE: types and pure rules"]
+          tsm["Harness session rules: every session state machine,<br/>the controller's reducer, a request's own states"]
+          tty["Wire, stored and tool types"]
+        end
+      end
+    end
+  end
+  class thost slot1
+  class tsr,tsm slot1
+</script></ex-mermaid>
+<ex-markdown id="target-table" label="Where each kind goes"><script type="text/markdown">
+| What | Today | Where it should be | Notes |
+| --- | --- | --- | --- |
+| Starting and watching programs; wiring; the Host's own config | Host | **Host** | The only things that stay |
+| The session controller: task, door, registry, storage, lane, command port, loading, cache warming | split: rules in `provider-session-machines`, task in `acp-client-runtime`, the rest in the Host | **one home for harness session control**, in two layers: pure rules in the centre, the runtime around them | The Schema Lead already plans to move the machines, the reducer and the task into the controller's crate; the Host half joins them there. One home or two crates is the thing to settle with you |
+| The request layer in front of the session controller (the operation supervisor) | Host, 7,300 lines | **mostly deleted, not moved** | See <a href="../11a-session-control/request-ownership.html">Who owns a request</a>. The inventory found the harness-wide blocking rule dates from pull request 72 with no stated reason, and found no harness behaviour that needs it. What survives (request ids, the write-ahead note, lookup by id) belongs to the session controller's home |
+| Delivery and routing between sessions | Host | **`collaboration-runtime`**, beside the mail runtime, or the session runtime's entry | To settle |
+| Serialized, stored and wire types; SQL | some in the Host (not yet listed) | **the protocol and contracts crates, and the Schema Lead's vendor-protocol crate** | None in the Host |
+| State machines | six in `provider-session-machines`, four in the Host | **with the code that drives them**, which is the session controller's home for all ten | Moving four into the Host this morning was the wrong direction |
+</script></ex-markdown>
+</section>
+
+<section id="scope">
+<h2>Scope of the work, first cut</h2>
+<ex-markdown id="scope-table" label="Scope"><script type="text/markdown">
+| Step | What | Size | Leaves main working? |
+| --- | --- | --- | --- |
+| 1 | **Finish the map.** The independent inventory: every Host module confirmed, every type and SQL statement in the Host, every piece of state and every task it owns, what the 26 October design placed | hours, running now | n/a |
+| 2 | **Agree the homes** with you on this page: one home for harness session control (and its name), where delivery goes, what "wiring" may contain | a conversation | n/a |
+| 3 | **Simplify before moving:** collapse the request layer into the session controller (a request belongs to its session controller), so 7,300 lines are mostly deleted and not carried | design set and review first; then about 3,000 lines replaced | yes, in small pull requests |
+| 4 | **Move session control out of the Host** into its home: the door, registry, storage, lane, command port, loading, cache warming, the machines | about 10,000 lines moved, little changed | yes: moves with their tests, one area per pull request |
+| 5 | **Move delivery and routing out** | about 2,100 lines | yes |
+| 6 | **Move schema out** | size unknown until the inventory | yes |
+| 7 | **A check that keeps it out:** the architecture test fails if the Host crate defines a state machine, a stored or wire type, or a long-lived session task, and its size has a ceiling | small | yes |
+</script></ex-markdown>
+<p><strong>Order matters for step 3 and 4.</strong> Moving first and simplifying after would relocate thousands of lines that are about to be deleted. Simplifying first means the old layer stays in the Host a little longer while it shrinks.</p>
+<p><strong>What I stopped:</strong> review of the follow-up pull request 329 and all further work on the old request layer. Pull request 329 stays open and untouched until this is scoped.</p>
+<p><strong>What I don't know yet:</strong> what in the Host's "wiring" is really logic; which types and SQL live in the Host; whether credentials and Tailscale status belong to the Host; and which three MCP services you mean.</p>
+</section>
+</ex-document>
+</body>
+</html>

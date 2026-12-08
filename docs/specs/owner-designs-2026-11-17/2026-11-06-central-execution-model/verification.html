@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Verification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Central execution model: Verification and journeys</h1>
+
+<p><strong>Every obligation is proven by a real journey against a running system, not by unit tests alone.</strong> The rig is two debug Routers, plus central running on the local Cloudflare runtime (workerd) and on Tokio. Tokio journeys use an injected clock; workerd and staging use real alarms with short intervals. Staging Cloudflare covers the real platform and the cutover rehearsal.</p>
+
+<ex-callout title="Revision 2" tone="decision" icon="shield-check">
+<p>Revision 3 adds J17–J24 from the two reviews: a full window with a silent peer, alarm races, a corrupt due item on a quiet object, owed work without a socket, a holder that never answers, a released Router with many notices, answers matched after a nap, and idle cost with real Routers. J13 rebuilds only at quiescent points; J15 counts keepalive with Router polls off.</p>
+</ex-callout>
+
+<h2 id="rig">The rig</h2>
+<ex-mermaid id="rig-diagram" label="Verification rig"><script type="text/plain">
+flowchart LR
+  A["Debug Router A<br/>(isolated Host)"] <--> C1["Central on local workerd<br/>(real Durable Objects and alarms)"]
+  B["Debug Router B<br/>(isolated Host)"] <--> C1
+  A <-.-> C2["Central on Tokio<br/>(injected clock)"]
+  B <-.-> C2
+  R["Routers on the release before D3 (0.1.134)"] <-.-> S["Staging Cloudflare central"]
+</script></ex-mermaid>
+<p>Built on the <code>verify-codex-router</code> skill's debug-Router and local-central journeys. Never production, never the main accounts.</p>
+
+<h2 id="controls">Controls the rig needs</h2>
+<table>
+<thead><tr><th>Control</th><th>Status</th><th>Where it hooks in</th></tr></thead>
+<tbody>
+<tr><td>Disable alarm delivery on one object</td><td>needed</td><td>Conformance build of the Cloudflare and Tokio shells: drop <code>Alarm</code> events</td></tr>
+<tr><td>Outbound-call log per event</td><td>needed</td><td>Conformance hook around the shells' send path, tagged with the event that sent it</td></tr>
+<tr><td>Fault injection: fail <code>next_due</code> for one owner; fail the alarm write; fail a failures-table write; fail a physical socket close</td><td>needed</td><td>Conformance fault switches in DueOwner, AlarmSetter, HealthReport and the session-end owner</td></tr>
+<tr><td>Cut points: after an effect commits but before its answer is saved; between mailbox handoff and receipt</td><td>needed</td><td>Conformance pause points in run_unit's post-commit send</td></tr>
+<tr><td>Stored-alarm readback</td><td>exists on Cloudflare; needed on Tokio</td><td>Cloudflare: conformance admin read. Tokio: readback of <code>TokioWakeTimer</code>'s pending deadline</td></tr>
+<tr><td>Kill and restart central</td><td>exists</td><td>The debug-host driver (Tokio); workerd process restart with persisted state</td></tr>
+<tr><td>Rebuild before every event</td><td>needed</td><td>Tokio shell, conformance feature: drop the object's core instance and rebuild it from storage before each event (R18)</td></tr>
+<tr><td>Construction counter</td><td>needed</td><td>One log line per object construction on both shells; on workerd and staging it shows each wake from hibernation</td></tr>
+<tr><td>Pending-work probe</td><td>needed</td><td>Tokio: the object reports outstanding tasks and timers after each event, excluding its own alarm timer. Cloudflare: inferred from hibernation (construction counter after an idle gap)</td></tr>
+<tr><td>Handler invocation count</td><td>exists</td><td>Workers observability on staging; workerd logs locally</td></tr>
+</tbody>
+</table>
+
+<h2 id="journeys">Journeys</h2>
+<table>
+<thead><tr><th>Journey</th><th>Steps</th><th>Passes when</th><th>A wrong build shows</th><th>Proves</th></tr></thead>
+<tbody>
+<tr id="j1"><td><strong>J1 Every request kind answers without alarms</strong></td><td>Alarm delivery off. Routers run each request kind: Hello/Welcome, status, query, ack, preview, Copy read and write, forward, notice append, session end, mail submit</td><td>Every kind is answered</td><td>A kind that still hides behind a job never answers</td><td>R1</td></tr>
+<tr id="j1b"><td><strong>J1b Alarms send only due work</strong></td><td>Real alarms on. Create due items of each kind, then let only the alarm fire</td><td>Every outbound call during an alarm event belongs to a due item</td><td>Any other call logged during an alarm fails it</td><td>R2</td></tr>
+<tr id="j1c"><td><strong>J1c An answer in flight doesn't block</strong></td><td>Hold a Project publication's <code>Published</code> answer; meanwhile send other requests on the same socket; then release it</td><td>The other requests are answered while it's held; the publication completes when the answer arrives</td><td>Whole-event serialization stalls everything until timeout</td><td>R1, R7</td></tr>
+<tr id="j2"><td><strong>J2 The Nov 5 case</strong></td><td>Seed machine A with Sunclaw's shape (cleared through 98, notices 99–120), a stale past alarm and owed items. Push past expiry; send one frame</td><td>The alarm is replaced on that frame; owed items finish; 99–110 removed, 111–120 kept</td><td>The stale alarm stays; nothing runs</td><td>R5, R8</td></tr>
+<tr id="j2b"><td><strong>J2b The alarm is right after every failure</strong></td><td>For each fault: <code>next_due</code> failing for one owner, the alarm write failing on a frame, the alarm write failing on an alarm event, a failures-table write failing. Read back the stored alarm after each event</td><td>Healthy owners keep their wake; the failing owner retries at the next slot; a failed write on an alarm event is retried by the platform</td><td>A missing or late alarm after any fault</td><td>R5, R7</td></tr>
+<tr id="j2c"><td><strong>J2c Quiet object after a failed alarm write</strong></td><td>No prior alarm. A frame accepts new mail; fail the end-of-event alarm write once; clear the fault; send nothing more</td><td>The mail is pushed at its time with no other event</td><td>A quiet object with accepted work and no alarm</td><td>R5, R8</td></tr>
+<tr id="j3"><td><strong>J3 One machine's bad data</strong></td><td>In one Fleet object, corrupt machine A's notice state. Mail flows A↔B and B↔C, and B sends Hello</td><td>B and C keep flowing; B is welcomed; A's other work runs; health shows A's error with kind and subject</td><td>Another machine's work stops</td><td>R7, R11</td></tr>
+<tr id="j4"><td><strong>J4 Idle costs nothing</strong></td><td>All work done; one hour with no traffic</td><td>Zero alarm invocations; no stored alarm</td><td>Any tick</td><td>R6</td></tr>
+<tr id="j5"><td><strong>J5 Cadence</strong></td><td>Tokio, injected clock: 100 items due at once; one item due at T with no traffic; 1,200 items due at once; a duplicate alarm and a central restart within 30 s of a batch</td><td>100 run in one batch; the single item runs by T + 30 s; 1,200 take three batches; no second batch inside 30 s while the object stays in memory; after a restart at most one extra batch</td><td>Per-item alarms, or a second batch after restart</td><td>R3, R4</td></tr>
+<tr id="j5b"><td><strong>J5b Due work under steady traffic</strong></td><td>Alarm delivery off. Create a due item; once its slot opens, send frames every second</td><td>The item runs on a frame, within one interval</td><td>Due work that only runs on alarms never runs</td><td>R4</td></tr>
+<tr id="j3b"><td><strong>J3b A long operation keeps going while cleanup fails</strong></td><td>Start a registration; make notice cleanup fail for every machine; let the workflow's next step come due</td><td>The step runs and its effect lands; cleanup's error is in health</td><td>A long operation stuck behind cleanup</td><td>R7, R10</td></tr>
+<tr id="j6"><td><strong>J6 Recipient offline</strong></td><td>Stop Router B. A sends 10 messages. Start B</td><td>Each arrives once after B's Welcome; A gets every report</td><td>Duplicates or lost messages</td><td>R8, R9</td></tr>
+<tr id="j6b"><td><strong>J6b Large backlog on reconnect</strong></td><td>Stop Router B; A sends 1,000 messages; meanwhile C keeps chatting with A; start B, and A sends one more message</td><td>At most 32 of B's items are ever unanswered at once; B receives all 1,001 once, in the order your decision sets (option A: send order per sender); C's traffic keeps flowing during the drain; health shows B's backlog shrinking</td><td>A burst of 1,000, out-of-order delivery, or C stalled</td><td>R8, R9, R15</td></tr>
+<tr id="j7"><td><strong>J7 Answer lost after the effect</strong></td><td>For each owed owner (mail push, Project and Machine status publication, directory summary, claim settlement, session end): pause after the effect commits at the receiver and before its answer is saved; kill and restart central</td><td>Each completes once; the receiver drops the repeat by effect id; non-repeating local delivery reconciles before any redispatch</td><td>A second effect, or a stuck owed record</td><td>R8, R9</td></tr>
+<tr id="j7b"><td><strong>J7b Lost final status hint</strong></td><td>Drop the last status hint to Router A, and separately the last notice to an upgraded Router B; keep both connections up; change nothing else</td><td>A converges at the next retry time with no other traffic and no poll; the owed status is retired after A's ack, and nothing is re-sent after that</td><td>A never learns the status (the removed poll hid this)</td><td>R9</td></tr>
+<tr id="j7c"><td><strong>J7c Revocation with a quiet peer</strong></td><td>Revoke machine A; fail the first physical close; A sends nothing</td><td>The close is retried and completes; A's later frames are refused</td><td>An open connection for a revoked machine</td><td>R8</td></tr>
+<tr id="j8"><td><strong>J8 Stuck shows as stuck</strong></td><td>Block one owed record's receiver until it has failed 3 attempts</td><td>Admin health says stuck for A, with count, oldest age and last error</td><td>"Healthy" while overdue</td><td>R11</td></tr>
+<tr id="j9"><td><strong>J9 Only long operations on the engine</strong></td><td>List durable-steps' registered kinds; run a registration and a move</td><td>Only the U6 kinds are registered; both complete; their due times drive the alarm</td><td>Any other kind registered</td><td>R10</td></tr>
+<tr id="j10"><td><strong>J10 Both runtimes</strong></td><td>Run every journey whose target names both shells against Tokio central and workerd; J5 is Tokio-only (injected clock); J14, J15 and J24 are workerd/staging-only</td><td>Same results</td><td>Any difference</td><td>R12</td></tr>
+<tr id="j11"><td><strong>J11 Released Routers</strong></td><td>Two Routers on the release before D3 (0.1.134, the first that talks to D1 central) against staging central on the new code; every wire operation they use. Not 0.1.125: it cannot decode D1's board notices, and the D1 cutover retires it</td><td>All succeed</td><td>A wire change</td><td>R13</td></tr>
+<tr id="j12"><td><strong>J12 Cutover rehearsal</strong></td><td>Production-shaped data in staging, with work in flight of every kind; run the cutover</td><td>Kept tables unchanged; job rows and undelivered mail dropped; machines reconnect without re-enrolling; directory summaries and half-settled claims rebuilt; boards, mail and moves work end to end afterwards</td><td>A changed kept table, a forced re-enrollment, or a stale summary</td><td>R14</td></tr>
+<tr id="j13"><td><strong>J13 Rebuilt at every quiescent point</strong></td><td>Tokio with the rebuild switch on (rebuild only when no event or call is in progress); run every Tokio journey, including J3b, J9, J21 and J23</td><td>Same results as without it</td><td>Any behavior that relied on memory: a lost window count, a lost reply, a missed retry</td><td>R18</td></tr>
+<tr id="j14"><td><strong>J14 Hibernates with Routers connected</strong></td><td>workerd, then staging: two Routers connected, nothing due; wait past the platform's idle time; then send one frame</td><td>Tokio probe shows no task or timer other than the object's alarm timer after each event; on workerd and staging the frame causes a new construction (the object had hibernated) and is answered; the sockets stayed connected</td><td>No new construction (something kept it awake), or a dropped socket</td><td>R17, R6</td></tr>
+<tr id="j15"><td><strong>J15 Keepalive doesn't wake</strong></td><td>Staging: two link-health Routers connected and idle for one hour, sending protocol pings, with their application polls disabled</td><td>Zero handler invocations for the hour; both links stay connected</td><td>Invocations at the ping rate</td><td>R19</td></tr>
+<tr id="j16"><td><strong>J16 Order (decided)</strong></td><td>A sends 200 messages to B in a burst, then 200 while B is stopped, then B starts; also hold B's delivery of item 1 after both 1 and 2 are accepted, restart B's Router mid-lane, send two messages between two sessions on the same machine, and have item 1 come back held while item 2 is accepted, then release the session (with a Router restart in between)</td><td>B applies each sender's items in send order, both times</td><td>Any inversion within one sender→recipient pair</td><td>R16</td></tr>
+<tr id="j17"><td><strong>J17 Full window, silent peer</strong></td><td>Stop B from answering without closing its socket; A sends 200 messages; then drop B's connection without a close event and keep B offline for an hour</td><td>While connected: at most 32 in flight; resends follow the backoff (30 s, 1, 2 … 10 min); alarm firings match backoff steps, not one per 30 s; nothing new is sent while full. While offline: no alarms from B's rows</td><td>An alarm every 30 s, or more than 32 in flight</td><td>R15, R6</td></tr>
+<tr id="j18"><td><strong>J18 Alarm races</strong></td><td>Tokio with causal hooks: a unit commits an earlier due time while another event's recompute is about to run; a long operation lowers the alarm during a step; then a recompute runs</td><td>The stored alarm is always the earliest due time; no recompute writes back a stale value; two events can't both start one batch</td><td>A lost or later wake</td><td>R5, R3</td></tr>
+<tr id="j19"><td><strong>J19 Corrupt due item, quiet object</strong></td><td>Corrupt one expired notice so expiry can't remove it; send nothing; rebuild the object; read health</td><td>Alarm firings follow the <code>central_work_attempts</code> backoff; health shows stuck with the error class, message and first-failure time, the same after the rebuild; other machines unaffected</td><td>An alarm every 30 s, or health losing the error after a nap</td><td>R7, R11, R6</td></tr>
+<tr id="j20"><td><strong>J20 Owed work without a socket</strong></td><td>A Copy object with no traffic: fail its directory-summary call once. Separately, fail a session end's physical close and a claim settlement once, with the peer quiet</td><td>Each is retried at its stored retry time and completes, with no inbound traffic</td><td>The work never retried</td><td>R8</td></tr>
+<tr id="j21"><td><strong>J21 A holder that never answers</strong></td><td>Start a move; the old holder never answers the release. Separately, a Copy ack that never commits</td><td>The step reaches its timeout and the engine retries it, as today; other frames are answered meanwhile; after the event no timer remains</td><td>A step hanging forever, or the object never sleeping</td><td>R10, R17</td></tr>
+<tr id="j22"><td><strong>J22 Released Router, many notices</strong></td><td>A Router on the release before D3 (0.1.134) with 100 retained notices and 50 queued messages reconnects and stays connected for an hour</td><td>All 50 messages arrive as single pushes; never more than 32 in flight; notices caught up on Welcome as today; no notice resends and no notice wakes during the hour</td><td>Mail stuck behind notices</td><td>R13, R15</td></tr>
+<tr id="j23"><td><strong>J23 Answers matched after a nap</strong></td><td>Two Project publications in flight; rebuild the object between send and answer; answers arrive out of order; then a late answer from a replaced connection and one for an older revision. Also a forwarded post answered by its holder, and a holder release answered during a move</td><td>Each answer closes only its own row; the late ones change nothing and are logged</td><td>A wrong row closed, or a row never closed</td><td>R20</td></tr>
+<tr id="j24"><td><strong>J24 Idle cost with real Routers</strong></td><td>Staging: two Routers idle for one hour with their polls on</td><td>Invocations per hour recorded by cause (60 s refresh, 10 min status); none from keepalive or the alarm</td><td>Invocations from keepalive or an idle alarm</td><td>R6, R19 (baseline for decision 4)</td></tr>
+<tr id="j25"><td><strong>J25 A request never waits behind another operation</strong></td><td>Start a move whose old holder never answers; while its step waits, send a Register and a Claim from other machines</td><td>Both are answered with today's wire answers without waiting for the move's step</td><td>The Register waits until the move's step times out</td><td>R1, R10</td></tr>
+<tr id="j26"><td><strong>J26 Repeated failures are retired</strong></td><td>Tokio, injected clock: a cleanup item that always fails, and a push the receiver always refuses as retryable; advance 24 h; then an admin retry after fixing the cause</td><td>Backoff 30 s → 10 min while failing; at 24 h each is <code>given_up</code>, gets no more alarms and frees its window slot; the mail payload is still there and the sender still sees it pending; health shows both; the admin retry puts them back to waiting and they complete</td><td>Retries forever, or a retired item still waking the object</td><td>R11, R6, R15</td></tr>
+<tr id="j27"><td><strong>J27 Expired feed rows never leak to a reader</strong></td><td>Feed rows past 30 days, not yet deleted (fail the due source once); a board and a workspace write while pruning keeps failing; readers with cursors exactly at, one before and one after the effective floor; then with no rows expired and with every row expired</td><td>Both writes succeed; the reader is sent to a snapshot exactly as when rows were pruned; no hole, no expired row served; the next batch deletes them atomically</td><td>An expired row served, or a cursor landing in a gap</td><td>R7</td></tr>
+<tr id="j28"><td><strong>J28 Batches</strong></td><td>An upgraded Router: a 32-item push batch where item 3 is refused as mailbox-full; a mixed-type batch; a 2 MiB item; then a released Router with the same backlog</td><td>Results come back per item, echoing each <code>send_id</code>; item 3 alone retries; the mixed batch is refused; the big item goes alone; the agent sees items in array order; the released Router gets single pushes</td><td>One failing item failing the batch, an order inversion in normal traffic, or a batch to a released Router</td><td>R21, R16</td></tr>
+<tr id="j29"><td><strong>J29 Notice acknowledgment</strong></td><td>An upgraded Router acknowledges through 40; central issues 41–45; the Router misses 43; no poll runs</td><td>Central resends from 43 on the backoff until <code>applied_through</code> reaches 45, then the attempt row is gone; the Router never polls</td><td>A missed notice waiting for a poll, or resends after it caught up</td><td>R22</td></tr>
+</tbody>
+</table>
+
+<h2 id="d4-notes">D4 target and oracle notes (2026-11-08)</h2>
+<p>These come from the D4 proof-feasibility check. Each journey row above names its target, and that row governs. The plan's "Tokio and workerd" is the default for rows that don't name one.</p>
+<ul>
+<li><strong>Tokio-only rows stay Tokio-only.</strong> J5 (cadence), J13 (rebuild switch), J18 (causal hooks) and J26 (24 h retirement with an injected clock) run on Tokio. Workerd adds the same behavior wherever a clock or exact interleaving isn't the deciding check. J26 on workerd uses a row aged to the boundary: that proves the boundary rule, not 24 hours of production history. J14 runs on local workerd first, then on a staging slot.</li>
+<li><strong>Cadence versus rebuild (J5, J13).</strong> These are two separate cases. While the object stays resident, there's no second batch within 30 s. Each reconstruction may add at most one extra batch. Effects, window and retry rules still hold across every rebuild. Cadence memory doesn't have to survive eviction, and any extra batch beyond that allowance fails.</li>
+<li><strong>Delivery boundary (J6, J6b).</strong> D4 proves central's side: inbox custody on a real Router (held, then reported) and terminal routing of Report and status. Delivery to the agent, and its order, is D5's J16.</li>
+<li><strong>Lost close callback (J17).</strong> This is the platform's socket view. The socket is gone from the platform's inventory, or a restart dropped it, but no close event arrived. The scheduler reconciles from that inventory, so there are no retry alarms for B's rows. A peer that goes silent while still open is the separate backoff case. A network loss the platform still reports as open isn't claimed.</li>
+<li><strong>Holder replies (J21, J23).</strong> The reply is stored, then <code>drive_one</code> resumes the step (<a href="owed-work.html">Owed work</a>). J23 rebuilds only after the send event has finished; an active event or call is never killed and counted as hibernation.</li>
+<li><strong>Stale alarm on workerd (J2, J5b).</strong> Staleness is judged against the object's business clock. The driver pins that clock about an hour ahead and seeds a stored alarm 50 s behind it, so workerd's real <code>getAlarm</code> shows the stale value without the platform firing it. This proves the repair rule. It doesn't cover workerd's own delivery of an alarm that's past in wall time, which is Cloudflare's timing and is listed below as unverified.</li>
+</ul>
+
+<h2 id="limits">What stays unverified</h2>
+<ul>
+<li>Production behavior until the cutover deploy; J12 rehearses on staging only.</li>
+<li>Cloudflare's own alarm retry timing; journeys check that a retry happens, not when.</li>
+<li>Hibernation on Cloudflare is observed indirectly, through constructions after an idle gap; the platform doesn't report pending timers.</li>
+</ul>
+</ex-document>
+</body>
+</html>

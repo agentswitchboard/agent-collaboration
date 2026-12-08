@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M2c · Switchboard Web Performance &amp; Observability (Parallel after M2b · D128) — Central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <ex-milestone-overview src="../initiative.generated.json" milestone="M2c">
+      <div slot="intro"><p><strong>Outcome &amp; Proof of Done (<code>initiative/D128</code>, Review <code>c7d70662</code>):</strong> Parallel Switchboard-only milestone after M2b. Product repositories are separate from Router/TUI M3 (<code>agentswitchboard/switchboard</code> vs <code>codex-router</code> and <code>agentswitchboard-tui</code>). <strong>Persisted shared-surface writer serialization &amp; typed status:</strong> All three M2c deliverables are authored, merged on Switchboard <code>main</code> (<code>people-without-relay/DEL-22</code> PR <code>#67</code> <code>fa19e62db</code>, <code>people-without-relay/DEL-23</code> PR <code>#69</code> <code>5ae0e3d27</code>, <code>people-without-relay/DEL-24</code> PR <code>#72</code> <code>5e517fa</code>), and carry recorded Lead acceptance candidates in <code>design.ts</code>; in the typed dependency graph below, all three currently display <code>dependency-blocked</code> (<code>DEL-22</code> and <code>DEL-23</code> await upstream <code>people-without-relay/DEL-19</code>, and <code>DEL-24</code> awaits <code>DEL-23</code>), so <strong>M2c is not formally closed</strong> until upstream <code>DEL-19</code> typed acceptance clears. The separate Switchboard Verification &amp; Review Hardening track (PRs <code>#68/#71/#73/#74/#75</code>) merged and retired cleanly at <code>87334a20b</code>, releasing all write locks in <code>scripts/verify-auth/</code>. Switchboard UI Lead (<code>f680c58d</code>) now holds the sole active write surface on Switchboard Web UI for P1 <code>D119</code> approval cards (<code>session_admission</code> + <code>session_full_access</code>) in <code>switchboard-public.feat-p1-d119-session-approval-cards</code>. Closes the 3,040&nbsp;ms <code>/organization-admin</code> first-list latency captured in the 2026-12-07 production HAR across all three registered slices: (1) <code>people-without-relay/DEL-22</code> Cloudflare Workers OTel &amp; scrubbed <code>SignInTracer</code> (<code>fa19e62db</code>); (2) <code>people-without-relay/DEL-23</code> all-pages performance verification loop in <code>verify-auth</code> (<code>5ae0e3d27</code>); (3) <code>people-without-relay/DEL-24</code> Vite route-level bundle splitting, HTML <code>viewerPersonId</code> bootstrap, and WS token pre-boot (<code>5e517fa</code> — <code>/sign-in</code> &minus;41.5% JS, <code>/approvals</code> &minus;83.5% WS mint start, <code>/organization-admin</code> <code>getSessionCount</code> 1&rarr;0).</p><p><a href="../decisions.html#D128">Owner approval (D128)</a> · <a href="../milestones-directory.html">All milestones</a></p></div>
+    </ex-milestone-overview>
+  </ex-document>
+</body>
+</html>

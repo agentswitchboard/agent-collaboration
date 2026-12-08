@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Requirements · Workspace Collaboration (DEL-04 · M2b)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Multi-workspace collaboration</a> &rsaquo; <strong>Requirements</strong></p>
+    <h1>Requirements — Human Workspace Membership (DEL-04 · M2b)</h1>
+    <p class="lead">Multiple people in the same Switchboard organization need to work in their own workspaces without seeing or controlling every other workspace in the org — while still letting an Org Owner discover workspaces and explicitly join any workspace when governance or recovery requires it.</p>
+
+    <ex-callout tone="note" title="Four-document set for DEL-04 (M2b)">
+      <p><strong>Requirements</strong> (this page) &middot; <a href="specification.html">Specification</a> &middot; <a href="program-design.html">Program design</a> &middot; <a href="verification.html#del-04">Verification design</a> &middot; <a href="overview.html">Project overview</a>. Prior deliverables <code>DEL-01</code> (<code>N1</code>) and <code>DEL-02</code> (<code>N2</code>) remain recorded on <a href="index.html">Decisions &amp; records</a>.</p>
+    </ex-callout>
+
+    <h2 id="need">1. Owner Need</h2>
+    <p data-design-record="N3"></p>
+
+    <h2 id="journey">2. Everyday User Flow (Create &rarr; Invite &rarr; Work &rarr; Leave)</h2>
+    <ex-mermaid id="del04-user-flow" data-width="canvas" label="How people create, join, work in, and leave a workspace under D92 + D116"><script type="text/plain">
+flowchart LR
+  Create["1. Org Owner / Org Manager<br/>creates Workspace W (fresh 2FA)<br/>&rarr; auto-enrolled as active Workspace Manager"]
+  Invite["2. Active Workspace Manager<br/>adds colleague as Member or Manager (fresh 2FA)<br/>&rarr; Central verifies active org standing"]
+  Work["3. Active Member / Manager<br/>lists W, sees W sessions, bots, collaborations,<br/>and workspace approvals (DecideApproval)"]
+  Leave["4. Voluntary Leave (no 2FA)<br/>or Manager Removal (fresh 2FA)<br/>&rarr; immediate D92 cutoff, even for own sessions"]
+  OwnerDisc["Unjoined Org Owner<br/>discovers W in org list (notMember)<br/>&rarr; zero content access until JoinWorkspaceAsOwner"]
+
+  Create --> Invite --> Work --> Leave
+  Create -.-> OwnerDisc
+  OwnerDisc -.->|explicit audited self-join| Work
+</script></ex-mermaid>
+
+    <h2 id="personas">3. Who Uses This &amp; What Each Role Needs</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Person</th>
+            <th scope="col">What they need to do</th>
+            <th scope="col">What must stay closed</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Org Owner</strong></td>
+            <td>Create workspaces; discover every workspace in the org (including unjoined ones as <code>notMember</code>); explicitly self-join any workspace as <code>Workspace Manager</code> when needed; handle org-level unscoped <code>unproven_call</code> approvals.</td>
+            <td>Cannot silently read sessions, approvals, bots, or collaborations of an unjoined workspace without first executing an audited <code>JoinWorkspaceAsOwner</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Org Manager</strong></td>
+            <td>Create new workspaces (becoming their initial active <code>Workspace Manager</code>); manage workspaces they have joined as <code>Workspace Manager</code>.</td>
+            <td>Cannot discover, lookup, or self-join workspaces they have not been invited to.</td>
+          </tr>
+          <tr>
+            <td><strong>Workspace Manager</strong></td>
+            <td>Add/remove active org members, promote/demote roles, manage machine allowances, Workspace Bots, and bilateral workspace collaborations for their workspace.</td>
+            <td>Cannot leave or remove the last org-active <code>Workspace Manager</code> of a workspace; cannot act after removal; cannot add unknown or org-inactive targets.</td>
+          </tr>
+          <tr>
+            <td><strong>Workspace Member</strong></td>
+            <td>See and work inside workspaces they belong to (list/lookup workspace, read workspace bots/collaborations, list/read/decide workspace approvals when granted <code>DecideApproval</code>), and voluntarily leave without 2FA.</td>
+            <td>Cannot see unjoined workspaces (hidden from lists, <code>Absent</code> on lookup); cannot mutate membership, bots, collaborations, or machine allowances; loses all workspace access immediately upon removal or departure, even for sessions they created.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="out-of-scope">4. Explicit Boundaries &amp; Prerequisites</h2>
+    <ul>
+      <li><strong>Paired Sign-in issuer release (prerequisite):</strong> Sign-in must ship the three-role org permission policy (<code>owner</code>, <code>manager</code>, <code>member</code>) including <code>FleetPermission::JoinAnyWorkspace</code> (<code>"workspace:joinAny"</code>) and member <code>ViewOrganization</code> + <code>DecideApproval</code>. Until Sign-in emits the updated policy, Central fails closed on <code>JoinWorkspaceAsOwner</code> and non-owner flows.</li>
+      <li><strong>Out of scope for DEL-04:</strong> External webhook bots (<code>DEL-03</code>), new Person-facing session list/lookup/revoke RPCs (future deliverable; <code>DEL-04</code> enforces membership on all existing Person-facing RPCs and provides workspace-scope helpers on <code>SessionService</code>), and UI/browser rendering (handled by Switchboard Web UI using generated Specta types).</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

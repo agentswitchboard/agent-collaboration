@@ -1,0 +1,45 @@
+ ⠸ Load control-30s-P1           +
+     t0001285z t0001286z t0001287z t0001288z t0001289z t0001290z t0001291z t0001292z t0001293z
+     t0001294z t0001295z t0001296z                                                                  Load control-30s-P1
+
+     t0001297z t0001298z t0001299z t0001300z t0001301z t0001302z t0001303z t0001304z t0001305z      Context
+     t0001306z t0001307z t0001308z t0001309z t0001310z t0001311z t0001312z t0001313z t0001314z      4,100 tokens
+     t0001315z t0001316z t0001317z t0001318z t0001319z t0001320z t0001321z t0001322z t0001323z      2% used
+     t0001324z t0001325z t0001326z t0001327z t0001328z t0001329z t0001330z t0001331z t0001332z
+     t0001333z t0001334z t0001335z t0001336z t0001337z t0001338z t0001339z t0001340z t0001341z
+     t0001342z t0001343z t0001344z
+
+     t0001345z t0001346z t0001347z t0001348z t0001349z t0001350z t0001351z t0001352z t0001353z
+     t0001354z t0001355z t0001356z t0001357z t0001358z t0001359z t0001360z t0001361z t0001362z
+     t0001363z t0001364z t0001365z t0001366z t0001367z t0001368z t0001369z t0001370z t0001371z
+     t0001372z t0001373z t0001374z t0001375z t0001376z t0001377z t0001378z t0001379z t0001380z
+     t0001381z t0001382z t0001383z t0001384z t0001385z t0001386z t0001387z t0001388z t0001389z
+     t0001390z t0001391z t0001392z
+
+     t0001393z t0001394z t0001395z t0001396z t0001397z t0001398z t0001399z t0001400z t0001401z
+     t0001402z t0001403z t0001404z t0001405z t0001406z t0001407z t0001408z t0001409z t0001410z
+     t0001411z t0001412z t0001413z t0001414z t0001415z t0001416z t0001417z t0001418z t0001419z
+     t0001420z t0001421z t0001422z t0001423z t0001424z t0001425z t0001426z t0001427z t0001428z
+     t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z
+     t0001438z t0001439z t0001440z
+
+     t0001441z t0001442z t0001443z t0001444z t0001445z t0001446z t0001447z t0001448z t0001449z
+     t0001450z t0001451z t0001452z t0001453z t0001454z t0001455z t0001456z t0001457z t0001458z
+     t0001459z t0001460z t0001461z t0001462z t0001463z t0001464z t0001465z t0001466z t0001467z
+     t0001468z t0001469z t0001470z t0001471z t0001472z t0001473z
+
+  ┃
+  ┃  prompt one p0000001z                                                                             ⬖ Getting started                ✕
+  ┃
+                                                                                                        OpenCode includes free models so
+  ┃                                                                                                     you can start immediately.
+  ┃  prompt two p0000002z
+  ┃                                                                                                     Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                             4.1K (2%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-6uXUKB/cwd
+

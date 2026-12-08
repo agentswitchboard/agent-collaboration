@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Focus 1 · Cruft removed</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../overview.html">Project overview</a> · <a href="../index.html">The project</a></p>
+<h1>Focus 1 · Cruft removed</h1>
+<p>Chosen by you on 24 November 2026. Written by the Lead on Tuesday 24 November 2026, 19:58 Eastern. Each item says what it is, the decision of yours it comes from, where it stands, what will be done, and how you check it. Where an item is not in your typed files it says so; nothing has been added to them for this page.</p>
+<ex-callout title="What you check" tone="tldr"><p>A list of things to remove. An item counts only when it is gone from main and you have been shown the deletion.</p></ex-callout>
+<h2 id="order">The items and their order</h2>
+<p>An arrow means the next item cannot start before the one it comes from. No arrow means they can be worked at the same time.</p>
+<ex-mermaid id="f1-pic" data-width="canvas" label="Focus 1 · Cruft removed: its items, with an arrow only where one cannot start before another"><script type="text/plain">
+flowchart TB
+  f1_1["1.1 · Sign-in passes<br/>a person's<br/>websocket<br/>through"]
+  f1_2["1.2 · Central admits<br/>a person and<br/>answers calls"]
+  f1_3["1.3 · A command-line<br/>client for a<br/>person"]
+  f1_4["1.4 · Each thing a<br/>person does<br/>becomes a call<br/>on the<br/>websocket"]
+  f1_5["1.5 · Sign-in's pages<br/>use the<br/>websocket"]
+  f1_6["1.6 · The relay's<br/>files and its<br/>generated<br/>TypeScript are<br/>deleted"]
+  f1_7["1.7 · The old<br/>identity files<br/>and the second<br/>service ID are<br/>gone"]
+  f1_8["1.8 · The session<br/>registry<br/>database is<br/>deleted"]
+  f1_9["1.9 · Logic leaves<br/>the Host crate"]
+  f1_10["1.10 · The old client<br/>interfaces and the<br/>Tailscale<br/>exposure are<br/>removed"]
+  f1_1 --> f1_3
+  f1_2 --> f1_3
+  f1_3 --> f1_4
+  f1_1 --> f1_5
+  f1_4 --> f1_6
+  f1_5 --> f1_6
+  f1_9 --> f1_10
+  class f1_1 slot2
+  class f1_2 slot2
+  class f1_3 slot2
+  class f1_4 slot2
+  class f1_5 slot3
+  class f1_6 slot2
+  class f1_7 slot3
+  class f1_8 slot1
+  class f1_9 slot2
+  class f1_10 slot3
+</script></ex-mermaid>
+<ex-mermaid id="key" label="Colours"><script type="text/plain">
+flowchart LR
+  k1["Done"]
+  k2["Partly done"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+<h2 id="f1_1">1.1 · Sign-in passes a person's websocket through</h2>
+<p><ex-badge tone="note">partly done</ex-badge></p>
+<p>One route in sign-in. It checks who you are and that you are a live member of the organization, mints a 60-second token, and hands the connection to central. It knows no operation. This is the interface: no part of the relay can be deleted until it is on.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your D30 (23 November): sign-in only makes sure a request is authenticated; what it carries is an envelope. Your D31 (24 November): only authentication goes through the authentication system. <a href="../decisions.html#D31">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-people-without-relay/index.html#DEL-06">sign-in/DEL-06</a> (awaiting verification)</td></tr>
+<tr><th scope="row">Where it stands</th><td>Merged, in two parts. Sign-in passes a person’s connection on (sign-in pull request 25, 24 November). Reading both sides together showed the two halves did not meet: sign-in sent the connection to the central Worker that Macs use, and central answered a person only on its private entry. Fixed the same day on central’s side, so a person comes in by the same interface as a Mac (pull request 430, commit e5485f3f1), reviewed with no findings. Switched off; nothing deployed.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>deploy sign-in and central to staging and set the one setting on both (needs your word and your Cloudflare login)</li><li>a real token from sign-in is accepted by the real central on staging: this is the proof, and it has not happened</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>On staging, one command run as you lists your workspace over the websocket.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_2">1.2 · Central admits a person and answers calls</h2>
+<p><ex-badge tone="note">partly done</ex-badge></p>
+<p>Central accepts a signed-in person on the same link a Mac uses, checks before every call that they are still allowed, and closes the connection after five minutes at most.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your D30 and D31. <a href="../decisions.html#D30">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><strong>not in your typed files</strong></td></tr>
+<tr><th scope="row">Where it stands</th><td>On main (pull request 415) and in the build deployed to staging this morning, switched off. One call exists: list the organization's workspaces. Not in your typed files.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>give it a home in your typed files (a proposal to you)</li><li>count it done only when a real sign-in token has reached it on staging</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>The same command as the item above.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_3">1.3 · A command-line client for a person</h2>
+<p><ex-badge tone="note">partly done</ex-badge></p>
+<p>One Rust command that connects as you, lists your workspaces over the websocket, and reconnects by itself when the five-minute connection closes.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your D30: a person reaches central over a websocket. <a href="../decisions.html#D30">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><strong>not in your typed files</strong></td></tr>
+<tr><th scope="row">Where it stands</th><td>Built by a builder on a branch this morning. I have not read it. It reads the login the Node owner tool saved, so two programs write one credential until a Rust login exists. Not in your typed files.</td></tr>
+<tr><th scope="row">Needs first</th><td><a href="#f1_1">1.1 Sign-in passes a person's websocket through</a>, <a href="#f1_2">1.2 Central admits a person and answers calls</a></td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>I read it and run it</li><li>prove it against staging once the route is on</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>The command lists staging-sun, and still answers after minute five without asking you anything.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_4">1.4 · Each thing a person does becomes a call on the websocket</h2>
+<p><ex-badge tone="note">partly done</ex-badge></p>
+<p>Create, look up and list a workspace; read change records; revoke a Mac; list, read and answer an approval. Each becomes one call, with the same permission and second-factor rule it has today.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your D31: nothing a person does goes through the authentication system. <a href="../decisions.html#D31">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><strong>not in your typed files</strong></td></tr>
+<tr><th scope="row">Where it stands</th><td>List is on main. Create is built on central's side on a branch this morning, unread by me. The other six are not started. Not in your typed files.</td></tr>
+<tr><th scope="row">Needs first</th><td><a href="#f1_3">1.3 A command-line client for a person</a></td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>create a workspace, from the command line</li><li>look up and change records</li><li>revoke a Mac (one question for you first: how sign-in's own record of that Mac is disabled afterwards)</li><li>the three approval calls</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>You create a workspace with one command, with no form on sign-in's page involved.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_5">1.5 · Sign-in's pages use the websocket</h2>
+<p><ex-badge tone="risk">not started</ex-badge></p>
+<p>Sign-in's pages get their data from central over the websocket instead of posting forms to the relay. The pages are the relay's main callers, so the relay cannot be deleted before this.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your D31. It also touches your sign-in design and mockups, which is separate design work. <a href="../decisions.html#D31">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><strong>not in your typed files</strong></td></tr>
+<tr><th scope="row">Where it stands</th><td>Not started. Not in your typed files.</td></tr>
+<tr><th scope="row">Needs first</th><td><a href="#f1_1">1.1 Sign-in passes a person's websocket through</a></td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>decide with you where it sits in your sign-in design</li><li>one browser client used by every page</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>You create a workspace on the page and no relay route is called.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_6">1.6 · The relay's files and its generated TypeScript are deleted</h2>
+<p><ex-badge tone="note">partly done</ex-badge></p>
+<p>For each operation: its relay route, signed intent and result types, schema, fixtures, vectors and generated TypeScript are deleted when both its callers send the call instead. The generated types that remain are only the internal calls between central and the authentication system.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your D31, and central path D12 (24 November): Specta with Zod only for the internal calls between central and the authentication system, in both directions. <a href="../projects/2026-11-central-foundation/index.html#D12">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-people-without-relay/index.html#DEL-16">central-path/DEL-16</a> (planned)</td></tr>
+<tr><th scope="row">Where it stands</th><td>The four engine operations' relay is deleted (pull request 422, about 3,500 lines). Nine operations remain. The typed deliverable for cutting the generated types back, central path DEL-16, was added by the Lead on 24 November and you have not reviewed it.</td></tr>
+<tr><th scope="row">Needs first</th><td><a href="#f1_4">1.4 Each thing a person does becomes a call on the websocket</a>, <a href="#f1_5">1.5 Sign-in's pages use the websocket</a></td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>delete each operation's relay files at its cutover</li><li>cut the generated TypeScript to the internal calls</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>A list of deleted files per operation, and the generated TypeScript file holding only the internal calls.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_7">1.7 · The old identity files and the second service ID are gone</h2>
+<p><ex-badge tone="risk">not started</ex-badge></p>
+<p>The Router has one machine ID, minted fresh in its database. Start-up stops reading the older identity files and stops building a second, separate service ID.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>You decided on 22 November that the new system starts empty: no migration, no reader for old records, no old id. <a href="../projects/2026-11-mac-cutover/index.html#DEL-01">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-01">link-and-mac-core/DEL-01</a> (implementation in progress)</td></tr>
+<tr><th scope="row">Where it stands</th><td>Read out on 24 November, source only. It cannot be removed as a plain deletion before the switch. The old service id is not only an old file: on a working Router it is the key of the saved provider sessions and the id in every local session address, and two commands (&quot;who am I&quot; and &quot;show this installation&quot;) still depend on the second, separate id. Your decision of 22 November (a session is named by machine id and session id; the old three-part address is refused) settles where this ends. What is not settled is when: building the replacement and proving it on a fresh, empty Router can happen now; switching a working Router over to it changes stored keys and addresses, which is the cutover and is yours.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>build the replacement so a fresh Router has one id, and prove it on a fresh root</li><li>the switch of a working Router: your decision, with the cutover</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>I show you the deleted readers and a start of the Router with the old files absent.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_8">1.8 · The session registry database is deleted</h2>
+<p><ex-badge tone="done">done</ex-badge></p>
+<p>The extra session-registry.sqlite database and what reads it are removed.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>You said &quot;Yes, delete 3d&quot; on 20 November; it has a full design in the earlier set (03d, session registry deletion). <a href="../projects/2026-11-mac-cutover/index.html#DEL-12">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-12">link-and-mac-core/DEL-05</a> (dependency blocked)</td></tr>
+<tr><th scope="row">Where it stands</th><td>Done. Merged on 24 November (pull request 429, commit f559c0e06) and verified on a real Router with real Codex: the old and new builds answer the same, three tools are gone and the other 24 are unchanged, and the old registry file has the same size, time and hash after the new build ran, so it is never opened. The work log has every report.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>After a start, the file does not exist, and I show you the deletion.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_9">1.9 · Logic leaves the Host crate</h2>
+<p><ex-badge tone="note">partly done</ex-badge></p>
+<p>The controller and the request code move out of the Host into a crate of their own. The Host only starts and wires processes.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>You said on 21 November that the Host holds no logic and no schema. <a href="../projects/2026-11-mac-side/index.html#DEL-06">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-mac-side/index.html#DEL-06">mac-side/DEL-06</a> (implementation in progress)</td></tr>
+<tr><th scope="row">Where it stands</th><td>Your typed files record it as implementation in progress. Four state machines and the code that drives them still live in the Host. Not worked this week.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>finish Mac side DEL-06 as designed</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>One line per crate saying its one job, and the Host's is start-up and wiring only.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f1_10">1.10 · The old client interfaces and the Tailscale exposure are removed</h2>
+<p><ex-badge tone="risk">not started</ex-badge></p>
+<p>The old ways a client reached the Router, and the Tailscale exposure, are deleted once one interface does everything they did.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your Mac side design; you also said on 21 November: no Tailscale with central. <a href="../projects/2026-11-mac-cutover/index.html#DEL-04">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-mac-cutover/index.html#DEL-04">mac-side/DEL-04</a> (dependency blocked)</td></tr>
+<tr><th scope="row">Where it stands</th><td>Your typed files record it as blocked on Mac side DEL-02 and DEL-03, which wait on DEL-06 and DEL-07.</td></tr>
+<tr><th scope="row">Needs first</th><td><a href="#f1_9">1.9 Logic leaves the Host crate</a></td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>as your Mac side design orders it</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>The old interfaces answer nothing and their code is gone.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="questions">Waiting on your word</h2>
+<ul>
+<li>The Node owner command-line tool: is it cruft to delete once a Rust command does its job?</li>
+<li>The two separate kinds of call on a Mac's link, and the frame where a Mac announces what it can take: cruft to merge into one kind of call? (The proposal is on the page &quot;Delivery 7 · One kind of call on the link&quot;.)</li>
+<li>The bare organization admin page in sign-in: deleted when a real Workspaces page exists?</li>
+<li>The plan pages I made this week under respec: my own cruft, to delete.</li>
+</ul>
+</ex-document>
+</body>
+</html>

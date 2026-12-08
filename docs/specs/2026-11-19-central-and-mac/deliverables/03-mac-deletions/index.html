@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>3a–3d · Mac deletions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>3a–3d · Mac deletions</h1>
+    <p>State as on the overview on 20 November; the overview's row and this page are changed together</p>
+    <ex-markdown id="progress-table" label="Progress"><script type="text/markdown">
+| No. | Deliverable | Its design set | State of the design | Built | Proven | Next |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3a | Mac: wakes and schedules deleted | [Mac deletion](mac-deletion.html) | One reviewed page, not a set | Merged 19 Nov | Sol, real debug Router, with a model | Done |
+| 3b | Mac: boards and replication deleted | [Mac deletion](mac-deletion.html) | One reviewed page, not a set | Merged 20 Nov | Sol, real debug Router, with a model. No reviewer verdict after my last ruling | Done |
+| 3c | Mac: old message store deleted | [Mac deletion](mac-deletion.html) | One reviewed page, a map, rulings | Merged 20 Nov as `9d01bb6bb` (pull request 314). Three review rounds. Main's lock file now has no Turso package | Sol: verified at the first head and at each correction; final review "mergeable" with two limits accepted by ruling; all checks green on the merged head's source | Done. Recorded gaps on main, each with its closing gate in the Mac lane: prompts are refused until central has approvals; a Codex session reloaded cold or in a new window loses its private scratch lease; a provider that ignores a refusal and cancel leaves one session waiting; callback claims live for the life of a provider connection and can suppress an identical repeated form. Pull request 291 replaces the last two |
+| 3d | Mac: journal deleted | [Registry retirement](../../../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/specification.md), the MCP Lead's, 15 Nov; [Mac deletion](mac-deletion.html) | A four-document set exists. I also had a new map made, which overlaps it | The MCP Lead's candidate on local branch `feat/retire-session-registry`; my map on `refactor/mac-delete-journal`, no code. Not on main | Nothing | Reconcile the two before anyone builds |
+</script></ex-markdown>
+    <h2 id="documents">Documents</h2>
+    <ul>
+      <li><a href="mac-deletion.html">Mac deletion</a> · The Lead's deletion map.</li>
+      <li><a href="../../../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/specification.md">Session registry retirement</a> · The four-document set written by the MCP Lead on 15 November.</li>
+      <li><a href="decisions.html">Decisions</a> · The recorded decisions for Mac deletions.</li>
+    </ul>
+    <h2 id="owner-open">Open for the owner</h2>
+    <p><a href="../../map.html#t4-conflicts">Topic 4, item 4.3 · Old files left on disk</a></p>
+    <h2 id="to-settle">To settle</h2>
+    <p><a href="../../map.html#t4-conflicts">Topic 4 · The Mac's storage and identity</a></p>
+    <h2 id="code">Where the code is</h2>
+    <p>Pull request 314 merged as <code>9d01bb6bb</code>. The row also names pull request 291. The journal candidate is on <code>feat/retire-session-registry</code> and the map is on <code>refactor/mac-delete-journal</code>.</p>
+  </ex-document>
+</body>
+</html>

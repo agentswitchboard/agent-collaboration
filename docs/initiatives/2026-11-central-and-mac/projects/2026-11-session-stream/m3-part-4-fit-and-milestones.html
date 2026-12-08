@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M3, part 4: how M3 fits the whole system, Central, M2 and the milestones</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>How M3 fits the whole system: Central, M2 and the milestones</h1>
+<p>Part 4 of <a href="m3-whole.html">M3, whole</a>. Written on 6 December 2026.</p>
+
+<ex-callout title="Provisional design, 6 December" tone="risk">
+  <p>Converging; not ready to build from. Your decisions of 6 December are in. M4's scope waits on D22 to D27 (which TUI commands join M4); building also waits on D46 (a stop when the disk cannot write), your yes on five homes, the compiled app with real agents on two Macs, and Central pieces not designed yet. Reviewed independently throughout 6 December; each pass and its verdict are in the work log.</p>
+</ex-callout>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>The milestone map is proposed by the Initiative Lead; you approved it at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>). M3 is the whole reading side, with storage and search; driving is M4, one milestone; hardening (M5d) runs beside the new agent kinds (M5a to M5c) after M4.</p>
+  <p>To read a session on another Mac you also need four things around the link: to find the session, to reach its Mac safely, for that Mac to know it is you, and to see the approvals waiting on it. Each now has a home (below); none is designed yet.</p>
+</ex-callout>
+
+<h2 id="asked">What you asked for</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Your words</th><th>When</th></tr></thead>
+<tbody>
+<tr><td>"Work with the Initiative Lead on how exactly it fits with the whole system."</td><td>6 Dec</td></tr>
+<tr><td>"You break down stuff into projects and milestones, and then we work with the Initiative Lead together."</td><td>6 Dec</td></tr>
+<tr><td>"All of these need to have project or milestone stubs; if not this is a problem."</td><td>6 Dec</td></tr>
+<tr><td>"I need you to verify the split actually makes sense, with someone else validating it."</td><td>6 Dec</td></tr>
+<tr><td>"Without driving I don't see hardening works." "I don't see how driving is separate from M3 after what you said. Let's discuss."</td><td>6 Dec</td></tr>
+<tr><td>Live serving waits for sessions and approvals through Central: "no shortcuts" (initiative D104).</td><td>30 Nov, your decision</td></tr>
+</tbody>
+</table>
+</div>
+<p>This page answers them in order: where Central sits, the four things reading from another Mac needs, what M3 waits on, the milestones with a stub for each, and what M3 must fix now so later milestones add rather than redo.</p>
+
+<h2 id="central">Where Central sits</h2>
+<ex-mermaid id="m3p4-central" label="Where Central sits between your Mac and the session's Mac"><script type="text/plain">
+flowchart TB
+  central["Central<br/>sign-in · which sessions you may read<br/>which Mac has each · approvals"]
+  tui["Your Mac<br/>TUI · shim · gateway"]
+  mac["The session's Mac<br/>daemon · Router"]
+  central -.-|sign in · list sessions<br/>read pending approvals in M3<br/>answer them from Driving| tui
+  central -.-|registers sessions · raises approvals| mac
+  mac -->|session text, direct| tui
+  class central slot4
+  class tui slot5
+  class mac slot2
+</script></ex-mermaid>
+<p>Central handles sign-in, which sessions you may read, which Mac has each, and approvals; session text never passes through it. Answering approvals from the TUI arrives with Driving, not M3.</p>
+
+<h2 id="three-needs">Four things you need to read a session on another Mac</h2>
+<ex-mermaid id="m3p4-needs" label="Proposed: finding a session, reaching its Mac, and proving it is you"><script type="text/plain">
+sequenceDiagram
+  participant you as Your Mac
+  participant central as Central
+  participant mac as The session's Mac
+  you->>central: 1. Which sessions may I read, and on which Mac?
+  central-->>you: The list, with the Mac each is on
+  you->>central: 2. How do I reach that Mac safely?
+  central-->>you: An introduction, and 3. a short-lived ticket naming you
+  you->>mac: Open the session, direct, with the ticket
+  Note over mac: 3. Checks the ticket before the Router reads
+</script></ex-mermaid>
+<p>To read a session on another Mac you need four things: to find it, to reach its Mac safely, for that Mac to know it is you, and to see the approvals waiting on it. The picture shows the first three; it is proposed, and none of it is designed yet.</p>
+<ex-grid cols="2" data-width="canvas">
+  <ex-card id="find-it" title="1. Find it" tone="planned" icon="globe">
+    <p><strong>Proposed:</strong> Central lists the sessions you may read and which Mac each is on, over your signed-in connection. The gateway does not list sessions; the shim gets the list from the app's connection to Central.</p>
+    <p><strong>Home:</strong> the Sessions project, in M3 (<a href="#homes">homes</a>).</p>
+  </ex-card>
+  <ex-card id="reach-safely" title="2. Reach its Mac safely" tone="planned" icon="plug">
+    <p><strong>Proposed:</strong> Central introduces your gateway to the daemon on the session's Mac: how to reach it, and how to know it is the right one (an address, a key). Then the connection is direct.</p>
+    <p><strong>To prove:</strong> that the introduction binds to the right Mac.</p>
+    <p><strong>Home:</strong> the Gateway project, in M3 (<a href="#homes">homes</a>).</p>
+  </ex-card>
+  <ex-card id="know-it-is-you" title="3. Know it is you" tone="planned" icon="user">
+    <p><strong>Your decision (D43, approved through the Initiative Lead):</strong> workspace membership and named permissions from day one: read in M3, drive in M4. Central signs a short-lived ticket for you on that Mac listing the workspaces you may read or drive there; the gateway only carries it; the daemon and the Router check it locally.</p>
+    <p>Search returns only sessions in your readable workspaces. Still open with the Initiative Lead: search across Macs, and whether a session in a shared workspace can be private to its creator.</p>
+    <p><strong>Home:</strong> the Sessions project makes the ticket; the Mac cutover project checks it on the daemon and Router. Reading in M3, driving in M4 (<a href="#homes">homes</a>).</p>
+  </ex-card>
+  <ex-card id="approvals-for-a-session" title="4. Approvals waiting on one session" tone="planned" icon="bell">
+    <p>A fourth Central need: the screen needs the approvals waiting on one session, for one person. Central currently lists approvals by organization, and a request does not say which session it belongs to (Sol's finding; the Lead opened the source).</p>
+    <p><strong>Home:</strong> the approvals project, in M3 (<a href="#homes">homes</a>). Registered in M3 core under <a href="../../decisions.html#D128">initiative D128</a> (<code>approvals/DEL-17</code>, dependency-blocked on <code>approvals/DEL-08</code>).</p>
+  </ex-card>
+</ex-grid>
+<p>What exists today for each is in the <a href="#builders-note">Builders' note</a>.</p>
+
+<h2 id="waits">What M3 waits on outside its two projects</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The thing</th><th>What it gives M3</th><th>Does M3 wait?</th></tr></thead>
+<tbody>
+<tr><td>Sessions through Central</td><td>Central knows each session, which Mac has it, and lets it in</td><td><strong>Live serving waits</strong> until it is accepted</td></tr>
+<tr><td>Approvals, whole-system check (release 1c)</td><td>Approvals proven end to end across the system</td><td><strong>Live serving waits</strong> until it is accepted</td></tr>
+<tr><td>Approvals answered by a signed-in person (release 1a)</td><td>The way you answer approvals on the web and the command line</td><td>No</td></tr>
+<tr><td>Several people on one machine (workspace membership, M2b)</td><td>Who besides you may read</td><td>No; workspace permissions apply from day one (D43), and M3 needs no further membership work</td></tr>
+<tr><td>The harness trait work</td><td>One shape the agent kinds fill</td><td>No; it comes after driving</td></tr>
+<tr><td>The session's address: machine and session together</td><td>One way to name a session across Macs</td><td>No; the same address form is proposed here</td></tr>
+</tbody>
+</table>
+</div>
+<p>Your rule of 30 November: live serving between Macs waits until sessions through Central and the approvals whole-system check are both accepted. Storage, recorded turns and the link go ahead before that.</p>
+<details>
+  <summary>Read in the source</summary>
+  <p>The rule is initiative D104 ("no shortcuts"). The two gates are sessions DEL-03 and approvals DEL-08, both accepted before live serving. Approvals release 1b is DEL-15. Workspace membership is workspace-collaboration DEL-04 (M2b).</p>
+  <p>The address form comes from <a href="../../decisions.html#D124">D124</a>, decided for the command-line identity call: a machine's id is Central's id for the enrolled Mac, and a session's address is the machine id with the session id. This page proposes the same form for reading.</p>
+  <p>The read calls' published types and serving (Mac cutover DEL-11 and DEL-15) are M3's own work, not something it waits on.</p>
+</details>
+
+<h2 id="cut">The milestones in order</h2>
+<ex-mermaid id="m3p4-cut" label="The milestones in order: proposed by the Initiative Lead; you approved them at 13:29 (initiative D127)"><script type="text/plain">
+flowchart TB
+  m3["M3 · Reading, whole"]
+  drive["M4 · Driving"]
+  trait["M5a · Harness trait"]
+  hard["M5d · Hardening, Linux VM"]
+  sdk["M5b · Claude SDK"]
+  codex["M5c · Codex"]
+  many["M5e · Many to many, retention"]
+  final["M6 · Final integration"]
+  phone["M7 · iPhone client"]
+  m3 --> drive
+  drive --> trait
+  drive --> hard
+  trait --> sdk
+  trait --> codex
+  hard --> many
+  sdk --> final
+  codex --> final
+  many --> final
+  final --> phone
+  class m3 slot2
+  class drive,trait,sdk,codex,hard,many,final,phone slot1
+</script></ex-mermaid>
+<p><strong>Amber is M3.</strong> M4 has its own full design page. M5a and later are only sketched.</p>
+<p>After M4, the harness trait (M5a, then M5b and M5c) and hardening (M5d, then M5e) run beside each other. The iPhone client comes last.</p>
+<p>The milestone map itself is the Initiative Lead's.</p>
+<p><strong>Proposed by the Initiative Lead at 13:26; you approved it at 13:29</strong> (<a href="../../decisions.html#D127">initiative D127</a>).</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Milestone</th><th>What you can check when it is done</th><th>Deliverables, by project</th></tr></thead>
+<tbody>
+<tr><td><strong>M3 · Reading, storage and search</strong></td><td>On two Macs on your network, turns from Claude (through ACP, the agents' protocol), Cursor and Antigravity save live to SQLite (with text saved in batches while it streams, and a search index), stream as fast as local into the unchanged OpenCode TUI on the second Mac (list, open, live text, scroll back, switch, search), and read straight back after a Router restart without starting the agent.</td><td>Session stream 4; Mac cutover 2; Gateway 6; Sessions 2. Also Approvals 1, assigned by the Initiative Lead at 13:37.</td></tr>
+<tr><td><strong><a href="m4-driving.html">M4 · Driving</a></strong></td><td>From the OpenCode TUI on the second Mac, you send prompts (large pastes and images sent in pieces, your D18), steer, queue, edit or cancel queued prompts, interrupt a running turn, fork and rename (your D42; rewind moved to a later milestone, your D28), and answer approvals and questions directly through the person's own connection to Central, with receipts that take effect at most once and survive link drops and Router restarts.</td><td>Session stream 2; Gateway 2; approved under <a href="../../decisions.html#D128">initiative D128</a> (pending typed authoring): Mac cutover 1 (DEL-16)</td></tr>
+<tr><td><strong>M5a · Harness trait</strong> (beside M5d, after M4)</td><td>The session controller runs outside the Host behind one accepted harness trait, with Antigravity sign-in on Neon proven, opening the way for the native agent kinds side by side.</td><td>Harness contract 4; Sessions 1</td></tr>
+<tr><td><strong>M5b · Claude SDK</strong> (beside M5c, after M5a)</td><td>Claude runs through its own Agent SDK behind the trait (including steering after a tool), fills the same M3 and M4 item, storage, search and command contract, and retires the Claude ACP adapter.</td><td>Harness contract 1</td></tr>
+<tr><td><strong>M5c · Codex</strong> (beside M5b, after M5a)</td><td>Codex runs through its app server behind the trait, registered in a single call, filling the same M3 and M4 item, storage, search and driving contract.</td><td>Harness contract 1; Sessions 1; two later Messages items</td></tr>
+<tr><td><strong>M5d · Hardening and a Linux VM</strong> (beside M5a to M5c, after M4)</td><td>Reading, scrolling, switching, searching and driving (prompts, interrupts, receipts across reconnects) stay responsive and lose nothing over poor or changing networks, and with the daemon and Router on a Linux VM on Fly.</td><td>Gateway 1; Sessions 1</td></tr>
+<tr><td><strong>M5e · Many to many, letting go of old sessions</strong> (after M5d and M2b)</td><td>One OpenCode TUI reads and drives sessions on several Macs or VMs at once, several permitted teammates share a machine under workspace membership (M2b), and old session logs retire by your rule.</td><td>Gateway 1; Session stream 1</td></tr>
+<tr><td><strong>M6 · Final integration</strong></td><td>The old MCP path, the Tailscale exposure and the old local databases are deleted from main, and a clean fresh install of the two programs passes across M1 to M5.</td><td>Mac cutover 5</td></tr>
+<tr><td><strong>M7 · iPhone client</strong> (after M5d, M5e and M6)</td><td>An iPhone client on a thin or roaming cellular link watches, searches, drives and approves sessions across your machines, over the link qualified for thin connections.</td><td>Gateway 1; iPhone client 1</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+  <summary>The deliverable ids</summary>
+  <div class="ex-table-scroll" data-width="canvas">
+  <table>
+  <thead><tr><th>Milestone</th><th>Deliverables</th></tr></thead>
+  <tbody>
+  <tr><td>M3</td><td>Session stream DEL-11, 12, 13, 14; Mac cutover DEL-11, 15; Gateway DEL-01, 03, 07, 02, 04, 08; Sessions DEL-22, 23; Approvals DEL-17 (registered in M3 core under <a href="../../decisions.html#D128">initiative D128</a>, dependency-blocked on <code>approvals/DEL-08</code>). Live serving waits on Sessions DEL-03 and Approvals DEL-08 (your rule, D104).</td></tr>
+  <tr><td>M4</td><td>Session stream DEL-15, 16; Gateway DEL-05, 11; approved under <a href="../../decisions.html#D128">initiative D128</a> (pending typed authoring): Mac cutover DEL-16</td></tr>
+  <tr><td>M5a</td><td>Harness contract DEL-07, 06, 10, 12; Sessions DEL-14</td></tr>
+  <tr><td>M5b</td><td>Harness contract DEL-11</td></tr>
+  <tr><td>M5c</td><td>Harness contract DEL-02; Sessions DEL-19; later: Messages DEL-07, 08</td></tr>
+  <tr><td>M5d</td><td>Gateway DEL-06; Sessions DEL-24</td></tr>
+  <tr><td>M5e</td><td>Gateway DEL-09; Session stream DEL-17</td></tr>
+  <tr><td>M6</td><td>Mac cutover DEL-01, 12, 03, 04, 05</td></tr>
+  <tr><td>M7</td><td>Gateway DEL-10; iPhone client DEL-01</td></tr>
+  </tbody>
+  </table>
+  </div>
+</details>
+
+<h3 id="homes">Where each missing piece lives</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What</th><th>Project</th><th>Milestone</th><th>Why there</th></tr></thead>
+<tbody>
+<tr><td>Listing the sessions you may read</td><td>Sessions</td><td>M3</td><td>It already keeps Central's table of sessions and which Mac has each</td></tr>
+<tr><td>Central introducing your gateway to the session's Mac</td><td>Gateway</td><td>M3 (roaming and NAT later, in M5d and M5e)</td><td>It owns the direct connection and proving it reached the right Mac</td></tr>
+<tr><td>The ticket that says it is you</td><td>Sessions makes it; Mac cutover checks it on the daemon and Router</td><td>M3 for reading; M4 for driving</td><td>Central alone knows who you are and your workspace; no second sign-in store</td></tr>
+<tr><td>Many to many</td><td>Gateway</td><td>M5e</td><td>It owns connecting to several daemons and several gateways</td></tr>
+<tr><td>Qualifying the link for phones on thin connections</td><td>Gateway</td><td>M7</td><td>Tuning the link belongs with the link, apart from the phone's screens</td></tr>
+<tr><td>The iPhone client</td><td>A new project of its own (iPhone client)</td><td>M7</td><td>A different platform and screen</td></tr>
+<tr><td>Holding keys on a Linux machine on Fly</td><td>Sessions</td><td>M5d</td><td>It already owns the credentials store and sessions moving between machines; a throwaway test VM may use a named stand-in key file</td></tr>
+<tr><td>Answering approvals and questions in the TUI through Central</td><td>Gateway</td><td>M4</td><td>Central's way to answer is already built; M4 adds only the shim and plugin talking to it, never over the link</td></tr>
+<tr><td>Approvals waiting on one session, for one person</td><td>Approvals</td><td>M3</td><td>It owns approval requests and their summary. Registered in M3 core under <a href="../../decisions.html#D128">initiative D128</a> (<code>approvals/DEL-17</code>, dependency-blocked on <code>approvals/DEL-08</code>).</td></tr>
+<tr><td>Session actions in the TUI (a later stub)</td><td>Gateway (DEL-12)</td><td>Later: rewind (your D28), and the TUI actions settled for later (D22 to D27)</td><td>Approved under <a href="../../decisions.html#D128">initiative D128</a> (pending typed authoring).</td></tr>
+<tr><td>Prompts and attachments larger than one frame (a later stub)</td><td>Session stream stores them (DEL-18); Gateway sends them (DEL-13)</td><td>Sending a prompt in pieces is in M4 (your D18); attachments from the TUI are settled in D25; resuming a broken upload and fetching whole bodies between Macs stay later</td><td>Approved under <a href="../../decisions.html#D128">initiative D128</a> (pending typed authoring).</td></tr>
+<tr><td>The store for receipts and the queue</td><td>Not needed: receipts are events in the session's log (your D33)</td><td>M4</td><td>The log's one writer carries them</td></tr>
+<tr><td>Serving commands on the Router's endpoint, with permission to drive</td><td>Mac cutover (DEL-16)</td><td>M4</td><td>Approved under <a href="../../decisions.html#D128">initiative D128</a> (pending typed authoring).</td></tr>
+</tbody>
+</table>
+</div>
+<p>The first eight are the homes you approved at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>).</p>
+
+<details>
+<summary>How the cut was checked before you approved it</summary>
+<h3 id="driving-options">Driving: the two real alternatives</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Option</th><th>Who proposes it</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td><strong>One step</strong></td><td>Gemini, the Initiative Lead</td><td>Driving is one milestone after M3: prompt, steer, queue, interrupt and approvals in the TUI together</td></tr>
+<tr><td><strong>Two steps</strong></td><td>Sol</td><td>First a prompt and an interrupt, with approvals answered where you answer them today (web or command line); then the rest</td></tr>
+</tbody>
+</table>
+</div>
+<p>All three recommend reading first, because a prompt soon stops on an approval. Sol would put the first safe driving step inside M3, if that is what you want. Sol and the Initiative Lead also suggest a checkpoint inside M3: sessions saved, reopened and searched on one Mac first, then two Macs.</p>
+<p>Hardening is now M5d, beside M5a to M5c, after M4 (your D109, and your point that driving shapes the transport).</p>
+<p>Gemini's order differs in one place: it puts the iPhone and letting go beside the later work, before final integration. The picture follows the Initiative Lead's order, with the iPhone client after final integration.</p>
+<p>These were the choices put to you before the approval:</p>
+<h3 id="decide-cut">1. The cut</h3>
+<ul>
+  <li><strong>M3 is the whole reading side with storage and search; driving follows</strong> (all three checks recommend it). Gain: the saved log, search and reading are built once, for real. Cost: you cannot type into a session from the TUI until Driving.</li>
+  <li><strong>Driving's first step inside M3, as a second accepted part</strong> (Sol's fallback). Gain: you can interact with a session sooner. Cost: M3 is not done until command receipts and permission to write are proven too.</li>
+</ul>
+<h3 id="decide-driving">2. Driving in one step or two</h3>
+<ul>
+  <li><strong>One step</strong> (Gemini, the Initiative Lead). Gain: no half-built driving; approvals are answered in the TUI from the start. Cost: no prompting from the TUI until the whole of driving is done.</li>
+  <li><strong>Two steps</strong> (Sol). Gain: prompt and interrupt are proven over the link sooner. Cost: in the first step, a prompt that stops on an approval sends you to the web or the command line to answer it.</li>
+</ul>
+<h3 id="decide-homes">3. Where the three needs live</h3>
+<ul>
+  <li><strong>As proposed above:</strong> Central and the Sessions project own finding a session and knowing it is you; the Gateway project owns the direct connection. Gain: each piece sits with whoever holds its facts. Cost: one seam across projects to settle with the Initiative Lead.</li>
+  <li><strong>Gemini's split:</strong> the project that owns your signed-in connection to Central adds listing sessions and the introduction; the Gateway project checks the ticket on the daemon. Gain: everything you ask Central lives with the connection you ask it on. Cost: it sits apart from the Sessions project, which holds where each session is.</li>
+</ul>
+</details>
+
+<h2 id="fix-now">What M3 must fix now so later milestones add rather than redo</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Fixed in M3</th><th>So that later</th></tr></thead>
+<tbody>
+<tr><td>The session's address (machine and session) wherever a session is named</td><td>Many to many needs no new ids</td></tr>
+<tr><td>A reader's position: which session, which history of it, and the last event the screen has actually applied. On the wire this also names which attachment of the session it is, and pages and live text each carry their own version.</td><td>Catching up after a drop starts from what the screen has, in both projects alike</td></tr>
+<tr><td>Room for a command message, with a version, on the link and in the log</td><td>Driving adds commands instead of reworking the link and the log. You decided a command's receipt is an event in the session's log (your D33).</td></tr>
+<tr><td>How pages meet whole messages: the Router pages in items, and the shim asks for more until the messages it hands the screen are complete</td><td>The saved log does not have to change shape for the screen</td></tr>
+<tr><td>A tag on each stream saying which application it belongs to</td><td>A second application can share the link by adding to it</td></tr>
+</tbody>
+</table>
+</div>
+<p>The aim is that later milestones add. It does not promise that no saved data ever has to move.</p>
+<details>
+  <summary>Read in the source</summary>
+  <p>From the Initiative Lead's list of six and Gemini's list of five. You decided a command's receipt is an event in the session's own log (your <a href="decisions.html#D33">D33</a>). The Router and the link page in items bounded in bytes; one very large message can take more than one item page. Each shared piece still needs a named owner and an acceptance check across Session, Mac cutover and Gateway.</p>
+</details>
+
+<h2 id="settled-open">What is settled, what is open</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+<tbody>
+<tr><td>The cut's shape: reading whole in M3, driving next, hardening and new agents after</td><td>Settled: you approved it at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>)</td><td>Sol, Gemini, the Initiative Lead</td><td>Settled</td></tr>
+<tr><td>Approvals are answered through Central, not over the link</td><td>Settled by source (your decision, <a href="../../decisions.html#D13">D13</a>)</td><td>Gemini, the Initiative Lead; the Lead opened the records</td><td>Settled</td></tr>
+<tr><td>Who designs finding a session, and in which milestone</td><td>Home settled: you approved it at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>); the design is open</td><td>Gemini, an Opus helper; one call list checked by a page helper</td><td>A design, in its <a href="#homes">home</a></td></tr>
+<tr><td>Who designs reaching the Mac safely, and in which milestone</td><td>Home settled: you approved it at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>); the design is open</td><td>Gemini, an Opus helper</td><td>A design, in its <a href="#homes">home</a></td></tr>
+<tr><td>Who designs knowing it is you, and in which milestone</td><td>Home settled: you approved it at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>); the design is open</td><td>Gemini, an Opus helper</td><td>A design, in its <a href="#homes">home</a></td></tr>
+<tr><td>Who designs the list of approvals waiting on one session, for one person</td><td>Home assigned by the Initiative Lead at 13:37 (the approvals project, M3); not part of what you approved at 13:29; the design is open</td><td>Sol; the Lead opened the source</td><td>A design, in its <a href="#homes">home</a></td></tr>
+<tr><td>A named stand-in may prove the link earlier. M3's real live serving between Macs needs Central's admission and approvals first (your rule, D104), unless you change that rule.</td><td>Open</td><td>Gemini raised it</td><td>The Initiative Lead and you</td></tr>
+<tr><td>The exact state of M2</td><td>Open (a helper's finding)</td><td>Gemini, an Opus helper</td><td>The Initiative Lead reconciles the milestone page and the records</td></tr>
+<tr><td>M3 accepted in one step, or with a one-Mac checkpoint first</td><td>Open</td><td>Sol, the Initiative Lead</td><td>Still to choose; approving the cut did not settle it</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="yours">Your decisions, and what is still open</h2>
+<p>The cut you approved at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>) and all five additional homes (<a href="../../decisions.html#D128">initiative D128</a>: <code>approvals/DEL-17</code> registered in M3 core, dependency-blocked on <code>approvals/DEL-08</code>, plus four reservations pending typed authoring) are settled (<a href="m3-m4-deliverables.html#yours">deliverables page</a>, <a href="#homes">homes</a>).</p>
+<p>Hardening is now M5d, beside M5a to M5c, after M4 (your D109, and your point that driving shapes the transport).</p>
+<p>Everything else on this page is design.</p>
+<p><strong>Still open, and where:</strong> a stop when the disk cannot write (D46; <a href="m4-driving.html#yours-disk-stop">the M4 page</a>).</p>
+
+<h2 id="builders-note">Builders' note: what exists today</h2>
+<details>
+  <summary>The three needs, in code and design today</summary>
+  <ul>
+    <li><strong>Finding sessions.</strong> A signed-in person's connection to Central exists. Its calls cover workspaces, approvals (list, read, decide), machines (list, set workspace allowance, revoke), change records and creating a session across Macs. It has no call that lists sessions, watches or prompts. Central stores which Mac each session is on (sessions D111), but no person call exposes it. A page helper checked the call list on local main at 2d6b420ec on 6 December; the rest is Gemini's and an Opus helper's reading.</li>
+    <li><strong>The introduction.</strong> Described on the Gateway project's transport page ("Central introduces, sessions go direct"); what it hands over is proposed. Nothing in code. Your words of 2 December: "You can assume it is facilitated; you design the transport."</li>
+    <li><strong>Who is reading.</strong> Admission today authenticates an agent's session (its MCP token and Central session secret), not a person on another Mac. The Gateway design assumes enrolled-Mac identity is enough (assumption A10), which does not say which person is acting.</li>
+  </ul>
+</details>
+<details>
+  <summary>M2 and the milestone map today</summary>
+  <ul>
+    <li>Sessions through Central (sessions DEL-01, DEL-16, DEL-03): merged on main by the milestone page; some typed records still say open or blocked.</li>
+    <li>Approvals release 1a: merged. Release 1b (DEL-15): built and in final checks on its pull request. The live approvals page in the browser is merged on main. Release 1c (DEL-08): not built. (The Initiative Lead's statement.)</li>
+    <li>Read calls: published types 1 of 7 done; serving not done.</li>
+    <li>Harness trait work: paused on a layout decision; after driving by D109.</li>
+    <li>The milestone page and the typed records disagree on several of these states. This is a helper's reading; the Initiative Lead owns reconciling them.</li>
+    <li>The initiative's milestone page now shows the cut you approved at 13:29 (initiative D127), with storage and search in M3.</li>
+  </ul>
+</details>
+<details>
+  <summary>How we got here</summary>
+  <p>I first proposed a prompt and an interrupt inside M3. Sol, Gemini and the Initiative Lead each checked the cut independently. All three recommend reading first; Sol would put the first safe driving step inside M3, if that is what you want. The Initiative Lead also found the older map, with storage after M3, would require the read calls and the daemon bridge to be rewritten when storage arrived.</p>
+</details>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>3d · Session registry deletion</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>3d · Session registry deletion</h1>
+    <p>Delete the session registry (the journal file <code>session-registry.sqlite</code>), the three journal tools, the stored-list write-through, and the Codex watcher that writes into the journal.</p>
+    <p><strong>State.</strong> The 15 November design is being revised. Review B recorded 3 blockers and 5 major findings against it. You settled the two questions it left with you on 20 November: old files move to a backup folder and are never migrated, and the Codex watcher is deleted with the journal (<a href="decisions.html">Decisions</a>). The revised set isn't written yet.</p>
+    <p><strong>Lead.</strong> Mac Lead.</p>
+    <p><strong>Code.</strong> The 15 November registry branch is parked and won't be merged. 3d is rebuilt on current main. The inventory of every reader was retaken at main <code>d9440d91f</code>, after pull requests 314 to 317.</p>
+    <h2 id="documents">Documents</h2>
+    <ul>
+      <li><a href="requirements.html">Requirements</a> · Why the registry goes, for whom, the six needs, and what changed since 15 November. Written 20 November; not yet independently reviewed.</li>
+      <li><a href="specification.html">Specification</a> · The eight things that must be observably true. Written 20 November; not yet independently reviewed.</li>
+      <li><a href="program-design.html">Program design</a> · What is removed and what stays, the four paths that change, and where each rule can be observed. Written 20 November; not yet independently reviewed.</li>
+      <li><a href="verification-design.html">Verification design</a> · How each need will be shown to hold: six observations. One has an unsettled method (watching file opens without administrator rights). Rewritten 20 November; a plan, nothing run; not yet independently reviewed.</li>
+      <li><a href="decisions.html">Decisions</a>.</li>
+      <li>The 15 November design this revises · <a href="../../../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/requirements.md">Requirements</a>, <a href="../../../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/specification.md">Specification</a>, <a href="../../../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/program-design.md">Program design</a> and <a href="../../../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/verification.md">Verification</a>.</li>
+      <li>Independent registry review in the Mac Lead's worktree <code>/Users/shravansunder/code/projects/codex-router.feat-acp-cli-actions/tmp/2026-11-20-mac-lane-review/report-b-registry-topic4.md</code>.</li>
+    </ul>
+    <p>Still to write: the delivery plan and the typed design record. Then an independent design review of all four pages before any of it is built.</p>
+  </ex-document>
+</body>
+</html>

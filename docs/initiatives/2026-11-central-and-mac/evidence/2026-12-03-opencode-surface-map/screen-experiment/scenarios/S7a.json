@@ -1,0 +1,241 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "messageSets": {
+    "withAssistant": [
+      {
+        "id": "msg_0001_user",
+        "type": "user",
+        "text": "Run the example checks on src/example.ts",
+        "time": {
+          "created": "$T-120000"
+        }
+      },
+      {
+        "id": "msg_0002_asst",
+        "type": "assistant",
+        "agent": "fixture",
+        "model": {
+          "id": "fixture",
+          "providerID": "fixture"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Part one of the answer."
+          },
+          {
+            "type": "tool",
+            "id": "call_read_1",
+            "name": "read",
+            "state": {
+              "status": "running",
+              "input": {
+                "path": "src/example.ts",
+                "offset": 1,
+                "limit": 40
+              },
+              "metadata": {}
+            },
+            "time": {
+              "created": "$T-2000",
+              "ran": "$T-1500"
+            }
+          }
+        ],
+        "time": {
+          "created": "$T-5000"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Part one of the answer."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Part one of the answer."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_read_1",
+          "name": "read"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_read_1",
+          "input": {
+            "path": "src/example.ts",
+            "offset": 1,
+            "limit": 40
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "1-before-close"
+    },
+    {
+      "setMessages": "withAssistant"
+    },
+    {
+      "setActive": {
+        "ses_exp0001": {
+          "type": "running"
+        }
+      }
+    },
+    {
+      "note": "closing SSE from shim side"
+    },
+    {
+      "closeStream": true
+    },
+    {
+      "waitForRequest": {
+        "method": "GET",
+        "path": "^/api/event$"
+      },
+      "timeout": 10000
+    },
+    {
+      "wait": 2500
+    },
+    {
+      "capture": "2-after-reconnect",
+      "delay": 0
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_read_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "1: export function greet() {\n2:   return \"hello\"\n3: }"
+            }
+          ],
+          "metadata": {
+            "truncated": false,
+            "loaded": [
+              "src/AGENTS.md"
+            ]
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1,
+          "text": "Part two after reconnect."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "finish": "stop",
+          "cost": 0,
+          "tokens": {
+            "input": 2500,
+            "output": 500,
+            "reasoning": 100,
+            "cache": {
+              "read": 1000,
+              "write": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.succeeded",
+        "data": {}
+      }
+    },
+    {
+      "capture": "3-after-continue",
+      "delay": 1500
+    }
+  ],
+  "name": "S7a",
+  "sessionID": "ses_exp0001"
+}

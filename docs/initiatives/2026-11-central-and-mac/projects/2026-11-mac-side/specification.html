@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: specification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to the records</a></p>
+<h1>Specification</h1>
+<p><strong>In one sentence:</strong> the rules the Router side on one machine must keep, each one something that can be seen to hold or fail from outside, without saying how it is built inside.</p>
+<p>This is the second revision, written on 21 November 2026 after two independent reviews failed the first. It is not yet reviewed. Rules R1 to R31 keep their numbers from the first version; R32 is rewritten as a list; R33 to R37 are new. What changed and why is in <a href="#changed">the last section</a>.</p>
+
+<section id="context">
+<h2>The Router side from outside</h2>
+<ex-mermaid id="context-pic" label="Who deals with the Router side, and across which surface" data-width="canvas"><script type="text/plain">
+flowchart TB
+  you["You, running it"]
+  sys["The machine's service manager"]
+  callers["Callers on this machine:<br/>the CLI, the AgentStudio daemon"]
+  router["THE ROUTER SIDE ON THIS MACHINE"]
+  harness["Agent programs:<br/>Codex, Claude, Cursor"]
+  central["Central"]
+  paired["A Codex client you paired<br/>(Codex Remote Control)"]
+  you -->|"install, status, upgrade commands"| router
+  sys -->|"starts and restarts its programs"| router
+  callers -->|"the interface, on the owner-only socket"| router
+  router -->|"drives"| harness
+  harness -->|"the interface, on loopback"| router
+  router -->|"carries board calls and approval requests"| central
+  paired -.->|"reaches Codex directly"| harness
+  class router slot1
+</script></ex-mermaid>
+<p>An agent program is both driven by the Router side and a caller of it: the agent inside it uses the interface's tools. That second arrow was missing from the first version.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Capability</th><th scope="col">What users get</th><th scope="col">Rules</th></tr></thead>
+<tbody>
+<tr><td>RUN</td><td>It starts by itself and stays up</td><td>R1 to R8</td></tr>
+<tr><td>DOOR</td><td>One way in</td><td>R9 to R13, R33, R34</td></tr>
+<tr><td>CTRL</td><td>One controller owns each session</td><td>R14 to R21, R35, R36</td></tr>
+<tr><td>HARN</td><td>Any agent program behind one interface</td><td>R22 to R26</td></tr>
+<tr><td>KEEP</td><td>A structure that keeps itself</td><td>R27 to R31</td></tr>
+<tr><td>HOLD</td><td>What works today keeps working</td><td>R32, R37</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="entities">
+<h2>The things the rules are about</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Thing</th><th scope="col">What makes two the same</th><th scope="col">Always true</th><th scope="col">States you can see</th></tr></thead>
+<tbody>
+<tr id="E1"><td><strong>E1 Machine install</strong>: the Router side as installed for one user account on one machine</td><td>The same machine and user account. Installing again is the same install</td><td>It has exactly two programs (E2)</td><td>not installed, installed, removed</td></tr>
+<tr id="E2"><td><strong>E2 Program</strong>: one of our two long-running programs: the session program (<code>switchboard-router</code>) or the harness provider proxy</td><td>The same name within one install. A restart or a change of version does not make it a different program</td><td>At most one copy runs per install. It needs no other program of ours to run</td><td>not registered; registered and running; registered and <em>ended by itself</em> (it will be started again); registered and <em>stopped on purpose</em> (it will not, until a start command)</td></tr>
+<tr id="E3"><td><strong>E3 Version</strong>: one released build of our programs</td><td>The same version number</td><td>Exactly one version is active per install, and a running program runs it</td><td>put in place, active, no longer active</td></tr>
+<tr id="E4"><td><strong>E4 Caller</strong>: whatever sends a request through the interface: the CLI, the AgentStudio daemon, or an agent inside an agent program</td><td>Whatever it says it is. The Router side does not check (<a href="../2026-11-mac-cutover/index.html#A7">A7</a>)</td><td>It runs on this machine</td><td>none</td></tr>
+<tr id="E5"><td><strong>E5 Session</strong>: one conversation with one agent on one harness kind that the Router side is responsible for. Its meaning is the session-control design's and is not changed here</td><td>The same Router session reference. Reopening it is the same session</td><td>It runs on one harness kind for its whole life. It is in exactly one of the states in the next column</td><td>not loaded; loading; live (no turn running, a turn running, waiting for an answer, sign-in needed); closing; closed; lost (the agent program no longer knows it)</td></tr>
+<tr id="E6"><td><strong>E6 Controller</strong>: the one owner of a session that is loading, live or closing</td><td>The same session and the same incarnation. A controller that replaces a failed one is a different controller of the same session</td><td>At most one is registered for a session at any instant</td><td>registered, failed, replaced, stopped</td></tr>
+<tr id="E7"><td><strong>E7 Request</strong>: one thing a caller asks about one session: start, reopen, send input (let the harness place it, steer the running turn, or queue behind it), cancel, change a setting, close</td><td>The same operation id from the caller. Sending it again with the same id is the same request</td><td>It gets exactly one outcome. The way of sending input it asked for is never changed into another</td><td>received; then taken, refused with a reason, or outcome unknown</td></tr>
+<tr id="E8"><td><strong>E8 Harness kind</strong>: a kind of agent program: Codex, Claude, Cursor; later Antigravity</td><td>The same vendor program and the same way of driving it</td><td>What it can do is stated as a list of abilities, not by its name</td><td>none</td></tr>
+<tr id="E9"><td><strong>E9 Code unit</strong>: one separately built unit of our code (a crate)</td><td>The same name</td><td>It has one job, and its name says that job</td><td>none</td></tr>
+<tr id="E10"><td><strong>E10 Seam</strong>: a place where two programs, two services inside one program, or two code units meet</td><td>The same two sides and the same contract</td><td>It has one written contract, a list of what may and may not cross, and an owner of each side</td><td>none</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="keep">
+<h2>KEEP · A structure that keeps itself</h2>
+<p>These rules are about the code. What can be seen from outside is the build: what it accepts and what it refuses.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What must be true</th><th scope="col">A wrong build would</th><th scope="col">Decided by</th></tr></thead>
+<tbody>
+<tr><td><strong>R27</strong>
+<p data-design-record="mac-cutover/R27"></p>
+</td><td>The code unit for the Host's commands uses no code unit that holds session, interface, event, store or provider code. The command-line tool uses no code unit of a service. The build refuses a violation</td><td>Let session logic be added to the Host's code and still build</td><td>Add a session type to the Host's code unit: the build fails</td></tr>
+<tr><td><strong>R28</strong>
+<p data-design-record="harness-contract/R28"></p>
+</td><td>Every seam is written down once with its contract, what may cross, what may not, and the owner of each side; and each "may not cross" is refused by the build</td><td>Have a seam with no written contract, or a "may not" nothing enforces</td><td>For each seam on the program design page: its row exists, and a deliberate violation of each "may not" fails the build</td></tr>
+<tr><td><strong>R29</strong>
+<p data-design-record="mac-cutover/R29"></p>
+</td><td>The code unit <code>collaboration-runtime</code> does not exist, and each job it held that survives is in a code unit named for that job</td><td>Rename it, or move its contents whole into another catch-all</td><td>The list of code units and each one's stated job</td></tr>
+<tr><td><strong>R30</strong>
+<p data-design-record="mac-cutover/R30"></p>
+</td><td>The session program's code unit is <code>switchboard-router</code>; the Host's commands and the command-line tool are <code>switchboard-router-host</code> and <code>switchboard-router-cli</code>; the model-traffic program is called the harness provider proxy. The installed command names, the Homebrew formula and the signing names are unchanged by this work</td><td>Rename what is installed, so every Mac asks for Keychain approval again</td><td>The names in the build; the installed names before and after</td></tr>
+<tr><td><strong>R31</strong>
+<p data-design-record="harness-contract/R31"></p>
+</td><td>The interface, the deciding code, the code that talks to agent programs, the events and the store run in one program. What passes between the interface and the deciding code is only the Router's own types</td><td>Pass a vendor format or a database row across that interface</td><td>The interface's types: none is a vendor's or a store's</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="hold">
+<h2>HOLD · What works today keeps working</h2>
+<p><strong>R32.</strong> Each earlier obligation in the two tables below still holds after this work, in the way its row says. The first version said this in one sentence; a reviewer could not tell which obligations were meant, so they are listed.</p>
+<p data-design-record="harness-contract/R32"></p>
+
+<h3 id="hold-11a">From the session-control design</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Earlier obligation</th><th scope="col">Here</th><th scope="col">A wrong build would</th></tr></thead>
+<tbody>
+<tr><td>One owner per session; one live generation at a time (its I1, I6)</td><td>R14, R35</td><td>Let a late activation reach readers while another run is live</td></tr>
+<tr><td>Unsent versus possibly applied; a lost create is not created again under the same id (its T1, T2)</td><td>R35, R19</td><td>Start a second create after losing the first reply</td></tr>
+<tr><td>A late result from a replaced owner changes nothing (its I7)</td><td>R35</td><td>Let a delayed completion open a run on the replacement</td></tr>
+<tr><td>The same id is the same request and never starts another attempt (its I16)</td><td>R11, R19</td><td>Send twice on an uncertain record</td></tr>
+<tr><td>Only the first of two conflicting requests is admitted (its I11)</td><td>R14</td><td>Admit two conflicting creates</td></tr>
+<tr><td>A send reaches the agent program only after its record is saved (its I12)</td><td>R14, R19</td><td>Send while the record of the send failed to save</td></tr>
+<tr><td>A failed save never turns "unknown" into "sent" or "not sent" (its I13, I14)</td><td>R19</td><td>Report nothing sent after a possible send</td></tr>
+<tr><td>A caller disconnecting does not lose a save already accepted (its I18)</td><td>R14</td><td>Drop an accepted write when the caller goes away</td></tr>
+<tr><td>Shutdown reports success only after pending saves end (its I15)</td><td>R15</td><td>Report a clean stop while a save can still change a record</td></tr>
+<tr><td>A setting whose confirmation was lost is never shown as current (its I8, I9)</td><td>R36</td><td>Show a stale saved value as the agent program's setting</td></tr>
+<tr><td>A watcher's stream advances only in order or by a declared restart (its I4)</td><td>R13</td><td>Show a replacement as continuous history</td></tr>
+<tr><td>Restore: saved setup kept; no answer, lost and refused told apart; the answer says what was asked and what happened (its R30 to R35)</td><td>R36, and unchanged</td><td>Report a lost session as a timeout, or create a new one silently</td></tr>
+<tr><td>Delegates: the parent relation, the last live turn's outcome, the nudge (its R37)</td><td>Unchanged</td><td>Replay an old turn's outcome to a parent</td></tr>
+<tr><td>The CLI and the interface give the same structured answer (its R41)</td><td>R9</td><td>Answer one caller in a different shape</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="not">
+<h2>What is deliberately not specified</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Not specified</th><th scope="col">What still holds</th></tr></thead>
+<tbody>
+<tr><td>How a program is carried onto the machine</td><td>R1 holds from the moment the install command finishes</td></tr>
+<tr><td>Starting before anyone has logged in on a Mac</td><td>Nothing is promised (<a href="../2026-11-mac-cutover/index.html#A1">A1</a>)</td></tr>
+<tr><td>Detecting a program that is alive but stuck</td><td>Nothing is promised. R2 covers a program that ends</td></tr>
+<tr><td>A controller whose own task crashes inside the program</td><td>Nothing new is promised. At main nothing recovers it, and this work does not add that (<a href="../2026-11-harness-contract/moved-records.html#A4">A4</a>)</td></tr>
+<tr><td>Linux and hosted machines</td><td>Nothing except R3 and R8, which keep them possible</td></tr>
+<tr><td>What a paired Codex client may do</td><td>Nothing is restricted. R25 says only what the Router records</td></tr>
+<tr><td>Proving who a caller is</td><td>Nothing (<a href="../2026-11-mac-cutover/index.html#A7">A7</a>). R11 keeps today's checks</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="changed">
+<h2>What changed from the first version, and why</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Change</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><td>E2 has four states; R1, R2 and R7 tell a crash from a deliberate stop</td><td>Your decision of 21 November: a crash comes back, a deliberate stop stays stopped</td></tr>
+<tr><td>R9 says the interface is also on loopback; R11 no longer says only your account can open it</td><td>Read from main: providers give agent programs the interface's loopback address, and the interface identifies no caller</td></tr>
+<tr><td>R35 is new; E5 and E6 have the states and identity the session-control design gives them</td><td>The second review: the first version did not say what happens when a controller fails. Main already does it, and the rule states it</td></tr>
+<tr><td>R16, R18, R19, R20 and R25 state each outcome separately</td><td>The second review: the first version flattened the Schema Lead's Codex chapter</td></tr>
+<tr><td>R33, R34, R36 and R37 are new</td><td>Your decision that no message is accepted for a session that does not exist; the need to keep Claude's skills when the old interface goes; the two mode rules that had to be reconciled; the Phase 2 hand-off</td></tr>
+<tr><td>R32 is two tables</td><td>The second review: "everything earlier still holds" could not be checked</td></tr>
+<tr><td>R8 and R27 no longer say "the code contains no …"</td><td>Your rule against tests that scan source</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

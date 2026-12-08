@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Overview</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<h1>Central execution model: one core, event handlers, objects that sleep</h1>
+
+<p><strong>Central stops turning websocket requests into jobs, stops waiting in memory for answers, and lets each Durable Object hibernate with every Router still connected.</strong> A request is handled in the event that received it. Work that must survive is a stored owed row, sent at once and closed by its answer, which arrives as its own event. The only timer is the object's one stored alarm, set for the next real due time. One engine core runs unchanged on Tokio and Cloudflare workers-rs; each shell implements a five-part platform contract.</p>
+
+<ex-callout title="Design-ready, 2026-11-07" tone="decision" icon="shield-check"><p><strong>Both independent reviewers call design 2 ready</strong>: Opus at revision 5.7 (every finding across eight rounds closed against the code) and Sol at revision 5.7 (all 23 findings closed). Two small later edits (the lane's wake loop through PR L's helper, no admin skip) came from Opus's last notes. Before building: a small Cloudflare prototype for three platform facts (<a href="assumptions.html">P3, P4, P8</a>), then the implementation plan. Your two open numbers: 24 h retirement and a window of 32.</p></ex-callout>
+
+<ex-callout title="Revision 3, 2026-11-07" tone="decision" icon="shield-check"><p>Rewritten for hibernation and made independent of design 1 (revision 2), then corrected for every finding from two independent reviews, a new Opus and a new Sol (revision 3): answers matched by stored frame id, four kinds of owed work, one serialized alarm owner, a stored backoff for failing cleanup, and every wait bounded. <a href="program-design.html#review">What changed</a>. Your five decisions are on <a href="decisions.html">one page</a>.</p></ex-callout>
+
+<ex-mermaid id="today-vs-new" label="Today vs new"><script type="text/plain">
+flowchart LR
+  subgraph today["Today"]
+    direction TB
+    R1["Request on the websocket"] --> J1["Saved as a job"]
+    J1 --> A1["Alarm fires"]
+    A1 --> C1["Cleanup first"]
+    C1 -- "throws" --> X1["Nothing runs"]
+    C1 -- "ok" --> D1["Jobs run, 8 at a time"]
+    D1 --> W1["Each push waits in memory for its ack<br/>(object can't sleep)"]
+  end
+  subgraph new["New"]
+    direction TB
+    R2["Frame / call / alarm"] --> H2["Handled in this event,<br/>short transactions"]
+    H2 --> O2["Owed row sent now;<br/>its answer is a later event"]
+    H2 --> B2["Due work if 30 s since the last batch"]
+    B2 --> A2["Alarm = next due time, or none"]
+    A2 --> Z2["Event ends: no timer, no waiter →<br/>object hibernates, sockets stay open"]
+  end
+</script></ex-mermaid>
+
+<h2 id="pages">The design, page by page</h2>
+<table>
+<thead><tr><th>Page</th><th>Answers</th></tr></thead>
+<tbody>
+<tr><td><a href="plan.html"><strong>Plan</strong></a></td><td>The work and deliverables: seven PRs in order, what each gives you, what it waits on, how it's proved</td></tr>
+<tr><td><a href="repo-split.html">Repo split</a></td><td>The general workflow service repo, and the fleet crates moving back into codex-router with proper names</td></tr>
+<tr><td><a href="system-map.html"><strong>System map</strong></a></td><td>Start here: every request, its kind and timing, what can wait, and the flow-control limits, in one picture and four tables</td></tr>
+<tr><td><a href="requirements.html">Requirements</a></td><td>Who needs what, in your words (U1–U9)</td></tr>
+<tr><td><a href="specification.html">Specification</a></td><td>What must be observably true (R1–R19) and what each thing is</td></tr>
+<tr><td><a href="program-design.html">Program Design</a></td><td>The engine core, the platform contract on both shells, the event pipeline, where every piece of state lives</td></tr>
+<tr><td><a href="owed-work.html">Owed work</a></td><td>Owed rows, retries, flow control, order</td></tr>
+<tr><td><a href="work-map.html">Work map</a></td><td>Every job kind's new home, storage changes, cutover</td></tr>
+<tr><td><a href="how-work-runs.html">How work runs</a></td><td>Sequence diagrams: today vs new, hibernation, reconnect, retries</td></tr>
+<tr><td><a href="verification.html">Verification</a></td><td>The rig and the journeys that prove it, on Tokio and workerd</td></tr>
+<tr><td><a href="work-map.html#after">After design 2</a></td><td>To do: review the whole workflow system (the 8 long operations)</td></tr>
+<tr><td><a href="assumptions.html">Assumptions</a></td><td>Everything the design rests on: verified, unverified, my calls, your decisions</td></tr>
+<tr><td><a href="decisions.html">Decision register</a></td><td>Every decision in your words, with date, status and where it lands; one open (mail order)</td></tr>
+</tbody>
+</table>
+
+<h2 id="rules">The rules</h2>
+<table>
+<thead><tr><th>ID</th><th>Rule</th></tr></thead>
+<tbody>
+<tr><td>U1</td><td>A request is handled and answered in the event that received it</td></tr>
+<tr><td>U2</td><td>Nothing uses an alarm to send what another event already caused</td></tr>
+<tr><td>U3</td><td>Time-based work runs at a cadence; any event runs what's due and moves the alarm out; no alarm when idle</td></tr>
+<tr><td>U4</td><td>Every unit of work fails alone, logged and reported</td></tr>
+<tr><td>U5</td><td>Work that must survive is a stored owed row, resent on reconnect or when late, without flooding</td></tr>
+<tr><td>U6</td><td>Long operations keep today's engine until design 1, behind one seam</td></tr>
+<tr><td>U7</td><td>What is waiting, since when, and the last error are visible</td></tr>
+<tr><td>U8</td><td>One engine core on Tokio and Cloudflare workers-rs</td></tr>
+<tr><td>U9</td><td>Objects hibernate with Routers connected; nothing lives only in memory; keepalive doesn't wake them</td></tr>
+</tbody>
+</table>
+</ex-document>
+</body>
+</html>

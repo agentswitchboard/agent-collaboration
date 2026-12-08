@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>People reach central without the relay</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a></p>
+    <h1>People reach central without the relay</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <ul>
+    <li>No requirements page yet.</li>
+    <li>No specification page yet.</li>
+    <li>No program design page yet.</li>
+    <li>No verification design page yet.</li>
+  </ul>
+  <p>What this project has is on this page.</p>
+</ex-callout>
+    <p>Everything a person does goes to central on their own websocket, and the signed relay through sign-in is deleted.</p>
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+    <h2 id="from-approvals">From approvals</h2>
+    <h3>V8 · A person answers on their own websocket, on staging</h3>
+<p data-design-record="V8"></p>
+
+<p>Planned by the Mac Lead for DEL-09, not run. V5 stays the signed route's check.</p>
+    <h3 id="DEL-09">DEL-09 · A person answers on their own websocket</h3>
+<p>R10 by project D31: list, read and decide on the person's own websocket to central. The calls are pull request 437, <code>1e46aab2a</code>, proven by conformance on both hosts in hosted checks, not on staging. The signed approval routes and their generated types were deleted on 25 November (pull request 445, main <code>3c8dd21f1</code>, version 0.1.162): central answers 404 on the three paths on both hosts, and the stored fingerprint of a decision is proven unchanged against rows the previous code wrote. Still to do: redeploy central on staging and prove it there. DEL-05 above stays as the record of the signed route that still serves today; the Mac Lead marks it superseded by this deliverable once that route is deleted, not before.</p>
+    <h2 id="from-central-path">From central-path</h2>
+    <h3 id="DEL-16">DEL-16 · Delete generated signed-relay person types and align remaining generated types with D1</h3>
+    <p><strong>Not started.</strong> Added on 24 November 2026 after your decisions D31 and D12; updated on 28 November so browser person WebSocket export scope waits on owner decision <a href="decision-specta-browser-types.html#D1">D1</a>.</p>
+    <p><strong>What is wrong today:</strong> the generated TypeScript that sign-in copies from central still holds signed-relay types for things a person does, each with a signed "intent" and a result, a JSON schema, fixture files and signature vectors.</p>
+    <p><strong>What needs fixing:</strong></p>
+    <ul>
+      <li><strong>Unconditional signed-relay removal:</strong> remove every generated signed-relay person type (workspace create/look up/list, change records, Mac enrollment revocation, approval requests, and the signed intent/result wrappers, JSON Schemas, fixture files, and signature vectors) as each operation moves to the person WebSocket.</li>
+      <li><strong>Unconditional internal calls:</strong> keep Specta-generated types and the drift proof for internal calls between central and the authentication system (organization provisioning, role changes and stamp renewal, Mac token decisions, signing keys, and organization standing).</li>
+      <li><strong>Governed by <a href="decision-specta-browser-types.html#D1">D1</a>:</strong> whether browser person-WebSocket frame types stay in the Specta export and drift proof (Option A) or are excluded in favor of hand-written browser TypeScript shapes (Option B).</li>
+    </ul>
+    <h2 id="from-sign-in">From sign-in</h2>
+    <h3>N2 · The owner answers approval requests, signed in, from a client on any Mac</h3>
+<p data-design-record="N2"></p>
+
+    <p>Approvals: the owner lists the requests waiting for him and answers them as himself, from the CLI on any Mac first. Nothing is deployed until approvals work with central (owner, 22 Nov).</p>
+    <h3>R5 · A signed-in person connects directly to central's person WebSocket after auth (no auth-service routing or central-to-auth pushes)</h3>
+<p data-design-record="R5"></p>
+
+    <p><strong>Active rule (28 Nov <code>D1</code>):</strong> the auth service only authenticates and mints a short person-link token (Specta+Zod covers auth-service→central calls only); browser and CLI clients connect directly to central's person WebSocket with zero client routing through the auth service and zero central-to-auth-service pushes. <em>Historical note (23–25 Nov):</em> an interim upgrade forwarder was previously merged on sign-in (<code>79d4b4a79</code>, recorded under superseded <code>DEL-06</code> below) before <code>D1</code> retired auth-service client routing.</p>
+    <h3>V4 · Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</h3>
+<p data-design-record="V4"></p>
+    <h3 id="DEL-06">Historical / Superseded · DEL-06 · Interim Sign-in forward route (<code>79d4b4a79</code>, superseded by direct person WebSocket under <code>D1</code>)</h3>
+    <ex-callout title="Built, not merged, not switched on. Read by the Lead against your D30 and D31: it holds" tone="note">
+      <p><strong>Where it is:</strong> sign-in's pull request 25, at commit <code>05150c7e8</code>; its hosted checks pass. It is a draft. It is not merged and not deployed. The setting that turns it on is absent on staging, so today the route answers "not configured".</p>
+      <p><strong>Since then, 24 November 2026:</strong> merged at <code>4b772cff3</code> (14:42 UTC) on your "I'm away, you merge 25". The candidate is now sign-in main as deployed to staging on 25 November, <code>79d4b4a79</code>, which holds pull request 25 and the keys entry of pull request 27. A person's websocket has not been exercised on staging, so it still waits for verification. Central's side, the Mac-facing Worker accepting a person's connection (D15), is central's pull request 430, merged and not yet run on staging.</p>
+      <p><strong>What I read, on 24 November 2026:</strong> the route's decision, its edge where it authenticates, and the hand-over to central (3 of the 30 changed files). I did not read the other 27, which are mostly tests and fixtures, and I ran nothing.</p>
+      <p><strong>Against your decisions:</strong></p>
+      <ul>
+        <li><strong>Sign-in only authenticates.</strong> It accepts a browser session whose Origin is exactly sign-in's own, or the command line's token with its one-time proof; never both. It checks you are a live member of the organization. It names no operation anywhere.</li>
+        <li><strong>It never sees a frame.</strong> It sends central the websocket handshake and one credential it minted, and returns central's answer unchanged. Your cookie, your own token and your proof do not cross.</li>
+        <li><strong>What the envelope says about you</strong>, for 60 seconds, readable once by central: who you are, the organization, your permissions as your role gives them, the revisions of your standing and the organization's, when your session ends, and when you last confirmed a second factor. No key, no session ID.</li>
+      </ul>
+      <p><strong>Not proven:</strong> no token from sign-in's real signer has been put in front of central's real verifier. The planned check (V4) is not run.</p>
+      <p><strong>Waits on your word:</strong> merging the pull request, and turning the setting on, on sign-in and on central, in staging.</p>
+    </ex-callout>
+    <p>Replaced on 23 November by the owner's D30 ("rip out the types"). Sign-in authenticates the browser session or the CLI's key-bound token, checks membership, mints a short person-link token and forwards the WebSocket upgrade to central over the same binding a Mac uses. Sign-in knows no operation. The per-operation approvals relay built for the old DEL-06 (Switchboard PR #24) was closed unmerged, and the planned engine relay (DEL-07) was dropped. Central's C8 part A admits the person on the link.</p>
+    <h2 id="person-cli">The person's command line</h2>
+    <h3 id="DEL-18">DEL-18 · A command-line client for a person, with its own login</h3>
+    <p><strong>Partly built.</strong> Read by me on main <code>ca31f9ca5</code>: pull request 432 (<code>383b15e77</code>) added <code>codex-router central login</code> and <code>central workspaces</code>. The login keeps its own Keychain item; the workspace list goes over the person's link, through sign-in's upgrade, to central (<code>crates/central-person-link-client/</code>, <code>crates/codex-router-cli/src/central_command/</code>). The client can make one call only, the workspace list.</p>
+    <p><strong>Being built, 25 November:</strong> <code>central approvals list</code>, <code>read</code> and <code>decide</code> over the same link, against the three person approval calls central already answers (DEL-09). Plan: <code>plans/2026-11-25-piece-1-approvals-from-the-cli.md</code>. A decide whose reply is lost is reported as "unknown" with its operation id, and running it again with that id asks central what happened; nothing is decided twice.</p>
+    <p><strong>Not proven:</strong> the journey through the deployed sign-in and staging central (check V4). It needs a signed-in person, which today is your own sign-in.</p>
+    <h3 id="DEL-17">DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace</h3>
+    <p>Central's Mac-facing Worker and Tokio host admit person-link WebSocket upgrades and serve workspace list, create, lookup, and change records (merged in PRs #430, #432, #433, #435); machine removal and engine-repair calls remain open before verification.</p>
+    <h3 id="DEL-19">DEL-19 · Browser person pages connect directly to central over the person WebSocket (no auth-service routing)</h3>
+    <p><strong>Settled 28 November 2026 (<a href="decision-specta-browser-types.html#people-without-relay/D1">D1</a>):</strong> moves browser person pages directly onto central's person WebSocket after authentication (no client routing through the auth service), using hand-written TypeScript shapes checked against real central (keeping <code>central-foundation/D12</code> strictly: Specta+Zod covers auth-service→central calls only).</p>
+    <p><strong>Accepted 6 December 2026</strong> at Switchboard <code>38ea3e3</code> (#62, merged <code>5a42f27a</code>, on a base built before work logs were kept, <code>f44e320c1</code>).</p>
+    <ul>
+      <li><strong>The browser:</strong> <code>/organization-admin</code>, <code>/approvals</code> and <code>/device</code> mint a single-use <code>person-ws-web</code> token and connect straight to Central's <code>/ws/web</code>. A live run on the a03 staging pair decided an approval this way.</li>
+      <li><strong>Central:</strong> refuses bad Origins, tokens, non-members and non-upgrade requests on both hosts (CI run 47682116121).</li>
+      <li><strong>Checked by:</strong> Web UI Lead <code>f680c58d</code>, Verifiers <code>01a24c0b</code> and <code>01a24c4b</code>, Reviewer <code>01a24ca7</code>.</li>
+      <li><strong>Limits:</strong> a <code>cnf</code> claim is refused only by the closed claim schema, with no dedicated host test. Replay and non-member refusals are shown on the Web route only.</li>
+    </ul>
+    <h3 id="DEL-20">DEL-20 · Retire central-to-auth-service push (auth service reads enrollment state on auth calls per D1)</h3>
+    <p><strong>Reconciled 28 November 2026 (<a href="decision-specta-browser-types.html#people-without-relay/D1">D1</a>):</strong> supersedes the earlier <code>sign-in/D16</code> Central→Sign-in machine-removal push direction — per owner ruling D1, there is zero Central→Auth-service communication; auth service reads current enrollment state on auth-initiated calls to central instead.</p>
+    <p><strong>Accepted 6 December 2026</strong> at <code>959fac3cd</code>. Central sends nothing to sign-in when a machine is revoked, on either host. A revoked machine's next sign-in token request is refused with <code>enrollmentNotActive</code> on Tokio and workerd, locally and in <code>main</code> CI run 47682116121. Verifier <code>01a24c4b</code>; Reviewer <code>01a24c73</code> ready. Central's private <code>SIGN_IN_KEYS</code> key read is allowed (staging D8, D15; D2); it is a pull, not a push. Not observed: an installed release's network traffic, or a deployed sign-in service.</p>
+    <h3 id="DEL-21">DEL-21 · Central RPC + CLI for ListOrganizationMachines and SetMachineWorkspaceAllowance (D9 / D101)</h3>
+    <p><strong>Owner-approved 30 November 2026 (<code>initiative/D101</code>):</strong> adds direct person-WebSocket RPCs <code>ListOrganizationMachines</code> (paginated, batch-loaded allowances, 1 MiB frame-bounded, 3-arm presence union emitting <code>unknown</code> until machine-link run-status wiring) and <code>SetMachineWorkspaceAllowance</code> (operation-idempotent, fresh second factor, atomic pair + audit commit, immediate live workspace admission) plus <code>codex-router central machines</code> / <code>central machine allow-workspace|revoke-workspace</code> CLI commands on both Tokio and Workerd with zero migrations.</p>
+    <h3>V9 · ListOrganizationMachines and SetMachineWorkspaceAllowance verified over direct person WebSocket on Tokio and Workerd</h3>
+<p data-design-record="V9"></p>
+    <h3 id="DEL-22">DEL-22 · M2c-1: Cloudflare Workers OTel <code>observability.traces</code> &amp; scrubbed <code>SignInTracer</code> spans (D128)</h3>
+    <p><strong>Merged 7 December 2026 (<code>switchboard#67</code> @ <code>fa19e62d</code>):</strong> enables native Cloudflare Workers <code>observability.traces</code> with a fail-open <code>worker-tracer.ts</code> adapter and scrubbed <code>SignInTracer</code> port wrapping worker setup and five hot-path spans (zero secrets emitted).</p>
+    <h3 id="DEL-23">DEL-23 · M2c-2: All-Pages Performance Verification Loop in <code>verify-auth</code> (D128)</h3>
+    <p><strong>Merged 7 December 2026 (<code>switchboard#69</code> @ <code>5ae0e3d2</code>):</strong> adds <code>pnpm verify:sign-in:perf</code> for signed-out deployed routes and dual-host Playwright Chromium <code>page-performance.host.e2e.test.ts</code> measuring all six sign-in/admin pages on Node and Cloudflare <code>workerd</code> with deterministic transfer-size and WebSocket invariants.</p>
+    <h3 id="DEL-24">DEL-24 · M2c-3: Route-Level Bundle Splitting, HTML <code>viewerPersonId</code> Bootstrap &amp; WS Pre-Boot (D128)</h3>
+    <p><strong>Merged 7 December 2026 (<code>switchboard#72</code> @ <code>5e517fa3</code>):</strong> splits the 965 KB island monolith into six Rolldown ESM route entries with content-addressed immutable chunks served from memory under strict <code>script-src 'nonce-&lt;hex&gt;'</code> CSP, eliminates redundant <code>GET /api/auth/get-session</code> on <code>/organization-admin</code> via HTML <code>viewerPersonId</code> bootstrap, and pre-boots <code>POST /ws/web-token</code> + Central <code>preconnect</code> at HTML parse time (cutting JS payload by 14.4%&ndash;41.5% and WS mint start offset by 78.5%&ndash;86.3%).</p>
+    <ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+  </ex-document>
+</body>
+</html>

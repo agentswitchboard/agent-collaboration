@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "The design", "href": "index.html", "icon": "folder" },
+    { "id": "plan", "title": "The plan", "href": "plan.html", "icon": "path" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "schema", "title": "Schema", "href": "schema.html", "icon": "database" },
+    { "id": "today", "title": "Today: where the code is", "href": "today.html", "icon": "code" },
+    { "id": "blockers", "title": "Blockers", "href": "blockers.html", "icon": "lock" },
+    { "id": "overview", "title": "Back to the overview", "href": "../overview.html", "icon": "path" }
+  ]
+}

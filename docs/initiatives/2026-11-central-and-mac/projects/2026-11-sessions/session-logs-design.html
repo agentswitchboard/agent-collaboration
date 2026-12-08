@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session logs: who keeps them and how</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Sessions project</a> · <a href="session-persistence-requirements.html">The requirements, in your words</a> · <a href="session-persistence-step-2.html">A session's life as one saved state machine</a></p>
+<h1>Session logs: who keeps them, what is kept, and how they are read</h1>
+<p>Written by the Lead on 26 November 2026, at your request: "Make a new page on the design of this." It lays out the choices and their costs. Nothing here is decided except what you have already said, which is marked.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>Settled by you:</strong> Central never holds the logs. The Router keeps a log of the sessions it runs. We prune our own parts. Shipping to the cloud goes straight from the Mac, with access that Central hands out, never through Central; who ships and how is still unknown.</li>
+<li><strong>The three things to decide,</strong> in order: <a href="#who">who keeps the logs</a> (the Router or the daemon), <a href="#what">how much is kept</a> (everything, or only an index over the agents' own files), and <a href="#keep">how long</a>.</li>
+<li><strong>What I recommend:</strong> the Router keeps them, because it is the only part that sees every event. It keeps whole items, because only Codex has a store we could read reliably. The daemon reads, and is the one that ships.</li>
+<li><strong>One question for you today:</strong> <a href="#q">who keeps the logs</a>.</li>
+</ul>
+</ex-callout>
+
+<h2 id="uses">What it is for: the use cases</h2>
+<p>From your words today and the terminal client's recorded needs. Each row says what the use asks of storing, reading and showing.</p>
+<ex-markdown id="uses-table" label="Every use, and what it needs"><script type="text/markdown">
+| | The use | Who is reading, from where | What it needs |
+| --- | --- | --- | --- |
+| 1 | Watch a session while it runs | The TUI, on the same Mac | A live stream with a position; text arriving a few times a second is enough |
+| 2 | Open a session an agent ran earlier and read it | The TUI, same Mac | The newest page at once, without starting the agent; older pages on scroll |
+| 3 | The same, from another machine | Any client, through gateway, QUIC and the daemon | The same page and stream over one connection; resume from a position after a drop. Works only while the Mac is on |
+| 4 | A Lead checks what its delegate did | An agent, through the Router's MCP tools | The newest items of another session, bounded, without loading it |
+| 5 | See what is going on across sessions | The TUI or the gateway | A list: each session's state, last activity, whether it waits on someone. Not the text |
+| 6 | Find something | You, across sessions | An index over text. Neither T3 Code nor Orca has this |
+| 7 | Come back after a restart or a dropped connection | Any reader | Its position still means something, or it is told plainly to take a fresh page |
+| 8 | Read a session while the Mac is off | A client anywhere | A shipped copy in the cloud. Not designed; kept possible |
+| 9 | See the agent's own terminal | The TUI, through the daemon | Nothing from the log. The daemon shows the terminal raw |
+| 10 | Read a session you ran in its own terminal | The TUI | The agent's own file, read directly. The Router never saw it |
+</script></ex-markdown>
+<p>Uses 1 to 5 and 7 are the core. 6, 8 and 10 are later, and the design must not close them off.</p>
+
+<h2 id="who">Decision 1 · Who keeps the logs: the Router or the daemon?</h2>
+<p>You asked: "Is it the daemon's shape to collect the logs and have them in a way that makes sense, or the Router's? Why and why not?"</p>
+<ex-mermaid id="who-pic" label="Where each part sits"><script type="text/plain">
+flowchart TB
+  ag["Agent<br/>keeps its own session file"]
+  r["Router<br/>holds the only connection to the agent<br/>sees every event"]
+  mcp["Agents, through MCP"]
+  d["Daemon<br/>the Router&apos;s client, over a socket<br/>the part that faces the network"]
+  gw["Gateway, over QUIC"]
+  cl["Clients anywhere<br/>TUI, Agent Studio"]
+  cloud["Cloud store<br/>access handed out by Central"]
+  ag --> r
+  r --> mcp
+  r --> d
+  d --> gw --> cl
+  d -. "shipping, later" .-> cloud
+  class ag,r slot6
+  class d,gw,cl,mcp slot2
+  class cloud slot1
+</script></ex-mermaid>
+<ex-compare id="who-compare" label="Three ways to place the log" data-width="canvas">
+  <section id="who-router" label="A · The Router keeps it" icon="database">
+    <section data-compare-row="what"><p><strong>What it is</strong></p><p>The Router writes the items and the change feed as events arrive. The daemon and the MCP tools both read from it.</p></section>
+    <section data-compare-row="why"><p><strong>Why</strong></p><p>The Router is the only part that sees every event. It can save before it tells anyone, so "done" means done. It works with no daemon running. Agents and screens read the same thing.</p></section>
+    <section data-compare-row="whynot"><p><strong>Why not</strong></p><p>The Router grows: conversation text at rest, paging, pruning. A Router update touches the store.</p></section>
+    <section data-compare-row="ship"><p><strong>Who ships</strong></p><p>The daemon, by reading the Router's feed. The Router never talks to the cloud.</p></section>
+  </section>
+  <section id="who-daemon" label="B · The daemon keeps it" icon="code">
+    <section data-compare-row="what"><p><strong>What it is</strong></p><p>The Router only streams events. The daemon, as its client, records them into its own store and serves clients from it.</p></section>
+    <section data-compare-row="why"><p><strong>Why</strong></p><p>The Router stays small. The store is shaped by what screens need and changes with them. Shipping is next to the store.</p></section>
+    <section data-compare-row="whynot"><p><strong>Why not</strong></p><p>A client is optional by design; a recorder cannot be. If the daemon is down, events are lost unless the Router holds them, which is a store again. Agents reading through MCP would have to go through the daemon. "Saved before told" cannot be promised by a client.</p></section>
+    <section data-compare-row="ship"><p><strong>Who ships</strong></p><p>The daemon.</p></section>
+  </section>
+  <section id="who-split" label="C · Split" icon="git-branch">
+    <section data-compare-row="what"><p><strong>What it is</strong></p><p>The Router keeps only the short change feed and its own facts. The daemon builds the long-lived history from the feed and confirms how far it has got.</p></section>
+    <section data-compare-row="why"><p><strong>Why</strong></p><p>The Router keeps the minimum that truth needs. The long history lives with the part that serves it.</p></section>
+    <section data-compare-row="whynot"><p><strong>Why not</strong></p><p>Two stores that must agree on positions. An agent's "show me my delegate's last hour" is answered by one, "last week" by the other. More moving parts than either A or B.</p></section>
+    <section data-compare-row="ship"><p><strong>Who ships</strong></p><p>The daemon.</p></section>
+  </section>
+</ex-compare>
+<p><strong>I recommend A.</strong> The deciding fact is that only the Router sees every event, and a part that is allowed to be absent cannot be the recorder. This also matches the choice you made this morning ("the Router keeps its own log"). The daemon still has a real job: it is the reader for everything outside the Mac, and the shipper.</p>
+
+<h2 id="what">Decision 2 · How much is kept: everything, or an index over the agents' own files?</h2>
+<p>You asked: "should we just use the existing systems that are already built, and access them, or should we save our own index, or do the whole thing, or some aspect of it?"</p>
+<ex-markdown id="what-agents" label="What already exists in each agent, and whether we could lean on it"><script type="text/markdown">
+| Agent | Its own store | Could we read it instead of keeping our own? |
+| --- | --- | --- |
+| **Codex** | An append-only file per session, a catalogue of threads, and its own calls that list turns and items a page at a time | **Yes.** It is the one agent with a real read interface. We already read its catalogue for the sessions list |
+| **Claude Code** | An append-only file per session. No index. No official description of its lines | **Fragile.** We would be reading a private format that changes without notice |
+| **Cursor** | A small database per chat, known only from community write-ups | **No,** not reliably |
+| **Antigravity** | Not checked | Unknown |
+</script></ex-markdown>
+<ex-compare id="what-compare" label="Four amounts to keep" data-width="canvas">
+  <section id="keep-none" label="1 · Nothing of ours" icon="terminal">
+    <section data-compare-row="what"><p><strong>What it is</strong></p><p>Read each agent's own store when asked.</p></section>
+    <section data-compare-row="gain"><p><strong>Gains</strong></p><p>Nothing stored twice. Nothing to prune. Covers sessions run outside the Router too.</p></section>
+    <section data-compare-row="cost"><p><strong>Costs</strong></p><p>A reader per agent, each breaking when that agent changes. No Cursor. Nothing of what only the Router knows (who sent it, approvals). No one shape, so every screen handles four.</p></section>
+    <section data-compare-row="speed"><p><strong>Speed</strong></p><p>Codex: good. The others: parse a file from the end on every read.</p></section>
+  </section>
+  <section id="keep-index" label="2 · Our index only" icon="file">
+    <section data-compare-row="what"><p><strong>What it is</strong></p><p>We keep where each turn and item sits in the agent's file, plus our own facts. The words stay in the agent's file.</p></section>
+    <section data-compare-row="gain"><p><strong>Gains</strong></p><p>Little stored. Fast to find a place. Our own facts are kept.</p></section>
+    <section data-compare-row="cost"><p><strong>Costs</strong></p><p>Still a reader per agent in the path of every read. An index that points into a file someone else can rewrite or delete. Still no Cursor.</p></section>
+    <section data-compare-row="speed"><p><strong>Speed</strong></p><p>Good while the pointers hold.</p></section>
+  </section>
+  <section id="keep-items" label="3 · Whole items, ours" icon="database">
+    <section data-compare-row="what"><p><strong>What it is</strong></p><p>One row per item at its latest state, with its content, for every session the Router runs. What T3 Code and Orca do.</p></section>
+    <section data-compare-row="gain"><p><strong>Gains</strong></p><p>One shape for every agent. Reading never needs the agent or its files. Our own facts sit beside the words. Can be shipped as it is.</p></section>
+    <section data-compare-row="cost"><p><strong>Costs</strong></p><p>The words are on disk twice for Router-run sessions. A pruning rule. More to protect.</p></section>
+    <section data-compare-row="speed"><p><strong>Speed</strong></p><p>One indexed read for a page.</p></section>
+  </section>
+  <section id="keep-mixed" label="4 · Mixed by agent" icon="git-branch">
+    <section data-compare-row="what"><p><strong>What it is</strong></p><p>Whole items for Claude, Cursor and Antigravity. For Codex, an index over its own paged calls.</p></section>
+    <section data-compare-row="gain"><p><strong>Gains</strong></p><p>Codex's words are not stored twice, and Codex is where most sessions are.</p></section>
+    <section data-compare-row="cost"><p><strong>Costs</strong></p><p>Two code paths behind one interface. Codex history needs Codex running or its files readable. Shipping has two sources.</p></section>
+    <section data-compare-row="speed"><p><strong>Speed</strong></p><p>Good for both, differently.</p></section>
+  </section>
+</ex-compare>
+<p><strong>I recommend 3,</strong> with one bound: a single item over a set size is kept as its start and end with a mark saying it was cut, and the full text stays in the agent's file. Codex itself cuts command output at 64 KiB this way. Option 4 is the one I would change to if the copy turns out to be large; I have not measured it, and an hour on the debug Router would.</p>
+<ex-markdown id="what-parts" label="'The entire log or parts of it': what option 3 keeps and leaves out"><script type="text/markdown">
+| Kept | Left out |
+| --- | --- |
+| Each message, thought, tool call and plan, whole, at its latest state | Every streamed chunk. Text is saved as the whole so far, a few times a second |
+| Turn starts and ends | The agent's raw traffic |
+| Requests for approval or an answer, and what was answered | Anything the agent keeps for its own continuation (its context, its compactions) |
+| What only the Router knows: who sent an input, which operation, state and settings changes | The middle of an item over the size bound |
+| Which subagent produced an item (the place exists; nothing is built to show it yet) | |
+| A visible gap where something could not be read | |
+</script></ex-markdown>
+
+<h2 id="fast">How efficiently it has to store, read and show</h2>
+<ex-markdown id="fast-table" label="Each path, how it works, and the bound I would start from"><script type="text/markdown">
+| Path | How | Starting bound, to be measured |
+| --- | --- | --- |
+| **Store** | One transaction writes the item's row and the change-feed entry together. Streaming text is written as a whole snapshot at a paragraph break or every few hundred milliseconds, not per chunk | A write a few times a second per running session. T3 Code and Orca both use about 400 ms |
+| **Read a page** | Newest first, by an index on session and position. Large tool output is left out of the page and fetched one item at a time | 40 to 75 items or about 1 MiB per page, as the two of them do |
+| **Follow live** | From the page's position, read the change feed forward | A feed kept about a day. A position older than that is answered "take a fresh page" |
+| **Show, far away** | The daemon relays the same page and feed over QUIC. One round trip for the newest page; then a stream | Not measured. Depends on the link |
+| **List sessions** | One row per session with its state and last activity; no text | One indexed read |
+| **Lose on a crash** | At most the text streamed since the last snapshot. The agent's own file still has it | A few hundred milliseconds of text |
+</script></ex-markdown>
+<p>None of these numbers is ours yet. They are what two systems in production use. The first build should measure a long real session before the bounds are fixed.</p>
+
+<h2 id="keep">Decision 3 · How long we keep, and shipping</h2>
+<p>Your words: "we will prune our parts", and the shipping "is going to save it to the cloud, R2 or something like that, through [access] that is given to it by Central. But it's not going through Central." And: "That is still unknown how that's going to happen."</p>
+<ex-mermaid id="ship-pic" label="Pruning and shipping, kept apart"><script type="text/plain">
+flowchart TB
+  items["Items table on the Mac<br/>the history"]
+  feed["Change feed on the Mac<br/>about a day"]
+  prune["Our pruning rule<br/>by age or size · to decide"]
+  shipper["Shipper<br/>daemon or Router · undecided"]
+  cen["Central<br/>hands out access only"]
+  cloud["Cloud store"]
+  items --> prune
+  feed --> shipper
+  items --> shipper
+  cen -. "access, not data" .-> shipper
+  shipper -- "straight from the Mac" --> cloud
+  class items,feed slot6
+  class prune slot2
+  class shipper,cloud slot1
+  class cen slot4
+</script></ex-mermaid>
+<ex-markdown id="keep-table" label="What is settled, what I propose, what stays open"><script type="text/markdown">
+| | |
+| --- | --- |
+| **Settled by you** | We prune our own parts. Logs never pass through Central. Central only hands out access |
+| **I propose** | The change feed is pruned after about a day. Items are pruned by a rule you choose (an age, a size, or "never until shipped"). The agent's own file is never touched by us. If shipping is on, an item is pruned only after the shipper confirms it has it |
+| **What the design keeps open for shipping** | Stable ids. A position the shipper can report ("shipped up to here"). An item format that can be written out as it is. No assumption about who ships |
+| **Open** | Who ships, the daemon or the Router. To where. How Central hands out access. Whether the shipped copy is encrypted and by whose key. Whether a client can read the shipped copy when the Mac is off |
+</script></ex-markdown>
+<p>If decision 1 is A, I lean to the daemon as shipper: it already faces the network, it is where Central's access would arrive, and being a client it can be switched off without the Router changing.</p>
+
+<h2 id="q">The question for today</h2>
+<p>Decision 1 gates the other two, because it says which program owns the tables.</p>
+<ex-choice id="L1" title="Who keeps the session logs?">
+<ex-option id="L1-router" title="**A · The Router keeps them; the daemon reads and ships** (recommended by the Lead)">
+<template slot="summary">
+- **Enables:** uses 1 to 5 and 7 from one store, the same for agents and screens, with or without a daemon running. "Saved, then told."
+- **Costs:** the Router holds conversation text and owns paging and pruning.
+- **Who pays:** the Router's code and the Mac's disk.
+- **What would change my mind:** if the daemon is meant to run always and to be the one place every reader, agents included, goes through.
+</template>
+</ex-option>
+<ex-option id="L1-daemon" title="**B · The daemon keeps them; the Router only streams**">
+<template slot="summary">
+- **Enables:** a small Router and a store shaped by the screens.
+- **Does not enable:** history without a daemon running; agents reading history through the Router alone; "saved, then told".
+- **Costs:** the Router must still hold events until the daemon confirms them, or they are lost when it is down.
+</template>
+</ex-option>
+<ex-option id="L1-split" title="**C · Split: the Router keeps the short feed, the daemon the long history**">
+<template slot="summary">
+- **Enables:** the Router keeps only what truth needs.
+- **Costs:** two stores that must agree; two answers to "where is this session's past".
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>If this waits:</strong> nothing being built today is blocked. Decisions 2 and 3 and the table design wait on it.</p>
+
+<h2 id="basis">What this page rests on</h2>
+<ex-markdown id="basis-list" label="Sources, and what I checked myself"><script type="text/markdown">
+- **Your words** of 26 November, quoted above, and your earlier session decisions on the requirements page.
+- **The terminal client's needs** as the schema lead recorded them on 25 November: the path "TUI, Gateway, QUIC, daemon, Router", with the daemon on the Router's owner-only socket. I read that list; I have not read the terminal client's own design.
+- **T3 Code and Orca:** a helper's reading of their current source, kept in the evidence folder. I checked the one-day feed retention in both, Orca's page limits, and both table layouts. The 400 ms snapshot interval, "tool output stored whole" and "items never pruned" are the helper's reading.
+- **The agents' own files:** from public source and documents only. I have not opened any session file.
+- **Not measured:** how big a long session's items are, or how long a page takes on a real link.
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

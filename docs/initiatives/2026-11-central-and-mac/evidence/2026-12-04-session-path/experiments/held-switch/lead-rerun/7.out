@@ -1,0 +1,2 @@
+{"run":"/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round6/native/runs/switch-running-phone-20-6nSFxR","cell":"switch-running","profile":"phone","size":"20","result":{"first":33,"firstView":"cached","current":958,"falsePane":false,"falseFrames":0,"refused":0,"staleEffects":0,"cost":{"kind":"cost","at":1796449194251,"ms":396.09325,"rows":20,"bodyBytes":160,"serializedBytes":1539,"fileBytes":12288,"prior":false}},"loadStart":17.90576171875,"loadEnd":18.2333984375,"exit":"kill"}
+exit 0

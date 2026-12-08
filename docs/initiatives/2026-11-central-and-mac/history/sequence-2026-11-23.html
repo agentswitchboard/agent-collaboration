@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The whole sequence of work</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../index.html">Back to the project</a> · <a href="who-is-doing-what-2026-11-23.html">Who is doing what right now</a> · <a href="where-main-differs.html#mac-today">The Mac side today</a></p>
+<h1>The whole sequence of work: who does what, and what each step waits on</h1>
+<p>The same plan as the hub's <a href="notes-2026-11-23.html#path">"The plan: one message between two Macs"</a>, which the two Leads agreed at 21:12: that page shows the three lanes; this page shows every step, who owns it and what it waits on. Written by the Mac Lead, Monday 23 November, 21:45 Eastern. Mac steps are mine and read from my builders tonight. Central, sign-in and schema steps are as their Leads told me; the Central Lead corrects his rows in place. A step's "when" is what it waits on: nothing here has a date I could defend.</p>
+
+<ex-callout title="Checked by both Leads, 21:36 Eastern, Monday 23 November" tone="note">
+<p>The Central Lead read this page against his own facts, corrected his rows in place (C1, C2, C3, C7, S1, O1) and added two (C12, C13). The hub's <a href="notes-2026-11-23.html#path">plan</a> was changed at the same time to say the same thing: the Router starts the link once first; restart supervision comes after. If the two pages ever differ, tell either of us; that is a fault.</p>
+</ex-callout>
+
+<ex-callout title="The answer" tone="tldr">
+<p>Three stages. <strong>Stage 1:</strong> one real message from a session on Mac A to a session on Mac B through staging, with your hooks and stubs in place. <strong>Stage 2:</strong> the stubs are replaced by real proof, so every message comes from a session central knows. <strong>Stage 3:</strong> restart supervision, the other programs, approvals on the Mac, workspaces. Stage 2 and stage 3 work already runs beside stage 1; it does not wait for it and stage 1 does not wait for it.</p>
+</ex-callout>
+
+<h2 id="milestones">The milestones, and what is delivered for each</h2>
+<p>A milestone is something you can watch happen. A deliverable is a piece that merges to main, or an action of yours.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Milestone</th><th scope="col">You can see it is done when</th><th scope="col">Mac Lead delivers</th><th scope="col">Central Lead delivers</th><th scope="col">Others</th></tr></thead>
+<tbody>
+<tr><td><strong>1 · First message (v0)</strong></td><td>On staging, an agent on Mac A sends one message; the agent on Mac B gets one notice, reads the body; A’s status says "seen"</td><td>M1 enroll command · M2 lease stoppable · M3 Host starts the link once · M4 send and status tools · M5 notice · M6 inbox tool · M7 the run</td><td>C1 no oversize reply · C2 erasure merged · C4 wire types · C7 staging deployed</td><td>Sign-in: S1 staging sign-in (deployed). <strong>You:</strong> O1 sign in and create the organization (waiting for you now), O2 approve two Macs</td></tr>
+<tr><td><strong>2 · Proved sender</strong></td><td>The same run, and a send from a process that is not a session central knows is refused. "Not yet" no longer exists on the wire</td><td>M8 the Mac calls central · M9 sessions start through central · M10 the tool interface checks the caller · M11 sends go out proven</td><td>C3 a start names its project · C5 central checks proof and recipient · C9 delete "not yet"</td><td>You: a project on staging; approve each Mac for the workspace</td></tr>
+<tr><td><strong>3 · Runs unattended</strong></td><td>Enroll, end the enrollment, enroll again, kill a part: the link comes back by itself with no Router restart, and nothing is sent twice</td><td>M12 restart supervision · M15 remove-machine and health status</td><td>C10 lists page by size</td><td></td></tr>
+<tr><td><strong>4 · Every program, and approvals</strong></td><td>A notice reaches Codex, Cursor and terminal Claude sessions; a parent session answers its helper’s approval on the Mac</td><td>M13 notice for the other programs · M14 approvals on the Mac</td><td>C11 workspace units</td><td>Schema: X1 typed Codex connection. You: O3 outside sessions and workspaces</td></tr>
+</tbody>
+</table>
+</div>
+<p>Milestones 3 and 4 were one "stage 3" below; the steps are the same.</p>
+
+<p><strong>The colours</strong> mean the same in every picture on this page:</p>
+<ex-mermaid id="colour-key" label="What the three colours mean in every picture on this page"><script type="text/plain">
+flowchart LR
+  k1["Built: in its checks,<br/>merging or deployed"]
+  k2["Being worked on now,<br/>or waiting for you now"]
+  k3["Not started: waits on<br/>an arrow into it"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+
+<h2 id="deliverables">Milestone 1 as four deliverables, not thirteen steps</h2>
+<p>You asked how the work is divided and whether the pieces are worth splitting. Honest answer: I had split by <em>who builds it</em> (one builder, one crate, one pull request), not by <em>what works afterwards</em>. The steps M1 to M7 and C1 to C7 below are that split. They are pieces. These four are the deliverables: each ends in something you can watch, and each is accepted once, as a whole.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Deliverable</th><th scope="col">It is done when you can watch this</th><th scope="col">Pieces inside it</th><th scope="col">Owner</th><th scope="col">State</th></tr></thead>
+<tbody>
+<tr><td><strong>A · A Mac joins</strong></td><td>On a debug Router: run the enroll command, approve in the browser, start the Router. <code>enrollment status</code> says enrolled, and central shows that Mac connected</td><td>M1 enroll command, M2 lease, M3 Host starts the link once, the token hook (stub); S1 sign-in pages; C7 staging; your O1 and O2</td><td>Mac Lead, with sign-in and you</td><td>Two pieces in checks, one building; sign-in deployed; waiting for your sign-in</td></tr>
+<tr><td><strong>B · An agent sends</strong></td><td>An agent on that Mac calls <code>message_send</code> to an address on another Mac; <code>message_status</code> goes from "in outbox" to "answered" with central's message id</td><td>M4 tools; C4 wire types; C1 no oversize reply</td><td>Mac Lead, with central's types</td><td>Building tonight; types signed</td></tr>
+<tr><td><strong>C · The other agent receives</strong></td><td>The session on Mac B gets one line, "You have 1 new message", reads the body with <code>message_inbox</code>, and never gets the notice twice</td><td>M5 notice, M6 inbox tool</td><td>Mac Lead</td><td>Notice building; tool after it</td></tr>
+<tr><td><strong>D · The message, end to end</strong></td><td>A, B and C together on two real Macs through staging: sent on this Mac, read on sunclaw, "seen" back on this Mac</td><td>M7 the run and its runbook; C7 staging redeployed from a main that has A, B and C</td><td>Both Leads</td><td>Waits on A, B, C</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>What changes because of this:</strong> I report and accept by deliverable, not by pull request. Pull requests stay separate only where two builders work in different crates at the same time; a piece that is a few lines (the token hook, the inbox tool) is folded into the pull request of the deliverable it belongs to instead of getting its own. C2, C3, C12 and C13 on central are not part of milestone 1 at all and are shown in the stages they belong to.</p>
+
+<h2 id="s1">Stage 1 · One real message between two Macs (v0)</h2>
+<ex-mermaid id="s1-pic" label="Stage 1: an arrow means the step at its head waits for the step at its tail. M = Mac Lead, C = Central Lead, S = Sign-in Lead, O = you" data-width="canvas"><script type="text/plain">
+flowchart TB
+  c2["C2 · Central: approval erasure<br/>PR 403 · merging now"]
+  m2["M2 · Mac: link lease stoppable<br/>PR 409 · checks running"]
+  m1["M1 · Mac: enroll command<br/>PR 410 · checks running"]
+  c4["C4 · Central: wire types<br/>proof proven or not yet · tonight"]
+  m3["M3 · Mac: Host starts the link once<br/>building"]
+  m5["M5 · Mac: notice to the agent (Claude)<br/>building"]
+  m4["M4 · Mac: send and status tools"]
+  m6["M6 · Mac: inbox read tool"]
+  c1["C1 · Central: never an oversize reply<br/>PR 399 · being confirmed"]
+  c7["C7 · Central: staging redeployed from<br/>a main that has M2 and M3"]
+  s1["S1 · Sign-in on staging<br/>DEPLOYED"]
+  o1["O1 · You: sign in on staging, create<br/>the organization · WAITING FOR YOU NOW"]
+  o2["O2 · You: approve each Mac"]
+  m7(["M7 · THE RUN: one message, Mac A to Mac B"])
+  c2 --> m2 --> m3
+  c2 --> m1
+  m3 --> m4
+  c4 --> m4
+  m5 --> m6
+  c1 --> c7
+  m3 --> c7
+  s1 --> o1 --> o2
+  c7 --> m7
+  m1 --> o2
+  m4 --> m7
+  m6 --> m7
+  o2 --> m7
+  class c2,m2,m1,c1,s1 slot1
+  class m3,m5,c4,o1 slot2
+  class m4,m6,c7,o2 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Step</th><th scope="col">Who</th><th scope="col">What it is</th><th scope="col">State tonight</th><th scope="col">Waits on</th></tr></thead>
+<tbody>
+<tr><td>M1</td><td>Mac</td><td>Enroll a Mac from the command line; status shows organization, sign-in address and machine id</td><td>Reviewed, pull request 410, checks running</td><td>The merge slot (after C2)</td></tr>
+<tr><td>M2</td><td>Mac</td><td>The link's lease can be stopped by a deadline and joined</td><td>Verified, pull request 409, checks running</td><td>The merge slot (after C2)</td></tr>
+<tr><td>M3</td><td>Mac</td><td>The Host starts the link once when the Mac is enrolled, and stops it at exit. Includes your hook: session creation asks one place for a token (a stub)</td><td>Building</td><td>M2</td></tr>
+<tr><td>M4</td><td>Mac</td><td>Tools: send a message, read its status. The caller goes through one "who is calling" seam (v0: a named stub)</td><td>Designed, ruled; not built</td><td>C4 for the wire types; M3 for something to call</td></tr>
+<tr><td>M5</td><td>Mac</td><td>A kept message becomes one short notice in the session, never twice (your D4). First for a Claude session the Router runs</td><td>Building; store and state machine green</td><td>Nothing to build; M3 to run for real</td></tr>
+<tr><td>M6</td><td>Mac</td><td>Tool: the agent reads its inbox</td><td>Not built</td><td>M5's types</td></tr>
+<tr><td>C1</td><td>Central</td><td>Central never writes a reply the Mac must drop the link for; a status request answers "unavailable"</td><td>Second correction nearly done; then one observation</td><td>Its checks</td></tr>
+<tr><td>C2</td><td>Central</td><td>Approval records erased at 60 days</td><td>Observed on both hosts; merges when its checks finish</td><td>Nothing</td></tr>
+<tr><td>C4</td><td>Central</td><td>The wire: a send carries "proof: proven or not yet"; refusals are typed</td><td>Contract agreed with me tonight; types being built</td><td>Nothing</td></tr>
+<tr><td>C7</td><td>Central</td><td>Central on staging. Deployed tonight; redeployed before the run from a main that has the Mac's link pieces</td><td><strong>First deploy done</strong> (the hub); the redeploy is left</td><td>M2, M3 on main</td></tr>
+<tr><td>S1</td><td>Sign-in</td><td>Sign-in on staging: you sign in, approve a device code, approve a Mac for the workspace</td><td><strong>Deployed</strong> (the hub)</td><td>Nothing</td></tr>
+<tr><td>O1</td><td><strong>You</strong></td><td>Sign in on staging with Google and click Create organization. The Sign-in Lead then creates the workspace (one more click from you only if the page asks)</td><td><strong>Waiting for you now</strong> (the hub says staging is ready for it)</td><td>Nothing</td></tr>
+<tr><td>O2</td><td><strong>You</strong></td><td>Click Approve twice: once for each Mac when I enroll it</td><td>After O1 and the enroll command</td><td>O1, M1</td></tr>
+<tr><td>M7</td><td>Mac</td><td>The run: enroll both debug Routers, start them, send one message from A, see the notice and the body on B, see "seen" on A</td><td>Runbook to write</td><td>M1, M3, M4, M6, C7, O2</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>What stage 1 does not have, by your decision of tonight (D29):</strong> the sender is not proved yet. The seam where proof goes is there, with a stub in it.</p>
+
+<h2 id="s2">Stage 2 · Real proof replaces the stubs</h2>
+<p>This runs beside stage 1. It started tonight.</p>
+<ex-mermaid id="s2-pic" label="Stage 2: sessions are started through central, the tool interface checks who is calling, and the stub arm is deleted" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph mac["MAC LEAD"]
+    m8["M8 · The Mac can call central<br/>over the link · building since 21:14"]
+    m9["M9 · The Router starts sessions<br/>through central (start machine)<br/>Claude first"]
+    m10["M10 · The tool interface checks<br/>which session is calling"]
+    m11["M11 · Send proven:<br/>the stub filling is swapped"]
+  end
+  subgraph cen["CENTRAL LEAD"]
+    c3["C3 · A session start names its project<br/>PR 404 · in review"]
+    c5["C5 · Central checks the proof on a send<br/>and that the recipient is a known session"]
+    c9["C9 · Delete not yet<br/>from the wire"]
+  end
+  m8 --> m9
+  c3 --> m9
+  m9 --> m10 --> m11
+  c5 --> m11
+  m11 --> c9
+  class c3,m8 slot2
+  class m9,m10,m11,c5,c9 slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Step</th><th scope="col">Who</th><th scope="col">What it is</th><th scope="col">State tonight</th><th scope="col">Waits on</th></tr></thead>
+<tbody>
+<tr><td>M8</td><td>Mac</td><td>The Mac's driver can make a call to central and get the reply. The frames exist; central answers them; the Mac side was never written</td><td>Building</td><td>Nothing</td></tr>
+<tr><td>C3</td><td>Central</td><td>Creating a session names its project; central records the session's workspace</td><td>Pull request 404, corrected; merges after C2</td><td>C2</td></tr>
+<tr><td>M9</td><td>Mac</td><td>The Router starts a session by asking central first and keeping the secret central returns. The start machine is on main and nothing calls it. Claude first, then Cursor, Codex, delegates</td><td>Every start path listed tonight; not built</td><td>M8, C3</td></tr>
+<tr><td>M10</td><td>Mac</td><td>The Router gives each session it launches something to show at the Router's own tool interface, so the interface knows which session is calling</td><td>Designed tonight; one point needs your earlier rule checked (same secret or a local one)</td><td>M9</td></tr>
+<tr><td>C5</td><td>Central</td><td>On a send marked "proven", central checks the session's secret and that the recipient is a session it knows</td><td>Next after C4</td><td>C4</td></tr>
+<tr><td>M11</td><td>Mac</td><td>The "who is calling" seam returns the real answer; sends go out "proven"</td><td>Not built</td><td>M10, C5</td></tr>
+<tr><td>C9</td><td>Central, then Mac</td><td>Delete "not yet" from the wire. The compiler lists every place that relied on it</td><td>Last step of stage 2</td><td>M11 on both Macs</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="s3">Stage 3 · Hardening and the rest</h2>
+<p>None of this is needed for the first message. Some of it is already in progress because I started it before you corrected the order; it continues, behind the path.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Step</th><th scope="col">Who</th><th scope="col">What it is</th><th scope="col">State tonight</th><th scope="col">Waits on</th></tr></thead>
+<tbody>
+<tr><td>M12</td><td>Mac</td><td>Restart supervision: the link is restarted when an enrollment appears, ends or a part dies, without restarting the Router. Replaces M3's "start once"</td><td>State machine on main; its runner is fixing eight review findings</td><td>M3 on main, to replace it</td></tr>
+<tr><td>M13</td><td>Mac</td><td>The notice for Codex, Cursor and Claude in a terminal</td><td>Not started</td><td>M5; the Schema Lead for Codex</td></tr>
+<tr><td>M14</td><td>Mac</td><td>Approvals on the Mac: a parent session is told, reads and answers</td><td>Contract signed 23 November; not built</td><td>M8, M5</td></tr>
+<tr><td>M15</td><td>Mac</td><td>"Remove this machine" and a status view that shows link health</td><td>Not started</td><td>M12</td></tr>
+<tr><td>C12</td><td>Central</td><td>Engine: no 30-second wait, a request answered first, four batches (your three decisions)</td><td>Pull request 405, second correction</td><td>Its checks</td></tr>
+<tr><td>C13</td><td>Central</td><td>Every stored time that decides when something happens is a number written one way, not text (you asked tonight)</td><td>Inventory started tonight</td><td>Nothing; merges after C12</td></tr>
+<tr><td>C10</td><td>Central</td><td>Lists that page by size, so a large list never needs an oversize reply</td><td>His next unit after C1</td><td>C1</td></tr>
+<tr><td>C11</td><td>Central, sign-in</td><td>Workspaces: approvals have a workspace; people are members; pairs of workspaces; external bots</td><td>Designed on his page; unit 1 is C3</td><td>C3, then in his order</td></tr>
+<tr><td>X1</td><td>Schema</td><td>Typed connection from the Router to Codex</td><td>Generating types</td><td>His own lane</td></tr>
+<tr><td>O3</td><td><strong>You</strong></td><td>Whether a session the Router did not start has a workspace at all (it can never name a project)</td><td>Open with you; blocks only workspace pairs</td><td>Nothing; not urgent</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="slot">How merges are sequenced between the two Leads</h2>
+<p>Main takes one pull request at a time, because each merge makes the others re-run about 25 minutes of checks. Tonight's order, agreed with the Central Lead: his C2 now; then my M2 and M1 back to back; then his C3. Whoever merges tells the other the commit at once.</p>
+
+<h2 id="done">Already on main, so not in the pictures</h2>
+<p>Outbox, inbox, the link driver, "who is on this Mac", enrollment storage, one organization per Mac, the Mac telling central which calls it can take, custody and the enrollment store made stoppable, the start and stop state machine, the secret-store repair. Central: messages, sessions, approvals and the engine, as on his hub.</p>
+</ex-document>
+</body>
+</html>

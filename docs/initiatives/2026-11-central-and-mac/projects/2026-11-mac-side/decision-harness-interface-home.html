@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Decided: which crate holds the harness interface</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D33">Back to the records</a></p>
+<h1>Decided: the harness interface lives in a small crate underneath both sides</h1>
+<p data-design-record="D33"></p>
+
+<ex-card id="d33-answer" title="B · In a small crate underneath both" tone="decision" tag="Owner selected · 22 Nov · D33" pick>
+<p>You selected B on this page on 22 November 2026 (review <code>d17cce7c-7774-47e8-9036-4a8488742cfe</code>). The trait and its types go in a small crate that the controller and every harness depend on; none of them depends on another. The rest of this page is kept as the record of what was put to you.</p>
+</ex-card>
+<p><strong>In one sentence:</strong> you decided the harness interface is a small trait that the controller's crate declares; while designing it I moved the trait into a small crate of its own underneath both sides, without asking you, and this page put that back in front of you as a choice.</p>
+<p>Written by the Mac Lead on 22 November 2026. Nothing here is built. "Harness interface" is the Rust trait the session controller calls to open a session, send to it, cancel, change a setting and hear facts back; ACP (Cursor), the Codex app-server and the Claude SDK each implement it.</p>
+
+<h2 id="decided">What you already decided</h2>
+<ex-card id="d11-card" title="The deciding crate owns the interface; the providers implement it" tone="decision" tag="Owner selected · 21 Nov · D11" pick>
+<p>"Our harness service talks to all harnesses: Claude SDK, Codex app-server, ACP or whatever. We should endeavour to decouple." You chose: "A · No. The deciding crate owns the interface; the providers implement it."</p>
+<footer><a href="../2026-11-harness-contract/moved-records.html#D11">D11</a></footer>
+</ex-card>
+<ex-card id="d26-card" title="A small trait, each harness keeps its own mechanics behind it" tone="decision" tag="Owner selected · 21 Nov · D26" pick>
+<p>"B. The line is a small interface, and each harness keeps its own mechanics behind it. Use traits, yes? So yes." Recorded as: a small Rust trait declared by the controller crate (open, send, cancel, apply a setting, answer a request, release, and facts coming back).</p>
+<footer><a href="decision-provider-interface.html#harness-contract/D26">D26</a></footer>
+</ex-card>
+
+<h2 id="drift">What I changed without asking</h2>
+<p>In the DEL-07 design I put the trait, the types of its calls and facts, and two small pieces of shared running code into a new crate that depends on neither side. The independent audit of 22 November names this: "the provider seam was changed without settling the change of authority". It is right. The design passed review as a design; nobody with your authority approved the move.</p>
+
+<h2 id="choice">The choice</h2>
+<p>Both options keep what D11 was for: the controller never depends on a harness crate. They differ in what a harness crate has to depend on, and in where the interface's types live.</p>
+<h3 id="shape-a">A · the trait in the controller's crate</h3>
+<ex-mermaid id="pic-a" label="A. An arrow means 'depends on'. Each harness depends on the whole controller crate" data-width="canvas"><script type="text/plain">
+flowchart TB
+  host["Session program<br/>builds the harnesses and hands them to the controller"]
+  ctl["switchboard-harness-controller<br/>deciding code · the trait · its types"]
+  acp["ACP harness<br/>Cursor"]
+  cx["Codex app-server harness"]
+  sdk["Claude SDK harness"]
+  host --> ctl
+  host --> acp
+  host --> cx
+  host --> sdk
+  acp --> ctl
+  cx --> ctl
+  sdk --> ctl
+</script></ex-mermaid>
+<h3 id="shape-b">B · the trait in a small crate underneath both</h3>
+<ex-mermaid id="pic-b" label="B. An arrow means 'depends on'. Everything depends down on the small crate; nothing depends sideways" data-width="canvas"><script type="text/plain">
+flowchart TB
+  host["Session program<br/>builds the harnesses and hands them to the controller"]
+  ctl["switchboard-harness-controller<br/>deciding code"]
+  con(["Harness contract crate<br/>the trait · its types"])
+  acp["ACP harness<br/>Cursor"]
+  cx["Codex app-server harness"]
+  sdk["Claude SDK harness"]
+  host --> ctl
+  host --> acp
+  host --> cx
+  host --> sdk
+  ctl --> con
+  acp --> con
+  cx --> con
+  sdk --> con
+</script></ex-mermaid>
+<ex-choice id="interface-home" title="Which crate holds the harness trait and its types?">
+<ex-option id="in-controller" title="**A · In the controller's crate**, as you decided">
+<template slot="summary">
+The trait and its types are declared in `switchboard-harness-controller`. Each harness crate depends on the controller's crate to implement the trait.
+
+- **Gain:** exactly your D11 and D26. One obvious owner of the interface: the code that decides.
+- **Cost:** every harness crate compiles against the whole controller and can reach anything it makes public. The types of the interface live beside the deciding logic, not in a crate of types alone.
+- **Who pays:** the Schema Lead's Codex provider and the later Claude SDK provider, each time the controller changes.
+</template>
+</ex-option>
+<ex-option id="in-contract-crate" title="**B · In a small crate underneath both** (what I drew; recommended)">
+<template slot="summary">
+The trait and its types are declared in a small crate that holds only them. The controller and every harness depend on it; none of them depends on another. The controller is still the only caller, and only the controller's work changes the trait.
+
+- **Gain:** a harness sees the interface and nothing else, so the build can refuse a harness reaching the controller and the controller reaching a harness. The interface's types are in a crate of their own, as you asked for types on 21 November.
+- **Cost:** one more crate, and the words of D11 change: the deciding crate no longer holds the declaration, it governs it.
+- **Who pays:** the Mac line, once, to keep the small crate from growing into a second home for logic.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>I recommend B</strong>, because it follows what you said this morning: the types come first and live in crates of their own, and a harness that can only see the interface cannot grow a dependency on how the controller works. If you choose A, nothing is lost; I move the trait into the controller's crate and the build refuses only the controller reaching a harness.</p>
+
+<h2 id="fact">One correction to the D26 record that is not a choice</h2>
+<ex-callout title="The send check cannot stay inside the deciding code" tone="changed">
+<p>The D26 record ends "the take-or-revoke gate stays with the deciding code". Reading the source showed that the check that lets a prompt go to a harness, and the act of putting it on the wire, happen in one step under the harness connection's own lock: look up the offer, check the route is live, check the turn still matches, reserve room on the writer, record it taken, publish. If the check moved up into the deciding code, a close or a cancel could slip between "allowed" and "sent". So the deciding code still decides what is offered and what is withdrawn, and the check-and-send stays inside each harness, written once as shared code that each harness runs under its own lock. This is in the source at <code>acp_transport.rs</code>, in the take path. Tell me if you want it otherwise; I will otherwise correct the record's last sentence.</p>
+</ex-callout>
+
+<h2 id="trial">What trying it showed (22 November, after you chose B)</h2>
+<p>I said on this page that types-first work would show whether B holds before any trait is written. A builder wrote the three traits and every type they name as compiling code in a crate that depends on none of ours. The result:</p>
+<ul>
+<li><strong>B holds.</strong> The crate compiles on its own. 28 existing types (the identities of an owner, a run, a turn and an attempt; the setting values; the evidence of what the writer took) moved into it cleanly, with the deciding code's 101 tests unchanged and passing.</li>
+<li><strong>It has a price I had not counted.</strong> 13 places in the traits could not take today's type, because today's type carries logic with its data: the settings catalogue (it also merges and selects), the capability report (it also holds ACP's rules), the input id (it also makes new ids from the clock), the prompt content (it also validates and decodes), the session event (it reaches approvals and the message board), the authorization (it also checks the route), the setup handed to a harness when it opens and goes live (it holds ACP's own connection), and the two carriers for later answers (they are built on the controller's own event type). Each needs its data separated from its behaviour before the trait can name it.</li>
+<li><strong>About six of the thirteen live in the deciding code today.</strong> Under A they would have cost nothing. That is the cost of B that I told you would change my recommendation if it appeared. It appeared in part. I still recommend B, and am building it: separating data from behaviour is the same work your types-only rule asks for, and it is done one family at a time with the deciding code's tests as the check. If a family turns out not to separate without changing how the controller decides, I stop and bring you that one family.</li>
+</ul>
+<p>The trial is a local branch, not merged. Its findings, with file and line for every type, are in the builder's worktree.</p>
+
+<h2 id="waits">What waits, and what does not</h2>
+<p><strong>Waits on this choice:</strong> the crate the trait is written in. <strong>Does not wait:</strong> the entities and the types of the session's name and of the Phase 2 contract, which come first whichever you choose; and keeping the trait small, which I do either way: it is proven on one real slice against ACP, the Codex app-server and the Claude SDK before it grows past the six calls D26 names.</p>
+<p><strong>What would change my recommendation:</strong> if the trait's types turn out to need the controller's internal types to be expressed, a separate crate would drag those down with it and A becomes the simpler shape. The types-first work will show that before any trait is written.</p>
+</ex-document>
+</body>
+</html>

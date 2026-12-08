@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project · One contract for every harness</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>Project · One contract for every harness</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <p>All four are written: <a href="requirements.html">requirements</a>, <a href="specification.html">specification</a>, <a href="program-design.html">program design</a> and <a href="verification.html">verification design</a>.</p>
+</ex-callout>
+<p>Number 1 in the initiative "Central and the Mac". Written by the Lead, 25 November 2026, from the code on main at <code>97b37e636</code>, three unmerged branches and the harness lead's code evidence. Second version, after an independent review.</p>
+<p><strong>What it achieves:</strong> one controller drives Claude, Codex, Cursor and Antigravity through one contract. <strong>What you check:</strong> one real send crosses the contract on each of the four, and a steer on Claude is added after the next tool call without cutting an answer short.</p>
+
+<ex-callout title="Where this stands, and what I need from you" tone="decision">
+<p><strong>Piece 1 is reviewed and ready: the independent reviewer says "ready to decide"</strong> (its fourth pass, 12:00 Eastern; three before it said "not ready"). It read source and ran nothing. Pieces 2 to 7 are designed in outline and not reviewed to that depth.</p>
+<p><strong>Piece 1 is being built, on main, since 16:19 on 25 November.</strong> <a href="plans/2026-11-25-piece-1-work-calls-cross-the-contract.md">Its plan</a> was reviewed ready after four reads and keeps your ruling D33: the trait and the types it names are declared in the small contracts crate, and the types move there as they are (the reviews caught two wrong turns of mine on the way; the plan's last table lists them). It changes nothing a session or a caller can observe. <strong>I did not wait for piece 0</strong>, because both of its pull requests merge only after you have read them: 329 is now merged with main, verified and reviewed, and parked for you; 424 is the draft behind it. Against 329 this piece overlaps in two small places, so whichever lands later is brought up to the others. <strong>What I need from you here is unchanged:</strong> read 329 and 424 (they change what a client can see), or say they may wait.</p>
+<p>What the reviews found on the way, all corrected: the second said "send" has to carry more than I drew; the third said piece 1 must return exactly what the Router receives today, not the unmerged trial's reply types.</p>
+<p><strong>What the second review found, shortly:</strong></p>
+<ol>
+<li><strong>"Send" has to carry more than I drew.</strong> A message notice's claim is held for the whole hand-over, not asked about once. An approval is tied to its prompt before the prompt is offered and kept or dropped depending on what happens next. A full writer leaves the work on offer until a timer takes it back. Cancel has a waiting step with its own time limit. None of that is in the trial's "send" as it stands, and my page did not say how each is kept.</li>
+<li><strong>A steer and a setting each have more outcomes today than my table maps.</strong></li>
+<li><strong>My first-piece proof could still pass with the old path in use.</strong></li>
+<li><strong>The choice I called D45 had wrong numbers.</strong> I wrote "sixteen calls, five of them ACP bookkeeping answered at once". The trial has seventeen methods and two more for the request policy; my table merged some, left out two that do real work, and "answered at once" is not true as stated for at least three. The question is the right one. The count was not. I have taken D45 off the decisions page and will bring it back with an exact inventory.</li>
+</ol>
+<p><strong>The map is in (11:30 Eastern), and it changes one thing in the design. Now written into the Program design and the Verification; under review.</strong> The harness lead mapped every step, lock and outcome of the work seam on main (<a href="../../evidence/2026-11-25-reading-and-checks/harness-work-seam.md">kept here</a>). What it shows:</p>
+<ul>
+<li><strong>Today a send is two separate steps: offer, then hand over.</strong> Each has its own lock. The things that make a send safe happen <em>between and around</em> those two steps, and they belong to the caller, not to the harness: the approval for a prompt is installed before the offer and kept or dropped after it; a message notice's claim is held around the whole hand-over, and the time is written down only if it was taken; a setting is asked "still wanted?" before the offer and again inside the hand-over.</li>
+<li><strong>The trial folded those two steps into one "send".</strong> That is why not one of the eight work cases can cross the trial's contract unchanged; the map names the exact step that breaks for each.</li>
+<li><strong>So my proposal changes:</strong> the contract keeps the two steps as they are (offer; hand over, with the caller's last question; take back; and cancel's own two steps). That rule, "not sent, or in the writer's hands", is the Router's own, not ACP's; Codex and the Claude SDK need the same rule to be safe. From the trial piece 1 keeps only the split between "the harness" and "one connection"; it keeps neither its single "send" nor its reply types.</li>
+</ul>
+<p>The direction (a core, then traits, then what each model injects) stands, and the piece order stands. <strong>And the choice I called D45 is not coming back:</strong> the exact inventory shows all nineteen methods are real work for every harness, eleven of them the Router's own book-keeping, which I will write once as shared code. No choice is asked of you there.</p>
+<p><strong>What I need from you:</strong> nothing on this project today except, when you have time, <a href="#initiative%2FD40">choice D40</a> (what the Router speaks to our Claude program), which is unaffected, and nothing else: you answered D47 and D48 on 25 November. The older text about choices, each with its options and a picture <a href="#decisions">on this page</a>.</p>
+<p><strong>What I had wrong in the first version,</strong> and is corrected: the Host holds about 19,200 lines of session logic in 33 files, not one; a seam already exists above the traits; the traits exist as an unmerged trial; Codex cannot receive a message notice at all today and needs the whole contract; and "every create since September is saved" was wrong.</p>
+</ex-callout>
+
+<h2 id="decisions">Decisions</h2>
+<p><strong>One decision waits for you, added 26 November:</strong> <a href="decision-what-a-success-answer-guarantees.html">when the Router says "done", is it done?</a>. Three findings of one kind from the night of 25 November; one is repaired.</p>
+<p id="your-choices">These come from the typed decision records, so their state is the records' state. One waits for you, on its own page linked above (D60); you answered D47 and D48 on the evening of 25 November. Where one does, it has its options, what each gains and costs, and my recommendation. Choosing one and pressing "Copy review" is enough; I record it. Older rulings this project rests on, such as where the trait lives, are on <a href="moved-records.html">the carried-over records</a>.</p>
+<ex-section id="open-harness" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent-harness" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled-harness" title="You decided" holds="settled"></ex-section>
+    <ex-section-item record="initiative/D46">
+      <p id="D46-source">Decision D46. Your words, 25 November, on the question I had put here: "I don't want transient connection to the router dropping off harness work and harness sessions". And: "I don't understand why the harness has to stop or stall after the connection started."</p>
+      <p><strong>Which connections you meant</strong>, said the same evening when I asked: "yes soudns good i thought 1 or 2", that is, a client's connection to the Router and the Router's link to central. So the rule is: no connection <em>to</em> the Router is a reason to end or stall a turn.</p>
+      <table><thead><tr><th>Connection</th><th>When it drops</th><th>Checked by me</th></tr></thead><tbody>
+<tr><td>A client to the Router (the terminal client, the CLI, an agent)</td><td>The turn goes on; the caller reads the result later</td><td>The prompt tool's contract says a caller that goes away "detaches from a running Codex turn without interrupting it" (<code>collaboration-mcp/src/mcp_server/carrier_tools.rs:106</code>); proven for Codex by <code>codex-acp-adapter/tests/integration/prompt_detach.rs:139</code>. For the ACP harnesses the tool returns a pending operation; I have not opened a test for that</td></tr>
+<tr><td>The Router to central</td><td>The turn goes on; what needs central waits</td><td>Nothing in session control reads the link's state (main <code>ca31f9ca5</code>)</td></tr>
+<tr><td>The Router to a harness</td><td>Not this decision: see D56</td><td></td></tr>
+</tbody></table>
+      <p><strong>What I had asked first, and why it was the wrong question.</strong> I asked whether a dropped connection to a harness ends the session. That is the third row, the rarest break, and I had taken for granted that work in flight is lost with it. You were talking about the first two.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D57">
+      <p id="D57-source">Decision D57. Your words, 25 November, when I asked whether a Router update must end every running turn and offered three levels (A: the update waits for quiet; B: Codex carries over; C: the ACP harnesses carry over too): "no a is good but i want to brign supoen dup."</p>
+      <p><strong>Checked by me in the code.</strong> Today an update shuts down the Host's children, the Codex app-server among them, and then replaces the Host in the same process (<code>codex-router-host/src/lifecycle_owner/update_activation.rs:140-180</code>, <code>lifecycle_convergence.rs:241</code>). Sessions load again from their records; turns in flight, queued inputs and waiting approvals end.</p>
+      <p><strong>What is not decided here:</strong> how long the wait lasts and what forcing it looks like. Those are mine to settle in the piece's plan. Levels B and C are not chosen.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D58">
+      <p id="D58-source">Decision D58. Your words, 25 November: "an update shokud restart any runnign sesiosn". I asked how far "restart" goes: (1) reload only, or (2) reload and tell each session to continue. You answered: "2.  for udpates yeah this what we want to do".</p>
+      <table><thead><tr><th>After an update that cut a running turn</th><th>The Router does</th></tr></thead><tbody>
+<tr><td>The session</td><td>Loads it again by itself</td></tr>
+<tr><td>The turn that was cut</td><td>Marks it "interrupted by an update": a definite reason, so it does not block the next input</td></tr>
+<tr><td>The work</td><td>Sends a short Router-written input: the turn was interrupted by an update; continue. A new turn, never the old prompt again</td></tr>
+</tbody></table>
+      <p><strong>The cost you accepted:</strong> the agent may redo a step whose effect already happened, since the model decides how to pick up. <strong>Checked by me:</strong> the Router already saves a mark on each operation before handing its work over (<code>provider_operations</code>, stage "may have dispatched"), so after a restart it knows which sessions had a turn in flight; and it already loads a session by itself when a delivery waits for one (<code>session_owner_storage.rs:103</code>). No new table is needed.</p>
+      <p><strong>Where it sits in the plan:</strong> its own piece after part two of the contract, in two halves: the wait, in the Host's update step; the reload and the "continue" input, in the session controller at start.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D47">
+      <ex-choice>
+        <template data-record-body>
+          <p>Asked for the harness project; needed before the rest of the contract is built (piece 2). Your "no queue" was about message notices: a notice goes into the running turn or starts one. This is a different queue: one a caller asks for.</p>
+          <table><thead><tr><th>The caller asks for</th><th>While a turn is running</th></tr></thead><tbody><tr><td>steer</td><td>it joins the running turn now</td></tr><tr><td>queue</td><td>the Router holds it and sends it when the turn ends</td></tr><tr><td>auto</td><td>the session's owner picks: steer if it can, otherwise hold</td></tr></tbody></table>
+          <p>I recommend keeping it. It is the Router's own line, kept in the session machine; no harness has to implement anything for it. The prompt call already offers it by name, the admission rules merged today in pull request 329 are written around it, and the terminal client's design asks for it. When I first asked you this I had not read what depends on it.</p>
+          <p><strong>Checked by me in the code</strong> (main <code>ca31f9ca5</code>): the three deliveries, auto as the default, at <code>collaboration-protocol/src/message_content.rs:75</code> and on the command line at <code>agent-collaboration/src/conversation_client_commands.rs:32</code>; the Host turns "queue" into a queued prompt at <code>codex-router-host/src/external_provider_supervisor/provider_owner_delivery.rs:345</code>. <strong>Not checked:</strong> what a Router restart does to inputs waiting in the queue; there is no queue table on disk, so they may be lost.</p>
+        </template>
+        <ex-option data-option="keep-queue">
+          <template slot="summary">The Router holds a queued input and sends it when the turn ends. Gain: nothing changes for callers, and the terminal client gets "send after this turn" for every harness alike. Cost: the Router keeps a line per session that it must settle on cancel, close and a lost connection (built today).</template>
+        </ex-option>
+        <ex-option data-option="remove-queue">
+          <template slot="summary">Nothing waits in the Router; a caller prompts when idle or steers when running, and waits itself otherwise. Gain: one less piece of state in the session machine. Cost: the send tools lose an option they offer today, every client has to build its own waiting, and "auto" loses its fallback.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+    <ex-section-item record="initiative/D48">
+      <ex-choice>
+        <template data-record-body>
+          <p>Asked for the harness project; needed before piece 2. You ruled: when a call cannot be done, do nothing in its place; tell the caller it is invalid, why, and what is valid (D43). Today an explicit steer with no turn running quietly becomes a new prompt. A message notice in the same position is already refused.</p>
+          <p><strong>If it is refused:</strong></p>
+          <ex-mermaid id="d48-refuse" label="If refused"><script type="text/plain">
+flowchart TB
+  a1["steer,<br/>no turn running"] --> a2["refused:<br/>no running turn.<br/>Valid: a prompt, or auto"]
+          </script></ex-mermaid>
+          <p><strong>Today:</strong></p>
+          <ex-mermaid id="d48-today" label="Today"><script type="text/plain">
+flowchart TB
+  b1["steer,<br/>no turn running"] --> b2["the session machine<br/>admits it as<br/>a new prompt"] --> b3["a new turn starts"]
+          </script></ex-mermaid>
+          <p>I recommend refusing. A caller who wants "whatever fits" already has auto, which steers a running turn and otherwise starts one; steer can then mean steer. It also removes a second path: a steer that reaches the harness just after its turn ended is answered "a prompt is required", and today the Router undoes its mark and sends the text again as a prompt. That fallback is the most delicate part of today's steer.</p>
+          <p><strong>Checked by me in the code</strong> (main <code>ca31f9ca5</code>): an explicit steer with no turn running is admitted as a direct prompt at <code>provider-session-machines/src/session_owner/owner_reducer/input_effects.rs:785-791</code>; the "prompt required" fallback is at <code>owner_reducer/dispatch_effects.rs:280-294</code>.</p>
+                  <p id="D48-auto"><strong>You asked, when you chose "refuse": "auto is send or steer right? to be clear?"</strong> Yes. Read by me in the session owner (<code>provider-session-machines/src/session_owner/owner_reducer/input_effects.rs:60-100</code> and <code>:785</code>): with <strong>auto</strong> the caller does not choose, the session's owner does. No turn running: it is sent as a prompt and starts a turn. A turn running: it is steered into that turn. One more case: when the harness cannot take a steer into a running turn, a message sent with auto is held until the turn ends and then sent. So auto never fails for want of a turn, which is why the refusal for an explicit steer can say "send a prompt, or use auto". Your choice changes only the explicit steer: today it quietly becomes a prompt when the session is idle (line 785); it will be refused instead.</p>
+        </template>
+        <ex-option data-option="refuse">
+          <template slot="summary">An explicit steer with no running turn is refused with the reason and the valid moves. Gain: the call does what its name says, and one fallback path leaves the contract. Cost: it changes what callers see today; a caller that relied on steer starting a turn must switch to auto.</template>
+        </ex-option>
+        <ex-option data-option="start-turn">
+          <template slot="summary">Keep today's behaviour: the steer becomes a new prompt. Gain: no caller changes. Cost: the call does something other than what was asked, against D43, and every harness must support the undo-and-send-again path.</template>
+        </ex-option>
+      </ex-choice>
+        </ex-section-item>
+<ex-section-item record="initiative/D40">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>Its own small typed protocol:</strong></p>
+          <ex-mermaid id="d40-own" label="Its own small typed protocol"><script type="text/plain">
+flowchart TB
+  ra["Router<br/>Claude implementation<br/>of the trait"] -->|"the trait's calls,<br/>as typed messages"| pa["our program<br/>uses the SDK"]
+          </script></ex-mermaid>
+          <p><strong>ACP with one extension:</strong></p>
+          <ex-mermaid id="d40-acp" label="ACP with one extension"><script type="text/plain">
+flowchart TB
+  rb["Router<br/>ACP implementation<br/>(shared with Cursor)"] -->|"ACP, plus<br/>steer priority"| pb["our program<br/>uses the SDK"]
+          </script></ex-mermaid>
+          <p>I recommend its own small typed protocol, for three reasons I have now read. Your rule of this morning (D42) is a core, traits, and what each model injects, with an abstraction that does not assume ACP. The design of 18 November already put the SDK "behind a typed harness boundary" so the controller drives it independently of ACP. And the harness lead showed on 20 November that the messages for it can be generated from the Router's Rust types, with TypeScript refusing a wrong shape at compile time. Not yet proven on a live run: that the SDK reports an applied effort, and that its "next" steer priority waits for the next tool call.</p>
+        </template>
+          <ex-option data-option="own-protocol">
+          <template slot="summary">A third implementation of the trait, speaking typed messages to our program. Gain: Claude is its own harness, as you listed it; nothing is bent to fit ACP. Cost: a new protocol to define, generate types for and test, on both sides.</template>
+        </ex-option>
+        <ex-option data-option="acp-with-extension">
+          <template slot="summary">Our program speaks ACP as today's adapter does, with one added field for the steer's priority. Gain: the Router reuses its ACP implementation; least new code. Cost: Claude is still "behind ACP" on the Router's side, which is not how you listed it, and every later Claude-only need becomes another extension.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+<ex-section-item record="initiative/D41">
+      <p>What follows from it, for project 8: on a shared socket another Codex client can answer a permission request, so the Router cannot claim to be the only answerer for Codex. That is a question under <a href="../../history/project-approvals.html#questions">Approvals</a>, not a reason to change this.</p>
+    </ex-section-item>
+<ex-section-item record="initiative/D42"><p>Said to the Mac Lead on 25 November while reading <a href="../../history/project-harness-contract.html">the harness project</a>. It reopens part of the interface design of 21 November, which kept about sixteen calls shaped by what the controller asks ACP today; see <a href="../../history/project-harness-contract.html#harness-rules">what it changes</a>.</p></ex-section-item>
+<ex-section-item record="initiative/D43"><p>Said in the same message. It applies to every state machine in the initiative, and first to the harness contract: see <a href="../../history/project-harness-contract.html#harness-rules">what it changes</a>.</p></ex-section-item>
+<ex-section-item record="initiative/D49">
+      <p>From the <a href="program-design.html#contract">call-by-call inventory</a> of the harness project. This replaces the choice I first put to you as D45, whose counts were wrong and which I withdrew.</p>
+    </ex-section-item>
+<ex-section-item record="initiative/D50">
+      <p>How your ruling on the trait's home (Mac-side D33) is kept in the first piece: <a href="program-design.html#work-calls">the work calls</a>, and the <a href="plans/2026-11-25-piece-1-work-calls-cross-the-contract.md">plan</a>, whose last table lists the four reviews.</p>
+    </ex-section-item>
+<ex-section-item record="initiative/D51">
+      <p id="D51-source">Decision D51. Your words, 25 November, from your phone: "we need to support the features for harness through common system that agentstudio tui will call". Then: "Even if we don't implement all of it the shape need to support it", and the path: "Tui -> gateway -> quic -> deamon -> agent route Mac system we are here". And: "The phase 2 and scheme leads know what necessary. We want the shapes to exist and be accounted for even if they throw not implemented".</p>
+      <ex-mermaid id="d51-path" label="The path from the terminal client to a harness"><script type="text/plain">
+flowchart TB
+  t["Agent Studio<br/>terminal client"] --> g["gateway"] -->|QUIC| d["daemon"] --> r["the Router on the Mac<br/>(we are here)"] --> h["a harness:<br/>Claude, Codex, Cursor,<br/>Antigravity"]
+      </script></ex-mermaid>
+      <p>What I take from it. The Router is the last step before the harness, so what it offers the daemon is the common system for harness features: one set of calls and one stream of facts, the same for every harness, answering "not offered" where a harness lacks something. The contract's shape is drawn for all of it now, and what is built first is a part of it. What I do not know yet and am not guessing: which calls the daemon makes to the Router and over what, and whether the gateway, the QUIC connection and the daemon exist in code today or are the terminal client lead's design. The schema lead, who also led Phases 1 and 2, is writing the list of what is necessary. A first account exists and is <strong>not validated by me yet</strong>: <a href="common-system.html">harness features through the common system</a>. It is built from another agent's reading; do not spend time on it until I say I have checked it row by row. From the list I build one accounting table for the harness contract: every shape present, and each harness either answering it or answering a typed "not implemented" with the valid moves (your rule D43).</p>
+    </ex-section-item>
+<ex-section-item record="initiative/D53"><p>The inventory, call by call, is in <a href="program-design.html#contract">the program design</a>.</p></ex-section-item>
+<ex-section-item record="initiative/D54"><p>The pieces and what each proves are in <a href="program-design.html#pieces">the program design</a>.</p></ex-section-item>
+<ex-section-item record="initiative/D56"><p>Harness by harness, with what I read, in <a href="program-design.html#reconnect">the program design</a>. You asked for this on 25 November: "so wht steh answer to d56 3 for acp vs socket vs etc etc".</p></ex-section-item>
+<ex-section-item record="initiative/D55"><p>Why this order, and what would reopen it, is in <a href="program-design.html#pieces">the program design</a>.</p></ex-section-item>
+<p id="D47-source">Decision D47. Asked by the Mac Lead on 25 November about a caller's own queue request, after your ruling that message notices have no queue.</p>
+<p id="D48-source">Decision D48. It follows from your words of 25 November, "tell the caller, its invalid, why what teh right state transiotns are" (D43).</p>
+<h3 id="D75-source">D75 · Decided by you: the Router controls the sign-in of Cursor and Antigravity; Cursor stays on ACP</h3>
+<p data-design-record="D75"></p>
+<p>Your words on 27 November 2026 to the Mac Lead. At about 05:35 Eastern: "yes for agy i do want us to control lgoin its likde codex we use the google oauth no? with cursor its allso oauth so its fien if we contor it rather than depend on gobal" (yes, for Antigravity I do want us to control the login; it is like Codex, we use the Google OAuth, no? With Cursor it is also OAuth, so it is fine if we control it rather than depend on the global login). At about 06:25, after a spike of Cursor's SDK showed it has no way for a person to approve what the agent does: "so cursor acp works with login? try taht we will jsut keep cusor acp i dont want to go into sdk" (so Cursor over ACP works with a login? Try that; we will just keep Cursor on ACP, I don't want to go into the SDK). The second half confirms D54.</p>
+<p><strong>Checked by the Mac Lead at 06:26 Eastern, on the installed <code>cursor-agent</code> 2026.11.13:</strong> with a private config folder alone it still reports the Mac's global login, because that login is in the Keychain. With the private folder and the program's own setting for a file credential store (<code>AGENT_CLI_CREDENTIAL_STORE=file</code>, read in its bundled source) it reports "Not logged in": a separate store the Router can own, one per account. Signing in to that store and running a session over ACP from it is the next check, and the sign-in is yours.</p>
+<h3 id="D82-source">D82 · Decided by you: the ACP harness hardcodes no agent</h3>
+<p data-design-record="D82"></p>
+<p>Your words on the evening of 27 November 2026 to the Mac Lead, while the harness, controller and Host crates were being inventoried. First: "acp for gemini and acp for claude should not be hardcoded for cursor anyways" (ACP for Gemini and ACP for Claude should not be hardcoded for Cursor anyway). Then: "it shoud take paramter and be open plugable. i shoukdl able to ahve certain ones built in descrimtan uknion or passed in kcusotm form configknow?" (it should take a parameter and be open and pluggable; I should be able to have certain ones built in, as a discriminated union, or passed in in custom form from config, you know?). And: "whats the point of the acp if eveyrting is custom to one impemeation?" (what's the point of ACP if everything is custom to one implementation?).</p>
+<p>Earlier the same evening you said: "make sure ACP is also working with AGY", and that the Neon model must be usable there. <strong>Checked by the Mac Lead that evening on the installed <code>agy</code> 1.5.18:</strong> it has <code>agy acp</code>, an ACP server over standard input and output. Sent only the ACP hello, with no session and no prompt, it answered protocol version 1 as "Antigravity ACP Server" and said it can load, resume, close and list sessions. <code>agy models</code> lists Neon as <code>gemini-4-neon-low</code>, <code>-medium</code>, <code>-high</code> and <code>-xhigh</code>. Whether it accepts a steer during a running turn is not shown by the hello and is not checked yet. Nothing in the Router knows Antigravity today. What the rule means for the code is in <a href="program-design.html#acp-agents">the program design</a>.</p>
+<h3 id="D83-source">D83 · Decided by you: we decide what is supported; Antigravity on standard ACP with a working steer; a steer goes only into a running turn</h3>
+<p data-design-record="D83"></p>
+<p>Your words on the evening of 27 November 2026 to the Mac Lead, after reading that the behaviour trait has no place for Cursor's question, plan and to-do requests: "we dont really want to skupor tplan and noder mode we deice what to skupport?" (we don't really want to support plan and other modes; we decide what to support). And: "so do we want acp for antigravity owith teh standard with makign srue steer works (steer is when the agent is runnign then it steers). if nto we provide error and why and what is proper sate transion yes)" (so we want ACP for Antigravity with the standard, making sure steer works; steer is when the agent is running, then it steers; if not, we provide the error and why and what the proper state transition is, yes).</p>
+<p>A few minutes later, when I had written that approvals and questions stay: "qeutsion are important. ask and quetiosn are the same type of thing. approvals are one thing. async quetison are one thing we wnt to sukpoprt. im not certain we nee dto support todos" (questions are important; an ask and a question are the same type of thing; approvals are one thing; async questions are one thing we want to support; I'm not certain we need to support to-dos).</p>
+<p><strong>What I take from it.</strong> The Router's contract is the list of what is supported; an agent's extras are not carried just because the agent has them. Supported: a person's approval; and a question an agent asks, which is one kind of thing with an ask and is answered when the person gets to it, not while the agent blocks a connection. Not supported: plan mode, and to-do lists. On to-dos you first said you were not certain, then, when I listed them as unsettled: "no we dont need todo its lame" (no, we don't need to-do; it's lame). The steer part settles Specification R6: a steer with no running turn is refused with its reason and the valid move, where today the Router turns it into a new prompt.</p>
+<h3 id="D84-source">D84 · Decided by you: skills, compaction, plugins, sub-agents and the Router's own tools are supported</h3>
+<p data-design-record="D84"></p>
+<p>Your words on the evening of 27 November 2026 to the Mac Lead, on the draft map of what is supported: "skills and compaction are crkucial yes. we need our router stool allweod in antigravity via tools or mcp . what else is cursual like skilsl and compaciton and lugins? all thos thign are very imporant" (skills and compaction are crucial, yes; we need our Router's tools allowed in Antigravity, via tools or MCP; what else is crucial, like skills and compaction and plugins? All those things are very important). And a minute later: "subagents shodu be skupportede" (sub-agents should be supported).</p>
+<p>Then: "what else check opencode, acp, codex, cursor, agy, codex, pi. codemode shodu be skuporte dmcp shodu be skuported. thos eare teh msot improtant thigns if i msise dosmethign le tme knwo" (what else: check OpenCode, ACP, Codex, Cursor, Antigravity, Pi; code mode should be supported; MCP should be supported; those are the most important things; if I missed something, let me know). And: "mcp is curcial. othe rnorma bash and tools like harness tools are imporotant or web serach or whatever the hrensses kuse" (MCP is crucial; other normal bash and tools, like harness tools, are important, or web search, or whatever the harnesses use).</p>
+<p>On what "code mode should be supported" asks of the Router, after I had guessed twice: "i mean we need to make sure we use the sup0orted code mode and mcp server for it and we configure it proeprly when startin the harness for each harness" (I mean we need to make sure we use the supported code mode and MCP server for it, and we configure it properly when starting the harness, for each harness). So it is a matter of how each harness is started: the Router switches on that harness's own code mode where it has one and gives it the MCP server in the form that harness takes, as part of that harness's launch.</p>
+<p><strong>What I found on main the same hour, by searching the ACP harness, the adapters and the contract:</strong> skills are prepared for Claude and for Cursor; compaction for Claude only; the Router's own tools are handed to an agent as MCP servers when a session is opened, loaded or resumed (<code>acp-client-runtime/src/owner_wire/owner_session_open.rs</code>); nothing there names a plugin or a sub-agent. The installed <code>agy</code> has its own commands for plugins and for MCP servers. The full map, with each harness, is the next page I owe you.</p>
+<h3 id="D85-source">D85 · Decided by you: the rest of what the Router supports</h3>
+<p data-design-record="D85"></p>
+<p>On the evening of 27 November 2026 a helper compared eighty features across Claude Code, Codex, OpenCode, Pi, Cursor, Antigravity and the ACP standard (<code>evidence/2026-11-27-structure-inventory/f-harness-feature-survey.md</code>; I read its rows for the features you had named and its closing lists). I showed you two lists from it: eight things to support now, and things for later or for you to call. Your answer: "i agree with what you said for support now. fork yes, rename yes, rewind yes,. queue is shoud be skuproted. cost and iamge generateion yes. browser use if there. schema cosntrain replies yes. and hooks are part of the harness tho?" (I agree with what you said for support now. Fork yes, rename yes, rewind yes. A queue should be supported. Cost and image generation, yes. Browser use, if it is there. Schema-constrained replies, yes. And hooks are part of the harness, though?)</p>
+<p><strong>The eight you agreed to:</strong> images and files attached to a prompt; more than one working folder; the output in order, with which sub-agent is speaking; context and token usage; slash commands apart from skills; permission presets and sandbox, with which one means full access; quota and rate-limit resets; a truthful account of work that keeps running after a turn ends.</p>
+<p><strong>On the queue:</strong> this is your decision D47 of 25 November again: a caller may ask the Router to hold an input until the running turn ends. Your other ruling stands beside it: a message notice is never queued; it starts a turn or steers into one.</p>
+<p><strong>On hooks:</strong> yes. A hook is the harness's own and runs inside it; the person's hooks load as they do when the agent is started by hand (rule R15), and the Router offers no hook feature of its own. One thing to know, from a helper's reading of <code>acp-provider-adapters/src/claude_behavior.rs</code> that I have not opened myself: for Claude the Router today adds a hook of its own when a session starts, tied to the session's working folders. That is a mechanism of the Claude adapter, and the layout marks it.</p>
+<p>You then corrected how I was reading two things: "pkugins an dksills for sure. make a lsit agsin. i dotn want message to be sent in the queue by default is what i meant. so dotn get confsued with harness what it skupsorts and the featusre w enee dto skupport as a cleint of the harness? yes fork and rewwin and rename fo rsure." (Plugins and skills, for sure. Make a list again. I don't want messages to be sent in the queue by default, is what I meant. So don't get confused between what a harness supports and the features we need to support as a client of the harness. Yes, fork and rewind and rename, for sure.) So: nothing is queued by default; a queue is only what a caller asks for. And the list has two parts that must not be mixed: what the Router does as a client of a harness, and what a harness does by itself that the Router only carries and must not break.</p>
+<p>On searching sessions you said: "serach session yes but we host teh ssion our search isfferent no? or we use theris /" (search sessions, yes; but we host the session, so our search is different, no? Or do we use theirs?). My answer, which you did not contradict: ours. The Router keeps its own log of the sessions it runs (the session stream project's first decision), so search, export, delete or archive, and file-change review data are done on the Router's own record. A harness's own list is used only to find sessions started outside the Router.</p>
+<p>And to close the list for now: "okk for the rest we can do thes and do ethe rest later. iw aten subagenets stuff bkut htis is godo enoguh we can ad dmroe aslter. or make them non implemented. ir fit seasy allwo acess to them right /" (OK, for the rest: we can do these and do the rest later. I want the sub-agents stuff, but this is good enough; we can add more later, or make them not implemented. Or if it's easy, allow access to them, right?). So there are three kinds of thing: on the list, and built; not on the list, answered "not implemented" with a typed reason, as your decision D51 already asks of every shape; and not on the list but already given by a harness and easy to pass through, which is allowed.</p>
+
+<h2 id="pieces-list">The pieces, in order</h2>
+<p>Progress from the typed deliverables. Their task lists still follow the plan of 22 November and are being re-cut to these pieces; until that is done the table under it is the current account.</p>
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress, from the typed records"></ex-deliverables>
+<ex-markdown id="pieces-table" label="Each piece is a deliverable. A deliverable lists its steps; its plan explains those same steps"><script type="text/markdown">
+| # | Piece | Exists today | Waits on | Proves |
+| --- | --- | --- | --- | --- |
+| 0 | **Settle the two open pull requests on these files** | **329 is merged** (25 November, main `ca31f9ca5`). 424 is still a draft with conflicts; nobody has accepted it | Nothing | Nothing new |
+| 1 | **The work calls cross the contract, with ACP behind them** | **Merged** on 25 November: pull request 443, main `c253c97b4`. Built, verified (1,507 tests; one notice and one prompt observed on a live Claude session through staging), reviewed, both review fixes applied. No version change: nothing a caller sees changed | Nothing | Send, take back and cancel go through the contract, a message notice included, with no change in behaviour |
+| 2 | **The rest of the contract, with ACP behind it** | The same | 1 (D47 and D48 are answered: the caller's queue stays; a steer with no running turn is refused) | Neither executor can name ACP |
+| 3 | **Codex behind the contract** | Codex's generated calls; its own adapter; no notice writer. Its adapter restores its own socket and resumes the thread (D56) | 2 | **A message reaches a Codex session**, and a running turn and a waiting approval carry on across a cut socket |
+| 4 | **Claude through its SDK** | Nothing. Claude runs through a third-party ACP adapter the Router starts with Node | 2 (D40 is answered) | A steer is added after the next tool call |
+| 5 | **The controller leaves the Host and ACP's crate** | A nearly empty controller crate on a branch; 33 files in the Host | 2 | The Host holds no session logic. Several deliverables |
+| 6 | **Antigravity through ACP** | A design of 20 November that its review sent back | 2 | One cheap live turn through the same ACP implementation |
+| 7 | **The old paths are removed** | Codex's own set-up and an unused delivery route; Claude's ACP route | 3 and 4 | One path per harness |
+</script></ex-markdown>
+<p>Pieces 3, 4, 5 and 6 run side by side once 2 is done.</p>
+
+<h2 id="first">The first piece, in five lines: the work calls cross the contract on ACP</h2>
+<ex-mermaid id="harness-first-pic" label="Piece 1: before and after. Only how the executor reaches the writer changes"><script type="text/plain">
+flowchart LR
+  subgraph Before["Today"]
+    b1["Executor"] -->|"offer, then take:<br/>the ACP wire's own methods"| b2["ACP wire"]
+    b3["Notice hand-over"] -->|"takes the ACP wire by name"| b2
+  end
+  subgraph After["After piece 1"]
+    a1["Executor"] -->|"send · take back · cancel"| a2(["The contract"])
+    a4["Notice hand-over"] -->|"its last question, inside send"| a2
+    a3["ACP wire"] -->|"implements"| a2
+    a1 -.->|"twelve other methods, unchanged until piece 2"| a3
+  end
+  class a2 slot1
+</script></ex-mermaid>
+<ex-markdown id="harness-first-lines" label="Five lines"><script type="text/markdown">
+1. **Your design:** a core, then traits, then what each model injects, with an abstraction that does not assume ACP. And the design of 21 November: a small trait, each harness keeping its own mechanics behind it.
+2. **What exists:** the executor holds the ACP wire by its concrete type and, to send, calls `offer_prompt`, `offer_steer`, `offer_exact_steer` or `offer_explicit_setting` and then `take_when` (`session_owner_execution.rs:329-441`). A message notice is handed over through the same `take_when`, holding its claim around the call (`session_owner_notice.rs:59-87`). Cancel is a wait and then an offer and hand-over in one go (`approval_turn_cancellation.rs`). The authorization and the result types are already neutral and live with the session machine.
+3. **The edit:** declare the work calls in the contract crate in today's shape: offer (per kind of work), hand over with the caller's last question, take back, begin cancel, send cancel. Move the authorization and today's result types, with everything they name, into that crate; the contract returns exactly what the session machine receives today. Implement the calls on the ACP wire and its cancel wait, which already do exactly this. Make the executor's offer, hand-over, take-back and cancel steps, and the notice hand-over, call the contract instead of the wire by name. Nothing a caller sees changes: same order, same guards, same timers.
+4. **Open, mine to settle before a builder starts:** the form in which prompt content crosses. Today the Host builds ACP's blocks before the executor sees them; I have read the type, not every reader of it. And the valid moves for each reason a send is refused.
+5. **Proof:** every existing test of the session machine, the task loop, the ACP wire and the notice passes unchanged. The contract cases for work pass against real ACP and against a scripted harness: zero deliveries when taken back, at most one when handed over, "unknown" when the answer is lost, the full-writer case, the approval's lease in each outcome, cancel's three waits, and a notice whose claim ends in the gap does not arrive. One real prompt and one real message to a Claude session on the debug Router, each counted at the contract, so the old path cannot pass.
+</script></ex-markdown>
+
+</ex-document>
+</body>
+</html>

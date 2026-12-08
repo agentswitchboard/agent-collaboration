@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project · Approvals, whole</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="design-review-2026-11-25.html">The initiative: all eight projects</a> · <a href="recut-2026-11-25.html">Every deliverable, row by row</a> · <a href="../index.html">Your decisions</a></p>
+<h1>Project · Approvals, whole</h1>
+<p>Number 3 in the initiative "Central and the Mac". Written by the Lead, 25 November 2026.</p>
+<p><strong>What it achieves:</strong> A harness asks, central holds the request, a person or a parent session answers, and the Mac applies the answer once. <strong>What you check:</strong> On each staging pair, one approval asked on a real session and answered from the browser, and one answered by a parent session.</p>
+<ex-mermaid id="approvals-pic" label="When done: one request, held by central, answered once"><script type="text/plain">
+flowchart TB
+  aa["A harness asks"] --> ab["The Mac's approval core"]
+  ab --> ac["Central holds<br/>the request"]
+  ad["A person, or a parent session"] --> ac
+  ac --> ae["The Mac applies<br/>the answer once"]
+</script></ex-mermaid>
+<h2 id="exists">What exists today</h2>
+<p>On central: the request types, the lifecycle, the store, the calls on the machine link and a person answering on the websocket. 26 of 55 planned cases passed on both hosts this morning and none failed. On the Mac: the approval core is built and used by nothing.</p>
+<p>Every deliverable of this project, with what is on main and what is missing, is on <a href="recut-2026-11-25.html">the row-by-row page</a>.</p>
+<h2 id="decided">Already decided by you</h2>
+<ul>
+<li>Only authentication goes through sign-in (24 November).</li>
+</ul>
+<h2 id="questions">Questions to settle before this project starts</h2>
+<p>Each becomes a typed decision, with a picture, before any piece of this project is built.</p>
+<ol>
+<li>Codex is reached over the global app-server socket, so another Codex client can answer a permission request first. Is that acceptable, or must the Router be the only answerer?</li>
+<li>May I withdraw the signed way for a person to answer through sign-in (approvals 5)? Your rule of 24 November ended it.</li>
+</ol>
+<p><strong>Kept short on purpose.</strong> This project is numbered 3; its design is written when the number-1 projects it stands on are far enough along.</p>
+</ex-document>
+</body>
+</html>

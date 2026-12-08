@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Said, and where it is recorded</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../overview.html">Project overview</a> · <a href="../index.html">The project</a></p>
+<h1>Said, and where it is recorded</h1>
+<p>Written by the Lead, Tuesday 24 November 2026, 08:57 Eastern. You asked how the typed files can be trusted when your first priority was missing from them. This page lists what you decided or asked for from the evening of 23 November to this morning, and beside each one the typed record that holds it, or MISSING. Your words are quoted with spelling corrected.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p><strong>The typed files are not complete yet.</strong> Of 12 things you decided about the system, 4 are in your typed files, 2 are there in part, 5 are missing, and 1 is not decided yet. None of what you decided about how we work is in them, and the typed file that names the agents still lists four Leads. This week's finished work is recorded against no deliverable. Nothing below has been added to the typed files for this page; each missing row says what I would record, and waits for your go.</p>
+<p><strong>What I could not check:</strong> this list is built from the record of your words kept on 23 November, my work log, and this morning's conversation. If you said something that is in none of those, it is not here. Tell me what is missing.</p>
+</ex-callout>
+
+<h2 id="system">What you decided about the system</h2>
+<ex-markdown id="system-table" label="Twelve decisions: your words, where they are now, and whether your typed files hold them"><script type="text/markdown">
+| When | What you said | Where it is now | In your typed files |
+| --- | --- | --- | --- |
+| 23 Nov, evening | "It's an envelope. Why does sign-in have to do anything other than making sure it's authenticated?" "Why cannot a browser authenticate and have a websocket connect to central?" "Rip out the types." | [D30](../decisions.html#D30) | **Recorded** as a decision. **Missing:** any milestone or deliverable for doing it. It is listed as [Focus 1](focus-1.html), outside the typed files |
+| 24 Nov | Only authentication goes through the authentication system. Its calls with central are internal, on the private link, in both directions. Specta with Zod only for those calls | [D31](../decisions.html#D31), [central path D12](../projects/2026-11-central-path/index.html#D12) | **Recorded** today |
+| 24 Nov | The relay removal "should be 1" | [Focus 1](focus-1.html) | **Missing.** No typed record says it is the first priority |
+| 24 Nov | "Remediate means fix the cruft, remove the types, and it could have been done in parallel" | my notes | **Missing** |
+| 23 Nov, 21:25 and 22:35 | "Split things out in crates, that's the whole point, the boundaries." "We don't need to run module check, we need to have clear crate boundaries" | my notes and a backlog file | **Missing** as a project decision. Mac side and Sessions each have crate decisions of their own |
+| 23 Nov, 21:05 | "Go fix the schema properly, use the same resilient way of writing time" | a backlog file | **Missing** |
+| 19 to 23 Nov | Every lifecycle is a state machine on your library. "I kept telling you to use the state machine library" | decisions in Central path, Sessions and Mac side | **In part.** Not a project decision, and not in Link and Mac core, where this week's state machines were built |
+| 23 Nov | Your words are outbox and inbox. "What is custody?" | my notes | **Missing.** The crate is still named "message custody"; what to rename it to is a question waiting on you |
+| 22 Nov | The change-over is a clean start: nothing of the old system's stored state is carried or read | project decisions | **Recorded.** The code still goes against it in one place: see [Link and Mac core DEL-01](../projects/2026-11-link-and-mac-core/index.html#DEL-01) |
+| 23 Nov | Every waiting write leaves on the minute mark, in as many frames as it takes | Mac side D43 | **Recorded** |
+| 23 Nov | The first version sends a message without session proof; the places for proof exist from the start | D29 | **Recorded** |
+| 24 Nov | You signed in on the agent-collaboration.com staging address and enrolled both Macs there. The move to getagentswitchboard.com was discussed and not decided | this page | **Nothing to record yet:** open with you |
+</script></ex-markdown>
+
+<h2 id="working">What you decided about how we work</h2>
+<ex-markdown id="working-table" label="Nine rules: none is in the typed files; the last column says what I would record"><script type="text/markdown">
+| When | What you said | In your typed files | What I would record |
+| --- | --- | --- | --- |
+| 23 Nov, 22:25, and 24 Nov | One Lead. The checker is removed; the other Claude Leads are closed; the Codex sessions stay | **Stale.** The file that names the agents lists four Leads, and every area names "central-lead" or "sign-in-lead" as its Lead | one Lead in that file, and each area's Lead corrected |
+| 24 Nov | "I don't want to be in acceptance of the deliveries but I want acceptance of milestones under my control, so we course correct faster" | **Missing** | a project decision in your words |
+| 24 Nov | The plan is a diagram: an overview, then a click to each milestone, then to each delivery's design. No detail on the overview | built as [the overview](../overview.html) | nothing; it is a page |
+| 24 Nov | The typed files are the plan and the record. A divergence is written on the milestone or deliverable page, in detail, with what needs fixing | **Missing** | a project decision in your words |
+| 24 Nov | "Done is verifying that it worked and how it looks like" | **Missing** | a project decision in your words |
+| 24 Nov | "Important decisions are never given to me. I just get decisions that don't really matter." "I can't understand any of these decisions because I don't see context" | **In part.** D23 of 23 November says the Leads decide and show their work; today's words narrow it | a decision in your words that replaces D23 |
+| 24 Nov | Two focuses you can check: cruft removed, and messages working the way you designed. Sign-in's design is separate work | on [the overview](../overview.html) | where the focuses live is a question for you: see below |
+| 24 Nov | Use the boards; check-ins every 55 minutes; designs for you go through the Chief while you are at work | my notes | nothing typed; these are operating habits |
+| 24 Nov | The Demistify Lead helps update the typed files when the new format is ready; a typed file that is too big may be split | my notes | nothing typed |
+</script></ex-markdown>
+
+<h2 id="work">Work that is finished and recorded against no deliverable</h2>
+<ex-markdown id="work-table" label="What was done since Monday night, and the typed deliverable it belongs to"><script type="text/markdown">
+| Done | Belongs to | Recorded |
+| --- | --- | --- |
+| The enroll command; the Router starts its link when enrolled; start and stop under one state machine; the enrollment row, device sign-in, saving an approval, renewal, retirement and the store's worker as state machines (pull requests 410, 412, 413, 420, 421, 423, 425) | Link and Mac core DEL-01 and DEL-04 | no |
+| Send and status on the real link; the outbox row and the outbox schedule as state machines; "not sent means it never left" (414, 416, 417, 419) | Link and Mac core DEL-02 | no |
+| The notice written at most once; the inbox tool with acknowledge; the two-system test (411, 418) | Link and Mac core DEL-03, Messages DEL-02 | no |
+| Central never drops a Mac over a reply too big (399) | Central path | no |
+| Central admits a person on the link, one call (415) | none | no |
+| The four engine operations' relay deleted, about 3,500 lines (422) | none | no |
+| Two unreliable tests read and fixed (426) | none | no |
+| Staging: central redeployed at the tested commit; both Macs enrolled and connected; one message from Sunclaw to this Mac, sender read "seen", 06:34 to 06:36 on 24 Nov | Staging DEL-01 and DEL-03, First message DEL-01 | no |
+| Built on branches and not merged: the session fix (329, draft 424); the outbox recovery state machine (427, checks passed); sign-in's forward route (sign-in's pull request 25); the person's command-line client; the "create a workspace" call; the "seen" result state machine | see [Focus 1](focus-1.html) and [Focus 2](focus-2.html) | no |
+</script></ex-markdown>
+<p>What is built against your decisions for Link and Mac core, row by row, is filed with that milestone: <a href="../projects/2026-11-link-and-mac-core/index.html#delivery">its deliverables</a> carry the five departures.</p>
+
+<h2 id="waiting">Waiting on your word</h2>
+<p>Each of these is yours. They are listed here so none is lost; each comes to you one at a time, with its picture, before anything is built on it.</p>
+<ul>
+<li>Do I record the missing rows above as decisions in your typed files, in your words?</li>
+<li>Your nine typed "milestones" depend on each other in both directions, so they are areas. Are milestones, the things you accept, defined separately across them? And do the two focuses become that?</li>
+<li>May I merge sign-in's pull request for the forward route once I have read it against D30 and D31, and turn its setting on in staging?</li>
+<li>Does the workspace list on the approve-a-Mac page stay as an internal call between sign-in and central?</li>
+<li>Does a session reading a message before any notice count as "seen"? I ruled yes on 24 November without you.</li>
+<li>When a Mac's lease lapses, do even the keep-alive answers stop, or only real requests?</li>
+<li>Is the list of calls a Mac says it can take part of the public contract?</li>
+<li>The session fix changes what "turn completed" means and adds a refusal. It waits for you to read it.</li>
+<li>When the part of the Router that owns a session dies mid-turn, may the Router tell a client "this turn is lost"?</li>
+<li>Central path DEL-16 was added by me on 24 November from your decision D12. Keep it, or take it out until you have looked?</li>
+<li>The questions I had numbered M1 to M5 on my own pages: the name and shape of the outbox and inbox code; whether an acknowledged message leaves the inbox; whether central accepts a token stamped a few seconds ahead; how far "one kind of call" goes; what "every lifecycle is a state machine" means for the lifecycles still kept by hand.</li>
+<li>Staging: stay on the agent-collaboration.com address, or move to getagentswitchboard.com? May a debug model account be added on Sunclaw?</li>
+<li>Is the Node owner command-line tool cruft? Is the defect report to the login library filed in public?</li>
+</ul>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session's row, and how a session starts</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Sessions project</a> · <a href="session-persistence-requirements.html">The requirements, in your words</a> · <a href="session-persistence-design.html">Step 1</a></p>
+<h1>The session's row, and how a session starts</h1>
+<p>From the Lead, 27 November 2026, 07:30 Eastern; revised the same morning after one independent review, which found ten things that had to change (they are listed <a href="#review">near the end</a>). This replaces the draft of 26 November that stood here, which had eight saved states and asked Central before the launch. It is what we worked out together this morning, written down so it can be built. Two short choices are yours.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>One table, one row per session on this Mac,</strong> for every agent program. It takes the place of today's saved-session table. A column is stored only if something reads it after a restart or on a later request.</li>
+<li><strong>A session starts by launching the agent.</strong> When the agent has given its session id the Router saves the row and registers the session with Central in one call. The Router never holds an agent back to wait for Central.</li>
+<li><strong>Three saved states: launched, registered, ended.</strong> No row is ever deleted. Whether closing a session ends it is <a href="#closed">your second choice below</a>, because the code and the records do not agree.</li>
+<li><strong>The register is sent once and never again.</strong> There are no attempt numbers and no repeats. When the Router cannot know whether it arrived, it ends that address at Central and throws the conversation away, and you start it again.</li>
+<li><strong>Nothing about requests in flight is saved for the start.</strong> After a crash the Router continues from the row. Removing today's operations table altogether is its own step and is not decided on this page.</li>
+<li><strong>This join is not built.</strong> Central's code on main still has the older two calls, and nothing on the Mac calls Central for a session. The link between the two, and the calls that ride it, exist.</li>
+</ul>
+</ex-callout>
+
+<h2 id="start">How a session starts</h2>
+<p>Your decision of 24 November (D21), repeated this morning (D57): launch, get the id, then one call registers and binds. Some agents give their id only once their first message has been sent, which is why the order is this way round.</p>
+<ex-mermaid id="start-pic" label="One start, from the request to a usable session"><script type="text/plain">
+sequenceDiagram
+  participant C as Caller
+  participant R as Router
+  participant A as Agent
+  participant K as Central
+  C->>R: start a session
+  Note over R: link down or Mac not enrolled: refused here, nothing launched
+  R->>A: launch (with the first message, where the agent needs one)
+  A-->>R: the agent's session id
+  R->>R: save the row: launched
+  R->>K: register this address (Mac id + agent's session id)
+  Note over A: the agent may already be working
+  K-->>R: registered: Central's id and a secret
+  R->>R: save central_session_id on row; save sealed secret in credentials.sqlite (D110)
+  R-->>C: started, usable
+</script></ex-mermaid>
+<ex-markdown id="start-notes" label="What can happen instead, and what the Router does"><script type="text/markdown">
+| What happens | What the Router does |
+| --- | --- |
+| Central refuses (the creator is not allowed, the parent is not valid) | Throws the conversation away (see under the table) and tells the caller why |
+| The link is down when the id arrives, the Router still running | The register has not been sent. It waits and sends it, for the first time, when the link is back |
+| The register may have been sent and no answer to it is saved: the connection was lost, or the call's time ran out with the connection still up, or the answer came too late | The Router cannot know whether Central registered it. It does **not** register again. It throws the conversation away, and an answer that turns up afterwards is never saved. You start it again |
+| Saving Central's answer does not report success | The Router reads the row again and acts on what it holds: registered means registered; launched means throw away |
+| Another conversation on this Mac already has the same agent session id | Central is not called. The new conversation is closed at its own agent where the Router can close exactly that one; where it cannot tell the two apart it refuses the start and closes nothing. The existing session is untouched |
+| A reply arrives that does not match the request (another address, another kind) | It is not an answer and nothing changes. The link has the mechanism for checking a reply against its request; the rules for these two calls' replies are part of building them |
+| Central says "already registered" to the one register | This comes before every other rule here: nothing at Central is changed or ended on that answer. The start is refused and reported as a fault, and the row is marked ended. With one register per conversation and ids unique on this Mac it should not happen |
+| Central shows the address as registered a moment before the Mac has saved the answer | "Not reachable before it is registered" is a promise about this Mac's readers, not about Central's list. What happens to a message Central admits in that moment is not promised here; today the Mac would answer "unknown session" for it. Listed below as open |
+| The conversation asks the Router for something that needs Central or a person before it is registered, a permission request included | Answered "not registered yet" at once. Nothing is held, so nothing can wait in a circle, whether or not the id has arrived yet |
+
+**Throwing a conversation away** is one procedure: where Central may hold a registration for it, the Router tells Central to end that address and keeps the row until Central has committed that end; then it closes the conversation at the agent that made it and marks the row ended. Central's end for an address it has no session for records the address as ended, so a register that arrives late finds "ended" and creates nothing. That is what makes it safe without knowing the order in which Central handles calls from an old connection and a new one.
+
+**That record is a small new thing at Central and needs your yes:** one row per ended address that never became a session, holding the Mac's id and the agent's session id and nothing else. It is not a session: it has no creator, no secret and no history. When the enrollment itself has ended no end is sent at all, because Central already refuses every write under an ended enrollment and reads its sessions as ended.
+| The Router stops while the row is launched | [Your first choice below](#launched-at-restart) |
+</script></ex-markdown>
+
+<h2 id="row">The row</h2>
+<p>You read this table this morning and said it makes sense. Since then: the permission mode moved in (a reading of each agent showed none of them promises to restore it on load, and today's Router re-applies the saved one), and creator and approver moved out (your D76).</p>
+<ex-markdown id="row-columns" label="Each column, and who reads it later"><script type="text/markdown">
+| Stored | Who reads it later |
+| --- | --- |
+| Row id (UUIDv7, never changes) | Everything that points at the session, including the kept view |
+| Agent program | The restart, to know which harness loads it |
+| The agent's session id | With this Mac's id it is the session's address (your D28). Unique on this Mac across all agent programs: a second conversation with the same id is thrown away |
+| The enrollment it was attached under | The restart: a row whose enrollment is no longer current is fenced locally and not offered under the stale enrollment; per `initiative/D111`, portable `central_session_id` survives at Central and can move to a new enrollment/VM via Owner-authorized `AuthorizeSessionReattachmentRpc` + `ReattachSessionRpc` |
+| Account it runs under | The launch, to pick the sign-in (harness D75). What it holds per agent is not settled |
+| Working folder | Loading the session again |
+| Access (write-restricted or workspace-write), work roots, scratch folder | The Router, on every request it checks |
+| Permission mode asked for, when one was | Loading the session again: today's Router re-applies it when the agent comes back with a different one |
+| Central's id (`central_session_id`) | Stored on the session metadata row; per **owner ruling `initiative/D110` (2026-12-04, superseding D24/D56 on secret storage)**, the encrypted per-session secret lives **exclusively in dedicated `chmod 0600` `credentials.sqlite` (`session_credentials`, keyed by `central_session_id`)**, with ZERO secrets in `provider-operations.sqlite` or `machine_local.sqlite` |
+| State | The restart |
+| Updated time | The session list, which sorts by it today |
+| Created time | Nothing on the Mac reads it today; kept as history |
+
+**Not stored:** anything about a turn or a request in flight; whether the session is loaded right now; model and effort (the Router does not save or re-send them today; Codex restores its own, and Claude and Cursor do not promise to); who created the session and who approves for it (Central has delegates and parents, D76; today's readers of the Mac's copy each need a new source or to go, and that list is not made yet); and the moment before the agent has given an id, when there is no row.
+</script></ex-markdown>
+<ex-markdown id="row-sql" label="As a table"><script type="text/markdown">
+```sql
+CREATE TABLE sessions (
+    session_row_id        TEXT PRIMARY KEY NOT NULL,  -- UUIDv7, never changes
+    agent_program         TEXT NOT NULL,              -- codex, claude, cursor, antigravity (D113)
+    agent_session_id      TEXT NOT NULL,              -- the agent's own id
+    enrollment_id         TEXT NOT NULL,              -- the current attachment enrollment (re-attachable via D111)
+    account_id            TEXT,                       -- which sign-in it runs under
+    working_folder        TEXT NOT NULL,
+    access                TEXT NOT NULL,              -- write-restricted or workspace-write
+    permission_mode       TEXT,                       -- re-applied on load; empty = the agent's default
+    work_roots_json       TEXT NOT NULL,
+    scratch_folder        TEXT,
+    central_session_id    TEXT,                       -- empty until registered (portable identity; secret lives ONLY in credentials.sqlite per D110)
+    state                 TEXT NOT NULL,              -- launched, registered, ended
+    created_at_ms         INTEGER NOT NULL,
+    updated_at_ms         INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX sessions_agent_session ON sessions (agent_session_id);
+```
+
+No checks in SQL: the allowed values are Rust enums, checked when a row is written and when it is read, and a stored value the code does not know is refused, never guessed at. Metadata lives in `provider-operations.sqlite` (zero auth secrets), while all encrypted Central auth material (`machine_identity` + universal `session_credentials` keyed by `central_session_id`) lives exclusively in dedicated `chmod 0600` `credentials.sqlite` wrapped by the Keychain/VM AES-256-GCM envelope key (`initiative/D110`).
+
+**Settled update (`initiative/D110`, 2026-12-04):** Earlier D24 and D56 proposed placing `central_secret_sealed` on the session row in `provider_session_records`. Owner ruling `initiative/D110` supersedes secret placement on `provider-operations.sqlite`: the session metadata row holds `central_session_id` only, and `credentials.sqlite` (`session_credentials`) holds the encrypted per-session secret for every harness. Nothing saved is carried across the change-over (Q6).
+</script></ex-markdown>
+
+<h2 id="states">The saved states</h2>
+<ex-mermaid id="state-pic" label="Where a session's row can be"><script type="text/plain">
+stateDiagram-v2
+  state "no row · the agent has not given an id yet" as None
+  state "launched · the id is saved, Central has not answered" as Launched
+  state "registered · usable; central_session_id on row, secret in credentials.sqlite (D110)" as Registered
+  state "ended · Central has answered the end; the row is kept" as Ended
+  [*] --> None
+  None --> Launched: the agent gives its id
+  Launched --> Registered: Central registers it and the answer is saved
+  Launched --> Launched: thrown away, waiting for Central to answer the end
+  Launched --> Ended: Central answered the end
+  Registered --> Registered: let go, closed at rest (D78), loaded again, restart
+  Registered --> Ended: permanent end (separate future act; closing through Router stays reloadable per D78)
+</script></ex-mermaid>
+<ex-markdown id="restart-table" label="What the Router does with each row when it starts again"><script type="text/markdown">
+| The row says | After a restart |
+| --- | --- |
+| No row | Nothing. If the Router stopped after the agent gave an id and before the row was saved, that id is lost with it and Central never heard of it. A caller who asks again is making a new start |
+| Launched | **Settled (D77, 28 Nov): registered again.** After restart the Router reads the launched row's temporary launch-only inputs (creator, parent, kind) and re-sends register for `(Mac id, agent_session_id)`; Central idempotently returns the same binding if the prior register already committed with matching launch facts, and the Router clears the temporary fields once `registered` (preserving D76 for registered rows) |
+| Registered | Known from the row with no register call, and offered again as not loaded once the link is ready under its active attachment. Loading it reloads the encrypted secret from `credentials.sqlite` (`initiative/D110`, D25: "only once, and then reload the central token"). If the Mac re-enrolled or swapped VM, the stale enrollment is fenced locally while portable `central_session_id` survives at Central and re-attaches via Owner-authorized `AuthorizeSessionReattachmentRpc` + `ReattachSessionRpc` (`initiative/D111`), rotating `secret_hash` and saving the fresh secret in `credentials.sqlite`. What the Router serves while Central cannot be reached is your Q3, and this page does not widen it |
+| Ended | Nothing. The row stays |
+
+No row is deleted (your D4, and again this morning: "let's not wipe session ids"). When a dead secret is cleared from an ended row is not settled here.
+</script></ex-markdown>
+
+<h2 id="decisions-here">Your decisions, and where each shows</h2>
+<ex-markdown id="decision-map" label="Decision by decision"><script type="text/markdown">
+| Your decision | Where it shows |
+| --- | --- |
+| D21, D57 · make the session, then register it; one call | The picture above. No reservation, no deadline, no second call |
+| "No Central, no new session" (D9) | A start is refused before the launch while the link is down; a conversation Central refuses is thrown away |
+| "I don't want to bend things to have fake idempotency" (27 Nov) | No attempt numbers and no fingerprint of a request; the address is the key, and the start writes no operations row |
+| D56, D24 → superseded on secret home by `initiative/D110` | No separate start table; `central_session_id` on the session metadata row, and encrypted per-session secret strictly in dedicated `chmod 0600` `credentials.sqlite` (`session_credentials`, zero secrets in `provider-operations.sqlite`) |
+| D25 → refined by `initiative/D111` | A session registers once; normal restart/load reloads from `credentials.sqlite` with no register, while VM swap or Mac re-enrollment moves portable `central_session_id` explicitly via Owner-authorized `AuthorizeSessionReattachmentRpc` + `ReattachSessionRpc` (rotating `secret_hash` and fencing the previous host) |
+| D28 → refined by `initiative/D111` | Portable `central_session_id` identity is separated from mutable current host attachment `(current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation)`; on one Mac, `agent_session_id` remains unique in the local table |
+| D22, `initiative/D113` · every harness is in scope | M2 Goal #1 covers Claude, Cursor, and Antigravity ACP; Claude native SDK (M5b) and Codex app-server (M5c) follow post-M4 (`initiative/D109`) |
+| D76 · no creator or approver on the Mac | Not in the row |
+| D4 · session ids are not wiped | No row is deleted, on the Mac or at Central; a thrown-away conversation's row is marked ended |
+| D46 · "simple durability for our state machine" | The state column is that machine, declared and tested as one (initiative D61). The option you chose there said "keyed by the start's own id"; with the address as the key there is no start id, and nothing is saved before the agent has given its id |
+| Q3 · nothing works without Central | Not changed. The row lets the Router know its sessions after a restart; it does not let it serve them offline |
+</script></ex-markdown>
+
+<h2 id="replaces">What this replaces</h2>
+<ex-markdown id="replaces-table" label="Today's two tables"><script type="text/markdown">
+| Today | What becomes of it |
+| --- | --- |
+| `provider_session_records`: one row per Claude or Cursor session, keyed by service, endpoint and session id. Codex sessions have no row | The `sessions` table, one row for every agent kind. Creator and approver are dropped |
+| `provider_operations`: one row per request made of an agent (create, load, resume, close, prompt, cancel), with how far it got | **Not decided on this page.** The start no longer needs it: the row is the start's record. Whether the table goes altogether is its own step |
+
+**What that later step has to answer,** from a helper's reading of the table's ten jobs and from the review. Your words this morning were about a crash: restart from the last saved action, no fake idempotency. They do not by themselves settle what a *running* Router must tell a caller: the harness rules still require it to tell "not sent" from "possibly applied" when a session's controller is replaced while the Router keeps running, and that can live in memory. The three operation commands (show, wait, reconcile) would answer only while the Router runs. The kept view's check that a history is whole would have to mark a turn's start and end in its own tables. None of this is cut until each job has its new place or you have changed the promise.
+</script></ex-markdown>
+
+<h2 id="yours">For you to decide</h2>
+<ex-section id="open-session-row" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent-session-row" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled-session-row" title="You decided" holds="settled"></ex-section>
+
+<h3 id="launched-at-restart">1 · A session that was launched and not yet registered when the Router stopped</h3>
+<p><strong>Settled 28 November 2026 (Review <code>8bfea75f</code>):</strong> you selected <strong>B · registered again</strong> for <code>D77</code> (Central returns the same binding idempotently on restart; temporary launch-only fields stay on the <code>launched</code> row until Central answers and are cleared once <code>registered</code>) and <strong>A · at rest</strong> for <code>D78</code> (Router-mediated close stops/unloads the session as reloadable and keeps it registered at Central). <code>R2</code>, <code>V1</code>, and <code>V14</code> in <code>sessions/design.ts</code> are updated accordingly.</p>
+<ex-section-item record="D77">
+  <ex-choice>
+    <template data-record-body>
+      <table>
+      <thead><tr><th></th><th>A · thrown away</th><th>B · registered again</th></tr></thead>
+      <tbody>
+      <tr><td><strong>In one sentence</strong></td><td>The same throwing-away as everywhere else on this page: end the address at Central, then close the conversation and mark the row ended. You start the session again</td><td>The Router sends the register call again after the restart</td></tr>
+      <tr><td><strong>What you gain</strong></td><td>One procedure for every failed start. The row never has to remember who asked, the parent or the kind; your D76 holds with no exception. Central issues each secret once and keeps only a check value of it</td><td>A session started just before a stop of the Router can survive it, where the agent itself survived (Codex keeps its thread; an ACP agent's process is gone and only its saved history can be loaded)</td></tr>
+      <tr><td><strong>What it costs</strong></td><td>That one session is lost</td><td>After a restart the Router cannot know whether its first register arrived, so a second one must be able to get the same secret back. That means Central keeps each secret in a form it can give out again, not only a check value. The row also keeps who asked, the parent and the kind until Central answers: the copy you called cruft. A start asked by another session needs that session's proof again, which the Router must not store; so B can only cover starts you asked for yourself</td></tr>
+      <tr><td><strong>Can it be undone</strong></td><td>Yes: adding the columns later is a small change, and no saved data is in the way</td><td>Yes</td></tr>
+      </tbody></table>
+      <p><strong>I recommend A.</strong> It keeps one rule for the whole start: a start either completes or is thrown away, and is never repaired. It applies to a stop of the Router while a row is launched, and it is the same thing the running Router already does when a connection is lost after the register was sent. What would change my mind: starts that are expensive to repeat, such as a long first prompt that has already done work.</p>
+      <p><strong>If this waits:</strong> Central's register call can be built. The Mac's half waits for this and for who writes the row (your open D53).</p>
+    </template>
+    <ex-option data-option="throw-away">
+      <template slot="summary">Thrown away: once Central has answered an end for that address, the conversation is closed at the agent and the row is marked ended. Gain: one procedure for every failed start; the row never keeps who asked or the parent. Cost: a session started just before a stop of the Router is lost.</template>
+    </ex-option>
+    <ex-option data-option="register-again">
+      <template slot="summary">Registered again after the restart. Gain: that session can survive. Cost: Central must be able to give a secret out a second time; the row keeps who asked, the parent and the kind; and it can only cover starts you asked for yourself.</template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h3 id="closed">2 · What closing saves</h3>
+<p>This morning I told you two opposite things about "closed" inside twenty minutes. The reason is that the sources do not line up, and I had read only one of them each time. There are two meanings in them, and one extra obligation.</p>
+<ex-markdown id="closed-sources" label="What each source says a closed session is"><script type="text/markdown">
+| Source | What it says |
+| --- | --- |
+| The code on main, for Claude and Cursor | Closed is a status the Router publishes to clients, and the close has a result its caller can read. The session itself is kept: "a closed session ends not loaded and can be loaded or resumed again" (`session_lifecycle_machine.rs`). Central is not told anything |
+| Your harness decision D15 (21 Nov), for Codex, which has no close of its own: "it's what we tell it; we control through our router what close is" | You gave the Router the say over what close means for Codex; the words do not say which meaning. The typed rule from it (harness R16) says the close is saved and "never undone by what Codex then reports". The longer prose beside that rule goes further, "every later request about it is refused", and that sentence is the Lead's |
+| The sessions rule the Central Lead wrote (D12, not your words) | About the session's identity at Central: "Closing, unloading, disconnecting or restarting does not end a session." It says nothing about what the Router serves for a closed session |
+
+So the two meanings are: **closed here** (a status on this Mac, the session kept and loadable) and **ended at Central** (its identity retired). The code today does the first and never the second.
+</script></ex-markdown>
+<ex-section-item record="D78">
+  <ex-choice>
+    <template data-record-body>
+      <table>
+      <thead><tr><th></th><th>A · at rest</th><th>B · over</th></tr></thead>
+      <tbody>
+      <tr><td><strong>In one sentence</strong></td><td>Closing stops the agent's session. It can be loaded again. It stays registered at Central</td><td>Closing ends the session. The row says closed, Central is told it has ended, its history can still be read and nothing else is served for it</td></tr>
+      <tr><td><strong>What the client sees</strong></td><td>The session in its list, closed, with "load again" available: what Claude and Cursor sessions do today</td><td>The session in its list as closed, for reading only</td></tr>
+      <tr><td><strong>What is saved</strong></td><td>Nothing new: after a restart a closed session and one that is simply not loaded behave the same, so the row stays "registered". Ending for good becomes its own act and its own saved state when you want it</td><td>The row goes to ended, once Central has answered. One more saved state is needed for "closed here, Central not yet told", so that a close made while the link was down is still reported when it returns</td></tr>
+      <tr><td><strong>What it costs</strong></td><td>There is no way to retire a session until "end for good" is built. The prose beside harness R16 has to be reworded to "refused until it is loaded again"</td><td>A session closed by mistake cannot be brought back. Between a close made offline and the link returning, Central still lists the session as live</td></tr>
+      <tr><td><strong>Can it be undone</strong></td><td>Yes: adding a final state later changes nothing saved</td><td>Harder: once clients and Central treat closed as final, reopening is a new feature</td></tr>
+      </tbody></table>
+      <p><strong>I recommend A.</strong> It is what the product does today for two of the three agents, it is what your question this morning assumed ("can the client know that it's there and restore it?"), and it needs no new saved state. What would change my mind: if "closed" was meant from the start as the way to retire a session, so that its address is never used again.</p>
+      <p><strong>If this waits:</strong> nothing in the start depends on it. The row and Central's register call can be built with the two settled states.</p>
+    </template>
+    <ex-option data-option="at-rest">
+      <template slot="summary">At rest: closing stops the agent's session; it can be loaded again and stays registered at Central. Gain: what the product does today, no new saved state. Cost: no way to retire a session until "end for good" is built.</template>
+    </ex-option>
+    <ex-option data-option="over">
+      <template slot="summary">Over: the close is saved, Central is told the session has ended, its history stays readable and nothing else is served. Gain: closing retires a session. Cost: one more saved state, and a session closed by mistake cannot come back.</template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="mine">What I decided, for you to overrule</h2>
+<ex-markdown id="mine-list" label="The Lead's calls in this design"><script type="text/markdown">
+- **The register is sent once per conversation and never again** (my ruling D23, rewritten three times this morning; the history is under [what the review changed](#review)). Central issues each secret once and keeps only a check value.
+- **Central's end call takes an address** as well as Central's id, in place of the form keyed by a start id, and an end for an address Central does not know records it as ended. This is what lets a start be thrown away safely.
+- **A start either completes or is thrown away; it is never repaired.** Refused by Central, connection lost after the register was sent, answer that cannot be saved, enrollment ended: all one procedure.
+- **No row is deleted.** A thrown-away conversation's row is marked ended. Earlier this morning I had it deleted; if Central did register it for a moment it was a session there, and your word is not to wipe ids.
+- **A second conversation with an agent session id this Mac already has** never reaches Central, and is closed only where the Router can close exactly that one.
+- **Before it is registered, anything a conversation asks that needs Central or a person is answered "not registered yet" at once,** a permission request included. This morning I told you such a request would wait; a wait can go in a circle and a refusal cannot. In practice an agent's first command comes seconds after its id, and registering takes a fraction of one.
+- **The row carries the enrollment it was launched under.**
+- **The table is named `sessions`,** if you say yes to a new table.
+- **The rules are rewritten:** R1 (no session without Central, reworded for launch-first), R2 (register), R46 (make, then register) and the check V14 on [the project page](index.html). The earlier text had attempt numbers, a "launch unknown" state and a start machine of a dozen states.
+</script></ex-markdown>
+
+<h2 id="open">Not settled here</h2>
+<ex-markdown id="open-list" label="Open, and where each stands"><script type="text/markdown">
+- **The project and workspace on the register call.** Pull request 404, open since 24 November, adds a required project choice to starting a session: a named workspace and project, or "same as my parent" for a delegate. It comes from your decision that a session belongs to exactly one workspace, the one of the project it was started for (initiative D21; the Fleet rules R7 and R8 are a Lead's wording of it). A helper read it against the register call (kept under `evidence/`; I read the report, not the branch):
+  - **Nine of its checks carry over unchanged** to a register sent after the launch. A refusal then means "no session; throw the conversation away", not "nothing has run".
+  - **Three do not carry over:** they are tied to the reservation, the start id and the attempt number, which are gone.
+  - **No way of starting a session carries a project today.** The CLI, the MCP tools and the picker send a folder, settings and who is asking. Each needs a project choice added, and a folder must not be turned into one. This reaches the terminal client and is its own design step.
+  - **One sentence of Fleet R8 has to change:** it says nothing is prompted before registration, written before your launch-first decision.
+- **Who writes the row** (your open choice D53). When you opened it you held the Mac's pieces of the start until it is answered, and they stay held. With no separate start machine left, the session's controller is the only candidate I can see; I will bring it as its own short page.
+- **What a start asked by another session carries to Central.** Rule R5 says that session's secret, every time. How the Router holds and presents a creator's proof for a start is not designed on this page; the earlier text of R46 said "nothing presented", which contradicted R5 and Central's code, and I removed that phrase.
+- **Today's readers of creator and approver on the Mac.** A helper found fourteen (report under `evidence/`; I read the report, not each path). They fall into four kinds:
+  - **Whom a permission request goes to** (prompt, steer, queued input): Central already works this out from its own record when the request is raised. Nothing to decide.
+  - **Fields passed along and never used** (cancel, load, resume, close, and the picker echoing the list back): they go with the columns. Mine to remove.
+  - **Who may change a session's settings.** Today: its creator or its approver. With no copy on the Mac this needs a rule of its own, and it is yours.
+  - **Whose name a Router-made input carries** (a message notice, a prepared push, cache warming), and **what the session list shows** about who made a session. Both need a rule; I will bring them with the one above, not one at a time.
+- **The operations table,** as above.
+- **What the account column holds for Codex and Claude**, whose accounts the Router already owns, and for Cursor, where the Router-controlled login per account (harness D75) is not built.
+- **A message Central admits for an address in the moment before the Mac has saved the registration.** Today the Mac's inbox would answer "unknown session" and keep that answer. Whether the Mac should hold it instead belongs to the message design and is not settled.
+- **Where Central keeps the record of an ended address.** It has to be written in the same transaction in which a register looks an address up. Central's session table today cannot hold it (every row there is a session with a creator and a secret), so it is a new small table, which is yours to approve.
+- **Sessions adopted from outside.** They get a row when they are adopted, with the id already known, and register the same way. Not drawn here, and nothing from before the change-over is read.
+- **An existing prototype.** A branch from 24 November holds Central's one register call built to the attempt-number wording. It will be read and cut down, not taken as it is.
+</script></ex-markdown>
+
+<h2 id="review">What the review changed</h2>
+<p>One independent review by a Sol reviewer, against your decisions and the code on main, and one confirmation pass on my corrections; I read both whole. The review found ten things that had to change and eight smaller ones, and I accepted all ten. The confirmation then found that three of my corrections were still open and four had brought a new defect, and I revised again. A last, narrow check of the protocol alone found the end-by-address record sound without any ordering, the "not registered yet" answer free of any circular wait, and three places where my wording still left a gap: a call that times out without its connection closing, a save whose outcome is not known, and "already registered" falling under the general throw-away rule. Those three are corrected in the text you are reading, and that last correction has not itself been reviewed. All three reports are kept beside this page under <code>evidence/</code>; each was a reading of source, with nothing built or run.</p>
+<ex-markdown id="review-table" label="The ten, and what changed"><script type="text/markdown">
+| What it found | What changed |
+| --- | --- |
+| Rule R1 still said "only after Central has answered yes", and my text let a registered session be read offline against your Q3 | R1 reworded for launch-first. Nothing here widens what is served offline |
+| The start rule said a session-asked start is sent "with nothing presented", against rule R5 and Central's code | Phrase removed; listed above as not designed here |
+| A new secret on every repeated register can kill the secret the Mac already saved | First: a repeat gets no secret and the Mac ends that session. The confirmation showed "already registered" proves nothing about whose registration it is. Now: the register is sent once and never repeated |
+| "End that address" had no call behind it, and deleting the row first would forget the clean-up | First: an end by address, relying on Central handling calls in the order they arrive. The confirmation read Central's code and showed it gives no such order across an old and a new connection. Now: the end records the address as ended, so the order does not matter |
+| Central can show an address as registered before the Mac has saved the answer | The promise is now about this Mac's readers. My first correction also promised delivery of what Central admits in between; nothing on main does that, so it is listed as open |
+| A permission request that waits for registration could wait in a circle | First: "the id always comes first", which I could not prove for every agent. Now: nothing waits; it is answered "not registered yet" |
+| The agent's session id alone might collide across agent programs | The second conversation never reaches Central and is closed only where it can be told apart; two saves racing are covered |
+| My rules had already decided your two open choices | Rules and check carry both answers until you choose; the Mac's half waits. "No second launch for one start" now means one launch for each start the Router accepts |
+| "No operations table" claimed more than your words on a crash cover | Taken off this page as a decision; the check now looks only at what the start itself writes |
+| The row had nothing to tell one enrollment's sessions from another's | Enrollment added to the row |
+</script></ex-markdown>
+<p>Sources: your words of this morning as recorded on <a href="index.html#D57-source">D57</a> and <a href="index.html#D76-source">D76</a>; Central's session code on main at <code>874324e01</code>, read by me (<code>fleet-identity-protocol/src/session_lifecycle.rs</code>, <code>fleet-actor-identity/src/session_machine.rs</code>, <code>session_state.rs</code>, <code>session_service.rs</code>, migration <code>0011_actor_identity.sql</code>); two helper readings I read whole, on the operations table's jobs and on each agent's session id across load, resume and compaction (source and documentation only, no agent run); and the review, a source reading only, with no build or run behind it.</p>
+<p id="D77-answer">Decision sessions/D77. Your words, 2026-11-28, in review 8bfea75f-2f8e-410b-8757-a48c25c18dfd: "ok is the statemahcine clear soemthing is lkost in traslation.
+
+we createion sesion id (whatever harness) -&gt; register sesion id with central (rotuer authorsiaiotn allwos this) we get bidnign?"</p>
+<p id="D78-answer">Decision sessions/D78. Your words, 2026-11-28, in review 8bfea75f-2f8e-410b-8757-a48c25c18dfd: "only form the rotuer yes?  later ides go form teh router.
+
+from teh harness we cant do anything today if people decide to acces via harness direcltyf"</p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session project · Where we are going, the core, and the order of work</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="where-we-are-going.html">Where we are going</a></p>
+<h1>The session project · Where we are going, the core, and the order of work</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<p><strong>Reviewed by the TUI's agent, my consumer, the same evening</strong> (<a href="evidence/2026-11-26-phase-2-consumer-review-of-the-draft.md">its review</a>); its six corrections are in this page, each checked by me where it was about the Router's code.</p>
+<p>Written by the Lead on 26 November 2026, 18:36 EST, after our conversation that evening. <strong>A draft for you to correct.</strong> It replaces the starting point of the four documents in this project; it does not replace them yet. Nothing here is built. Where I quote you, spelling is fixed.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>Where we are going:</strong> a distributed agent system. Central, and many machines in a fleet. A client reaches a machine's Router through the gateway and the daemon, and sees and drives the sessions there.</li>
+<li><strong>What that asks of a session:</strong> for the views we choose to show, everything a view draws the Router can feed, and everything it lets you do the Router can do. Where an agent does not report something, the view says so. The first client is the TUI on OpenCode, and it is my consumer.</li>
+<li><strong>Where I went wrong:</strong> I designed the Router's log and treated what a client sees as "later". The log is one part. The centre is the typed session.</li>
+<li><strong>The core is four things:</strong> the typed session, the kept view of it, the watch, and the commands. Three of the four are partly designed or built already; I had designed beside them.</li>
+<li><strong>The order I propose:</strong> the typed item first, with the TUI's agent; then the agents fill it and the Router keeps it, side by side; then the watch is served; then the real journey through the gateway.</li>
+</ul>
+</ex-callout>
+
+<h2 id="destination">Where we are going</h2>
+<p>You, on 26 November: "Overall we're working towards a distributed agent system: Central, and multiple machines." Machines of different types enroll into a fleet, with authentication. Central lets agents on different machines, and bots, coordinate together in workspaces. A client that is authenticated and connected gets real access to a Router.</p>
+<ex-mermaid id="path-pic" label="How a client reaches a session on another machine"><script type="text/plain">
+flowchart LR
+  tui["Client<br/>the TUI on OpenCode first,<br/>later TUIs on the phone"]
+  gateway(["Gateway<br/>beside the client"])
+  daemon(["Daemon<br/>beside the Router,<br/>a client of the Router"])
+  router(["Router<br/>the typed source of a session"])
+  agents["Agent programs<br/>Claude Code, Codex, Cursor,<br/>Antigravity, Claude through its SDK"]
+  central[("Central<br/>enrolment, authentication,<br/>workspaces, coordination")]
+  tui -- "Unix socket" --> gateway
+  gateway -- "QUIC, between machines" --> daemon
+  daemon -- "sees and drives sessions" --> router
+  router -- "each agent's own protocol" --> agents
+  router -. "enrolled with" .-> central
+  class tui,agents slot1
+  class gateway,daemon slot4
+  class router slot2
+  class central slot3
+</script></ex-mermaid>
+<p>Blue is outside our code. Purple is the path, which other work builds. Amber is the Router, which this project is about. Teal is Central.</p>
+<ex-markdown id="destination-words" label="What you said, and what I take from each"><script type="text/markdown">
+| Your words | What I take from it |
+| --- | --- |
+| "If the TUI needs to show what's going on for a Router in the normal form, my abstraction on OpenCode, then we need to do that. I need to be able to do that." | The measure of a session is what the client can show, not what the Router happens to hold |
+| "The daemon is going to be able to send commands; it's a client, no? It controls the session and other features of the Router from the client." | A client sees a session and drives it. Both halves belong to one design |
+| "We are taking their API and moving to what we want, or can transform things that are good for us." | OpenCode's API is where we start. The Router's contract is ours |
+| "We are using the OpenCode clients and TUI because they are nice and beautiful", customizable, with plugins, open source, composable | We keep their client. What we replace is what sits behind it |
+| "He is your consumer of the Router and the system. That's why the Router crates' types and traits are so important, and the sessions." | The types crates and the session contract are the product I hand the TUI's agent. I design them with it |
+| "We're not designing everything, but the right design that's extensible, and the right abstractions." | A small core with room to grow, not a first build that shrinks the goal |
+</script></ex-markdown>
+
+<h2 id="measure">What that asks of a session</h2>
+<ex-callout title="The measure" tone="decision">
+<p><strong>For the views we choose to show: everything such a view draws, the Router can feed; everything it lets you do, the Router can do.</strong> For every agent kind, through one typed contract, so that no client talks to each agent itself or reads each agent's format.</p>
+<p>The TUI's agent corrected my first wording, which said "everything the OpenCode client can draw". OpenCode has 173 routes; they are not a list the Router must match. Its words: "OpenCode is the UI starting point. The shim owns OpenCode shapes. Router exposes the typed facts and operations needed for the chosen views."</p>
+</ex-callout>
+<ex-markdown id="draw-table" label="What a session view draws, and what the Router gives it today"><script type="text/markdown">
+| The view draws | What the client reads to draw it (the TUI agent's crosswalk, from OpenCode's code) | The Router's event today (read by me in the Router's code) |
+| --- | --- | --- |
+| A message, a notice | A stable message id, when it was made, its text, where it starts and ends | Has the id and the text, and the item's and turn's start and end |
+| Thinking | The message it belongs to, the visible reasoning text | Has it, as a thought item with text when the agent reports it |
+| **A tool call, the basic row** | A stable id and place, a label a person can read, and its state | Has the id, a kind, a status and a title. **Not the stable place** (see below) |
+| **A tool call, the useful row** | What it was asked to do, and the result or the failure, **when the agent reports them**; success and failure have different shapes; when something was not reported the view says "not available" | **No input, no result, no error** |
+| A file action, a shell command | A file action: the path, which is useful even without a patch; the patch adds detail. A shell command: the command and the output or a reference to it; the folder and timings add detail | Nothing typed. The title may mention a file or a command |
+| A step and a turn | One Router turn can hold several steps. The end of a turn, and whether it ended or was lost, drives what the view shows as idle | A turn's id, the input's id and the outcome. No steps |
+| A to-do list | OpenCode reads it from the input of its own to-do tool | An item of kind "plan" with one text |
+| Usage | Totals for the session, and detail per step | Sometimes an item of kind "usage" with one text |
+| A permission prompt, a question | The offer when asked, and its removal when answered or cancelled | Request events exist; the TUI's stand-in has not used them yet |
+| A child session | A parent's id on the child, so the list can be filtered; a link from the tool row that started it | Nothing |
+</script></ex-markdown>
+<p>The detail is not lost because agents cannot send it. ACP's schema can carry, for a tool call, its content (text, diffs, a terminal reference), its file locations, its raw input and its raw output. Those fields are optional and can be empty. The Router's two functions that read a tool call and its updates (<code>observe_tool_call</code> and <code>observe_tool_update</code>, <code>acp-client-runtime/src/provider_item_projection.rs:355, 383</code>) copy the id, the kind, the status and the title, and leave the rest. So the gap is ours, in the Router's typed item. What each agent kind actually sends is proven in step B, and the type has to be able to say "not reported".</p>
+
+<h2 id="consumer-next">What the TUI's agent says it needs next</h2>
+<ex-markdown id="consumer-next-table" label="From its answers of 26 November, kept under evidence; I read both files, not the code behind them"><script type="text/markdown">
+| It needs | Why | Where it lands in the order below |
+| --- | --- | --- |
+| **The read slice's schema and wire examples, generated from one fixed revision of the Router** | Its client code is generated from the schema; today it builds against an older stand-in. This unblocks it now | Step A, as its first output |
+| A tool call with its input, result and error, grouped under its message | The tool view has nothing to draw otherwise | Steps A and B |
+| Busy and idle that the client's own state follows | Its client listens for the start and end of work under different event names than the stand-in sends | Step A names the fact; a proof at step F |
+| Commands the Router does not have in the client's form: choosing "steer" or "queue" for a prompt, changing or cancelling a queued prompt, interrupt and resume | OpenCode's composer offers them | Step E lists each as a gap to design or to leave out |
+| A child session with its own name, its parent, and a link from the item that started it | The sub-agents tab | Later; the typed item leaves room for the link |
+</script></ex-markdown>
+
+<h2 id="exists">What exists already</h2>
+<p>I designed the log as if none of this existed. Most of the reading side does, in this same initiative, and I wrote part of it myself on 22 November.</p>
+<ex-markdown id="exists-table" label="Read by me on 26 November, at main f12b3f853 and in the design tree"><script type="text/markdown">
+| Thing | Where | State |
+| --- | --- | --- |
+| A session's identity: portable `central_session_id` + mutable current host attachment (`current_machine_id`, `current_agent_session_id`) | Your decision D28 (22 November), refined by `initiative/D111` (4 December 2026): portable `central_session_id` survives VM swaps and Mac re-enrollments via Owner-authorized `AuthorizeSessionReattachmentRpc` + `ReattachSessionRpc`, while `workspace_ids::SessionRef` addresses the current local attachment without an endpoint | **Built (D111 mig 0027 in flight)** |
+| A place in a session's history: the session, the Router's run, the history it came from, how far it got | `switchboard-session-calls`: `Continuation`, `HistoryEpoch`, `IssuedPosition`; a watch starts fresh or resumes | **Built**, as types with their proof |
+| Asking for a saved session to be loaded | `switchboard-session-payloads`: `LoadRequest`, `LoadQuery` | **Built**, as types |
+| Inspect, the watch's records, how a watch ends, what paging promises | [The read slice](../2026-11-mac-side/del-11-read-slice.html): a watch gives kept records, then a marker for the end of history, then live records; a resume continues or says "start again" | **Designed**, with the TUI's agent. Not built |
+| What a watch's records carry | The read slice says: the Router's `SessionEvent` | **The thin event.** This is the gap |
+| The ids of a turn, an item and a call | The read slice holds them "until it is decided who makes each" | **Held** |
+| What the client needs from history | The read slice, decided 22 November: the latest state of each item, at a place in the transcript that does not change; not every version in between | Decided, **not met.** The Router's memory keeps the latest version of each item, but hands them out sorted by when each was last changed (`snapshot`, `provider_session_event_hub.rs:92-98`). So an item that is updated moves later. A place that does not move is still to be designed, in step A, and proven. Nothing on disk keeps either |
+| Driving a session: prompt, cancel, approve, answer, load, close, settings | The Router's MCP tools | Exist, under the old three-part name. **Gaps the TUI's agent found:** the prompt tool has no way for the caller to choose "steer" or "queue"; a queued prompt cannot be changed; "cancel was asked" and "work has stopped" need to stay apart; OpenCode's "resume" has no equal |
+| When the Router serves the new reading requests | Your decision D34: only when the whole approval system and sessions in Central exist | Decided |
+</script></ex-markdown>
+
+<h2 id="core">The core: four things, and one name</h2>
+<ex-board id="core-board" cols="2" data-width="canvas">
+  <ex-region id="core-typed" title="1 · The typed session" tone="planned" icon="stack">
+    <p>A session has turns; a turn has items; an item has a kind and a stable id. A tool call carries what it was asked to do and what came back. One model for every agent kind.</p>
+    <ex-card title="To design. The centre of the project" tone="risk"><p>Today's item is an id, a kind and one text. A kind a client does not know cannot be read today: the "unknown" kind is one more named kind, not a way through for new ones. The published version needs a rule for that.</p></ex-card>
+  </ex-region>
+  <ex-region id="core-kept" title="2 · The kept view" tone="planned" icon="database">
+    <p>The latest state of each item, each at its place in the transcript, with a position a client can continue from. Kept by the Router, so history is read without waking the agent and can be sent to another machine.</p>
+    <ex-card title="In memory today. To be kept on disk" tone="note"><p>This is where "the Router keeps its own record" lives. Where it is stored is your decision D3, which I will redraw on this footing.</p></ex-card>
+  </ex-region>
+  <ex-region id="core-watch" title="3 · The watch" tone="planned" icon="terminal">
+    <p>Inspect; load if asked; watch: kept records, the end-of-history marker, live records; resume, or "start again" with the reason.</p>
+    <ex-card title="Designed, partly built" tone="note"><p>The read slice. I had designed "a page and a follow by number" beside it. That is withdrawn.</p></ex-card>
+  </ex-region>
+  <ex-region id="core-commands" title="4 · The commands" tone="planned" icon="code">
+    <p>Prompt, steer, cancel, approve, answer, load, close, settings: what the daemon sends for the client.</p>
+    <ex-card title="Exist. To be checked against the client" tone="note"><p>They take the old three-part name, which D28 says the interface refuses, changed once.</p></ex-card>
+  </ex-region>
+</ex-board>
+<p><strong>One identity model runs through all four (refined by <code>initiative/D111</code>):</strong> portable <code>central_session_id</code> identity separated from mutable current host attachment (<code>current_machine_id</code>, <code>current_agent_session_id</code>). Earlier pages used the retired three-part name; D28 dropped the endpoint part and D111 separated portable Central identity from the current machine attachment.</p>
+<ex-markdown id="abstractions" label="Why these four, and what each leaves room for"><script type="text/markdown">
+| Part | Its one job | Why it is its own part | Room it leaves |
+| --- | --- | --- | --- |
+| The typed session | Say what happened in a session, in one vocabulary | Every other part carries it. If it is thin, everything downstream is thin | Richer detail per kind; a new agent kind fills the same type; new kinds, once the rule for a kind a client does not know is decided |
+| The kept view | Hold the current state of a session so it can be read later | It changes for a different reason than the type: storage, size, restarts | Search; shipping and backups; reading sessions run in an agent's own terminal |
+| The watch | Give a client the kept view and then what happens next, with a place to continue from | It is the contract with a client: versions, positions, endings | Other clients; other machines; a client that falls behind |
+| The commands | Let a client change a session | They are admitted and can be refused; reading is not the same act | New commands without touching what a client reads |
+</script></ex-markdown>
+
+<h2 id="not-core">Not in the core, on purpose</h2>
+<ex-markdown id="not-core-table" label="Left out now, and why that is safe"><script type="text/markdown">
+| Left out | Why now is too early | What keeps it possible |
+| --- | --- | --- |
+| Plugins and customization of the client | You said we do not need to know everything about them yet | The client stays as OpenCode ships it; the TUI's shim is the one place that translates |
+| Every version of an item in between | The client needs the latest state of each item, not each step (the read slice, 22 November) | Positions already allow gaps. A fuller journal can be added behind the kept view |
+| Search, shipping, backups | You said these come later | The kept view is one typed store per session |
+| Sessions you run in an agent's own terminal | The Router sees nothing of them live | The same typed item, filled from the agent's own files, one agent kind at a time |
+| The gateway and the daemon themselves | Other work builds them | They carry the watch and the commands as they are; nothing here assumes how |
+</script></ex-markdown>
+
+<h2 id="order">The order of work I propose</h2>
+<ex-mermaid id="order-pic" label="What comes first, and what can run side by side"><script type="text/plain">
+flowchart TB
+  a["A · The typed item<br/>designed with the TUI's agent,<br/>as types, with schema and examples"]
+  b["B · The agents fill it<br/>ACP first: stop dropping tool detail.<br/>Then Codex"]
+  c["C · The Router keeps it<br/>the kept view on disk,<br/>read without the agent"]
+  d["D · The watch is served<br/>inspect, watch, resume<br/>(needs approvals and sessions in Central)"]
+  e["E · The commands under the one name<br/>checked against what the client sends"]
+  f["F · The real journey<br/>TUI, gateway, daemon, Router:<br/>watch a turn with a tool call, restart, page back"]
+  a --> b
+  a --> c
+  b --> d
+  c --> d
+  a --> e
+  d --> f
+  e --> f
+  class a slot2
+  class b,c,e slot3
+  class d slot4
+  class f slot6
+</script></ex-mermaid>
+<ex-markdown id="order-table" label="Each step: what it gives, who needs it, what it waits on"><script type="text/markdown">
+| Step | What you can check when it is done | Who needs it | Waits on |
+| --- | --- | --- | --- |
+| **A · The typed item, inside the whole reading contract** | One published export from one fixed revision of the Router: the reading requests and answers (inspect, load, ask about a load, watch), the watch's records with the richer item in them, the pending requests at the start of a watch, the endings and the refusals, each with its version; and examples written by the Router's side for the cases below. The TUI's agent regenerates its client from it and runs the examples through its stand-in | The TUI's agent, now: an item schema alone cannot move it off its old stand-in. Every later step | The table from the client's side, which is being collected; your agreement to this page |
+| **B · The agents fill it** | A real Claude Code turn with a shell command and a file edit shows the command, the output and the paths in the Router's events. The same for Cursor and Antigravity in M3. Codex joins with its own harness in M5 | A and the client | A. The harness contract's Codex piece, for Codex |
+| **C · The Router keeps it** | Watch a turn, restart the Router, and read the same session back, tool calls included, with the agent not running | "The Router keeps its own record"; other machines | A. Your decision D3, redrawn |
+| **D · The watch is served** | The TUI inspects, watches and resumes a real session through the new requests, resolved via portable `central_session_id` and its current host attachment (`current_machine_id`, `current_agent_session_id`; `initiative/D111`). A first journey can be read-only: the TUI attaches to a session someone else is driving and shows its turn | The TUI | B and C. Your decision D34: approvals and sessions in Central first. Not E |
+| **E · The commands** | Every command the client sends has a Router request under the one name; gaps are listed | The daemon and the TUI | A, for the ids of a turn, an item and a call |
+| **F · The real journey, driving included** | From the TUI: send a prompt, watch its tool result, restart the Router, page back. Recorded: where the kept view recovered and where it had to say "start again" | You | D and E; the gateway and daemon |
+</script></ex-markdown>
+<p><strong>Step A's design, as a proposal:</strong> <a href="step-a-the-typed-item.html">the typed item</a>, with four choices for you.</p>
+<p>B and C can be built side by side once A is agreed. E is mostly a check, and can start as soon as A names the ids. Step A is design and types only, so it is the cheapest place to be wrong.</p>
+<ex-markdown id="day-one" label="The examples step A publishes on its first day, as the TUI's agent asked for them"><script type="text/markdown">
+| Case | What the example shows |
+| --- | --- |
+| A session's name | The pair is read; the old three-part form is refused; a name outside the caller's reach is refused differently |
+| Inspect | Ready to watch; saved but not loaded; unavailable. Watching a session that is not loaded leaves it not loaded |
+| History, then live | One cut before live records, even when history is empty. A page that ends early, the next call picking up, the cut, then one live record applied once |
+| An item that was updated | Item A stays before item B in the transcript even when A's newer version arrives after B. No row is drawn twice |
+| Endings and gaps | Continue; no progress; start again after a restart or a missing record; stop; a cut connection. A record too large to send |
+| A tool call and a turn | A shell action with its output; a file action with a path; one result that is not available or a tool that failed; a turn with several steps |
+| Pending requests at the cut | None; not available; a request this session is asked to decide; "this session is itself waiting" |
+| A kind the client does not know | Both the named "unknown" kind and a kind that is new, by the rule step A decides |
+</script></ex-markdown>
+<ex-markdown id="first-view" label="The first usable view, as the TUI's agent recommends it"><script type="text/markdown">
+- **To read first:** an existing session's transcript and its current state. User and assistant text, status notices, thinking when the agent reports it, and tool rows that say what was done and what came back: one shell result and one file action with its path, proven. Paging back. A clear state when the connection is lost or the Router restarted.
+- **When the agent reports them:** a short plan, a usage reading.
+- **Later, each on its own:** rich diffs, a live terminal, images, child sessions you can open.
+- **To drive first:** send and interrupt, with outcomes that say what really happened; answer a permission or a question, for a caller allowed to; the agent's real model and effort choices. A control with no safe mapping stays unavailable.
+</script></ex-markdown>
+
+<h3 id="delivery">The steps as typed deliverables</h3>
+<p>Typed on 26 November. Steps A and B are mine to build now. Step C waits on your two storage answers (D17 and D18). Step D waits on B and the read slice; it does not wait on C, because a live watch reads from memory. E and F are named and not designed. The older rows below them are the afternoon's design, kept until the four documents are redone: each says whether it is on hold, folded in or withdrawn.</p>
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+<h3 id="DEL-11">DEL-11 · Step A · The typed item</h3>
+<p>What a client reads about a turn, a tool call and its result, published inside the read slice's export with written examples. Its rules and my four decisions are on <a href="step-a-the-typed-item.html#rules">the step A page</a>. Mine to build now.</p>
+<h3 id="DEL-12">DEL-12 · Step B · Each agent fills the item, and memory keeps every item at its place</h3>
+<p>Today the Router drops a tool call's input, output and change before anything is published. This step carries them through for Claude and Cursor, and makes memory keep each item where it first appeared. Starts when step A's types exist.</p>
+<p>Rule <a href="specification.html#R28">R28</a> is on the specification page.</p>
+<p>Planned check <a href="verification.html#V13">V13</a> is on the verification page.</p>
+<p>Planned check <a href="verification.html#V14">V14</a> is on the verification page.</p>
+<p>Planned check <a href="verification.html#V15">V15</a> is on the verification page.</p>
+<h3 id="DEL-13">DEL-13 · Step C · The session log</h3>
+<p>Every lasting fact about a session is saved once as a numbered event, and the readable view and the search are derived from it in the same save. A session reads back after a restart without starting the agent. Redrawn on 2 December when you asked for an event-log based system (<a href="specification.html#D26">D26</a>); it replaces the kept view. <strong>Waits on you:</strong> whether an event is saved before readers see it (<a href="specification.html#D28">D28</a>).</p>
+<p>Rules <a href="specification.html#R34">R34</a>, <a href="specification.html#R35">R35</a>, <a href="specification.html#R36">R36</a>, <a href="specification.html#R40">R40</a> and <a href="specification.html#R41">R41</a> are on the specification page.</p>
+<h3 id="DEL-14">DEL-14 · Step D · A client streams a session and continues from where it stopped</h3>
+<p>A reader gets streaming text as additions, and continues from the last event number it saw, across its own disconnects and Router restarts. Serving it live still waits for M2's session and approval work, as you decided on 30 November (initiative D104): gated on Stage 1 types (mac-cutover DEL-11), sessions DEL-03 and approvals DEL-08. The HTTP serving edge is mac-cutover DEL-15 and the live TUI and daemon journey is daemon-gateway-tui DEL-02.</p>
+<p>Rules <a href="specification.html#R37">R37</a>, <a href="specification.html#R38">R38</a> and <a href="specification.html#R39">R39</a> are on the specification page.</p>
+<h3 id="later-steps">Named, not designed</h3>
+<ul>
+<li id="DEL-15"><strong>DEL-15 · Step E · Commands under the one session name:</strong> prompt, steer, interrupt, answer.</li>
+<li id="DEL-16"><strong>DEL-16 · Step F · The real journey:</strong> a person drives a session from the TUI.</li>
+</ul>
+<h3 id="long-pole">What stands between today and a real turn on the TUI</h3>
+<p>Written 20:03 Eastern on 26 November, after you asked whether the gateway and daemon could come first without persistence. They can come before persistence. <strong>Persistence is not what holds a first screen. Admission is.</strong> Your decision of 22 November (mac cut-over D34): "Just build the approval system or some part to fit. Please don't do shortcuts." And of 21 November: a Router that has not enrolled with Central starts no session. So the Router serves a watch only once sessions go through Central and a reader is admitted through the approval system.</p>
+<ex-mermaid id="long-pole-pic" label="Every deliverable not yet accepted on the way to a served watch, from the typed order" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph mine["Session item and reading · days"]
+    a["A · the typed item<br/>BEING BUILT tonight"]
+    b["B · agents fill the item"]
+    rs["The read slice's remaining types<br/>and its export<br/>IN PROGRESS"]
+    a --> b
+    a --> rs
+  end
+  subgraph harness["Harness line"]
+    h7["One interface to a harness<br/>piece 2C left<br/>IN PROGRESS"]
+    h6["The controller leaves the Host"]
+    h7 --> h6
+  end
+  subgraph central["Sessions through Central"]
+    l13["The Mac's connection to Central<br/>4 of 9 tasks left<br/>IN PROGRESS"]
+    s1["Central's half of sessions<br/>NOT STARTED"]
+    s16["One register call, both sides<br/>NOT STARTED"]
+    s14["Sessions through Central, on the Mac"]
+    s1 --> s14
+    s16 --> s14
+    l13 --> s14
+  end
+  subgraph appr["Approvals · the long pole"]
+    p1["The shared request types<br/>ACCEPTED"]
+    p2["The lifecycle machine<br/>ACCEPTED"]
+    p3["Central's store<br/>on main, one item and four check cases short"]
+    p4["Approvals on the machine link<br/>built"]
+    p12["The approval core on the Mac<br/>2 of 6 pieces built"]
+    p1 --> p2 --> p3 --> p4
+    p1 --> p12
+  end
+  h6 --> s14
+  s14 --> p12
+  serve(["The Router serves a watch<br/>and the TUI shows a real turn"])
+  b --> serve
+  rs --> serve
+  p4 --> serve
+  p12 --> serve
+  class a,rs,h7,l13 slot2
+  class b,h6,s14,p2,p3,p4,p12 slot1
+  class s1,s16 slot5
+  class p1 slot6
+  class serve slot3
+</script></ex-mermaid>
+<ex-markdown id="long-pole-table" label="Counted from the typed order of this initiative. I have not re-read the approvals or sessions designs tonight"><script type="text/markdown">
+| On the way to a served watch | Not yet accepted | What I know tonight |
+| --- | --- | --- |
+| The typed item, agents filling it, the read slice's types and export | 3 deliverables | Mine, moving tonight. Days |
+| The harness line: piece 2C, then the controller out of the Host | 2 | Mine, in design tonight. The typed order puts both before sessions through Central |
+| Sessions through Central, on the Mac | 4: the Mac's connection to Central (in progress, 4 tasks left, one of them a journey against staging), Central's half of sessions and the register call (neither started), then the join | Not started pieces are buildable as far as the typed order says. One open question of yours sits in this project: who owns a session's start and its saved record (D53) |
+| Approvals, the whole system, which is what your records require | 25 in its chain are not yet accepted. **Corrected at 22:19: "not accepted" is not "not built".** By the typed records: **6 have every task closed** and wait on an acceptance step (approvals' types, lifecycle machine, machine link, a person's way to answer, destinations and passing on; and sign-in's forward route); **5 are in progress** (the approval core on the Mac, the Mac's connection to Central, Central on the Cloudflare pair, and the two harness pieces); **14 are not started** (Central's store for approvals as the records have it, Central's and the Mac's halves of sessions and their join, five staging pieces, the two cut-over pieces, Codex behind the harness contract, and the final acceptance) | I first wrote here that nothing after the types was started. That was wrong: I had read the states and not the task counts. Four of the six that are built wait on two assumptions about the Mac that are mine to confirm; one is being re-read from source tonight. The records may also lag the code: they show Central's store as not started while two pieces that need it are merged. I will check the chain against the code before giving you a number to plan by. Staging waits on D11, who agents sign in as |
+</script></ex-markdown>
+<ex-callout title="The approvals chain, read against the code. 00:08 Eastern, 27 November" tone="changed">
+<p>A helper read the approval system at main <code>30b864735</code>, source only, nothing run (<a href="../2026-11-approvals/evidence/2026-11-26-approvals-chain-against-code.md">its reading</a>). I checked four of its lines myself: the two tables exist with no CHECK and no trigger; the 60-day constant; and that no product code outside the two new crates implements the Mac's custody or raises a request. The rest is its reading.</p>
+<ul>
+<li><strong>Central's half is largely on main.</strong> The shared types and the lifecycle machine are accepted. Central's store, which the records showed as not started, is there: four of its five pieces of work, with erasure at 60 days already built. Missing: the one written map of every change's guard and what it writes; and of the store check's eleven cases, seven have their test, three have part, and one has none (removing each guard in turn to see its test fail). The machine link, a person's answer over their own websocket, and destinations with passing on are built and tested against the real store on both hosts, with a scripted Mac.</li>
+<li><strong>The Mac's half is the long pole.</strong> Two of its six pieces are built: the two state machines and the typed ports. The other four are not: nothing in the product owns a waiting request; nothing turns an agent's ask into the shared request types; the Host does not connect any of it to the link; and no real session has asked anything of Central. It also waits on the Mac's connection to Central and on sessions through Central.</li>
+<li><strong>The later components</strong> in your order of 22 November: erasure is done. For the delivery report, the outage status, the queue at the bound, paced replay, the receipts memory, notices with the watch list, and unproven calls, Central's part exists in some form and <strong>the Mac's part exists for none</strong>.</li>
+</ul>
+<p><strong>The number, as far as it can honestly be given:</strong> on the approvals line itself, what is left before the core works end to end is the Mac's four pieces, the store's written map and its four short check cases, and then the joined run on staging. Everything Central needs for the core is on main. I am not giving you days: the Mac's four pieces have a design and no plan yet, and they wait on two other projects.</p>
+</ex-callout>
+<ex-callout title="What this means for the order. Corrected at 20:29: your records already answer which part" tone="decision">
+<p><strong>I asked you here which part of approvals must exist first. That was a question your records already answer, and I withdraw it.</strong> I read them afterwards:</p>
+<ul>
+<li>22 November, when I put a read-only watch, a read-and-load watch and "nothing until approvals" to you for exactly this client: "Just build the approval system or some part to fit. Please don't do shortcuts." and "You can build by components. I don't want shortcuts. Nothing is going to be deployed until you are done with central on approval system." (<a href="../2026-11-mac-side/decision-read-slice-admission.html">the page</a>)</li>
+<li>22 November, on the approval system: "No pre questions like the approval system making it half baked? Build the whole thing." (<a href="../2026-11-approvals/index.html">approvals, need N3</a>)</li>
+<li>The rule written from those (approvals R14): nothing that depends on an approval is served before the whole system is accepted; no interim rule, no fallback, no temporary flag.</li>
+</ul>
+<p><strong>So, by your own decisions:</strong></p>
+<ul>
+<li><strong>Persistence can come later</strong>, as you said tonight. Step D reads from memory.</li>
+<li><strong>A real session reaches the TUI after the whole approval system and sessions through Central are accepted</strong>, at your change-over: 25 deliverables in that chain are not yet accepted, of which 6 are built and wait on an acceptance step, 5 are in progress and 14 are not started, by the typed records. "By components" is the order they are built in, not an earlier finish line.</li>
+<li><strong>Until then the TUI side builds against the published export and examples</strong>, and I can prove the watch on the debug Router with a stand-in for admission, which the real client cannot use. That is the third option of the 22 November page, the one your answer left standing.</li>
+<li><strong>So the work that brings your first screen closer is approvals and sessions through Central,</strong> more than the session item. After step A is accepted I am reading the approvals design in full and moving its next pieces.</li>
+</ul>
+<p>If tonight's "janky start" meant serving a real session to the TUI before that, it is the opposite of those three records, and only you can reverse them. I am not treating tonight's question as a reversal.</p>
+</ex-callout>
+
+
+<h2 id="old-pages">What becomes of the four documents in this project</h2>
+<ex-markdown id="old-pages-table" label="Kept, changed, withdrawn"><script type="text/markdown">
+| On the pages today | What happens to it |
+| --- | --- |
+| The Router keeps its own record (your choice D1) | **Kept.** It is part 2 |
+| How a record is written after memory gives an event to clients, and what happens when writing fails | **Kept as working material** for step C. It was reviewed six times and is careful, but it stores every step, and the client needs the latest state of each item. I will redraw it as the kept view |
+| "What the Router showed, and nothing more" (D2) | **Withdrawn.** It made the thin event permanent |
+| "A page and a follow by number" (the second deliverable, and D4) | **Withdrawn.** The read slice is the reading contract |
+| The three-part name of a session | **Wrong.** Portable `central_session_id` + mutable current host attachment (`current_machine_id`, `current_agent_session_id`) per D28 + `initiative/D111` |
+| Where the data lives (D3) | **Still yours**, redrawn for the kept view |
+</script></ex-markdown>
+
+<h2 id="open">What I am not sure of</h2>
+<ex-markdown id="open-list" label="For you to correct. None of these stops step A"><script type="text/markdown">
+- **One design for seeing and driving.** I have drawn both in this project because they share the session, its name and the client. You have not said so in those words.
+- **The client stays as OpenCode ships it, and the shim is the one translator.** My reading of "taking their API and moving to what we want" together with plugins and customization.
+- **The Router is the only way a client gets a session.** I assumed it. You said a client gets real access to the Router; you did not say it never talks to an agent directly.
+- **Not checked by me:** the TUI's code and OpenCode's; what Codex sends for a tool call; whether today's approval and question events give the client what it needs. A helper is collecting the first two; the TUI's agent has seven questions from me.
+- **Reconciled from your records, 26 November evening:** step D's serving waits for the whole approval system and sessions through Central (your answers of 22 November; approvals N3 and R14). It is not an open question. See [what stands between today and a real turn on the TUI](#long-pole).
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-08, where history ends, and typed records, at the interface</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#delivery">Back to the deliverables</a></p>
+<h1 id="DEL-08">DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are</h1>
+<p><strong>In one sentence:</strong> when a caller watches a session through the interface, the Router marks the exact point where what it has kept ends and live events begin, never lets an old position silently skip events, and publishes the shape of every record it sends, so that Phase 2 can attach to a real session without guessing.</p>
+<p>Fifth revision, 21 November 2026, by the Mac Lead. An independent reviewer sent the first four back and found this one ready for planning. Nothing here has been built or run. What it says exists today is at main commit <code>c172f363b</code>; I read the function this page changes and the event hub behind it. You said on 21 November: "we need to interface with phase 2." This is the Router's part. It needs none of the crate moves and can be built first.</p>
+
+<section id="today">
+<h2>What the interface does today</h2>
+<p>A caller watches a session with the tool <code>events_observe</code>. For a Claude or Cursor session the events come from the Router's event hub. Four facts about it shape this design; the first revision had the first one wrong.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Fact</th><th scope="col">What it means for a watcher</th></tr></thead>
+<tbody>
+<tr><td>The hub does not keep every event. It keeps, in memory, the latest state of each item of the conversation: its start or latest update, and its completion</td><td>"History" here is the hub's kept picture, in order. If an item was updated twice while nobody was watching, the watcher gets the later update only. Sequence numbers have holes, and that is normal</td></tr>
+<tr><td>The hub is empty when the Host starts. A saved session that has not been loaded has nothing kept</td><td>To see a saved session's history, a caller first loads it, which makes the agent program replay it into the hub. The order is: inspect, load if it is not loaded, then watch</td></tr>
+<tr><td>A position is two numbers: an epoch, which goes up when the hub has to restart a session's stream, and a sequence. Every new hub starts at epoch 0, sequence 1</td><td>After a Host restart the numbers begin again. A position kept from before the restart looks valid to the new hub, and events numbered at or below it are skipped without a word. This is a fault today</td></tr>
+<tr><td>The tool takes the kept records and starts listening for live events at one instant, then sends both out of one loop with nothing between them, bounded by time, a number of records and bytes</td><td>A caller cannot tell the last kept record from the first live one, nor tell a call that stopped part-way through the kept records from one that stopped during live events</td></tr>
+</tbody>
+</table>
+</div>
+<p>A Codex session is watched by a different path with no positions at all. It is unchanged by this deliverable and gets this behaviour when Codex is behind the provider interface (<a href="../2026-11-harness-contract/moved-records.html#DEL-02">DEL-02</a>).</p>
+</section>
+
+<section id="machine">
+<h2>The call as a declared state machine</h2>
+<p>You said the transitions need a good state machine. On the Router's side the order of one watch call is a lifecycle, and your standing rule is that a lifecycle is a declared machine on the Router's state-machine library, living in the crate that drives it, with a generated test. Today the order is the shape of one loop. It becomes a machine in the service crate that runs the call. The machine decides; the code around it talks to the hub and sends only what a transition allows.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">State</th><th scope="col">What arrives</th><th scope="col">What is sent</th><th scope="col">Next</th></tr></thead>
+<tbody>
+<tr><td rowspan="3">Admitting</td><td>The attach fails or times out</td><td>Nothing. The call returns the failure it returns today</td><td>Ended</td></tr>
+<tr><td>The continuation is refused (another Host run, an old epoch, a position ahead of anything issued)</td><td>The one bare gap record</td><td>Ended, "resync required"</td></tr>
+<tr><td>Accepted</td><td>Nothing</td><td>History</td></tr>
+<tr><td rowspan="6">History</td><td>A kept record that fits, with room left</td><td>The record</td><td>History</td></tr>
+<tr><td>A kept record that fits and uses up the limit, with kept records still to come</td><td>The record</td><td>Ended, "result limit reached"</td></tr>
+<tr><td>A kept record that fits and uses up the limit, and it was the last</td><td>The record, then the marker</td><td>Ended, "result limit reached". No live record is taken</td></tr>
+<tr><td>A kept record that does not fit</td><td>Nothing</td><td>Ended, "result limit reached"</td></tr>
+<tr><td>A restart record among the kept records</td><td>The gap record</td><td>Ended, "resync required"</td></tr>
+<tr><td>The kept records have run out, with room left</td><td>The marker</td><td>Live</td></tr>
+<tr><td rowspan="5">Live</td><td>A live record that fits</td><td>The record</td><td>Live, or Ended "result limit reached" if it used up the limit</td></tr>
+<tr><td>A live record that does not fit</td><td>Nothing</td><td>Ended, "result limit reached"</td></tr>
+<tr><td>A restart record, or the reader has fallen behind</td><td>The gap record</td><td>Ended, "resync required"</td></tr>
+<tr><td>The listener has closed</td><td>Nothing</td><td>Ended, "backend disconnected"</td></tr>
+<tr><td>The deadline</td><td>Nothing</td><td>Ended, "deadline reached"</td></tr>
+<tr><td>Ended</td><td>Anything</td><td>Nothing, ever</td><td>Ended</td></tr>
+</tbody>
+</table>
+</div>
+<p>Two things are owned outside the machine and stay as they are. A record that cannot be encoded makes the call fail, as today; the machine is told nothing further. A caller that cancels is handled by the client code that already watches for it; the call is dropped and the machine with it. After Ended the interface may still deliver notifications for records the machine had already allowed, and then sends the call's one result; it produces nothing new.</p>
+<p><strong>This is the machine of one call. Phase 2's attachment is a different machine.</strong> A terminal-client attachment lasts across many calls. It commits its history at the first marker, treats the kept records of later calls as live, swallows later markers, turns an "event too large" record into a gap, and shows exactly one terminal. None of that can be decided from the state of one Router call, so it is Phase 2's machine, declared and proven on its side. What the two share is the vocabulary and the rules of one call, and those are in the published file. One rule belongs to the adapter between them: the Router's call can deliver a gap record and then its result; the daemon turns that into its single terminal and sends nothing after it, and a call that ends with no result is a lost connection.</p>
+</section>
+
+<section id="rpc">
+<h2>How this fits Phase 2's payload-or-stream model</h2>
+<p>Phase 2 treats every call as one of two things: a call that returns one payload, or a call that returns a stream ending in exactly one terminal. The Router's tools already fall into those two kinds, and nothing here changes that.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Phase 2</th><th scope="col">The Router's interface</th></tr></thead>
+<tbody>
+<tr><td>A call returning one payload</td><td>Inspect, and later create, prompt, cancel, interrupt and settings: one request, one result</td></tr>
+<tr><td>A stream: items, then one terminal</td><td>Watch: each record is a notification while the call is open; the call's result is the terminal, and it also lists every record</td></tr>
+<tr><td>Its history item, end of snapshot, live item and gap</td><td>A record before the marker; the marker; a record after it; the gap record or an "event too large" record</td></tr>
+<tr><td>A stream that ends with no terminal means the connection was lost</td><td>A call that fails before its result. The daemon ends the attachment with a gap</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Types.</strong> You also said the daemon needs only types, and that types live in crates of their own, cleanly separated. Today the watch types sit in a crate that depends on the message board's code, so a daemon that used them would pull the board in. Putting the interface's types into crates with no logic, split into payload types and stream types, is its own deliverable, <a href="index.html#DEL-09">DEL-09</a>. The record types this page adds are placed beside the existing watch types and move with them. Until then Phase 2 works from the published file.</p>
+</section>
+
+<section id="phase2">
+<h2>What Phase 2's daemon does with it</h2>
+<p>The tool stays bounded and keeps nothing between calls. Turning one call after another into the single stream the terminal client sees is the daemon's work, in Agent Studio. Its notes already describe the rules below; they are written here so both sides hold the same list.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">The daemon sees</th><th scope="col">It does</th></tr></thead>
+<tbody>
+<tr><td>Records before the first <code>snapshotEnd</code> of an attachment, over one call or several</td><td>Collects them as history. Each call after the first sends the position and the run identity from the call before</td></tr>
+<tr><td>The first <code>snapshotEnd</code></td><td>Commits the history: this is the terminal client's one end-of-snapshot</td></tr>
+<tr><td>Records after it, and in later calls, kept or live</td><td>Passes them on as live. A later call's own <code>snapshotEnd</code> is consumed and not passed on</td></tr>
+<tr><td><code>resyncRequired</code>, an "event too large" record, or a call that fails before its result (the result is where the run identity for the next call comes from)</td><td>Ends the attachment with a gap. It never makes up a marker</td></tr>
+<tr><td>The same record as a notification during the call and again in the call's result</td><td>Keeps one. A marker can share a position with the record before it, so records are matched by kind and position, not position alone</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Notifications and the result.</strong> Records are sent as notifications while the call is open and all of them are in the call's result. The result is the authority for what the call contained. The notifications are the same records in the same order, possibly cut short if the caller reads slowly or the call's time ends; they are never out of order. So a marker received as a notification is true when it arrives.</p>
+</section>
+
+<section id="shape">
+<h2>The published shapes</h2>
+<p>The tool's published result shape is shared with the Codex path, whose records are Codex's own messages, so it cannot be closed without rejecting what Codex sends today. It stays as it is. Beside it, the Router publishes, for the event-hub path:</p>
+<ul>
+<li><strong>One record shape,</strong> a closed list: an event with its sequence; <code>snapshotEnd</code> with its position; <code>resyncRequired</code> in both forms the code sends today, bare and numbered; and "event too large" with its item identifier that may be absent.</li>
+<li><strong>The event shape,</strong> from the Rust type: its fixed list of event kinds, with the parts that are open on purpose kept open: an item of a kind the Router does not model, a stop reason it does not know, and reasons carried as text.</li>
+<li><strong>The notification shape</strong> that carries a record and its position during a call.</li>
+</ul>
+<p><strong>Where they are published.</strong> As one file in the repository beside the existing snapshot of the tools' shapes, carrying the Router's release version. Phase 2 generates its types from that file. A caller knows it is on this path from what it already receives: on the event-hub path every notification of an ordinary record carries a position and the result carries an epoch; on the Codex path neither does.</p>
+<p><strong>The marker, exactly.</strong> In the result's list it is <code>{"kind":"snapshotEnd","cursor":{"epoch":E,"afterSequence":S}}</code>. As a notification it is that same record, and the notification's own position field holds the same <code>E</code> and <code>S</code>. <code>S</code> is the sequence of the last kept record sent in the call. If the call sent none, it is the position the caller gave. If the caller gave none and nothing is kept, it is 0, the number before the stream's first record. The "event too large" record keeps its item identifier field always present, with the value null when there is none, as it is sent today.</p>
+<p>The bytes sent for existing records do not change; one new record kind is added, and the request gains the optional run identity.</p>
+</section>
+
+<section id="callers">
+<h2>Who else reads this stream</h2>
+<p>A new record kind reaches every caller of the tool. The marker has a kind and a position and no sequence of its own, so a reader that only follows numbered records passes over it.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Caller</th><th scope="col">Today</th><th scope="col">In this deliverable</th></tr></thead>
+<tbody>
+<tr><td>The command-line tool's observe and listen commands</td><td>The bounded command prints the whole result and exits normally, including when the result ends in a gap. The listen command prints records as they come and stops on a gap in either of its forms</td><td>Both print the marker like any record. Checked by a test of each command</td></tr>
+<tr><td>The shared client's follower, which asks for one record at a time and moves on from each record's sequence</td><td>Would receive the marker alone at an unchanged position if the marker counted against its limit of one</td><td>Because control records are not counted, it gets the marker and the next record together. It passes the marker on. The marker's position is a position to continue from like any other: when a call holds only a marker, the follower continues from it. It sends the run identity whenever it continues</td></tr>
+<tr><td>The verification journeys' decoders</td><td>Accept only numbered events, "event too large" and the bare gap; reject anything else. Their ledger expects strictly rising numbers</td><td>Decoder and ledger taught the marker</td></tr>
+<tr><td>Agents and scripts outside the repository</td><td>Unknown</td><td>Not changed by us. The release note says: a record of kind <code>snapshotEnd</code> now appears once per call that finishes the kept history; ignore it or use it</td></tr>
+</tbody>
+</table>
+</div>
+<p>This adds to what the interface promises its callers. I am treating your instruction to interface with Phase 2 as the authority for it. There is no switch to turn it off; the repository's rule is a clean change, not two behaviours.</p>
+</section>
+
+<section id="clock">
+<h2>The clock</h2>
+<p>Two places on this path read Tokio's clock directly: the service's deadline for the call, and the interface's own deadline for sending notifications. Both move to the Router's injected clock here, because this deliverable changes the path and its tests must not wait on real time. The Codex path's timer and the command-line tool's own watchdog are not touched.</p>
+</section>
+
+<section id="proof">
+</section>
+
+<section id="work">
+<h2>The work</h2>
+<ol>
+<li>The call's order as a declared state machine in the service crate; the marker, the control-record rule, the run-identity check and the ahead-of-newest check; the newest number issued carried with the attachment.</li>
+<li>Both deadlines on the injected clock.</li>
+<li>The three shapes published and checked against real records.</li>
+<li>The in-repository callers: the two command-line commands, the follower, the journey decoders.</li>
+<li>The tests in the table and the one run on the debug Router.</li>
+<li>The shapes, the recorded run and the daemon's rules handed to the terminal client's agent.</li>
+</ol>
+<p>One pull request. It changes what a caller sees, so it carries the next version number and a release note, by the repository's rule.</p>
+</section>
+
+<section id="open">
+<h2>What is left to the plan, and what I have not checked</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Item</th><th scope="col">Fixed here</th><th scope="col">Left to the plan, or not checked</th></tr></thead>
+<tbody>
+<tr><td>The marker's fields</td><td>A kind, a position, no sequence of its own; the same in a notification and in the result</td><td>The field names, matched to the position the tool already sends with each notification</td></tr>
+<tr><td>How the shapes are produced</td><td>From the Rust types, checked against real records and against generated types</td><td>Which types get a schema annotation and which need a hand-written one</td></tr>
+<tr><td>The in-repository callers</td><td>The four in the table and what each does</td><td>Any other call site. The reviewer found these four; I have not searched further myself</td></tr>
+<tr><td>How much the hub keeps</td><td>Nothing changes</td><td>Whether the kept picture is enough for the terminal client is its design's question. If not, it comes to you as a storage decision</td></tr>
+<tr><td>A field in today's result called "continuation gap", which is always true on this path</td><td>Left as it is</td><td>Its meaning. No caller I know of reads it</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

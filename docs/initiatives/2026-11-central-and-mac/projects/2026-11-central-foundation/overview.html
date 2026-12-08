@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central's engine and machine login</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M0">M0 · Foundation &amp; Reviewed Map</a> (16/16 accepted) · <a href="../../milestones.html">All milestones</a></p>
+    <h1>Central's engine and machine login</h1>
+    <p>Finished. Central stores and runs its work in one transaction per write, and a Mac logs in to it through sign-in.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="cf-work" data-width="canvas" label="This project's sixteen deliverables, all accepted"><script type="text/plain">
+flowchart LR
+  central_foundation_DEL_01["DEL-01 · Sign-in trust and the<br/>accepted"]
+  central_foundation_DEL_07["DEL-07 · Central's wire types<br/>accepted"]
+  central_foundation_DEL_10["DEL-10 · The new allowance<br/>accepted"]
+  central_foundation_DEL_16["DEL-16 · Sign-in reads every change<br/>accepted"]
+  central_foundation_DEL_03["DEL-03 · Machine login, with the<br/>accepted"]
+  central_foundation_DEL_17["DEL-17 · Machine login on<br/>accepted"]
+  central_foundation_DEL_08["DEL-08 · The workspace list for<br/>accepted"]
+  central_foundation_DEL_02["DEL-02 · One transaction per write<br/>accepted"]
+  central_foundation_DEL_06["DEL-06 · The engine crate's names<br/>accepted"]
+  central_foundation_DEL_09["DEL-09 · The engine's administration<br/>accepted"]
+  central_foundation_DEL_13["DEL-13 · The engine's wake, schedule and<br/>accepted"]
+  central_foundation_DEL_15["DEL-15 · Central finds what is due<br/>accepted"]
+  central_foundation_DEL_18["DEL-18 · Central's half of the<br/>accepted"]
+  central_foundation_DEL_14["DEL-14 · The re-check of one direct<br/>accepted"]
+  central_foundation_DEL_11["DEL-11 · The no-test-code check covers<br/>accepted"]
+  central_foundation_DEL_12["DEL-12 · The verification tests no<br/>accepted"]
+  central_foundation_DEL_01 --> central_foundation_DEL_07
+  central_foundation_DEL_07 --> central_foundation_DEL_10
+  central_foundation_DEL_01 --> central_foundation_DEL_03
+  central_foundation_DEL_10 --> central_foundation_DEL_03
+  central_foundation_DEL_16 --> central_foundation_DEL_03
+  central_foundation_DEL_16 --> central_foundation_DEL_17
+  central_foundation_DEL_03 --> central_foundation_DEL_17
+  central_foundation_DEL_01 --> central_foundation_DEL_08
+  central_foundation_DEL_02 --> central_foundation_DEL_06
+  central_foundation_DEL_02 --> central_foundation_DEL_09
+  central_foundation_DEL_09 --> central_foundation_DEL_13
+  central_foundation_DEL_13 --> central_foundation_DEL_15
+  central_foundation_DEL_18 --> central_foundation_DEL_14
+  class central_foundation_DEL_01,central_foundation_DEL_07,central_foundation_DEL_10,central_foundation_DEL_16,central_foundation_DEL_03,central_foundation_DEL_17,central_foundation_DEL_08,central_foundation_DEL_02,central_foundation_DEL_06,central_foundation_DEL_09,central_foundation_DEL_13,central_foundation_DEL_15,central_foundation_DEL_18,central_foundation_DEL_14,central_foundation_DEL_11,central_foundation_DEL_12 slot6
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 1 December 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="done">accepted</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-01 · Sign-in trust and the organization stamp · accepted · <a href="index.html#DEL-01">Open deliverable</a></li>
+      <li>DEL-07 · Central's wire types for TypeScript · accepted · <a href="index.html#DEL-07">Open deliverable</a></li>
+      <li>DEL-10 · The new allowance record on the wire, ahead of what writes it · accepted · <a href="index.html#DEL-10">Open deliverable</a></li>
+      <li>DEL-16 · Sign-in reads every change record central writes · accepted · <a href="index.html#DEL-16">Open deliverable</a></li>
+      <li>DEL-03 · Machine login, with the typed close code · accepted · <a href="index.html#DEL-03">Open deliverable</a></li>
+      <li>DEL-17 · Machine login on Switchboard main, both hosts · accepted · <a href="index.html#DEL-17">Open deliverable</a></li>
+      <li>DEL-08 · The workspace list for sign-in's approval picker · accepted · <a href="index.html#DEL-08">Open deliverable</a></li>
+      <li>DEL-02 · One transaction per write and the checked alarm · accepted · <a href="index.html#DEL-02">Open deliverable</a></li>
+      <li>DEL-06 · The engine crate's names say what things do · accepted · <a href="index.html#DEL-06">Open deliverable</a></li>
+      <li>DEL-09 · The engine's administration statements are checked, and its pager fixed · accepted · <a href="index.html#DEL-09">Open deliverable</a></li>
+      <li>DEL-13 · The engine's wake, schedule and mail-expiry statements are checked · accepted · <a href="index.html#DEL-13">Open deliverable</a></li>
+      <li>DEL-15 · Central finds what is due from one engine-owned table · accepted · <a href="index.html#DEL-15">Open deliverable</a></li>
+      <li>DEL-18 · Central's half of the message contract · accepted · <a href="index.html#DEL-18">Open deliverable</a></li>
+      <li>DEL-14 · The re-check of one direct message's due mark reads that one message · accepted · <a href="index.html#DEL-14">Open deliverable</a></li>
+      <li>DEL-11 · The no-test-code check covers every central crate and the running program · accepted · <a href="index.html#DEL-11">Open deliverable</a></li>
+      <li>DEL-12 · The verification tests no longer depend on a clock · accepted · <a href="index.html#DEL-12">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="central_foundation_DEL_01" title="DEL-01 · Sign-in trust and the organization stamp" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-07 · Central's wire types for TypeScript; DEL-03 · Machine login, with the typed close code; DEL-08 · The workspace list for sign-in's approval picker; People reach central without the relay · DEL-09 · A person answers on their own websocket.</p>
+      <p><strong>Work:</strong> 4 of 4 done.</p>
+      <ul>
+        <li>Done: Create the Fleet sign-in crate</li>
+        <li>Done: Checked stamp queries</li>
+        <li>Done: Stamp standing issuer machines</li>
+        <li>Done: Shared types to contracts</li>
+      </ul>
+      <p><strong>Checks:</strong> 2 of 2 passed.</p>
+      <p><a href="index.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_07" title="DEL-07 · Central's wire types for TypeScript" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Sign-in trust and the organization stamp (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-10 · The new allowance record on the wire, ahead of what writes it; People reach central without the relay · DEL-16 · Delete generated signed-relay person types and align remaining generated types with D1.</p>
+      <p><strong>Work:</strong> 3 of 3 done.</p>
+      <ul>
+        <li>Done: Specta export behind its own feature</li>
+        <li>Done: Generated file with drift test</li>
+        <li>Done: Three schema reshapes</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-07"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_10" title="DEL-10 · The new allowance record on the wire, ahead of what writes it" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-07 · Central's wire types for TypeScript (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-03 · Machine login, with the typed close code.</p>
+      <p><strong>Work:</strong> 2 of 2 done.</p>
+      <ul>
+        <li>Done: Add machine allowance as a wire type</li>
+        <li>Done: Generate header names from signed roots only</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-10"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_16" title="DEL-16 · Sign-in reads every change record central writes" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-03 · Machine login, with the typed close code; DEL-17 · Machine login on Switchboard main, both hosts.</p>
+      <p><strong>Work:</strong> 2 of 2 done.</p>
+      <ul>
+        <li>Done: Widen change record kinds and origins</li>
+        <li>Done: Add the machine allowance changed record</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-16"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_03" title="DEL-03 · Machine login, with the typed close code" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Sign-in trust and the organization stamp (accepted); DEL-10 · The new allowance record on the wire, ahead of what writes it (accepted); DEL-16 · Sign-in reads every change record central writes (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-17 · Machine login on Switchboard main, both hosts; The Mac and central call each other · DEL-04 · One link driver, admitted and renewed; The Mac and central call each other · DEL-13 · The Mac's connection to central; Staging · DEL-01 · Central on the Cloudflare pair, ready for sign-in; Staging · DEL-02 · Central on the second Mac, ready for sign-in; Sessions in central · DEL-01 · Central's half of sessions; Messages across the link · DEL-05 · The journey on the Cloudflare pair; Approvals · DEL-04 · Approvals on the machine link.</p>
+      <p><strong>Work:</strong> 4 of 4 done.</p>
+      <ul>
+        <li>Done: Fleet machine login crate</li>
+        <li>Done: Add a typed close code</li>
+        <li>Done: Return a request conflict answer</li>
+        <li>Done: Remove unused client-disable messages</li>
+      </ul>
+      <p><strong>Checks:</strong> 3 of 3 passed.</p>
+      <p><a href="index.html#DEL-03"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_17" title="DEL-17 · Machine login on Switchboard main, both hosts" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-16 · Sign-in reads every change record central writes (accepted); DEL-03 · Machine login, with the typed close code (accepted).</p>
+      <p><strong>Holds up:</strong> People reach central without the relay · DEL-09 · A person answers on their own websocket; People reach central without the relay · DEL-20 · Retire central-to-auth-service push (auth service reads enrollment state on auth calls per D1); Staging · DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address; Staging · DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac.</p>
+      <p><strong>Work:</strong> 3 of 3 done.</p>
+      <ul>
+        <li>Done: Merge the B3 sign-in carrier onto main</li>
+        <li>Done: Handle request conflicts on the device approval page</li>
+        <li>Done: Run the link carrier on both hosts</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-17"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_08" title="DEL-08 · The workspace list for sign-in's approval picker" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Sign-in trust and the organization stamp (accepted).</p>
+      <p><strong>Work:</strong> 3 of 3 done.</p>
+      <ul>
+        <li>Done: List workspaces owner route</li>
+        <li>Done: Checked list statement with typed row</li>
+        <li>Done: Both hosts serve it privately</li>
+      </ul>
+      <p><strong>Checks:</strong> 2 of 2 passed.</p>
+      <p><a href="index.html#DEL-08"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_02" title="DEL-02 · One transaction per write and the checked alarm" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-06 · The engine crate's names say what things do; DEL-09 · The engine's administration statements are checked, and its pager fixed; Staging · DEL-01 · Central on the Cloudflare pair, ready for sign-in; Staging · DEL-02 · Central on the second Mac, ready for sign-in.</p>
+      <p><strong>Work:</strong> 4 of 4 done.</p>
+      <ul>
+        <li>Done: Have the host lend its transaction</li>
+        <li>Done: Create a due-time view for each job</li>
+        <li>Done: Index unfinished rows with partial indexes</li>
+        <li>Done: Use one checked engine statement</li>
+      </ul>
+      <p><strong>Checks:</strong> 2 of 2 passed.</p>
+      <p><a href="index.html#DEL-02"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_06" title="DEL-06 · The engine crate's names say what things do" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-02 · One transaction per write and the checked alarm (accepted).</p>
+      <p><strong>Work:</strong> 3 of 3 done.</p>
+      <ul>
+        <li>Done: Rename modules and files</li>
+        <li>Done: Rename public names and callers</li>
+        <li>Done: Rename private names</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-06"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_09" title="DEL-09 · The engine's administration statements are checked, and its pager fixed" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-02 · One transaction per write and the checked alarm (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-13 · The engine's wake, schedule and mail-expiry statements are checked.</p>
+      <p><strong>Work:</strong> 2 of 2 done.</p>
+      <ul>
+        <li>Done: Eight engine statements checked with typed rows</li>
+        <li>Done: Retired attempt pager reaches every visible row</li>
+      </ul>
+      <p><strong>Checks:</strong> 2 of 2 passed.</p>
+      <p><a href="index.html#DEL-09"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_13" title="DEL-13 · The engine's wake, schedule and mail-expiry statements are checked" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-09 · The engine's administration statements are checked, and its pager fixed (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-15 · Central finds what is due from one engine-owned table.</p>
+      <p><strong>Work:</strong> 2 of 2 done.</p>
+      <ul>
+        <li>Done: Check owner-load and transition statements</li>
+        <li>Done: Check attempt guard expansions</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-13"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_15" title="DEL-15 · Central finds what is due from one engine-owned table" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-13 · The engine's wake, schedule and mail-expiry statements are checked (accepted).</p>
+      <p><strong>Holds up:</strong> Approvals · DEL-03 · Central's store, its only writer and the one-hour limit.</p>
+      <p><strong>Work:</strong> 3 of 3 done.</p>
+      <ul>
+        <li>Done: Store raw time in the engine-owned due table</li>
+        <li>Done: Route every due-time writer through the engine</li>
+        <li>Done: Compare against the computed view</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-15"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_18" title="DEL-18 · Central's half of the message contract" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-14 · The re-check of one direct message's due mark reads that one message; Staging · DEL-01 · Central on the Cloudflare pair, ready for sign-in; Staging · DEL-02 · Central on the second Mac, ready for sign-in; Sessions in central · DEL-01 · Central's half of sessions; Messages across the link · DEL-02 · The Mac's half of the message contract; Messages across the link · DEL-05 · The journey on the Cloudflare pair.</p>
+      <p><strong>Work:</strong> 4 of 4 done.</p>
+      <ul>
+        <li>Done: Wire types deliver and receipts</li>
+        <li>Done: Six state machine sole writer</li>
+        <li>Done: Time left on every offer</li>
+        <li>Done: Request log statements checked</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-18"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_14" title="DEL-14 · The re-check of one direct message's due mark reads that one message" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-18 · Central's half of the message contract (accepted).</p>
+      <p><strong>Work:</strong> 2 of 2 done.</p>
+      <ul>
+        <li>Done: Find the message by ID during recheck</li>
+        <li>Done: Test parity with the due view</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-14"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_11" title="DEL-11 · The no-test-code check covers every central crate and the running program" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Work:</strong> 2 of 2 done.</p>
+      <ul>
+        <li>Done: Derive covered crates from the dependency graph</li>
+        <li>Done: Scan the running program</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-11"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="central_foundation_DEL_12" title="DEL-12 · The verification tests no longer depend on a clock" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Work:</strong> 3 of 3 done.</p>
+      <ul>
+        <li>Done: Await proof-receipt child tasks</li>
+        <li>Done: Await driver process-table reads</li>
+        <li>Done: Await lifecycle and signal test events</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-12"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

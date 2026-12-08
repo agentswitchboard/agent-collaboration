@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: the work so far, the decisions, the mistakes and the wasted work</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="index.html">Back to the Mac side records</a></p>
+<h1>The Mac side: the work so far, the decisions, the mistakes and the wasted work</h1>
+<p>Written by the Mac Lead for you. Reorganised at 05:38 Eastern on Monday 23 November after you said it was a wall of text. The first screen is the answer; everything dated is folded below it.</p>
+
+<ex-callout title="In two sentences" tone="tldr">
+<p>The Mac's half of your message system is on main as tested code, and <strong>nothing runs it yet</strong>, so you cannot use anything new today. Three things are built differently from what you asked, and they are named below.</p>
+</ex-callout>
+
+<h2 id="path">Where a message gets to today</h2>
+<p>One message from an agent on Mac A to an agent on Mac B. A test on main drives the built boxes with central's real server.</p>
+<ex-mermaid id="message-path" label="The path of one message, and which parts exist" data-width="canvas"><script type="text/plain">
+flowchart TB
+  a["Agent on Mac A<br/>sends"]
+  ob["Outbox<br/>minute mark, 15-minute ending<br/>BUILT"]
+  la["Link to central<br/>BUILT"]
+  c["Central"]
+  lb["Link on Mac B<br/>BUILT"]
+  ib["Inbox<br/>keep, then acknowledge<br/>BUILT"]
+  ho["Hand to the agent<br/>once a minute<br/>NOT BUILT"]
+  b["Agent on Mac B"]
+  host["The Router starts<br/>outbox, link and inbox<br/>NOT BUILT"]
+  enr["The Mac keeps its enrollment<br/>WAITS ON YOU · D42"]
+  a --> ob --> la --> c --> lb --> ib --> ho --> b
+  host -.-> ob
+  host -.-> ib
+  enr -.-> la
+  class ob,la,lb,ib slot1
+  class ho,host slot2
+  class enr slot3
+</script></ex-mermaid>
+
+<h2 id="differs">Where main differs from what you decided, and your decisions</h2>
+<ex-callout title="This moved to one page for the whole project" tone="note">
+<p>Every difference and every choice, for the Mac and for central, is now on <a href="../../history/where-main-differs.html">Where main differs from what you decided</a>, reviewed by the Central Lead. The Mac's rows are M1 to M12 there, and your Mac decisions are D1, D3, D4 and D5. The three choice boxes that stood here are replaced by that page; one of them (when the old storage is deleted) was not a real difference and was removed.</p>
+</ex-callout>
+
+<h2 id="needs">Your needs, one line each</h2>
+<p>The table that stood here compared main with your 19 November design only. It is replaced by rows M1 to M12 on <a href="../../history/where-main-differs.html#messages">the one page</a>, which are also checked against your decisions of 20 to 22 November. One thing it said was wrong: the inbox on main has <strong>no</strong> expiry column, and it does not keep a message for 60 days. Both are rows to fix there (M5, M10).</p>
+
+<h2 id="added">What I added that you did not ask for</h2>
+<p>Small rules I made while porting, so that the code had an answer for every case. Each can be removed.</p>
+<ul>
+<li>The 64-write limit per minute mark, above.</li>
+<li>A write is not sent in its last 35 seconds, so it cannot be "sent" and unanswered when its 15 minutes end.</li>
+<li>An answer that arrives after a write has already ended is kept as a late result, and the sender is not told twice.</li>
+<li>A stored row that cannot be read is set aside and reported, and the others carry on.</li>
+</ul>
+
+<details id="night-detail">
+<summary>The night in detail: six dated notes, newest facts in "As of 05:22"</summary>
+
+<ex-callout title="The short account" tone="tldr">
+<p><strong>What you can use today:</strong> Phase 2 can watch a session and know where saved history ends. Nothing else you asked for is finished. The audit's verdict, which I checked against source and accept: your Mac design of 18 November is not delivered. No trait boundary exists in code, the Host still holds the logic, and the Phase 2 client has no types crate to depend on.</p>
+<p><strong>What changed on Sunday:</strong> the entities page is rebuilt on your nine entities; the read slice and the Mac's half of approvals are typed deliverables; five pull requests went to main; and the approval system's link between central and a Mac was stopped and is being modelled once, by both Leads, before either side builds it.</p>
+<p><strong>Why it was stopped:</strong> the Central Lead and I each drew our own state machine for that link and reconciled them by message. Three reviews found faults. You said to step back and check for a mental-model break, and there was one: it is one protocol, and we had designed it as two.</p>
+</ex-callout>
+
+<ex-callout id="night" title="Sunday night, as of 21:55 Eastern: your message system was already built, and I had missed it" tone="risk">
+<p><strong>What I got wrong.</strong> I told you no database on a Mac had an inbox, an outbox or a machine id, and that the Mac had no connection to central in any plan. Both were wrong. Your design of 17 to 19 November (the link and Mac core: 15 needs, 25 rules) was built on 18 and 19 November on draft pull request 307, which never reached main: the core database with the machine identity row, the outbox, the inbox, and an earlier link driver. I had searched main only. I then designed and built an enrollment client and a link driver from nothing. You told me to port it and that it is mine. That is the first job now.</p>
+<p><strong>Why the outbox and inbox exist, as you designed them</strong> (so you can check I have it): central costs per wake, so messages and thread posts wait in the Mac's outbox and leave together on the shared minute mark, three seconds either side, and central wakes at most once per Mac per minute. The sending agent is answered at once with a short receipt. Commands, reads and approvals go at once. A message to a session on the same Mac still goes through central. The inbox keeps a message durably and only then acknowledges it; central offers it again only on reconnect; a message is handed to an agent at most once a minute. Every outbox write, a thread post included, ends at 15 minutes (your words of 18 November).</p>
+<p><strong>Where the port stands.</strong></p>
+<ul>
+<li><strong>The core database, as a new crate on a branch:</strong> the file, the machine identity row and the inbox store are committed with their tests; the outbox store is being ported now. The three migrations are 307's. Not on main yet.</li>
+<li><strong>One link driver, not two:</strong> today's driver is the base because 307's was built against a wire that main has since changed (typed closes, receipts). 307's minute flush, deadline and custody tests are ported onto it next. Both my reviewer's comparison and the Central Lead's inventory reached the same boundary.</li>
+<li><strong>Built nowhere, 307 included:</strong> handing a kept message to an agent, at most once a minute, exactly once. That needs its design from me before it is built.</li>
+<li><strong>No second typed entry:</strong> your rules are already typed as the link-and-Mac-core milestone (K1 to K5). The port is accepted against those rows.</li>
+</ul>
+<p><strong>The inventories you asked for</strong> ("make sure any inconsistencies are found because you missed this"). Two independent readers. The second has finished: <strong>23</strong> findings between the rest of the Mac-side designs and your designs, decisions and unmerged work, and a verdict (port, finish, close) for all 11 open pull requests and 17 named branches. Six findings are closed tonight; every one has a row saying what happens to it in <code>docs/wip/2026-11-22-mac-work-directory.md</code>. The first, on the core database, is still writing; its first count is <strong>11</strong>. The worst:</p>
+<ul>
+<li>The delivery sequence puts a real session before the approval that an operator-started session needs. Asked of the Central Lead tonight.</li>
+<li>Your approved retrofit of the workspace tools (the old "PR 4") is in no Mac-side delivery.</li>
+<li>Adopting a terminal session at central for messaging, which you decided tonight, is owned by no delivery yet.</li>
+<li>Four pieces of unmerged Mac work have no verdict (port, finish or close): pull requests 329 and 323, the session-control branch of 15 November, and the session-registry retirement.</li>
+<li>Three of my own pages were stale against your decisions (the machine id's home called open; held-start types called unwritten; "DEL-15" untyped). Corrected tonight.</li>
+</ul>
+<p><strong>On main tonight from the Mac side (as of 23:22):</strong> the approval holder's state machines (pull request 365), the enrollment client (369, at 22:35) and the approval ports (370, at 23:16; a held session call cannot reach a harness port). The enrollment client's task is not finished: its command is unregistered, the adapter that stores the enrollment is not built, and sign-in has since moved its contract, which is being re-pinned. Also on main since 23:59 and 00:06: the enrollment client re-pinned to sign-in's new contract (374), and <strong>the core database port (373): the first piece of your message system on main</strong>, as a crate with the machine identity, outbox and inbox stores from pull request 307 and the review's corrections. Nothing calls it yet, so no rule of yours is met by it alone; it is what the next pieces stand on. <strong>In review or correction, not on main:</strong> the link driver's message lane (eight faults found in review, being corrected), the holder's change for held session calls (accepted by me after its confirmation; waits for one new cancel reason from central), and the message custody port (four slices committed against a scripted link; not yet joined to the real driver).</p>
+</ex-callout>
+
+<ex-callout id="midnight" title="As of 05:22 Eastern, Monday: where the Mac side stands" tone="changed">
+<p><strong>On main from the Mac side (eleven pull requests tonight):</strong> the approval holder's state machines (365) and its change for held session calls (377); the enrollment client (369) and its re-pin to sign-in's new contract (374); the approval ports (370); and your message system's Mac half as far as it can go without a caller: the core database port (373, with 375, 378 and 381), the link driver with a message lane on an admitted link (379), and message custody (382), the service that uses the stores on the link. Custody does the outbox on the minute mark, the 15-minute endings, keeping and acknowledging, receipts, status and the same-Mac rule. One test on main runs custody, the real driver and central's real server in one process: a message to a session on the same Mac goes out through central and comes back with its receipt and status; a message to an unknown machine is refused.</p>
+<p><strong>What that still is not:</strong> nothing starts it. The Host does not run custody and no command sends through it, so no message has gone between two real Macs, and nothing you can use has changed tonight. Three things stand between: handing a kept message to its agent (my design failed its review, below; part of it waits on a choice the Central Lead has put to you about settlement kinds); the Host wiring; and a Mac that can keep its enrollment (your choice D42).</p>
+<p><strong>In build:</strong> the state machine for starting a session through central, the first of eight steps of that design. My plan for it failed its review twice, for the same reason as the two designs below: I had left failure and ordering for the builder to decide. The third version changed the model instead of patching it (one instruction outstanding at a time, each with exactly one result; a record write that is not confirmed ends that start's authority to act). The builder was told to stop on anything undecided and has sent about thirty such points, each decided in the plan. The crate was built in about forty minutes and its code review found it matches the plan except in two places, and found six more faults in my plan; all eight are being corrected now. The ones that mattered: a crash could leave a stored secret that nothing could find; an opening could be committed on a connection that had since closed; a failed final save lost the outcome it was recording. Six rulings in that plan are mine and are listed there for you to overrule; the one with a real cost: the Mac never ends a session at central that it cannot prove it started, so such a session stays active there until its owner or the enrollment ends it.</p>
+<p><strong>Two designs of mine failed their reviews and are being revised; do not act on them:</strong> handing a kept message to its agent (D40 and D41 are not ready for you), and the adapter that stores a Mac's enrollment. In both I wrote the normal path and left the failure, cancellation and ordering rules for a builder to invent. Until the second is built, the Mac cannot keep an enrollment, so no real Mac can connect to central yet.</p>
+<p><strong>Rulings of mine tonight that you can overrule:</strong> a minute mark's window is from 3 seconds before to 3 seconds after, the upper edge excluded; a write is never handed to the link if it could not be answered before its own 15-minute deadline (about its last 35 seconds), so that nothing stays "sent" past the deadline; a storage crate may not depend on the link's wire crate; a corrupt stored row is set aside and reported, never sent, deleted or allowed to block others.</p>
+<p><strong>Found at 02:34 in work already on main, which weakens "what you can use today" below:</strong> the Schema Lead read the watch call's code and found two faults. The marker that says where saved history ends is taken from the last kept record, not from the exact point the watch attached, and the test treats the two as the same; and an item that is updated after a later item started can come back out of order in the kept records. Phase 2 can still watch a session, but "know where saved history ends" is not proven for a cut beyond the last kept record. Neither is fixed yet; both are recorded with their source.</p>
+<p><strong>Mistakes of mine tonight:</strong> a merge I made broke CI because I ran the tests and not the lint; a ruling to cap logging at compile time was wrong and is reversed; a ruling to store central's refusal in the link's own type would have broken main and is reversed; I typed clock times instead of reading them several times and corrected them.</p>
+</ex-callout>
+
+<ex-callout title="Since 15:30: you cut approvals to its core" tone="decision">
+<p>Through the Central Lead: "OK, let's regroup and not waste time then. Focus on what we need to have a central based approval system." and "Two routers racing on enrollment sounds really off the field." and "A delegate's approval is answered by parent. The lead, if the lead cannot answer or has to raise, it goes to owner."</p>
+<p><strong>On the Mac that means:</strong> build the run gate and one waiting request for an agent's approval or question, and nothing else of approvals yet. The delivery report, the outage status, the queue at the limit, the receipt memory and the unproven-call path are later components, not started. Everything about two Routers on one enrollment is dropped. Because a delegate's approval goes to its parent, central has to know sessions and their parents, so the Router creating a session through central is now on the critical path; that part is designed (in the Central Lead's sessions pages) and has no plan or code on my side yet.</p>
+<p><strong>My part in the overgrowth:</strong> this afternoon my builder stopped on five edge cases and I took each one to the model. Four of them belong to parts that are now later. The stops were right; sending every one of them into the first build was not.</p>
+</ex-callout>
+
+<ex-callout title="Found at 15:45: the Mac has no connection to central in product code" tone="risk">
+<p><strong>Corrected at 21:55:</strong> true of main, wrong as a finding. The connection, the outbox and the inbox were built on draft pull request 307 and are in your link-and-Mac-core design. See "Sunday night" above.</p>
+<p>I had the code on main read for how the Mac talks to central, and checked the decisive part myself. The link client that would hold the connection is a policy object with no socket; <strong>no Mac program uses it</strong>. Only central's own tests construct it. Nothing on the Mac holds the machine's enrollment credential, registers a Router run, or knows central's id for a session. And the link has no way for central to ask the Mac something and get a typed answer, which delivering an approval's ending needs.</p>
+<p><strong>What it means:</strong> this is why no message and no approval has gone between two real Macs. Everything designed today for approvals and sessions sits on a connection that is not built. It is in no milestone's deliverables that I can find. I have asked the Central Lead whether it exists on another branch; if not, it is mine and it is first.</p>
+</ex-callout>
+<ex-mermaid id="path-pic" label="What one approval from a real Mac needs, in order. Only the last two boxes were being built today" data-width="canvas"><script type="text/plain">
+flowchart TB
+  link["1 · The Mac connects to central<br/>credential, dial, welcome, reconnect · NOT BUILT, in no plan"]
+  calls["2 · Typed calls both ways on the link<br/>including central asking the Mac · NOT BUILT"]
+  run["3 · The Router registers its run<br/>types drafted by the Central Lead"]
+  sess["4 · The Router creates each session through central<br/>designed; types commissioned today"]
+  wait["5 · One waiting request per approval or question<br/>in build today"]
+  cb["6 · Claude and Cursor callbacks wired to it<br/>design page owed"]
+  link --> calls --> run --> sess --> wait --> cb
+</script></ex-mermaid>
+
+<ex-callout id="evening" title="Sunday evening, as of 18:10 Eastern" tone="changed">
+<ul>
+<li><strong>On main:</strong> the shared approval types (the Central Lead's). Main is at version 0.1.158; nothing is released.</li>
+<li><strong>Built, in review, not on main:</strong> the Mac's enrollment client (review found nine real faults; being fixed); the link driver up to "welcomed" (119 tests green; it stands on a central branch that has two module cycles the Central Lead must break first); the two approval state machines, now on top of main (in code review).</li>
+<li><strong>Designed this evening:</strong> the approval core on the Mac, through its review and confirmation (<a href="del-12-approval-core-on-the-mac.html">DEL-12</a>); sessions through central on the Mac (<a href="del-14-sessions-through-central.html">DEL-14</a>, in review).</li>
+<li><strong>D38 is decided by you: the database.</strong> "Its database is what I prefer." The machine id is a row in the Router's database; the device-login credential is kept once, in the encrypted store, under that id and its enrollment. I had recommended otherwise and had decided it myself an hour before your answer reached me; yours replaces mine. Nothing had been built on mine.</li>
+<li><strong>Terminal sessions: decided by you.</strong> A session you start yourself is adopted at central for messaging only, with no approval and no authority ("they have no authority cuz they have no tokens"). The Mac's part of adopting is not designed yet; it is needed before the switch.</li>
+<li><strong>D35 is decided, and I should not have asked it.</strong> You told the Central Lead: "I said leave remote control alone and just start app server and communicate with it so what's the issue?" You had already kept Remote Control on. It is recorded as decided; a Codex request you answer in Remote Control is resolved by Codex and central records it as withdrawn.</li>
+<li><strong>Watched for real:</strong> two Codex clients answering one permission request. The first reply wins and the loser is told nothing (<a href="decision-remote-control-and-approvals.html#today">D35</a>).</li>
+<li><strong>Found at 18:30, and it changes the order.</strong> The Mac cannot tell you from an agent: every program runs as you, and even your signed-in token sits in your Keychain where an agent can use it. Only a fresh second factor is yours alone. You already ruled that a call with no proof goes through the approval system, so starting a session is itself held until you approve it at central. The first real approval end to end is therefore you approving "start a session on this Mac"; the Central Lead is moving that request kind up. Details in <a href="del-14-sessions-through-central.html#who">DEL-14</a>.</li>
+<li><strong>Two more things you should know before they surprise you.</strong> After that, the next approval to work will be one raised by a session you started and answered by you; a delegate answered by its parent needs the interface where an agent proves which session it is, which the Central Lead has moved up to come next.</li>
+<li><strong>A mistake of mine:</strong> I told the Central Lead the Router's automatic in-folder allowance was an open question for you. You decided it on 13 November. Corrected on both sides before anything was built on it.</li>
+</ul>
+</ex-callout>
+</details>
+
+<h2 id="waiting">Waiting on you</h2>
+<ex-card id="w-d39" title="What the Mac writes down about a session central created" tone="risk" tag="Open · yours · D39">
+<p>New stored data on the Mac: which of central's sessions each session is, and how far a start has got. Three places, drawn with my recommendation (one new table in which nothing moves) on <a href="decision-session-start-record.html">the decision page</a>. Only the part that saves a start waits on it.</p>
+</ex-card>
+<ex-card id="w-d42" title="Where the Mac keeps whether it is enrolled" tone="risk" tag="Open · yours · now D5 on the one page">
+<p>Decide it on <a href="../../history/where-main-differs.html#d5">the one page, D5</a>. A real Mac connecting to central waits on it.</p>
+</ex-card>
+<ex-card id="w-d40" title="The inbox row, and a notice that may or may not have been written" tone="risk" tag="NOT READY for you · D40, D41 · in revision">
+<p><strong>22:31:</strong> the page's independent review found thirteen things to fix, among them that D40's list of facts is incomplete and that D41's third option is not real today. Do not choose from it yet; it comes back narrower after I revise it with the Central Lead.</p>
+<p>Handing a kept message to its agent is built nowhere. Its design is on <a href="del-15c-inbox-hand-over.html">one page</a>, from your decisions, with two choices that are yours: the shape of the inbox row (<a href="del-15c-inbox-hand-over.html#D40">D40</a>; I recommend writing the table again with real columns, since nothing has shipped), and what the Router does when it cannot tell whether a notice arrived (<a href="del-15c-inbox-hand-over.html#D41">D41</a>; I recommend never writing it twice). The outbox, keeping and acknowledging do not wait on either.</p>
+</ex-card>
+<ex-card id="w-release" title="No release has been published since 0.1.154" tone="note" tag="Yours · when you choose">
+<p>Main is at version 0.1.158 with Sunday's merges. You stay on 0.1.125 and nothing here touches the running Router. I have published nothing and will not without your word.</p>
+</ex-card>
+<p>The Central Lead brings you two more that belong to the approval system as a whole: the smaller or the fuller protocol for delivering an ending to a Mac, and whether an attached client is only a view. They are on <a href="../2026-11-approvals/index.html">the approvals pages</a>, not here.</p>
+
+<h2 id="where">Where each deliverable stands</h2>
+<p>This is the delivery record from the typed project files, as your component shows it. An arrow in the picture under it means "waits on".</p>
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress, from the typed records"></ex-deliverables>
+<ex-mermaid id="state-pic" label="What waits on what, at 13:45 on Sunday 22 November 2026. DEL-08 is finished and DEL-09 is blocked on its redesign; neither is drawn" data-width="canvas"><script type="text/plain">
+flowchart TB
+  d01["DEL-01 · store and events crates<br/>on main, accepted"]
+  model["The approvals link, modelled once<br/>Central Lead owns it; in correction"]
+  d12["DEL-12 · the Mac's half of approvals<br/>typed; two machines built, paused"]
+  d11["DEL-11 · read slice types<br/>designed; not ready to build"]
+  d06["DEL-06 · controller leaves the Host<br/>three preparing tasks on main"]
+  d07["DEL-07 · harness trait in a small crate<br/>home decided by you; no code"]
+  d10["DEL-10 · store interface<br/>input in; no design"]
+  d02["DEL-02 · Codex behind the trait<br/>Schema Lead"]
+  d35["D35, decided<br/>Remote Control left alone"]
+  model --> d12
+  d12 --> d11
+  d35 --> d12
+  d01 --> d06
+  d06 --> d07
+  d01 --> d10
+  d07 --> d02
+  d11 --> d02
+</script></ex-mermaid>
+
+<h2 id="account">The account </h2>
+
+<ex-section id="yours" title="Decided by you" tone="decision"></ex-section><ex-section-item section="yours">
+<p>Your words, with spelling corrected. Each card links to its record.</p>
+<ex-card id="oc-d26" title="The provider interface is traits, with each harness behind it" tone="decision" tag="Owner selected · 21 Nov" pick>
+<p>"B. The line is a small interface, and each harness keeps its own mechanics behind it. Use traits, yes? So yes." and "B is what I said, with traits and good abstractions that work with ACP, the Codex Router app-server and the Claude Code SDK."</p>
+<footer><a href="index.html#D26">D26</a></footer>
+</ex-card>
+<ex-card id="oc-d27" title="Build now, for Phase 2a of the TUI" tone="decision" tag="Owner selected · 21 Nov" pick>
+<p>"We must design it well and learn the abstraction and do it well enough to support Phase 2a of the TUI. I didn't realize you were not building anything so far. Work with the other agent and start building. Coordinate the seams with the other Leads."</p>
+<footer><a href="index.html#D27">D27</a></footer>
+</ex-card>
+<ex-card id="oc-d28" title="A session is named by machine id and session id; the cut-over is a clean start" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>On the interface taking the pair and refusing the three-part form: "yes". On an installed Mac starting from nothing: "yes, we copy and back up my current Mac and Sunclaw, that's good enough". On saved history: "when we finish we're moving to the new system. I'm fine with not migrating history". Then: "I kept saying cut over, what did you carry over?"</p>
+<footer><a href="decision-session-name.html#sessions/D28">D28</a></footer>
+</ex-card>
+<ex-card id="oc-central" title="A Router that has not enrolled starts no session" tone="decision" tag="Owner selected · 21 Nov, through the Central Lead" pick>
+<p>"We have tied everything to central. So isn't that a moot point? Yes, decoupling is good but infeasible because we want the central."</p>
+</ex-card>
+<ex-card id="oc-reviews" title="One full review, substance only" tone="decision" tag="Owner selected · 21 Nov, through the Central Lead" pick>
+<p>"Why would you not get a full report of everything wrong from the reviewer?" and "tell the reviews to look for substance, not pedantic wording."</p>
+</ex-card>
+<ex-card id="oc-d33" title="The harness trait and its types live in a small crate under both sides" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>You chose B on the decision page: one small crate holds the trait and its types; the controller and every harness depend on it, and neither depends on the other.</p>
+<footer><a href="decision-harness-interface-home.html">D33</a></footer>
+</ex-card>
+<ex-card id="oc-d34" title="No interim rule: build the approval system, whole" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"Just build the approval system or some part to fit. Please don't do shortcuts." and "You can build by components. I don't want shortcuts. Nothing is going to be deployed until you are done with central on the approval system."</p>
+<footer><a href="decision-read-slice-admission.html">D34</a></footer>
+</ex-card>
+<ex-card id="oc-cutover" title="Nothing old is kept; it is written into AGENTS.md" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"Don't repeat the same mistakes with keeping old stuff and worrying about backward compatibility. I'm going to stay on 125 until we build this. Make sure central understands this. Put it in the AGENTS.md temporarily."</p>
+<footer>On main as the section "Where This Repository Is Going" (pull requests 351 and 352).</footer>
+</ex-card>
+<ex-card id="oc-lapsed" title="A Mac whose enrollment has lapsed runs no sessions" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"Yes, it's fine, this is what we want. Central control for multi-system machines."</p>
+</ex-card>
+<ex-card id="oc-typesafe" title="Tagged unions, errors as Rust types, typed calls on the websocket" tone="decision" tag="Owner selected · 22 Nov, through the Central Lead" pick>
+<p>"Make sure the types have good discriminated unions." "Errors should be Rust types, not throws. We want type safety." "For websocket request and response, are you using RPC?" The link's messages are now typed calls in both directions.</p>
+</ex-card>
+<ex-card id="oc-types" title="The types come first" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"The types are necessary to build well. How do you build well if you don't have types?" And on 21 November: the daemon needs only types, in crates of their own, fitting payload-or-stream calls with a state machine (<a href="../2026-11-mac-foundation/index.html#D25">D25</a>).</p>
+</ex-card>
+</ex-section-item>
+
+<ex-section id="mine" title="Decided by me, without asking you" tone="note"></ex-section><ex-section-item section="mine">
+<p>Calls I made as Lead. Each can be reversed. The first four are typed records now (<a href="../2026-11-mac-cutover/index.html#D29">D29</a> to <a href="index.html#D32">D32</a>).</p>
+<ex-card id="lc-break" title="Stopped my approval machines and called a break in the model" tone="risk" tag="Lead decided · 22 Nov, with the Central Lead">
+<p>My builder had two state machines in a crate, from tables I wrote in about fifteen minutes. Reviews kept finding faults that came from the two Leads holding different pictures of one link. I paused the builder, with a clean local branch and no pull request, and agreed with the Central Lead that the link is modelled once, by him, with me reviewing its properties; both machines and the messages are then taken from that model, and its failing traces become the tests. <strong>Cost:</strong> about half a day of my builder's work may be redone.</p>
+</ex-card>
+<ex-card id="lc-d36" title="A managed Codex is reached over one private pipe, with no socket" tone="decision" tag="Lead decided · 22 Nov · D36">
+<p>The Schema Lead proposed it and I approved it. It closes every local way for a second program to answer a Codex permission request. The Phase 2 client is not affected. <strong>Cost:</strong> in the new system a stock Codex client cannot attach to a session the Router manages. It does not close Remote Control; that is your D35.</p>
+<footer><a href="index.html#D36">D36</a></footer>
+</ex-card>
+<ex-card id="lc-order" title="The order is now: types, then traits, then implementations and moves" tone="decision" tag="Lead decided · 22 Nov">
+<p>The session's name (DEL-09) first, then the interface's request, reply and event types with their state machine, then the provider contract's calls and facts as compiling code. <strong>Cost:</strong> the carrier and ledger extraction I planned this morning waits.</p>
+</ex-card>
+<ex-card id="lc-del10" title="The store interface is its own deliverable, DEL-10" tone="decision" tag="Lead decided · 21 Nov">
+<p>Review showed the event hub reads the store on four paths, and an interface declared by the controller and implemented by the store would make a dependency cycle. <strong>Cost:</strong> one more design page.</p>
+</ex-card>
+<ex-card id="lc-343" title="Closed pull request 343; shipped only what review cleared, as 347" tone="decision" tag="Lead decided · 22 Nov">
+<p>Two of its three repairs were unsafe. I stopped patching and asked the Schema Lead for a lifecycle design. <strong>Cost:</strong> two defects stay open on main, recorded on <a href="index.html#known-defects">the index page</a>.</p>
+</ex-card>
+<ex-card id="lc-busy" title="Not patching 'session is busy straight after the turn completed'" tone="decision" tag="Lead decided · 22 Nov">
+<p>It lives on the old Codex-wire interface, which DEL-04 removes; the new interface's design must prevent it. <strong>Cost:</strong> one test can fail now and then in the checks.</p>
+</ex-card>
+<ex-card id="lc-red" title="Merged 340 and 347 with a failing test shard" tone="risk" tag="Lead decided · 22 Nov">
+<p>The failures were tests known to fail now and then, unrelated to the change, and I said so in each merge message. <strong>Risk:</strong> if I misjudged one, a real failure went in under a known name. I have not seen that.</p>
+</ex-card>
+</ex-section-item>
+
+<ex-section id="built" title="Built and on main" tone="done"></ex-section><ex-section-item section="built">
+
+<details id="story-del08" open>
+<summary>A watcher is told where saved history ends <small>· DEL-08 · pull request 337 · 22 Nov</small></summary>
+<p>The only finished thing that is directly what you asked for.</p>
+<p><strong>Happened</strong> When a caller watches a session, the Router marks the exact point where saved history ends and live events begin, and publishes the shape of every record.</p>
+<p><strong>For you</strong> Phase 2's terminal client can build on it today.</p>
+<p><strong>Next</strong> Nothing owed. Cursor was not run live.</p>
+<details>
+<summary>The record: 2 entries</summary>
+<details id="del08-review"><summary>Review</summary><p>Two independent code reviews, the second with nothing to fix.</p></details>
+<details id="del08-verify"><summary>Verification</summary><p>A separate verifier ran a real Claude session on a signed debug Router: kept records, one marker, live records, both limit cases, both refusals, a Host restart. Every record was validated against the published shape. Recorded in <a href="index.html#DEL-08">the typed acceptance</a>.</p></details>
+</details>
+</details>
+
+
+<details id="story-del01" open>
+<summary>The store and the events are crates of their own <small>· DEL-01 · pull request 345 · 22 Nov</small></summary>
+<p>Groundwork: six files left <code>collaboration-runtime</code> for two crates named for their jobs.</p>
+<p><strong>Happened</strong> <code>switchboard-session-store</code> and <code>switchboard-session-events</code> exist. Nothing a caller sees changed.</p>
+<p><strong>For you</strong> Nothing you can use directly. It is a step toward a Host with no logic.</p>
+<p><strong>Next</strong> Its proof that an old database still opens was wasted effort; see the mistakes.</p>
+<details>
+<summary>The record: 2 entries</summary>
+<details id="del01-review"><summary>Review</summary><p>One full review and one confirmation.</p></details>
+<details id="del01-verify"><summary>Verification</summary><p>A verifier's live run across a Host restart on a debug database holding 72 saved sessions; I compared the migration files with main's myself. Recorded in <a href="index.html#DEL-01">the typed acceptance</a>.</p></details>
+</details>
+</details>
+
+<details slot="smaller">
+<summary>8 smaller stories</summary>
+
+<details id="story-355" open>
+<summary>The Host's provider lifecycle runs on the one injected clock <small>· Pull request 355 · 22 Nov</small></summary>
+<p>The first three preparing tasks of the controller's move.</p>
+<p><strong>Happened</strong> Provider start, stop and readiness waits read the injected clock, with provider tests that fail on a wrong build. The merge message names the real-clock reads that remain.</p>
+<p><strong>For you</strong> Nothing visible. Tests of these paths no longer wait on real time.</p>
+<p><strong>Next</strong> The remaining preparing tasks and the move itself are held behind the types.</p>
+<details><summary>The record: 1 entry</summary><details id="r355"><summary>Review</summary><p>One full review failed it, one confirmation failed one item; I checked the last three items against source myself before merging. Typed in <a href="index.html#DEL-06">DEL-06</a>.</p></details></details>
+</details>
+
+
+<details id="story-350" open>
+<summary>A client connection closing no longer loses a Codex session's ready state <small>· Pull request 350 · 22 Nov</small></summary>
+<p>Known defect A, repaired.</p>
+<p><strong>Happened</strong> The Codex binding is kept through a connection close.</p>
+<p><strong>For you</strong> One less way for a session to become unusable.</p>
+<p><strong>Next</strong> Known defect B stays open; it is on the old interface that goes away.</p>
+<details><summary>The record: 1 entry</summary><details id="r350"><summary>Review</summary><p>One full review, one confirmation. <a href="index.html#KD-A">Known defect A</a>.</p></details></details>
+</details>
+
+
+<details id="story-356" open>
+<summary>Two ids the approval system needs: the Router's run and the approval request <small>· Pull request 356 · 22 Nov</small></summary>
+<p>Types only, in the existing ids crate.</p>
+<p><strong>Happened</strong> <code>RouterRunId</code> and <code>ApprovalRequestId</code> exist as validated types.</p>
+<p><strong>For you</strong> Nothing visible.</p>
+<p><strong>Next</strong> Used by both Leads' approval code.</p>
+<details><summary>The record: 1 entry</summary><details id="r356"><summary>Checks</summary><p>One shard failed on a test known to fail now and then; rerun green before the merge.</p></details></details>
+</details>
+
+
+<details id="story-352" open>
+<summary>Your cut-over and no-shortcut rules are in AGENTS.md <small>· Pull request 352 · 22 Nov</small></summary>
+<p>So every agent in the repository reads them first.</p>
+<p><strong>Happened</strong> Clean start, nothing old kept or read or migrated, stay on 0.1.125, no stand-in for a decided system, the approval system built whole.</p>
+<p><strong>For you</strong> You should not have to say it again.</p>
+<p><strong>Next</strong> Removed when the change-over is done.</p>
+<details><summary>The record: 1 entry</summary><details id="r352"><summary>With</summary><p>The Central Lead's pull request 351 added the section; 352 added the approval lines.</p></details></details>
+</details>
+
+
+<details id="story-347" open>
+<summary>A caller is told an outcome only after a reader can see it <small>· Pull request 347 · 22 Nov</small></summary>
+<p>An ordering repair in the controller.</p>
+<p><strong>Happened</strong> Before this, a caller could be woken before the state that produced its answer was visible.</p>
+<p><strong>For you</strong> Fewer tests that fail now and then.</p>
+<p><strong>Next</strong> Nothing owed.</p>
+<details><summary>The record: 1 entry</summary><details id="r347"><summary>Review</summary><p>Two reviews. It is the part of pull request 343 that review cleared.</p></details></details>
+</details>
+
+
+<details id="story-336" open>
+<summary>Proxy quota tests repaired <small>· Pull request 336 · 21 Nov</small></summary>
+<p>Tests that failed now and then.</p>
+<p><strong>Happened</strong> Repaired and merged.</p>
+<p><strong>For you</strong> Nothing visible.</p>
+<p><strong>Next</strong> One proxy websocket test still fails now and then, not investigated.</p>
+<details><summary>The record: 1 entry</summary><details id="r336"><summary>Checks</summary><p>Green on the merged head.</p></details></details>
+</details>
+
+
+<details id="story-340" open>
+<summary>The lockfile on main matches the manifests again <small>· Pull request 340 · 22 Nov</small></summary>
+<p>A repair of my own break.</p>
+<p><strong>Happened</strong> My version bump met the Central Lead's new crate and main's locked build failed.</p>
+<p><strong>For you</strong> Nothing visible.</p>
+<p><strong>Next</strong> A real locked build after every merge of main, from now on.</p>
+<details><summary>The record: 1 entry</summary><details id="r340"><summary>Check</summary><p>A real locked build.</p></details></details>
+</details>
+
+
+<details id="story-349" open>
+<summary>A security advisory cleared <small>· Pull request 349 · 22 Nov</small></summary>
+<p>A lockfile bump.</p>
+<p><strong>Happened</strong> The dependency checks on main were failing on an advisory; two crates were bumped.</p>
+<p><strong>For you</strong> Nothing visible.</p>
+<p><strong>Next</strong> Nothing owed.</p>
+<details><summary>The record: 1 entry</summary><details id="r349"><summary>Checks</summary><p>11 pass, 2 skipped.</p></details></details>
+</details>
+
+</details>
+</ex-section-item>
+
+<ex-section id="moving" title="In build, and next" tone="planned"></ex-section><ex-section-item section="moving">
+
+<details id="story-model" open>
+<summary>One model of the approvals link between central and a Mac <small>· Approvals link · in correction</small></summary>
+<p>Both state machines and the messages will be taken from it. It is not sound yet.</p>
+<p><strong>Happened</strong> The Central Lead's builder wrote an executable model: 23.5 million states, 18 properties held. Its independent review then found 13 blockers, eight in the protocol and five in the proof. All are taken; the model is in its one correction pass. Four are about the Mac's half, and I answered them from the source inventory of what each harness can do.</p>
+<p><strong>For you</strong> Nothing is built on the link until the model passes. That is the price of not finding these faults in the product.</p>
+<p><strong>Next</strong> The corrected tables, one confirmation by the same reviewer, then my two machines are re-derived from them.</p>
+<details><summary>The record: 3 entries</summary>
+<details id="model-b8"><summary>What I told the Central Lead is wrong as written</summary><p>The rule "with central unreachable, tell the waiting agent once" cannot be built for an agent's own permission request. While the request is held, the only things any harness lets the Mac send that agent are the answer or a stop. What can be built: one status event on the session, which a watcher or another Lead sees; and for a parked call, a status when the caller asks. If the agent itself must be told, that is a different rule, and the Central Lead brings it to you.</p></details>
+<details id="model-b4"><summary>The premise the guarantees rest on</summary><p>Only the Router may answer a request it manages. True for Claude and Cursor, where the Router is the only peer. False for Codex today. It needs your D35 answer and a connection in which no other program reaches a managed Codex session; the second half is decided (<a href="index.html#D36">D36</a>: one private pipe, no socket).</p></details>
+<details id="model-where"><summary>Where</summary><p>The review, the rulings and the model are in the Central Lead's worktree; my replies are kept in mine under <code>tmp/2026-11-22-approvals-seam/</code>.</p></details>
+</details>
+</details>
+
+
+<details id="story-del12" open>
+<summary>The Mac's half of the approval system <small>· DEL-12 · typed; paused</small></summary>
+<p>Typed as a deliverable with its rule and its planned check. Two state machines exist in a crate on a local branch, paused.</p>
+<p><strong>Happened</strong> A source inventory covers every callback of every harness: where the Mac holds it, how it can be lost, what the Mac can know after it replies. No harness can ever tell the Mac its answer was applied, so no state says "applied".</p>
+<p><strong>For you</strong> Nothing yet.</p>
+<p><strong>Next</strong> Machines re-derived from the model; then the design page; then the link driver and the harness paths.</p>
+<details><summary>The record: 1 entry</summary><details id="del12-typed"><summary>Typed record</summary><p><a href="../2026-11-approvals/index.html#DEL-12">DEL-12</a>, rule R44, planned check V11. It depends on the approvals milestone's first deliverable.</p></details></details>
+</details>
+
+
+<details id="story-del11" open>
+<summary>The read slice: inspect, load and watch through types-only crates <small>· DEL-11 · designed; not ready</small></summary>
+<p>What the Phase 2 client depends on. Its design failed review once and was revised; its plan is marked stale.</p>
+<p><strong>Happened</strong> The page says plainly it is not ready to build: two of its shapes wait for the approval types, because a watch must show what is waiting for an answer.</p>
+<p><strong>For you</strong> The Phase 2 agent has the page and has given feedback twice. The Schema Lead takes Codex's inspect, load and read-only watch against these types.</p>
+<p><strong>Next</strong> Plan and typed tasks rewritten once the approval types compile; one confirmation; then a builder.</p>
+<details><summary>The record: 1 entry</summary><details id="del11-page"><summary>Page</summary><p><a href="del-11-read-slice.html">The read slice</a>, <a href="entities.html">the entities page it rests on</a>.</p></details></details>
+</details>
+
+
+<details id="story-trait" open>
+<summary>The harness traits, written as compiling code for the first time <small>· DEL-07 · trial done; plan next</small></summary>
+<p>Your B holds: the contract crate stands on its own. It costs more than I said.</p>
+<p><strong>Happened</strong> A builder wrote the three traits and every type they name in a crate that depends on none of ours. 28 types moved in cleanly. 13 places could not take today's type because it carries logic with its data.</p>
+<p><strong>For you</strong> The trait boundary you asked for is now a known amount of work: separate data from behaviour in eight families of types, then the traits are real.</p>
+<p><strong>Next</strong> The identities and setting values land first as their own pull request; then one family at a time; the traits land when every type they name is real.</p>
+<details><summary>The record: 1 entry</summary><details id="trait-where"><summary>Where</summary><p><a href="decision-harness-interface-home.html#trial">What trying it showed</a>, on the decision page.</p></details></details>
+</details>
+
+<details slot="smaller">
+<summary>3 smaller stories</summary>
+
+<details id="story-del06" open>
+<summary>The controller leaves the Host <small>· DEL-06 · held</small></summary>
+<p>Three preparing tasks are on main. The rest, and the move, are held.</p>
+<p><strong>Happened</strong> A frozen branch keeps three more slices that were built before the order changed.</p>
+<p><strong>For you</strong> Nothing visible until the move lands.</p>
+<p><strong>Next</strong> Resumes after the types, so the move lands on the agreed boundaries.</p>
+<details><summary>The record: 1 entry</summary><details id="del06-plan"><summary>Plan</summary><p><code>plans/del-06-plan.md</code>; the typed record shows three tasks complete.</p></details></details>
+</details>
+
+
+<details id="story-race" open>
+<summary>Two Codex clients answering one permission request, watched for real <small>· Observation · 22 Nov</small></summary>
+<p>Confirmed: Codex takes the first reply from any attached client, and the loser is told nothing.</p>
+<p><strong>Happened</strong> Two local clients on one Codex 0.170.0 thread, through a signed debug Router from current main. Both got the same request; in all four orders the command followed the first reply; the late reply got no answer and no error. Remote Control was off, so it was not a Remote Control client that was attached.</p>
+<p><strong>For you</strong> It shows what happens under your decision to leave Remote Control alone: whoever answers first wins, and the other side is told only that the request was resolved.</p>
+<p><strong>Next</strong> Nothing; it is on the D35 page.</p>
+<details><summary>The record: 1 entry</summary><details id="race-where"><summary>Where</summary><p>In my worktree, <code>tmp/2026-11-22-codex-two-client-race/observation.md</code>, with the exact frames beside it.</p></details></details>
+</details>
+
+
+<details id="story-owed" open>
+<summary>Typed leftovers I still owe <small>· Typed records · owed</small></summary>
+<p>Small, and mine.</p>
+<p><strong>Happened</strong> Checks for rules R14 and R32; assumptions A4 to A6; old-database wording in two checks; DEL-07's scope under your D33; DEL-09's redesign on your D28.</p>
+<p><strong>For you</strong> Until they are done the typed records overstate two things.</p>
+<p><strong>Next</strong> Done while the model is corrected.</p>
+<details><summary>The record: 1 entry</summary><details id="owed-where"><summary>Where</summary><p><a href="index.html">The records</a>.</p></details></details>
+</details>
+
+</details>
+</ex-section-item>
+
+<ex-section id="mistakes" title="Mistakes" tone="risk"></ex-section><ex-section-item section="mistakes">
+
+<details id="m-two-machines" open>
+<summary>One protocol, designed as two machines and reconciled by message <small>· Approvals · 22 Nov</small></summary>
+<p>The link between central and a Mac has two ends and one set of rules. The Central Lead and I each drew our own end.</p>
+<p><strong>Happened</strong> I wrote my two tables in about fifteen minutes and a builder built them. About ten rulings went back and forth in messages. Three reviews found faults, each a place where the two pictures differed.</p>
+<p><strong>For you</strong> Half a day of building on a design that was not one design.</p>
+<p><strong>Next</strong> A seam between two Leads is modelled once and checked before either side's table exists. Saved as a standing rule.</p>
+<details><summary>The record: 1 entry</summary><details id="m-two-words"><summary>Your words</summary><p>"Sounds like we need to step back and assess the types or design if we have so many issues. Mental model breaks? Check yourself and check design with the leads that need to be involved."</p></details></details>
+</details>
+
+
+<details id="m-interim" open>
+<summary>I proposed a stand-in rule in place of the approval system <small>· Shortcut · 22 Nov</small></summary>
+<p>To let the Phase 2 client in early, I drew an interim admission rule and brought it to you as a choice.</p>
+<p><strong>Happened</strong> You had already decided the approval system. The rule was removed from the entities page and the read slice; the read slice's plan became stale.</p>
+<p><strong>For you</strong> A choice you should not have been shown.</p>
+<p><strong>Next</strong> A decided system gets built, in components. No stand-in. Saved as a standing rule and written into AGENTS.md.</p>
+<details><summary>The record: 1 entry</summary><details id="m-interim-words"><summary>Your words</summary><p>"Just build the approval system or some part to fit. Please don't do shortcuts."</p></details></details>
+</details>
+
+
+<details id="m-types" open>
+<summary>I built the types last <small>· Order · 20 to 22 Nov</small></summary>
+<p>You decided on 21 November that the daemon needs only types, in crates of their own. I put that crate on hold and moved other code.</p>
+<p><strong>Happened</strong> Two deliverables and four repairs went to main, none of them shaped by the agreed types.</p>
+<p><strong>For you</strong> Phase 2 has no crate to depend on, two days in.</p>
+<p><strong>Next</strong> Types first, as the order above. Saved as a standing rule.</p>
+<details><summary>The record: 1 entry</summary><details id="m-types-words"><summary>Your words</summary><p>"The types are necessary to build well. How do you build well if you don't have types?"</p></details></details>
+</details>
+
+
+<details id="m-entities" open>
+<summary>My entity list is not the one in your design <small>· Entities · 21 Nov</small></summary>
+<p>Types come from entities, and the two lists differ.</p>
+<p><strong>Happened</strong> Your 18 November specification defines Session, Turn, Client attachment, Approval or question, Capability and effective setting, Operation outcome and TUI launch. My Mac-side specification defines Machine install, Program, Version, Caller, Session, Controller, Request, Harness kind, Code unit and Seam: mostly structure, and no Turn, Client attachment, Approval or Capability.</p>
+<p><strong>For you</strong> The types I would have derived from my list are not the ones your design names.</p>
+<p><strong>Next</strong> Repaired: <a href="entities.html">the entities page</a> is rebuilt on your nine entities, reviewed twice, and the Phase 2 agent and the Schema Lead corrected it.</p>
+<details><summary>The record: 2 entries</summary>
+<details id="m-entities-yours"><summary>Your entities</summary><p><code>docs/wip/2026-11-18-session-and-tui-control/specification.html#entities</code>, in the Schema Lead's worktree.</p></details>
+<details id="m-entities-mine"><summary>Mine</summary><p><a href="specification.html#entities">The Mac-side specification's entities</a>.</p></details>
+</details>
+</details>
+
+
+<details id="m-carry" open>
+<summary>I carried old state forward when you had said "cut over" <small>· Cut-over · 21 to 22 Nov</small></summary>
+<p>I applied the rule to the interface and the wire, and still designed for an installed Mac's saved state to survive.</p>
+<p><strong>Happened</strong> D28 recommended a re-key migration, a remembered old id and a reader of old records. DEL-01 proved an old database still opens. DEL-06's plan cares for old audit rows. Then I asked you a third time, about the session tables.</p>
+<p><strong>For you</strong> The session's name sat open for a day, and the types crate and the first message waited behind it.</p>
+<p><strong>Next</strong> Saved as a standing rule: the new system starts empty, and "does cut over also cover X" is a question I do not ask.</p>
+<details><summary>The record: 1 entry</summary><details id="m-carry-words"><summary>Your words</summary><p>"I kept saying cut over, what did you carry over?"</p></details></details>
+</details>
+
+
+<details id="m-design" open>
+<summary>A day of design documents and no code <small>· Pace · 20 to 21 Nov</small></summary>
+<p>Requirements, specification, program design and verification pages, twice, before anything was built.</p>
+<p><strong>Happened</strong> Two reviews failed the first set; the second was never reviewed because the work moved to one page per deliverable.</p>
+<p><strong>For you</strong> A day in which nothing reached main, and you did not know.</p>
+<p><strong>Next</strong> One design page, one review, a plan and a builder per deliverable; I report what is on main.</p>
+<details><summary>The record: 1 entry</summary><details id="m-design-words"><summary>Your words</summary><p>"I didn't realize you were not building anything so far."</p></details></details>
+</details>
+
+
+<details id="m-system" open>
+<summary>I did not use the decision system and the components you built <small>· Your system · 22 Nov</small></summary>
+<p>You designed typed design records and reader components for exactly this, and I wrote plain tables.</p>
+<p><strong>Happened</strong> The first version of this page had no story, decision or delivery component. My own Lead decisions are not typed records. Two rules have no planned check assigned (R14, R32), and three assumptions are still unconfirmed (A4, A5, A6). DEL-09's typed scope still describes the design you rejected.</p>
+<p><strong>For you</strong> The typed records did not tell you the truth about the state.</p>
+<p><strong>Next</strong> This page is rewritten on your components. The typed records are being corrected: DEL-06 now shows in build; my decisions, DEL-09's scope, the two unassigned rules and the assumptions follow.</p>
+<details><summary>The record: 1 entry</summary><details id="m-system-words"><summary>Your words</summary><p>"I even designed a TS decision system to help, and a design.ts. Get those things right." and "Use the decision components and the components I designed properly in your HTML show-me-your-work."</p></details></details>
+</details>
+
+<details slot="smaller">
+<summary>6 smaller stories</summary>
+
+<details id="m-drawn" open>
+<summary>I drew the provider interface wrongly, twice <small>· DEL-07 · 21 Nov</small></summary>
+<p>Steps leaving the deciding code, and the send gate moving to the controller. Neither is how the code works.</p>
+<p><strong>Happened</strong> Five review rounds; the later ones partly about wording.</p>
+<p><strong>For you</strong> A day on one design page.</p>
+<p><strong>Next</strong> A short trial against source comes before a drawing. One full review, as you ruled.</p>
+<details><summary>The record: 1 entry</summary><details id="m-drawn-files"><summary>Reviews</summary><p>Five review files, kept in my worktree.</p></details></details>
+</details>
+
+
+<details id="m-del09" open>
+<summary>I designed the session's name against my own idea of identity <small>· DEL-09 · 21 Nov</small></summary>
+<p>A Router id with a rule of its own, and the endpoint name kept in the address, where central has neither.</p>
+<p><strong>Happened</strong> It passed review and you corrected it before it was built.</p>
+<p><strong>For you</strong> A reviewed design that cannot be built as written.</p>
+<p><strong>Next</strong> Redesigned on D28.</p>
+<details><summary>The record: 1 entry</summary><details id="m-del09-words"><summary>Your words</summary><p>"This should follow the standards we use in central, machine id, no?"</p></details></details>
+</details>
+
+
+<details id="m-343" open>
+<summary>Three repairs in one pull request <small>· Pull request 343 · 22 Nov</small></summary>
+<p>Two of them changed product behaviour around connection close and turn completion.</p>
+<p><strong>Happened</strong> Review found the two unsafe; the pull request was closed.</p>
+<p><strong>For you</strong> Two defects still open on main.</p>
+<p><strong>Next</strong> One repair per pull request; a lifecycle question goes to a design.</p>
+<details><summary>The record: 1 entry</summary><details id="m-343-kept"><summary>Kept</summary><p>Its tests now reproduce both defects on main.</p></details></details>
+</details>
+
+
+<details id="m-checks" open>
+<summary>Checks that proved less than I said <small>· Checks · 21 to 22 Nov</small></summary>
+<p>A lockfile check that proves nothing; a hanging test accepted as a failing test; the gate run on one of two TypeScript packages; lint on macOS only.</p>
+<p><strong>Happened</strong> Main's locked build broke; reviews flagged hanging tests three times; a fixture broke in the second package; a lint fired only on Linux.</p>
+<p><strong>For you</strong> Avoidable repair work.</p>
+<p><strong>Next</strong> Every plan's gate now names a real locked build, both packages, a Linux lint, and "a wrong build fails at an assertion, in seconds".</p>
+<details><summary>The record: 1 entry</summary><details id="m-checks-pr"><summary>Repair</summary><p>Pull request 340 repaired the lockfile.</p></details></details>
+</details>
+
+
+<details id="m-twice" open>
+<summary>You were asked the same thing by two Leads <small>· Questions · 22 Nov</small></summary>
+<p>The Central Lead and I each asked you about the cut-over this morning.</p>
+<p><strong>Happened</strong> Four questions from one, one from the other, on something you had already said.</p>
+<p><strong>For you</strong> Your hour spent repeating yourself.</p>
+<p><strong>Next</strong> We tell each other before asking you, and neither asks a carry-over question.</p>
+<details><summary>The record: 1 entry</summary><details id="m-twice-words"><summary>Your words</summary><p>"What do I have to keep saying to tell you guys cut over is what I want?"</p></details></details>
+</details>
+
+
+<details id="m-guess" open>
+<summary>I guessed ids and times <small>· Guessing · 21 to 22 Nov</small></summary>
+<p>A session id from its first characters; times in my log headings, three times this morning.</p>
+<p><strong>Happened</strong> A message refused; log entries corrected afterwards.</p>
+<p><strong>For you</strong> Nothing visible, but a log you cannot trust to the minute.</p>
+<p><strong>Next</strong> Full ids from the message; the clock read before a time is written.</p>
+<details><summary>The record: 1 entry</summary><details id="m-guess-log"><summary>Where</summary><p>Corrections are appended in my work log.</p></details></details>
+</details>
+
+</details>
+</ex-section-item>
+
+<ex-section id="waste" title="Work that turned out redundant" tone="removed"></ex-section><ex-section-item section="waste">
+<p>What was done and is not needed, or has to be done again. The same questions for each item, so this is a table.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Work</th><th scope="col">Why it was redundant</th><th scope="col">Kept</th></tr></thead>
+<tbody>
+<tr><td>The DEL-09 design page and its review</td><td>Built on the wrong idea of what names a session</td><td>The finding that the five address types exist twice and are converted at run time</td></tr>
+<tr><td>D28's analysis of how to keep old state: three options for an installed Mac's identity, three for saved records</td><td>You had not asked for old state to survive</td><td>The source facts about how sessions are keyed today</td></tr>
+<tr><td>DEL-01's proof that a database from the old build opens with its history unchanged</td><td>At the cut-over the new Router starts on empty state</td><td>The test is in the tree and harmless; it protects the shared debug database during development. I would not write it again</td></tr>
+<tr><td>The first two revisions of the four Mac-side design documents</td><td>Two reviews failed the first; the second was never reviewed</td><td>The 37 rules and the decisions D1 to D25</td></tr>
+<tr><td>DEL-07's review rounds two to five, in part</td><td>Some findings were wording; a trial against source first would have removed two rounds. My estimate</td><td>The design that came out</td></tr>
+<tr><td>Two of the three repairs in pull request 343</td><td>Unsafe, so thrown away</td><td>Their tests and the list of cases a lifecycle design must cover</td></tr>
+<tr><td>This morning's plan for DEL-07's carrier and ledger extraction</td><td>It puts mechanics before the contract's types</td><td>The source inventory; the plan is reused after the types exist</td></tr>
+<tr><td>My first two approval state-machine tables, and the crate built from them</td><td>Written before the link was modelled as one protocol</td><td>The crate, its tests and the harness inventory; the tables are replaced by the model's</td></tr>
+<tr><td>The interim admission rule: its decision page, and the parts of the entities page and the read slice that used it</td><td>You had decided the approval system; a stand-in was a shortcut</td><td>The decision page, as the record of your answer</td></tr>
+<tr><td>The read slice's first plan</td><td>Written on the interim rule and on ids central does not publish</td><td>The file, marked stale; its task list is reused</td></tr>
+<tr><td>The first version of this page</td><td>Plain tables in place of your components</td><td>The content</td></tr>
+</tbody>
+</table>
+</div>
+</ex-section-item>
+
+<ex-map for="content">
+<ex-tree id="account-map" label="The account"><script type="text/markdown">
+- [Waiting on you](#waiting)
+- [Decided by you](#yours)
+- [Decided by me](#mine)
+- [Built and on main](#built)
+  - [End-of-history marker](#story-del08)
+  - [Store and events crates](#story-del01)
+- [In build, and next](#moving)
+  - [The approvals link, modelled once](#story-model)
+  - [The Mac's half of approvals](#story-del12)
+  - [The read slice](#story-del11)
+- [Mistakes](#mistakes)
+  - [One protocol as two machines](#m-two-machines)
+  - [A stand-in rule](#m-interim)
+  - [Types last](#m-types)
+  - [My entities were not yours](#m-entities)
+  - [Carried old state forward](#m-carry)
+  - [Design without code](#m-design)
+  - [Did not use your system](#m-system)
+- [Redundant work](#waste)
+</script></ex-tree>
+</ex-map>
+</ex-document>
+</body>
+</html>

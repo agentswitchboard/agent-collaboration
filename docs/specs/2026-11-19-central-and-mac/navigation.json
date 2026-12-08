@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "overview", "title": "Home", "href": "overview.html", "icon": "folder" },
+    { "id": "components", "title": "Components", "href": "components.html", "icon": "stack" },
+    { "id": "seams", "title": "Seams between central and the Mac", "href": "seams.html", "icon": "plug" },
+    { "id": "contract-1", "title": "Contract 1: joining central", "href": "contract-1-joining-central.html", "icon": "key" },
+    { "id": "data", "title": "Data", "href": "data.html", "icon": "database" },
+    { "id": "delivery-order", "title": "Delivery order", "href": "delivery-order.html", "icon": "path" },
+    { "id": "ownership", "title": "Ownership", "href": "ownership.html", "icon": "users" },
+    { "id": "map", "title": "Topics", "href": "map.html", "icon": "book-open" },
+    { "id": "review", "title": "Your decisions", "href": "review.html", "icon": "user" },
+    { "id": "work-log-11-20", "title": "Work log · 20 November", "href": "work-log-2026-11-20.html", "icon": "clock" }
+  ],
+  "map": [
+    { "title": "Where it stands", "description": "Design, progress, order and ownership.", "icon": "folder", "children": [
+      { "title": "The design in one picture", "description": "The system picture.", "icon": "stack", "target": { "page": "overview", "fragment": "design" } },
+      { "title": "Progress, deliverable by deliverable", "description": "Progress and links to each deliverable.", "icon": "path", "target": { "page": "overview", "fragment": "progress" } },
+      { "title": "How the plan stays in one piece", "description": "Where the plan's facts live.", "icon": "book-open", "target": { "page": "overview", "fragment": "coherent" } },
+      { "title": "Delivery order", "description": "The agreed order and dependencies.", "icon": "path", "target": { "page": "delivery-order", "fragment": "order" } },
+      { "title": "Who owns what", "description": "The Leads' responsibilities.", "icon": "users", "target": { "page": "ownership", "fragment": "owners" } },
+      { "title": "The other Leads", "description": "What is agreed with each Lead.", "icon": "users", "target": { "page": "ownership", "fragment": "leads" } },
+      { "title": "What a full design is", "description": "The design documents and the order of writing.", "icon": "book-open", "target": { "page": "ownership", "fragment": "designs" } }
+    ] },
+    { "title": "How central runs, and FleetRuntime", "description": "The engine, runtime, crates and data.", "icon": "gear", "children": [
+      { "title": "How central runs, and the engine", "description": "Topic 1, the central engine.", "icon": "gear", "target": { "page": "map", "fragment": "t1" }, "children": [
+        { "title": "Your design, as it stands", "description": "The engine design.", "icon": "book-open", "target": { "page": "map", "fragment": "t1-design" } },
+        { "title": "Built", "description": "Built engine work.", "icon": "code", "target": { "page": "map", "fragment": "t1-built" } },
+        { "title": "Designed, not built", "description": "Engine designs awaiting implementation.", "icon": "file", "target": { "page": "map", "fragment": "t1-notbuilt" } },
+        { "title": "To settle", "description": "Open engine items.", "icon": "user", "target": { "page": "map", "fragment": "t1-conflicts" } },
+        { "title": "Where it broke", "description": "Engine review findings.", "icon": "bug", "target": { "page": "map", "fragment": "t1-broke" } }
+      ] },
+      { "title": "FleetRuntime", "description": "Topic 2, the FleetRuntime design.", "icon": "stack", "target": { "page": "map", "fragment": "t2" }, "children": [
+        { "title": "Your design, as it stands", "description": "The FleetRuntime design.", "icon": "book-open", "target": { "page": "map", "fragment": "t2-design" } },
+        { "title": "Built", "description": "Built FleetRuntime slices.", "icon": "code", "target": { "page": "map", "fragment": "t2-built" } },
+        { "title": "Designed, not built", "description": "FleetRuntime designs awaiting implementation.", "icon": "file", "target": { "page": "map", "fragment": "t2-notbuilt" } },
+        { "title": "To settle", "description": "Open FleetRuntime items.", "icon": "user", "target": { "page": "map", "fragment": "t2-conflicts" } },
+        { "title": "Where it broke", "description": "FleetRuntime review findings.", "icon": "bug", "target": { "page": "map", "fragment": "t2-broke" } }
+      ] },
+      { "title": "Components", "description": "The crates and their seams.", "icon": "stack", "target": { "page": "components", "fragment": "components" } },
+      { "title": "Central inside", "description": "FleetRuntime design and crate locations.", "icon": "stack", "target": { "page": "components", "fragment": "fleet" } },
+      { "title": "Data", "description": "The tables and their owners.", "icon": "database", "target": { "page": "data", "fragment": "data" } }
+    ] },
+    { "title": "Messages and the link", "description": "Message delivery and the common seam.", "icon": "envelope", "children": [
+      { "title": "Messages and the link", "description": "Topic 3, messages across the link.", "icon": "envelope", "target": { "page": "map", "fragment": "t3" }, "children": [
+        { "title": "Your design, as it stands", "description": "The messages and link design.", "icon": "book-open", "target": { "page": "map", "fragment": "t3-design" } },
+        { "title": "Built", "description": "Built link work.", "icon": "code", "target": { "page": "map", "fragment": "t3-built" } },
+        { "title": "Designed or decided, not built", "description": "Message work awaiting implementation.", "icon": "file", "target": { "page": "map", "fragment": "t3-notbuilt" } },
+        { "title": "To settle", "description": "Open message and link items.", "icon": "user", "target": { "page": "map", "fragment": "t3-conflicts" } },
+        { "title": "Where it broke", "description": "Message and link review findings.", "icon": "bug", "target": { "page": "map", "fragment": "t3-broke" } }
+      ] },
+      { "title": "Messages", "description": "The message seam.", "icon": "envelope", "target": { "page": "seams", "fragment": "messages" } },
+      { "title": "What holds for every seam", "description": "Common link rules.", "icon": "plug", "target": { "page": "seams", "fragment": "common" } },
+      { "title": "How every seam is written", "description": "The form used for each seam.", "icon": "book-open", "target": { "page": "seams", "fragment": "frame" } }
+    ] },
+    { "title": "Joining central", "description": "The sign-in seam and Contract 1.", "icon": "key", "children": [
+      { "title": "Joining central and the Mac's token source", "description": "The joining seam and token source.", "icon": "plug", "target": { "page": "seams", "fragment": "joining" } },
+      { "title": "The meeting point", "description": "Where sign-in and central meet.", "icon": "path", "target": { "page": "contract-1", "fragment": "flow" } },
+      { "title": "What the token must say", "description": "Token contents and central's checks.", "icon": "key", "target": { "page": "contract-1", "fragment": "token" } },
+      { "title": "For the owner: one decision", "description": "The Secure Enclave decision.", "icon": "user", "target": { "page": "contract-1", "fragment": "owner" } }
+    ] },
+    { "title": "The Mac's storage and identity", "description": "Mac storage and files.", "icon": "hard-drives", "children": [
+      { "title": "The Mac's storage and identity", "description": "Topic 4, storage and identity.", "icon": "hard-drives", "target": { "page": "map", "fragment": "t4" }, "children": [
+        { "title": "Your design, as it stands", "description": "The storage and identity design.", "icon": "book-open", "target": { "page": "map", "fragment": "t4-design" } },
+        { "title": "Built", "description": "Built Mac storage work.", "icon": "code", "target": { "page": "map", "fragment": "t4-built" } },
+        { "title": "Designed or decided, not built", "description": "Mac storage work awaiting implementation.", "icon": "file", "target": { "page": "map", "fragment": "t4-notbuilt" } },
+        { "title": "To settle", "description": "Open storage and identity items.", "icon": "user", "target": { "page": "map", "fragment": "t4-conflicts" } },
+        { "title": "Where it broke", "description": "Storage and identity review findings.", "icon": "bug", "target": { "page": "map", "fragment": "t4-broke" } }
+      ] },
+      { "title": "What is on the Mac, file by file", "description": "Files and their contents.", "icon": "database", "target": { "page": "data", "fragment": "files" } }
+    ] },
+    { "title": "Sessions", "description": "The session design and seam.", "icon": "users", "children": [
+      { "title": "Sessions", "description": "Topic 5, sessions.", "icon": "users", "target": { "page": "map", "fragment": "t5" }, "children": [
+        { "title": "Your design, as it stands", "description": "The sessions design.", "icon": "book-open", "target": { "page": "map", "fragment": "t5-design" } },
+        { "title": "Built", "description": "Built session work.", "icon": "code", "target": { "page": "map", "fragment": "t5-built" } },
+        { "title": "To settle", "description": "Open session items.", "icon": "user", "target": { "page": "map", "fragment": "t5-conflicts" } },
+        { "title": "Where it broke", "description": "Session review findings.", "icon": "bug", "target": { "page": "map", "fragment": "t5-broke" } }
+      ] },
+      { "title": "Sessions seam", "description": "What crosses the link for sessions.", "icon": "plug", "target": { "page": "seams", "fragment": "sessions" } }
+    ] },
+    { "title": "Wakes and schedules", "description": "Timed work and its seam.", "icon": "clock", "children": [
+      { "title": "Wakes and schedules", "description": "Topic 6, timed work.", "icon": "clock", "target": { "page": "map", "fragment": "t6" }, "children": [
+        { "title": "Your design, as it stands", "description": "The wake and schedule design.", "icon": "book-open", "target": { "page": "map", "fragment": "t6-design" } },
+        { "title": "Built", "description": "Built timed work.", "icon": "code", "target": { "page": "map", "fragment": "t6-built" } },
+        { "title": "To settle", "description": "Open wake and schedule items.", "icon": "user", "target": { "page": "map", "fragment": "t6-conflicts" } },
+        { "title": "Where it broke", "description": "Timed-work review findings.", "icon": "bug", "target": { "page": "map", "fragment": "t6-broke" } }
+      ] },
+      { "title": "Wakes and schedules seam", "description": "What crosses the link for timed work.", "icon": "plug", "target": { "page": "seams", "fragment": "timed" } }
+    ] },
+    { "title": "Approvals and questions", "description": "The approval design and seam.", "icon": "shield-check", "children": [
+      { "title": "Approvals and questions", "description": "Topic 7, approvals and questions.", "icon": "shield-check", "target": { "page": "map", "fragment": "t7" }, "children": [
+        { "title": "Your design, as it stands", "description": "The approval and question design.", "icon": "book-open", "target": { "page": "map", "fragment": "t7-design" } },
+        { "title": "Built", "description": "Built approval work.", "icon": "code", "target": { "page": "map", "fragment": "t7-built" } },
+        { "title": "To settle", "description": "Open approval and question items.", "icon": "user", "target": { "page": "map", "fragment": "t7-conflicts" } },
+        { "title": "Where it broke", "description": "Approval and question review findings.", "icon": "bug", "target": { "page": "map", "fragment": "t7-broke" } }
+      ] },
+      { "title": "Approvals and questions seam", "description": "What crosses the link for approvals.", "icon": "plug", "target": { "page": "seams", "fragment": "approvals" } }
+    ] },
+    { "title": "Boards, tools and notices", "description": "Board work and the tool seam.", "icon": "stack", "children": [
+      { "title": "Boards, tools and notices", "description": "Topic 8, boards, tools and notices.", "icon": "stack", "target": { "page": "map", "fragment": "t8" }, "children": [
+        { "title": "Your design, as it stands", "description": "The board, tool and notice design.", "icon": "book-open", "target": { "page": "map", "fragment": "t8-design" } },
+        { "title": "Built", "description": "Built board, tool and notice work.", "icon": "code", "target": { "page": "map", "fragment": "t8-built" } },
+        { "title": "To settle", "description": "Open board, tool and notice items.", "icon": "user", "target": { "page": "map", "fragment": "t8-conflicts" } },
+        { "title": "Where it broke", "description": "Board, tool and notice review findings.", "icon": "bug", "target": { "page": "map", "fragment": "t8-broke" } }
+      ] },
+      { "title": "Boards seam", "description": "What crosses the link for boards.", "icon": "plug", "target": { "page": "seams", "fragment": "boards" } }
+    ] },
+    { "title": "Your decisions", "description": "Decisions and requested changes.", "icon": "user", "children": [
+      { "title": "Across all sets", "description": "Decisions that apply across the sets.", "icon": "user", "target": { "page": "review", "fragment": "decided-20" } },
+      { "title": "By deliverable", "description": "Links to the decisions in each deliverable.", "icon": "user", "target": { "page": "review", "fragment": "decided" } },
+      { "title": "Changes you asked for on 20 November", "description": "Requests to carry into the designs.", "icon": "file", "target": { "page": "map", "fragment": "asked-today" } }
+    ] },
+    { "title": "Your earlier designs, by topic", "description": "The earlier designs and existing work.", "icon": "book-open", "children": [
+      { "title": "Your designs, by topic", "description": "Links to the earlier design sets.", "icon": "book-open", "target": { "page": "map", "fragment": "designs" } },
+      { "title": "What exists, and what happens to it", "description": "The existing work by topic.", "icon": "path", "target": { "page": "map", "fragment": "work" } }
+    ] }
+  ]
+}

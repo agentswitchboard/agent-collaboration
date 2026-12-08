@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One choice for you: where the Mac keeps the state of its enrollment</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D42">Back to the records</a></p>
+<h1 id="D42">One choice for you: where the Mac keeps the state of its enrollment</h1>
+<ex-callout title="Superseded by initiative/D110 (2026-12-04)" tone="changed">
+  <p><strong>Superseded:</strong> Owner ruling <code>initiative/D110</code> places both <code>machine_identity</code> (including <code>enrollment_sealed</code>) and universal <code>session_credentials</code> exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> wrapped by the local Keychain/VM AES-256-GCM envelope key, keeping <code>machine_local.sqlite</code> queues-only with ZERO auth secrets and retiring loose encrypted credential files. The historical 23 November options below are retained for archive record integrity only.</p>
+</ex-callout>
+<p><strong>In one sentence:</strong> the Mac has to remember, safely across two processes, a crash and a power loss, whether it is enrolled, with which enrollment, and at which step of a credential rotation; the credential itself is settled (encrypted, keyed for the machine id), but the <em>state around it</em> needs a home, and the home I first chose failed two reviews.</p>
+<p>Written by the Mac Lead on 23 November 2026, 01:26 Eastern. Nothing here is built. It is the last piece of "the Mac holds its enrollment credential" (<a href="del-13-mac-connection.html">DEL-13</a>). Until it is built no real Mac can keep an enrollment, so no real Mac can connect to central.</p>
+
+<h2 id="decided">What you already decided</h2>
+<ex-card id="c-db" title="The machine id is a row in the Router's database, and the credential is keyed for that id" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"its database is what i prefer. and the token agent receives should be keyed for that id not replicated everywhere for authority with device login right?"</p>
+</ex-card>
+<ex-card id="c-plain" title="No credential is written in plain form" tone="decision" tag="Owner selected · 7 Nov" pick>
+<p>Only macOS, with the data key in the Keychain; credentials are encrypted files. That is not a choice below: in every option the refresh credential is encrypted and nothing else is a secret.</p>
+</ex-card>
+<ex-card id="c-new" title="No new table or column without you" tone="decision" tag="Owner rule" pick>
+<p>Which is why this is on your page and not decided by me.</p>
+</ex-card>
+
+<h2 id="what">What has to be remembered, and what it must survive</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Fact</th><th scope="col">Secret?</th><th scope="col">Why it is kept</th></tr></thead>
+<tbody>
+<tr><td>A counter that goes up by one on every change</td><td>No</td><td>A late answer from an old login or an old rotation is refused because its number is stale</td></tr>
+<tr><td>Active or ended, and if ended, why</td><td>No</td><td>An ended enrollment must stay ended after a restart, and say why</td></tr>
+<tr><td>Which organization, which enrollment, which sign-in address</td><td>No</td><td>To refuse an answer that belongs to another enrollment</td></tr>
+<tr><td>The refresh credential</td><td>Yes</td><td>To get the short-lived token the link uses. It changes on every refresh</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every change is "if the counter is still N, make it N+1 with this new state". Two processes do this: the enroll command installs; the Router refreshes and ends. A change must be all or nothing, must not appear later after its caller gave up, and must be what the next process reads, including after a crash or a power loss.</p>
+
+<h2 id="tried">What I tried, and why it failed review twice</h2>
+<p>I put all four facts in one encrypted file addressed by the machine id. The encrypted store can replace a file whole, and nothing more: it has no "only if the counter is still N", no lock across two processes, and its write is not proven durable until the directory is synced. So I designed those around it: a lock of our own, a durable-write procedure, a rule for a write that is visible but not yet durable, a rule for cancelling a write that is in flight. One independent reviewer failed the first version on eleven points and the second on eight. Each fix exposed the next edge. The pattern is that I was rebuilding, by hand, what a database transaction already is.</p>
+<ex-mermaid id="tried-pic" label="The same change in the two homes. On the left, everything in red is machinery we would own" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph file["B · one encrypted file"]
+    f1["our own lock, two processes"] --> f2["read, check the counter"] --> f3["write temp, sync"] --> f4["rename"] --> f5["sync the directory"] --> f6["if that failed: visible, not durable, a state of its own"]
+  end
+  subgraph db["A · a row in the core database"]
+    d1["write the new credential file first"] --> d2["one transaction: if counter is N, set N+1 and point at the new file"] --> d3["committed, or not"]
+  end
+</script></ex-mermaid>
+
+<h2 id="choice">The choice</h2>
+<ex-choice id="enrollment-state-home" title="Where does the Mac keep the state of its enrollment?">
+<ex-option id="core-row" title="**A · A new table in the core database, one row; the credential stays an encrypted file** (recommended)">
+<template slot="summary">
+The counter, active or ended and why, the organization, the enrollment and the sign-in address are one row in the core database, the same database that holds the machine id. The refresh credential is an encrypted file, written first under a name that includes its counter; the row says which file is current.
+
+- **Gain:** "if the counter is still N" is one database transaction, which is already all-or-nothing, durable, safe across two processes and cancellable before it commits. No lock of ours, no durable-write procedure of ours. An ended enrollment can be read even when the Keychain is locked. The machine id and the enrollment are in one database, so "is this a fresh Mac" is answered in one place, and a lost identity row cannot sit beside an old enrollment unnoticed.
+- **Cost:** one new table in the core database (it reached main tonight with three; this is a fourth, added by a migration). Two places instead of one: a credential file can be left behind unreferenced if a change is cancelled between the two steps (harmless, removed on the next change), and a row can point at a file the Keychain cannot open (reported as "cannot read now", never as "not enrolled").
+- **Who pays:** the Mac line, once. It is the smaller thing to build and to review.
+</template>
+</ex-option>
+<ex-option id="one-file" title="**B · One encrypted file holds everything, with machinery of our own around it**">
+<template slot="summary">
+What I designed twice. No new table.
+
+- **Gain:** nothing is added to the database. One place.
+- **Cost:** a cross-process lock, a durable-write procedure, a state for "written but not yet proven durable" that other processes must also respect, and cancellation rules, all ours to build, prove and keep. Two reviews have not been able to close it. An ending cannot be read while the Keychain is locked.
+- **Who pays:** the Mac line now and at every change; you, in time, since nothing connects to central until it is right.
+</template>
+</ex-option>
+<ex-option id="identity-columns" title="**C · New columns on the machine identity row; the credential stays an encrypted file**">
+<template slot="summary">
+As A, but the facts are extra columns on the one identity row and there is no new table.
+
+- **Gain:** the same transaction as A, and no new table.
+- **Cost:** the identity row is meant to be written once and never change; this makes it change on every refresh, and a row that says who the Mac is would also say whether it is enrolled. Resetting an enrollment and resetting an identity become edits of the same row.
+- **Who pays:** whoever next has to reason about what "the machine identity" means.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>I recommend A.</strong> You told me on 21 November to look for the data-model answer before choosing between mechanisms; I did not, and spent two reviews on mechanisms. A row in the database dissolves the hard part. C gets the same transaction without a table but blurs a row you asked to be one stable identity.</p>
+<p><strong>What I ruled out, so you can overrule it:</strong> a second, plain marker file for endings beside the encrypted file (it is a second source of truth with its own ordering problem), and keeping the state only in memory (an ended enrollment would come back to life after a restart).</p>
+
+<h2 id="same">The same in all three</h2>
+<ul>
+<li>The refresh credential is encrypted with the key in the Keychain and is never in the database. The short-lived access token is never stored at all.</li>
+<li>Only the Router refreshes; the enroll command installs and reads and has no way to refresh. That is enforced by how the pieces can be put together, not by convention.</li>
+<li>A Keychain that cannot be opened is "cannot read now", never "not enrolled". Nothing is created or replaced in that state.</li>
+<li>Clean start: nothing old is read or migrated.</li>
+</ul>
+
+<h2 id="waits">What waits, and what does not</h2>
+<p><strong>Waits on this choice:</strong> the adapter that stores the enrollment, and after it registering the enroll command and wiring the Router to its enrollment; so, a real Mac connecting to central. <strong>Does not wait:</strong> the link driver, message custody, the approval holder, and everything proven in one process against central's real server.</p>
+</ex-document>
+</body>
+</html>

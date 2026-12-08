@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Decision: where a request's receipt is kept</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="session-design-from-the-evidence.html">The session design: the plan</a> · <a href="index.html">The session stream</a></p>
+<h1>Decision: where a request's receipt is kept</h1>
+<p>For the owner, from the M3 and M4 design Lead, 5 December 2026. One decision. Every statement about records and code was opened by me at the file and line given.</p>
+
+<ex-mermaid id="d-problem" label="The moment this decision is about: the device sent a prompt and then lost the link"><script type="text/plain">
+flowchart TB
+  d["DEVICE<br/>sends prompt K, then the link drops"]
+  r["ROUTER<br/>the only writer of a session"]
+  a["AGENT<br/>may or may not have been asked"]
+  q["When the device is back it asks:<br/>did K land, and what happened to it?"]
+  n["Something must remember K<br/>and answer that question exactly once.<br/>That memory is the RECEIPT."]
+  d -- "prompt K" --> r -- "maybe" --> a
+  d --> q --> n
+  class d slot1
+  class r slot2
+  class a slot4
+  class q,n slot6
+</script></ex-mermaid>
+
+<ex-callout title="The decision" tone="tldr">
+<p>Where does the Router keep the receipt for a request about a session (a prompt, a steer, an interrupt, an answer): as an event in that session's own log, or in a separate operations table? Today it has no home at all. I recommend the session's log.</p>
+</ex-callout>
+
+<h2 id="open">Why this is open</h2>
+<ex-mermaid id="d-today" label="Today, drawn from the records and the code. The old home is to be removed and nothing replaces it"><script type="text/plain">
+flowchart TB
+  dev["DEVICE (the TUI path)"]
+  host["ROUTER<br/>makes up a NEW id for every call,<br/>so it cannot recognise a repeat"]
+  old["OLD OPERATIONS TABLE<br/>in code today<br/>you said: drop it (27 Nov)<br/>takes a repeat on the id alone,<br/>content not compared"]
+  log["THE SESSION'S LOG<br/>its own file, one writer<br/>(you, 2 Dec)<br/>an agent ruled:<br/>it settles no request"]
+  mem["THE SEND LEDGER<br/>in memory only,<br/>one per agent connection<br/>gone when the<br/>Router restarts"]
+  gap["NO RECORD SAYS WHERE A PROMPT'S RECEIPT<br/>IS SAVED OR WHO ANSWERS FOR IT"]
+  dev --> host
+  host --> old
+  host --> log
+  host --> mem
+  old --> gap
+  log --> gap
+  mem --> gap
+  class dev slot1
+  class host slot2
+  class old,gap slot5
+  class log slot6
+  class mem slot4
+</script></ex-mermaid>
+<ex-markdown id="t-open" label="What I checked, and why none of it settles the question"><script type="text/markdown">
+| What exists | Who decided | Where | Why it does not settle it |
+|---|---|---|---|
+| "The Mac drops fake idempotency and the provider_operations logbook, and its session tables are designed from first principles" | **You**, 27 November | `projects/2026-11-sessions/design-decisions.ts:984` | It removes the old home. It does not name a new one |
+| The session's operations are designed in the sessions project; "the log settles none" | An agent, 26 November | `projects/2026-11-session-stream/design-decisions.ts:48` and `:74` | An agent's call from before your store model of 5 December. The sessions project has since designed no operations table for prompts |
+| The session log is its own file with its own single writer | **You**, 2 December | `projects/2026-11-session-stream/design-decisions.ts:472` | Says where the log lives, not whether a receipt is in it |
+| Whether a lasting event is saved before readers see it | Still open, yours | same file, decision D28 | The same question from the other side: does anything wait for the save |
+| "If it cannot be known whether the agent took a request, the outcome is saved and answered as unknown" | Harness rule | `projects/2026-11-harness-contract/design.ts:94` | Says it is saved. Does not say where |
+| The old table: one row per operation id, with stage and effect, deleted two months after it finishes | Code today | `crates/collaboration-runtime/migrations/202609200001_provider_operations.sql:1` | This is the thing you said to drop |
+| The TUI's path makes a fresh id for each call | Code today | `crates/codex-router-host/src/provider_acp_delivery_route/provider_content_commands.rs:155` | So a prompt sent twice is two prompts |
+</script></ex-markdown>
+<p>What the tests of this morning add: when the device keeps its own id for a prompt and asks the Router by that id, a prompt killed at four different points was recovered each time with one effect. A blind resend left two effects. A queued prompt has no place in the transcript yet, so the receipt cannot simply be a field on a transcript item.</p>
+
+<h2 id="must">What has to be true, whichever home is chosen</h2>
+<ex-mermaid id="d-must" label="Four things the design must guarantee. These come from what a person needs, not from the existing code"><script type="text/plain">
+flowchart TB
+  g1["1 · One answer<br/>the device learns either 'never received'<br/>or 'received, and this happened'"]
+  g2["2 · No second effect<br/>the same request arriving twice<br/>does not make the agent act twice"]
+  g3["3 · Remembered before acting<br/>the receipt is saved before<br/>the agent is asked to do anything"]
+  g4["4 · Findable<br/>by the device's own id, even while the prompt<br/>is still queued and has no place in the transcript"]
+  g1 --- g2 --- g3 --- g4
+  class g1,g2,g3,g4 slot6
+</script></ex-mermaid>
+
+<h2 id="options">The options</h2>
+<ex-mermaid id="d-a" label="Option A: the receipt is an event in the session's own log"><script type="text/plain">
+flowchart TB
+  dev["DEVICE<br/>prompt K"]
+  r["ROUTER"]
+  log["THE SESSION'S LOG, one file, one writer<br/>event: 'request K received'  (saved first)<br/>event: turn started, items, ...<br/>event: 'request K: this happened'"]
+  ag["AGENT<br/>asked only after the first save"]
+  back["DEVICE CATCHING UP<br/>reads the log's events as it already does;<br/>K's receipt arrives with them"]
+  dev --> r --> log --> ag
+  log --> back
+  class dev,back slot1
+  class r slot2
+  class log slot6
+  class ag slot4
+</script></ex-mermaid>
+<ex-mermaid id="d-b" label="Option B: a new operations table, separate from the log"><script type="text/plain">
+flowchart TB
+  dev["DEVICE<br/>prompt K"]
+  r["ROUTER"]
+  ops["OPERATIONS TABLE, a second file<br/>row K: received, sent, outcome<br/>(the dropped table, redesigned properly)"]
+  log["THE SESSION'S LOG<br/>turn started, items, ...<br/>stays an account only"]
+  fix["A REPAIR RULE<br/>after a crash the two files can disagree:<br/>'K was sent' but the log has no turn"]
+  ag["AGENT"]
+  dev --> r
+  r --> ops
+  r --> log
+  r --> ag
+  ops --> fix
+  log --> fix
+  class dev slot1
+  class r slot2
+  class ops slot4
+  class log slot6
+  class fix slot5
+  class ag slot4
+</script></ex-mermaid>
+<ex-mermaid id="d-c" label="Option C: keep nothing lasting. This is what the TUI path does today"><script type="text/plain">
+flowchart TB
+  dev["DEVICE<br/>prompt K"]
+  r["ROUTER<br/>remembers K in memory only"]
+  ag["AGENT"]
+  lost["LINK DROPS OR ROUTER RESTARTS<br/>the device is told 'unknown'<br/>and the person decides whether to send again"]
+  two["Sending again can make the agent act twice<br/>(tested: a blind resend left 2 effects)"]
+  dev --> r --> ag
+  r --> lost --> two
+  class dev slot1
+  class r slot2
+  class ag slot4
+  class lost,two slot5
+</script></ex-mermaid>
+<ex-markdown id="t-options" label="What each option gains, what it costs, and who pays"><script type="text/markdown">
+| | A · in the session's log | B · a separate operations table | C · nothing lasting |
+|---|---|---|---|
+| **Gains** | One file, one writer, one save. The receipt and what followed from it cannot disagree. A device catching up gets receipts with the events it already reads. Kept as long as the session is kept | One table for every kind of request, including starting and loading a session. The log stays a plain account, as the agent's ruling of 26 November wanted | Nothing to build |
+| **Costs** | "Received" is answered only after the log's save. Measured this morning: a lasting save can wait 171 to 175 ms behind an interval save that has started (under 1 ms otherwise). If the log cannot be written, a prompt is refused instead of accepted unrecorded | Two files cannot be saved as one step, so a repair rule for when they disagree after a crash has to be designed and tested. Two projects each design half of a prompt's life. A device catching up reads two things | After a restart every request in flight is "unknown" for good. Sending again risks a second effect |
+| **Who pays** | The person sending, by up to about 0.2 s in the slow case, unless interval saves are made smaller | Whoever builds and maintains the repair rule; whoever debugs the day the two files disagree | The person, who has to judge whether to resend |
+| **Earlier rulings it changes** | The agent's "nothing waits for the log" (26 November), for requests only | None of yours. It rebuilds the table you said to drop, in a better form | None |
+</script></ex-markdown>
+<p>In every option, requests that start, load or move a session stay with the Sessions Registry and Mac Cutover projects. Those are not facts about one session's content, and loading already carries an id the caller holds.</p>
+
+<h2 id="stand">Where the agents stand</h2>
+<ex-markdown id="t-stand" label="Each agent that has weighed in, and why"><script type="text/markdown">
+| Agent | Position | Why |
+|---|---|---|
+| The Mac lead, 26 November | The log settles no request; operations belong to the sessions project | The log was then only "the Router's account"; losing part of it should cost only the account |
+| The design partner, this morning | Keep the receipt with the Sessions Registry unless you move it deliberately; Session owns the queue and the placement | It read the 26 November ruling as standing and warned against two homes. It also noted that no receipt design exists there |
+| Me, this morning | Session owns the receipt | Proposed without having checked what the Registry holds |
+| Me, now | **A**, for requests about a session's content | The survey of records and code shows the other home is empty and its old table is one you ordered dropped |
+</script></ex-markdown>
+<p>The partner and I agree on the thing that matters most: one home, not two. We differed on which, and its preference rested on a home that turned out to have nothing in it. It has not seen this page.</p>
+
+<h2 id="pick">My recommendation: A</h2>
+<ex-mermaid id="d-pick" label="Option A as a sequence: your own order of 5 December, saved, numbered, then sent, applied to a request"><script type="text/plain">
+flowchart TB
+  s1["Request K<br/>arrives"] --> s2["Saved in the session's log<br/>with the next number"] --> s3["Device told<br/>'received'"] --> s4["Agent<br/>asked"] --> s5["What happened is saved<br/>in the same log"]
+  class s1 slot1
+  class s2,s5 slot6
+  class s3 slot1
+  class s4 slot4
+</script></ex-mermaid>
+<p>A received request is a lasting fact about a session, and the log is where you already put every lasting fact about a session, saved, numbered, then sent. One writer and one save means the receipt and its consequences cannot drift apart, which is the failure option B has to build a repair rule against. It also matches your own model of 5 December: the lasting change is saved before it is sent on.</p>
+<p>What I am leaning on: that waiting for the log's save does not hurt sending. It is measured, not assumed: under 1 ms normally, up to about 175 ms when it lands behind an interval save. If that is too slow in real use, the fix is smaller interval saves, which the same test showed halves the largest save. What would make B right instead: if requests about a session often need answering when that session's log is not readable at all.</p>
+
+<h2 id="defer">If you leave it for now</h2>
+<p>M3 is not blocked. The TUI MVP can run as option C, which is what the code does today, written down as a known stand-in. What waits is the part of the Session and Gateway designs that says what a device does after a dropped link or a Router restart, and the later milestone that hardens it.</p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,39 @@
+ ⠦ QUIC session A                  QUIC held B           +
+  ┃
+  ┃  ROW-A-0098  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0099  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  QUIC-PROMPT-FIXTURE
+  ┃
+
+     LX0092 LX0093 LX0094 LX0095 LX0096 LX0097 LX0098 LX0099 LX0100 LX0101 LX0102 LX0103 LX0104 LX0105 LX0106
+     LX0107 LX0108 LX0109 LX0110 LX0111 LX0112 LX0113 LX0114 LX0115 LX0116 LX0117 LX0118 LX0119 LX0120 LX0121
+     LX0122 LX0123 LX0124 LX0125 LX0126 LX0127 LX0128 LX0129 LX0130 LX0131 LX0132 LX0133 LX0134 LX0135 LX0136
+     LX0137 LX0138 LX0139 LX0140 LX0141 LX0142 LX0143 LX0144
+
+
+
+  ┃
+  ┃  CUT-DRAFT-RETAINED
+  ┃
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ■⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                                      shift+tab agents  ctrl+p commands
+

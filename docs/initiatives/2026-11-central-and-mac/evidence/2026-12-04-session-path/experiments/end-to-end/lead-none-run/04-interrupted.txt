@@ -1,0 +1,39 @@
+   QUIC session A                +
+  ┃  ROW-A-0096  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0097  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0098  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0099  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+     LIVE-A-BASE LX0001 LX0002 LX0003 LX0004 LX0005 LX0006 LX0007 LX0008 LX0009 LX0010
+
+  ┃
+  ┃  QUIC-PROMPT-FIXTURE
+  ┃
+
+
+  INTERRUPT CONFIRMED
+  ┃
+  ┃
+  ┃
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/sol-cli…/round10/runs/none-leadrerun/tmp/agentswitchboard-tui-4rT2tr/cwd  shift+tab agents  ctrl+p commands
+

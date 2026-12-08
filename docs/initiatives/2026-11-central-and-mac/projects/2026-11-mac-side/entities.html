@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: your entities, and the types that carry them</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to the records</a></p>
+<h1>The Mac side: your entities, and the types that carry them</h1>
+<p><strong>In one sentence:</strong> these are the nine things your design says the Router deals in, what makes two of each the same one, the one place that decides each, and the types that will carry them; the types are built first, and the first thing built is enough for the Phase 2 client to open and watch a session.</p>
+<p>Written by the Mac Lead on 22 November 2026; second revision, the same day. The entities and their rules are yours: seven from your 18 November session-control specification and two from the sessions milestone. The first revision failed one independent review, which was right; this one takes in that review and its one confirmation, the Schema Lead's corrections from Codex's source, and the Phase 2 TUI agent's needs as the first consumer. The confirmation held the read slice on two rules, which are now the section "Reading a session"; it is not being reviewed again. "Today" lines come from a helper's inventory of main at <code>933bc3c60</code> and the reviewer's own reading; I have not re-checked their line references. The types are a proposal. Nothing here is built.</p>
+
+<ex-callout title="What changed from the first revision" tone="changed">
+<ul>
+<li><strong>A session is one creation at central, not its address.</strong> I had made the address the identity. A session exists, reserved, before it has an address.</li>
+<li><strong>Naming who is calling is not proof of it.</strong> The types keep the claim, the proof and what was admitted apart.</li>
+<li><strong>Each truth has a named authority</strong>, where I had written "one place" or "the Router".</li>
+<li><strong>Watching a session has a full typed contract</strong>, where I had an attachment label and an empty crate.</li>
+<li><strong>An exact interrupt is offered only where a harness can prove it.</strong> A type alone cannot make "an old interrupt cannot hit a later turn" true.</li>
+</ul>
+</ex-callout>
+
+<h2 id="map">How they relate</h2>
+<p>A session begins as a reservation at central, before any agent conversation exists. The second line in each box says how it relates to the session.</p>
+<ex-mermaid id="entity-map" label="The nine entities. An operation and a launch can exist before the session they lead to" data-width="canvas"><script type="text/plain">
+flowchart TB
+  machine["Machine<br/>runs many, under one enrollment"]
+  launch["TUI launch<br/>attaches to one, or creates one"]
+  op["Operation outcome<br/>may start before a session exists"]
+  session["Session<br/>one creation at central"]
+  address["Session address<br/>given once, at bind"]
+  turn["Turn<br/>it contains many"]
+  attach["Client attachment<br/>many observe it"]
+  inter["Approval or question<br/>it has many"]
+  cap["Capability and setting<br/>reported for it"]
+  machine --> session
+  launch --> session
+  op --> session
+  session --> address
+  session --> turn
+  session --> attach
+  session --> inter
+  session --> cap
+</script></ex-mermaid>
+<ex-mermaid id="session-states" label="A session's registration at central. This is separate from what the Mac is doing with it right now" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Reserved: central says yes
+  Reserved --> Active: the Router reports the harness's id in time
+  Reserved --> Abandoned: time runs out, or revoked
+  Active --> Ended: ended for good, or revoked
+  Abandoned --> [*]
+  Ended --> [*]
+</script></ex-mermaid>
+<p>Reserved and Abandoned have no address. Active and Ended have one, and it is never used again. Closing or unloading a session on the Mac is not Ended: the Mac's view (loading, unloaded, in a turn, lost and reconnecting, needs sign-in) is a different thing from the registration, and only central ends a session for good.</p>
+
+<h2 id="proof">Who is calling</h2>
+<ex-callout title="An actor's name is not proof" tone="decision">
+<p>You decided on 22 November: a call that shows no proof of who it is does nothing on its own; "it goes through approval system". So three things stay separate in the types. <strong>The claim:</strong> a person, or a bound session. <strong>The proof:</strong> a person's sign-in, an active session's current secret, or a machine acting in its enrolled role; it travels only on the connection it is for and never appears in a result or an event. <strong>The admitted caller:</strong> what the Router hands onward after it has checked the proof. There is no way to build an admitted caller from a claim alone.</p>
+</ex-callout>
+
+<h2 id="entities">The entities</h2>
+<p>For each: your rule in your design's words, what makes two the same one, who decides, what exists today, and the type.</p>
+
+<ex-card id="E-session" title="Session" tone="note" tag="Yours · 18 Nov and the sessions milestone">
+<p><strong>Your rule.</strong> "The existing Router session reference identifies the same session across clients. The session has one selected harness binding. An attach does not create a new session. On transport loss, the same session can be addressed again." And from the sessions milestone: one creation by central; opening it again after its Router restarts is the same session; a session that turns up on another Mac is a different one.</p>
+<p><strong>The same one when</strong> it is the same creation at central. Asking again for the same create after a lost reply is the same session.</p>
+<p><strong>Decided by</strong> central for the registration (reserve, bind, end, the enrollment it belongs to). The Mac's session controller decides each local run and its one harness binding. The harness adapter reports what the agent program itself says.</p>
+<p><strong>Today.</strong> Named by three parts, declared twice in two crates, with at least five different "session view" types. Nothing on the Mac ties a session to a central record or to the enrollment it was created under.</p>
+<p><strong>The types.</strong> A registration that is reserved, active, ended or abandoned, where only active and ended carry an address. A separate view of the local run. The controller is given only active sessions under the current enrollment and cannot reopen an ended one.</p>
+</ex-card>
+
+<ex-card id="E-address" title="Session address" tone="note" tag="Yours · sessions milestone and D28">
+<p><strong>Your rule.</strong> The pair, machine id and session id, names one session for ever. It is never reused, even after its session has ended. If two agent programs on one Mac ever produce the same id, the second is refused.</p>
+<p><strong>The same one when</strong> both parts are equal. A session that is not yet bound has none.</p>
+<p><strong>Decided by</strong> central, which binds the pair once. The Mac reports the harness's id through the reservation. If the Mac sees a clash first it stops early, but central keeps the say; a refused new conversation never disturbs the one already holding the address.</p>
+<p><strong>Today.</strong> Central has the pair as a checked type. The Mac keys by endpoint, and two harnesses on one Mac may hold the same session id.</p>
+<p><strong>The type.</strong> Central's pair, from one crate, on both sides. The three-part form is refused everywhere it could appear, including inside a cursor, an event or a lookup.</p>
+</ex-card>
+
+<ex-card id="E-machine" title="Machine" tone="note" tag="Yours · sessions milestone">
+<p><strong>Your rule.</strong> The same machine id is the same Mac. A session is live only while the enrollment it was created under is the machine's current one.</p>
+<p><strong>The same one when</strong> the machine id is equal. An enrollment is a separate reference that says which authority is current.</p>
+<p><strong>Decided by</strong> central, which holds the one current enrollment; sign-in issues against it. The Mac reads that reference and cannot advance it.</p>
+<p><strong>Today.</strong> Central has machine and enrollment types. The Mac has three different "machine" or "Router identity" types, none of which means central's enrollment.</p>
+<p><strong>The type.</strong> Central's machine id and enrollment reference, read by the Mac. The machine's credentials stay at the connection; they are never an actor a caller can name for itself.</p>
+</ex-card>
+
+<ex-card id="E-turn" title="Turn" tone="note" tag="Yours · 18 Nov">
+<p><strong>Your rule.</strong> "A turn belongs to one session. A turn identity is interpreted within that session. An interrupt for an old turn cannot affect a later turn."</p>
+<p><strong>The same one when</strong> it has the same session and the same turn id, and the Router never reuses a turn id within a session.</p>
+<p><strong>Decided by</strong> the session controller: it admits a turn and settles how it ended. The harness reports what happened and whether it can stop exactly one turn.</p>
+<p><strong>Today, and it differs by path.</strong> The MCP interrupt names a turn and passes it on. The old Codex-shaped path checks a turn id is present, drops it, and stops whatever is running. ACP's cancel is for the whole session. Codex itself checks the id and then interrupts whatever is active when the interrupt is carried out.</p>
+<p><strong>The types.</strong> A running or stopping turn is always inside exactly one session; an ended turn is a separate receipt with its evidence. An interrupt names the turn and the run it was seen in. <strong>What a type cannot do:</strong> make Codex stop only the named turn. So an exact interrupt is offered only on a path that can prove it, and is answered "unavailable" on one that cannot; "the cancel was received", "the turn was seen to stop" and "the turn finished normally" are three different answers.</p>
+</ex-card>
+
+<ex-card id="E-attachment" title="Client attachment" tone="note" tag="Yours · 18 Nov">
+<p><strong>Your rule.</strong> "A client can attach to an existing session, and a session can have multiple authorized attachments. An attachment carries a history view and live updates. Client disconnect ends that observation."</p>
+<p><strong>The same one when</strong> it is the same admitted observation. Two attachments by the same person to the same session are two, and closing one leaves the other. It is not a call, a launch or a position: one observation may make several watch calls, and a position in the stream is not an attachment.</p>
+<p><strong>Decided by</strong> the Gateway for who may observe; the session events service for the history and the live position; the approval authority for what is pending at that point.</p>
+<p><strong>Today.</strong> A watch call returns the target, the Host run, the records, why it ended and whether there was a gap, with live records sent during the call (DEL-08). There is no observer identity and nothing that says who may attach. A pending approval can be shown to a client after it was already answered elsewhere.</p>
+<p><strong>The types.</strong> A watch request that is either fresh or a resume with a full position (the session, the stream's run, how far it got). Records that say what they are: kept history, the end-of-history marker, live, "start again", too large, and the end with its reason. One rule for a record that arrives both live and in the final result.</p>
+</ex-card>
+
+<ex-card id="E-interaction" title="Approval or question" tone="note" tag="Yours · 18 Nov">
+<p><strong>Your rule.</strong> "A pending interaction belongs to one session and is answered by an authorized actor. A resolved interaction cannot be answered again through another client. An unreadable request cannot authorize a tool."</p>
+<p><strong>The same one when</strong> it has the same request id, which the Router makes when it raises the request and binds once to the exact thing waiting for the reply. What is offered never changes: if the agent changes what it asks, that wait ends and a new one opens under a new id. An approval or a question belongs to one session; a call with no proof of who made it belongs to no session and is held by the Router itself.</p>
+<p><strong>Decided by</strong> central, for both. You decided on 19 November that the approval list lives in central and that questions live with approvals: one record, shown everywhere at once, the first answer wins and central says which was first. The Mac keeps only the waiting turn, the exact request it must reply to, one record of delivering the answer to the agent, and a view; it does not decide. If central cannot be reached the request stays waiting. In the approvals core the Mac gives the waiting agent no ending and no notice of its own; showing an outage, as a status event and on the request, is a later part and is not built.</p>
+<p><strong>Today.</strong> Request payloads are typed. None of the 24 tools answers one. Duplicate answers are caught per connection only, which cannot make an answer final across clients.</p>
+<p><strong>The types.</strong> Closed approval and question requests and answers. Pending, resolved and withdrawn as separate facts, with "delivered to the agent" separate again. Until the deciding authority exists, the types say plainly that answering is not available.</p>
+</ex-card>
+
+<ex-card id="E-capability" title="Capability and effective setting" tone="note" tag="Yours · 18 Nov">
+<p><strong>Your rule.</strong> "A capability is reported for its applicable harness, session, model, or workspace. A setting distinguishes a request from the effect the harness reports. Skills and commands have distinct meaning. Effort choices follow the model. An unavailable capability and an empty list have different meanings."</p>
+<p><strong>The same one when</strong> it is the same kind of capability, for the same scope, from the same harness binding and the same revision of its list.</p>
+<p><strong>Decided by</strong> the harness adapter for what is offered and what is in effect; the session controller for what was asked and what was confirmed.</p>
+<p><strong>Today.</strong> A request and its effect are already separate types. A setting change cannot say which model it was chosen for. Codex's reply to a change only acknowledges it; the value in effect arrives later without the request's id. Codex has no list of commands to report.</p>
+<p><strong>The types.</strong> A list that is current, stale or unavailable with a reason. An effort choice that carries the binding, the list revision and the model it was offered for, checked when admitted and again when applied. Four distinct answers to a change: acknowledged, confirmed by reading it back, refused, uncertain. A change of model and effort can half succeed, and says so.</p>
+</ex-card>
+
+<ex-card id="E-outcome" title="Operation outcome" tone="note" tag="Yours · 18 Nov">
+<p><strong>Your rule.</strong> "An outcome describes one Router operation on its target. The result distinguishes confirmed, refused, and uncertain effects. Retrying an uncertain submission requires evidence about the original attempt."</p>
+<p><strong>The same one when</strong> it has the same operation id, which the caller holds before it sends. An operation can begin before its session exists, as a create does.</p>
+<p><strong>Decided by</strong> the authority that admitted the operation; the session store keeps the record. A timeout or a dropped connection says something about the call, not about the operation.</p>
+<p><strong>Today.</strong> Many closed types, one per part of the system. A prompt through the MCP endpoint to Codex carries no operation id, so the original attempt cannot be looked up.</p>
+<p><strong>The types.</strong> Every result carries the operation and its target, including a refusal. Refused, submitted, confirmed with what was observed, uncertain. Whether the original attempt can be looked up is a separate fact with a reason when it cannot. Part-done results, such as a create whose settings failed, are kept. Nothing uncertain is ever sent again automatically.</p>
+</ex-card>
+
+<ex-card id="E-launch" title="TUI launch" tone="note" tag="Yours · 18 Nov">
+<p><strong>Your rule.</strong> "A launch has its own identity, one authorized caller and operation scope. An attach-only launch binds to one existing session. A create launch targets one allowed harness and workspace until creation binds it to one session. Concurrent launches remain distinct. Losing or closing the launch withdraws its endpoint access. The admitted Router session and harness work retain their lifecycle."</p>
+<p><strong>The same one when</strong> it has the same launch id.</p>
+<p><strong>Decided by</strong> the Gateway for the grant and its local credential; the session controller's command path for the one create a launch may make and for stopping new work when it is withdrawn; the terminal app for its own lifetime.</p>
+<p><strong>Today.</strong> Nothing: no type and no tool.</p>
+<p><strong>The types.</strong> A scope that is attach to one bound session, or create for one harness and workspace. A grant that is active, has one create reserved, is bound to its session, or is withdrawn, with the evidence for each kept apart. A version check before anything is decoded or granted. Work already admitted continues after a launch ends.</p>
+</ex-card>
+
+<h2 id="crates">Where the types live</h2>
+<p>Three public crates that hold types and their checks and nothing else, and one internal crate from your D33 answer. The Phase 2 daemon depends on the three; it cannot reach the fourth. Crate names are proposals.</p>
+<ex-mermaid id="crate-pic" label="An arrow means 'depends on'. The daemon's reach ends at the three public crates" data-width="canvas"><script type="text/plain">
+flowchart TB
+  daemon["Phase 2 daemon and client"]
+  ctl["Session controller"]
+  adapters["Harness adapters<br/>ACP · Codex · Claude SDK"]
+  calls(["3 · Calls and streams<br/>watch, launch control, version check"])
+  payload(["2 · Session payloads and views<br/>requests, replies, events"])
+  ids(["1 · Identifiers<br/>central's pair and ids, shared"])
+  harness(["Internal · harness contract<br/>D33: the trait and its types"])
+  wire["Schema Lead's protocol package<br/>Codex wire shapes"]
+  daemon --> calls
+  daemon --> payload
+  calls --> payload
+  payload --> ids
+  ctl --> payload
+  ctl --> calls
+  ctl --> harness
+  adapters --> harness
+  adapters --> wire
+  harness --> ids
+</script></ex-mermaid>
+<p>Only the harness adapters see Codex's wire shapes. The values are built through checked constructors, written one way, and refuse fields they do not know. One authored shape produces both the Rust types and the published schema with real serialized examples, which is what the Phase 2 client derives its own checks from.</p>
+
+<h2 id="unchecked">What is not settled or not checked</h2>
+<ul>
+<li>The shared types for an approval or question and its lifecycle: the Central Lead builds that crate first and shows me the draft; the Mac's half is designed against it.</li>
+<li>Whether the first crate is central's existing identifier crate under a new name or a new crate that re-exports it.</li>
+<li>How large positions in a stream are written so that Rust and the daemon read the same number.</li>
+<li>Whether two harnesses on one Mac can in practice produce the same session id; unknown for Cursor.</li>
+<li>The "today" lines: read by a helper and by the reviewer, not re-checked by me. The files are in <code>tmp/2026-11-22-types-first-input/</code> and <code>tmp/2026-11-22-entities-review/</code> in my worktree.</li>
+<li>A type shape proves nothing about a harness. Each guarantee above is proven by sending the wrong input to the real receiver.</li>
+</ul>
+</ex-document>
+</body>
+</html>

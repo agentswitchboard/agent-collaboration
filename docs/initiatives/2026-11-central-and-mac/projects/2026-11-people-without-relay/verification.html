@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>People reach central without the relay · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="decision-specta-browser-types.html">Decision: Specta browser types (D1)</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>People reach central without the relay · Verification design</h1>
+    <p><strong>Milestone:</strong> M1 · Enrolled Macs (<code>DEL-06</code> historical/superseded, <code>DEL-09</code>, <code>DEL-16</code>–<code>DEL-21</code>) · <strong>Retroactive 5-Tier Verification Uplift (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> after authenticating with the auth service to obtain a short person-link token (<code>exp &lt;= 60s</code>, no <code>cnf</code>), both browser and CLI connect directly to central's person WebSocket with zero auth-service routing and zero central-to-auth-service pushes (<code>D1</code>), list and decide approvals safely with idempotency and self-decision refusal, list enrolled/revoked machines within the 1 MiB frame budget, and grant or withdraw per-workspace machine allowances atomically with fresh 2FA and a 512-allowance cap.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Honest current reality (0 / 8 deliverables accepted):</strong> On <code>codex-router</code>, <strong>hosted Tokio and Workerd conformance at <code>1e46aab2a</code></strong> passed for person-WS approval calls in <code>DEL-09</code> (PR #437) and deleted signed approval routes returned <code>404</code> on both hosts (PR #445 at <code>3c8dd21f1</code>, version 0.1.162); CLI <code>central login</code>/<code>workspaces</code> landed in PR #432 (<code>383b15e77</code>) and person-WS workspace calls landed across PRs #430/#433/#435; interim forwarder <code>DEL-06</code> (<code>79d4b4a79</code>) is historical/superseded by owner ruling <code>D1</code> (28 Nov). However, <strong>0 / 8</strong> deliverables are accepted, and live staging <code>V8</code>, direct browser person-WS cutover (<code>DEL-19</code>), central-to-auth push retirement (<code>DEL-20</code>), signed-relay TS deletion (<code>DEL-16</code>), live Switchboard <code>/machines</code> web UI (<code>DEL-UI-5</code>), and live connected/offline presence calculation (currently <code>kind: 'unknown'</code> until M2 run-status wiring) all remain <strong>open</strong>.</p>
+      <p><strong>Retroactive 5-Tier Verification Uplift Plan (Planned — Not Yet Executed):</strong> Covers all five tiers across both Rust (<code>codex-router</code>) and TypeScript/Web (<code>switchboard-public</code>) — nothing is <code>N/A</code>: (1) Tier 1 Rust/TS token, <code>Origin</code>, 512-cap/1 MiB budget, and <code>404</code> checks + <strong><code>@vitest/browser</code></strong> real-Chromium component/DOM/a11y tests for <code>/machines</code> and browser approvals UI (currently <code>0</code> wired), (2) Tier 2 pure <code>Hegel</code> PBT (Rust <code>hegeltest</code> + TS <code>@hegeldev/hegel</code>) over allowance transitions, 512-cap parity across both entry paths, <code>operationId</code> idempotency/conflict, and self-decision refusal, (3) Tier 3 <strong><code>Hegel</code> + <code>Turmoil</code> deterministic WS simulation</strong> on both Tokio and Workerd covering token expiry/single-use replay, mid-call WS disconnect + retry idempotency, batch pagination, and zero central-to-auth pushes, (4) Tier 4 Antithesis <strong><code>Bombadil</code></strong> temporal-invariant UI E2E PBT for <code>/machines</code> &amp; approvals + real staging CLI/browser E2E, and (5) Tier 5 cold-start CLI &amp; browser direct person-WS journeys.</p>
+      <p><strong>Open / unverified limits:</strong> Zero <code>@vitest/browser</code> tests, zero <code>Bombadil</code> specs, zero <code>Turmoil</code> WS-drop simulations, and zero <code>verify-codex-router</code> person-WS journeys have been built or executed yet.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>people-without-relay</code> spans Rust Central (Tokio + Cloudflare Worker), Rust CLI (<code>codex-router central ...</code>), and TypeScript/Web Sign-in &amp; Switchboard UI (<code>/machines</code> and browser approvals). All five tiers — including both browser UI tiers — are mandatory.</p>
+
+    <ex-mermaid id="pwr-tiers-diagram" data-width="canvas" label="Five-tier verification map for direct person WebSocket without relay"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Unit &amp; Vitest Browser<br/>Token/Origin/512-cap/1MiB/404 checks +<br/>Chromium /machines &amp; approvals DOM/a11y"]
+  t2["Tier 2: Pure PBT (Hegel Rust &amp; TS)<br/>Allowance FSM, dual-path 512 cap,<br/>operationId replay/conflict, R6 self-decide"]
+  t3["Tier 3: Hegel + Turmoil WS Simulation<br/>Tokio &amp; Workerd: 60s token/replay, WS drop+retry,<br/>pagination, zero central-to-auth push (DEL-20)"]
+  t4["Tier 4: Bombadil UI PBT &amp; Staging E2E<br/>Bombadil /machines &amp; approvals explorer +<br/>real staging CLI &amp; browser V4/V8/V9"]
+  t5["Tier 5: Living verify-&lt;app&gt; Skills<br/>verify-auth (CLI/orgs/open staging) +<br/>needed CLI &amp; browser person-WS journeys"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Browser Component</td>
+            <td>Rust <code>cargo test</code> + TypeScript <code>vitest</code> + <strong><code>@vitest/browser</code></strong> (real Chromium)</td>
+            <td><strong>Backend/codec:</strong> short person-link token validation (<code>profile: person-link</code>, <code>aud: central-person-link</code>, <code>exp &lt;= 60s</code>, no <code>cnf</code>), strict <code>Origin</code> &amp; WS-upgrade refusals (<code>401</code>/<code>403</code>/<code>405</code>), 512 active-allowance ceiling &amp; 1 MiB <code>ListOrganizationMachines</code> frame-budget math, typed permission/fresh-2FA refusal variants (<code>NotPermitted</code>, <code>SecondFactorRequired</code>, <code>MachineNotFound</code>, <code>MachineRevoked</code>, <code>WorkspaceNotFound</code>, <code>WorkspaceNotActive</code>, <code>AllowanceLimitReached</code>), and signed-relay <code>404</code> route deletion (<code>3c8dd21f1</code>).<br><strong><code>@vitest/browser</code>:</strong> <code>/machines</code> inventory table, 3-arm presence union (<code>connected</code>/<code>offline</code>/<code>unknown</code>), workspace allowance grant/withdraw dialogs, fresh-2FA re-prompt UI, and browser approval decide controls (disabled/loading/conflict/empty/keyboard-focus/ARIA states).</td>
+            <td><strong>Observed:</strong> Signed approval routes return <code>404</code> on both hosts at <code>3c8dd21f1</code>; hosted Tokio and Workerd conformance for <code>DEL-09</code> passed at <code>1e46aab2a</code>. <strong>Unbuilt:</strong> <code>0</code> <code>@vitest/browser</code> UI component tests exist; <code>DEL-16</code>/<code>DEL-19</code>/<code>DEL-20</code>/<code>DEL-21</code> checks are still open.</td>
+            <td><ex-badge tone="risk">Partial (0 @vitest/browser wired)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> + TypeScript <code>@hegeldev/hegel</code></td>
+            <td>Allowance state machine (<code>Absent -&gt; Active -&gt; Withdrawn -&gt; Active</code>), 512 active-allowance ceiling enforced identically across BOTH <code>SetMachineWorkspaceAllowance</code> (<code>AllowanceLimitReached</code>) AND <code>DeviceLogin</code> approval (<code>NotPermitted</code>), <code>operationId</code> idempotent replay vs <code>Conflict</code> (preserving immutable <code>workspaceId</code>/<code>state</code>/<code>updatedAtMillis</code> while <code>workspaceName</code> stays live display metadata and no-op receipts stay off public audit feeds), and approval self-decision refusal (<code>approvals/R6</code>) against an independent oracle (zero production helper imports).</td>
+            <td><strong>Unbuilt (Planned):</strong> No Rust <code>hegeltest</code> or TS <code>@hegeldev/hegel</code> property suite exists for allowance transitions, dual-path 512 cap, or person-WS approval/idempotency models yet.</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br><code>Hegel</code> + <code>Turmoil</code> Stateful WS Integration</td>
+            <td>Rust <code>hegeltest</code> + <strong><code>Turmoil</code></strong> deterministic WS simulation on <strong>BOTH Tokio and Workerd</strong></td>
+            <td>Direct person WebSocket token expiry (<code>&lt;= 60s</code>), single-use token replay refusal, HTTP admission refusal matrix (wrong/missing <code>Origin</code>, wrong <code>aud</code>/<code>cnf</code>, non-member, another-organization isolation, non-upgrade), post-upgrade malformed typed browser/wire-frame WebSocket protocol refusal/close with zero store effect, <strong>mid-commit persistence fault between allowance row, idempotency receipt, and <code>AuditRecord::MachineAllowanceChanged</code> on BOTH Tokio and Workerd</strong> (asserting exact pre/post allowance, receipt, audit, and live-admission state across rollback and retry), WS cut before effect vs WS cut after commit + idempotent <code>operationId</code> retry (<code>decide</code> and <code>SetMachineWorkspaceAllowance</code> returning first result with zero duplicate endings or duplicate audit rows), repeated <code>operationId</code> with changed payload (<code>Conflict</code>), non-destination / stale commit-time proof / connection-attributed decider checks, 512-allowance cap + fresh-2FA idempotency, batch-loaded pagination (<code>after</code>/<code>limit</code> <code>1..=100</code>, <code>stateFilter</code>), and asserting <strong>zero outbound central-to-auth-service push calls</strong> on revocation (<code>DEL-20</code> / <code>D1</code>).</td>
+            <td><strong>Partial / Unbuilt:</strong> Hosted Tokio and Workerd conformance passed for <code>DEL-09</code> at <code>1e46aab2a</code>; no <code>Turmoil</code> WS-drop/retry simulation, no mid-commit persistence fault rollback test, no <code>DEL-20</code> zero-push test, and no <code>DEL-21</code> dual-host PBT exist yet.</td>
+            <td><ex-badge tone="risk">Partial (Turmoil WS-drop, mid-commit fault &amp; DEL-19..21 open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br><code>Bombadil</code> UI PBT &amp; Staging E2E</td>
+            <td><strong>Antithesis <code>Bombadil</code></strong> temporal-invariant browser UI E2E PBT + real staging CLI &amp; browser E2E (<code>V4</code>, <code>V8</code>, <code>V9</code>)</td>
+            <td><strong><code>Bombadil</code>:</strong> Drives <code>/machines</code> and browser approvals UI across arbitrary navigation, page reloads, back/forward, double-submit, mid-flight WS disconnect/reconnect, expired-token recovery, and 2FA modal interruption, asserting zero unhandled exceptions, zero stuck loading spinners, zero illegal state transitions, AND requiring execution of at least one <strong>successful state-changing browser action for EACH covered action family</strong> — <strong>&gt;= 1 successful <code>/machines</code> workspace-allowance grant/withdraw</strong> AND <strong>&gt;= 1 successful browser approval decision</strong> — each correlated directly with its specific real host effect, paired with a separate <strong>no-op button red for EACH action family</strong> reaching its corresponding generated case (button silently ignoring click with zero errors/spinners) alongside unauthorized, conflict, unavailable, and duplicate controls.<br><strong>Staging E2E:</strong> Real signed-in browser &amp; CLI (<code>codex-router central workspaces|machines|machine allow-workspace|revoke-workspace|approvals</code>) connect directly to deployed Cloudflare &amp; Tokio Central person WebSocket.</td>
+            <td><strong>Unbuilt / Open:</strong> <code>0</code> <code>Bombadil</code> UI specs exist; live staging <code>V8</code>, direct browser cutover (<code>DEL-19</code>), push retirement (<code>DEL-20</code>), live <code>/machines</code> web UI (<code>DEL-UI-5</code>), and real connected/offline presence (currently <code>kind: 'unknown'</code>) all stay open.</td>
+            <td><ex-badge tone="risk">Unbuilt (Bombadil &amp; staging E2E open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-&lt;app&gt;</code> Skills</td>
+            <td><code>switchboard-public/.agents/skills/verify-auth/SKILL.md</code> + <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>Maps existing <code>verify-auth</code> journeys (<code>Passkey sign-in</code>, <code>Organizations</code>, <code>CLI sign-in</code>, <code>Staging sign-in</code> Open) and closes the gap in <code>verify-codex-router</code> (currently <strong>zero</strong> person-WS journeys) via two needed lasting cold-start journeys: CLI person-WS commands and browser direct person-WS + <code>Bombadil</code> exploration.</td>
+            <td><strong>Partial / Unbuilt:</strong> <code>verify-auth</code> covers local auth prerequisites; <code>verify-codex-router</code> has zero person-WS journeys today.</td>
+            <td><ex-badge tone="risk">Partial (0 person-WS journeys built)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Tier 2 Hegel + Tier 3 Turmoil + Guard Sensitivity)</summary>
+      <ul>
+        <li><strong>Concrete generators:</strong> (a) Allowance &amp; machine generator producing machines up to the exact <code>512</code> active-allowance ceiling via mixed <code>SetMachineWorkspaceAllowance</code> and <code>DeviceLogin</code> grants, withdrawals, re-activations, workspace renames (verifying live <code>workspaceName</code> refresh while immutable receipt fields stay frozen), exact <code>operationId</code> replays, conflicting <code>operationId</code> payloads, fresh vs stale 2FA timestamps, permission revocations, and paginated <code>ListOrganizationMachines</code> walks (<code>after</code>, <code>limit</code> <code>1..=100</code>, <code>stateFilter</code> <code>active</code>/<code>revoked</code>/<code>all</code>); (b) Person-WS &amp; approval generator producing short-lived tokens (<code>exp &lt;= 60s</code>), replays, bad <code>Origin</code>/<code>aud</code>/<code>cnf</code>, concurrent <code>decide</code> calls, self-decision attempts by requesting session, and mid-flight WS drops followed by idempotent retries.</li>
+        <li><strong>Independent reference oracle:</strong> Separately written pure Rust and TypeScript models with <strong>zero imports of production allowance, approval, auth-token, or SQL helpers</strong>. Computes exact expected allowance maps, audit feed entries (excluding no-op replays), 512-cap refusals, pagination cursors, and approval endings; any mismatch reports a finding and shrinks to a minimal trace.</li>
+        <li><strong>Structural compound rules (PR #40 F1 discipline):</strong> High-value boundary scenarios are constructed <em>structurally</em> rather than discarded via <code>assume()</code>: (1) machine at 511 active allowances accepts 512th then refuses 513th via both <code>SetMachineWorkspaceAllowance</code> (<code>AllowanceLimitReached</code>) and <code>DeviceLogin</code> (<code>NotPermitted</code>); (2) workspace renamed between original grant and idempotent <code>operationId</code> replay; (3) <strong>mid-commit persistence fault</strong> injected between writing the allowance row, idempotency receipt, and <code>AuditRecord::MachineAllowanceChanged</code> on both Tokio and Workerd, verifying rollback leaves exact pre-operation allowance/receipt/audit/live-admission state before clean retry; (4) WS cut <em>before</em> effect vs WS cut <em>after</em> commit followed by fresh-token reconnect and idempotent <code>operationId</code> replay (and separately with changed payload triggering <code>Conflict</code>).</li>
+        <li><strong>Run-level coverage floors:</strong> Minimum <code>250</code> pure Tier 2 sequences and <code>50</code> Tier 3 dual-host sequences per campaign, enforcing non-zero hits on BOTH Tokio and Workerd for: every allowance transition (<code>Absent-&gt;Active</code>, <code>Active-&gt;Withdrawn</code>, <code>Withdrawn-&gt;Active</code>, idempotent no-op, <code>Conflict</code>), all 7 typed refusal variants of <code>V9</code>, both 512-cap entry paths, <strong>mid-commit persistence fault rollback &amp; retry</strong>, <strong>WS cut before effect</strong>, <strong>WS cut after commit (idempotent retry returning first result)</strong>, <strong>repeated <code>operationId</code> with changed payload (<code>Conflict</code>)</strong>, <code>approvals/R6</code> self-decision &amp; non-destination / stale-permission refusals, single-use token replay refusal, and zero outbound push assertion.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate in isolated scratch: (1) fresh-2FA check (<code>SecondFactorRequired</code>), (2) permission check (<code>NotPermitted</code> for <code>organization:view</code> / <code>allowMachine</code> / <code>withdrawMachine</code> / <code>approval:decide</code>), (3) <code>approvals/R6</code> self-decision, non-destination, stale commit-time permission/proof, or payload-trusted decider attribution, (4) 512-cap check on either <code>SetMachineWorkspaceAllowance</code> or <code>DeviceLogin</code>, (5) split non-atomic allowance/receipt/audit write (caught by mid-commit fault), (6) single-use token replay check, and (7) separate UI <strong>no-op button reds for EACH action family</strong> — one making the <code>/machines</code> allowance grant/withdraw button a silent no-op reaching its generated allowance case, and a second making the browser approval decide button a silent no-op reaching its generated approval case (each with zero console errors/spinners); verify each named test/property/Bombadil probe goes red, then restore green.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N2</code>), rule (local <code>R5</code> + cross-project <code>approvals/R10</code> and <code>approvals/R6</code>), check (<code>V4</code>, <code>V8</code>, <code>V9</code>), and deliverable (<code>DEL-06</code> historical/superseded, <code>DEL-09</code>, <code>DEL-16</code>–<code>DEL-21</code>) from <code>people-without-relay/design.ts</code> is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule &amp; Need</th>
+            <th scope="col">Planned Check &amp; Deliverables</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R5</strong> (serves <strong>N2</strong>; governed by <code>D1</code>, <code>sign-in/D15</code>, <code>central-foundation/D7</code>)<br>Direct person WebSocket after auth (short person-link token, hand-written browser TS shapes, zero auth-service routing, zero central-to-auth pushes)</td>
+            <td><strong>V4</strong> (<code>DEL-16</code>, <code>DEL-17</code>, <code>DEL-18</code>, <code>DEL-19</code>, <code>DEL-20</code>; supersedes historical <code>DEL-06</code> at <code>79d4b4a79</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Owner ruling <code>D1</code> (28 Nov) + short token spec (<code>profile: person-link</code>, <code>aud: central-person-link</code>, <code>exp &lt;= 60s</code>, no <code>cnf</code>) + strict <code>Origin</code>/upgrade HTTP refusal spec + zero-push invariant.</td>
+            <td>(1) Signed-in browser (matching <code>Origin</code>, hand-written TS shapes) AND CLI connect directly to Central person WS on BOTH Tokio and Workerd, execute an <strong>exact scoped workspace call (e.g., workspace list) returning expected org rows decoded cleanly by both clients</strong>, with zero corresponding auth-relay traffic; (2) HTTP admission refusal matrix (<code>people-without-relay/design.ts:38–48</code>) explicitly proves <code>401</code>/<code>403</code>/<code>405</code> and zero admitted connection for wrong/missing <code>Origin</code>, missing/expired/replayed token, wrong <code>aud</code>/<code>cnf</code>, non-member, <strong>distinct another-organization isolation</strong>, and non-upgrade request; separately, post-upgrade malformed typed browser/wire frames produce the specified <strong>WebSocket protocol refusal / close with zero store effect</strong>; (3) revoking a machine on Central under <code>DEL-20</code> emits <strong>zero</strong> outbound central-to-auth push calls while auth service reads enrollment state on auth-initiated calls; (4) signed-relay person types/routes deleted (<code>DEL-16</code>).</td>
+            <td>Admit a replayed/expired/wrong-<code>Origin</code>/wrong-<code>aud</code>/another-org/non-member/non-upgrade request at HTTP upgrade, fail or misdecode the first workspace call in browser or CLI, accept a post-upgrade malformed typed browser/wire frame without the specified WebSocket protocol refusal/close (or with any store effect), route browser frames through auth service, emit an outbound central-to-auth push on revocation, or keep deleted signed-relay endpoints alive: <code>V4</code> fails red on both hosts.</td>
+            <td><ex-badge tone="risk">Open (0/8 ACC)</ex-badge> Interim forwarder <code>DEL-06</code> (<code>79d4b4a79</code>) superseded; <code>DEL-17</code>/<code>DEL-18</code> partly built; <code>DEL-16</code>, <code>DEL-19</code>, <code>DEL-20</code> and live staging proof remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>approvals/R10</strong> &amp; <strong>approvals/R6</strong> (serves <strong>N2</strong>)<br>Person lists, reads, and decides approvals over direct person WebSocket with idempotency, permission check, destination/commit-time enforcement, connection-attributed decider, and self-decision refusal</td>
+            <td><strong>V8</strong> (<code>DEL-09</code>, <code>DEL-18</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Approval decision state-machine &amp; ACL oracle (<code>approval:decide</code> required, no 2FA required for decision, destination scope, commit-time permission/proof recheck, connection-derived decider identity, idempotent <code>operationId</code>, requesting session refused per <code>approvals/R6</code>) + <code>404</code> signed-route deletion proof.</td>
+            <td>(1) Signed-in person with <code>approval:decide</code> (no 2FA) lists, reads, and decides waiting request on direct person WS → Central stores one ending and holding Router receives it once (and Tier 4 <code>Bombadil</code> executes <strong>&gt;= 1 successful browser approval decision</strong> correlated directly to that real host ending); (2) repeating <code>decide</code> with same <code>operationId</code> (including after mid-call WS drop) returns first result with zero second ending; (3) caller lacking <code>approval:decide</code> refused as missing permission with zero mutation; (4) requesting session attempting to decide refused (<code>approvals/R6</code>); (5) <strong>non-destination refusal:</strong> authenticated caller holding <code>approval:decide</code> targeting a request outside their destination cannot list, read, or decide it (zero leak/mutation); (6) <strong>stale commit-time proof/permission refusal:</strong> permission or proof revoked/expired between list/read and commit fails at commit with zero mutation; (7) <strong>connection-derived decider attribution:</strong> stored decider identity matches admitted connection, never caller-supplied payload text (verified via exact connection, store, and holder readbacks); (8) deleted signed approval routes return <code>404</code> on both hosts.</td>
+            <td>Allow self-decision (<code>R6</code> removed), skip <code>approval:decide</code> permission check, allow non-destination list/read/decide, honor stale pre-commit permission/proof, record caller-supplied payload decider instead of admitted connection identity, deliver duplicate ending on retry, ignore a valid browser decide click (<strong>separate browser-approval no-op button red</strong> reaching the generated approval case with zero errors/spinners), or still serve deleted signed route: named tests &amp; Hegel/Turmoil/Bombadil probes fail red.</td>
+            <td><ex-badge tone="note">Hosted Tokio &amp; Workerd conformance passed (DEL-09); staging open</ex-badge> Hosted Tokio and Workerd conformance passed at <code>1e46aab2a</code> and signed routes returned <code>404</code> at <code>3c8dd21f1</code>; live staging <code>V8</code>, Turmoil WS-drop sim, and Bombadil UI PBT remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>R5</strong> (serves <strong>N2</strong>; governed by <code>initiative/D101</code>)<br><code>ListOrganizationMachines</code> &amp; <code>SetMachineWorkspaceAllowance</code> over direct person WebSocket on Tokio and Workerd (RPC, CLI &amp; browser UI)</td>
+            <td><strong>V9</strong> (<code>DEL-21</code> + Switchboard UI <code>DEL-UI-5</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td><code>initiative/D101</code> &amp; <code>@agent-collaboration/switchboard-ui/machines</code> contract + independent allowance FSM, 512-cap/1 MiB frame-budget, fresh-2FA, mid-commit atomicity, and audit-feed oracle.</td>
+            <td>(1) <code>ListOrganizationMachines</code> (via direct WS RPC, named CLI <code>codex-router central machines</code>, and browser <code>/machines</code> UI) paginates cleanly with <code>after</code>/<code>limit</code> (<code>1..=100</code>), filters <code>active</code>/<code>revoked</code>/<code>all</code>, resolves <code>enrollmentId</code> and positive <code>enrollmentGeneration</code>, emits 3-arm presence union (<code>kind: 'unknown'</code> until M2 run-status wiring) and batch-loaded inline <code>allowedWorkspaces</code> with live <code>workspaceName</code> under 1 MiB, refusing callers without <code>organization:view</code>; (2) <code>SetMachineWorkspaceAllowance</code> (via direct WS RPC, named CLI <code>codex-router central machine allow-workspace|revoke-workspace</code>, and browser <code>/machines</code> UI with <code>Bombadil</code> executing <strong>&gt;= 1 successful <code>/machines</code> workspace-allowance grant/withdraw</strong> correlated directly to real host state) with <code>workspaceAdmin:allowMachine</code> / <code>withdrawMachine</code> + fresh 2FA executes <code>Absent-&gt;Active-&gt;Withdrawn-&gt;Active</code> atomically with <code>AuditRecord::MachineAllowanceChanged</code>, governs live workspace admission immediately, preserves immutable <code>workspaceId</code>/<code>state</code>/<code>updatedAtMillis</code> on idempotent replay (live <code>workspaceName</code>, no-op receipt off public audit feed), refuses changed payload as <code>Conflict</code>, and enforces 512-allowance cap on BOTH <code>SetMachineWorkspaceAllowance</code> (<code>AllowanceLimitReached</code>) and <code>DeviceLogin</code> (<code>NotPermitted</code>); (3) <strong>mid-commit persistence fault</strong> between allowance row, idempotency receipt, and audit row on BOTH Tokio and Workerd rolls back cleanly with exact pre/post allowance, receipt, audit, and live-admission state across rollback and retry; (4) all 7 error conditions return exact typed refusals with zero store mutation.</td>
+            <td>Remove fresh-2FA guard (<code>SecondFactorRequired</code>), drop permission check, omit 512-cap on either entry path, split allowance/receipt/audit writes across non-atomic commits (fails mid-commit fault), leak no-op replay into public audit feed, mutate store on <code>Conflict</code>, exceed 1 MiB frame budget, or make the <code>/machines</code> allowance grant/withdraw button a silent no-op (<strong>separate allowance no-op button red</strong> reaching the generated allowance case with zero errors/spinners): named tests, CLI/browser checks, Hegel/Turmoil/Bombadil probes, and red/restore controls fail red on both hosts.</td>
+            <td><ex-badge tone="risk">Open (DEL-21 &amp; UI DEL-UI-5 unaccepted)</ex-badge> Live Switchboard <code>/machines</code> UI awaits <code>DEL-UI-5</code>; real <code>connected</code>/<code>offline</code> presence awaits M2 run-status wiring (emits <code>kind: 'unknown'</code> per <code>01a22e83</code>).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-&lt;app&gt;</code> Journey Mapping</h2>
+    <p>Mapped across both <code>switchboard-public/.agents/skills/verify-auth/SKILL.md</code> and <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Passkey sign-in</strong>, <strong>Organizations</strong>, <strong>CLI sign-in</strong></td>
+            <td><code>scripts/verify-auth/{passkey-sign-in,organizations,cli-sign-in}.ts --help</code>; readiness via JWKS 200</td>
+            <td>Prerequisites on Node+SQLite &amp; workerd+D1: browser passkey/2FA auth, org membership checks, and CLI login bootstrap.</td>
+            <td>Owned temp roots, CLI caches &amp; browser contexts torn down.</td>
+            <td><ex-badge tone="done">Runnable (local auth prerequisites)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Staging sign-in</strong></td>
+            <td><code>references/staging.md</code></td>
+            <td>Deployed staging person authentication and token minting against real OAuth + 2FA.</td>
+            <td>Cleans synthetic test session only.</td>
+            <td><ex-badge tone="risk">Open until BG staging</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>CLI direct person-WS journey</strong> <em>(needed)</em></td>
+            <td><em>Needed:</em> cold-start script with <code>--help</code>; readiness via auth JWKS 200 + Central Tokio/Workerd health</td>
+            <td>Drives <code>codex-router central login</code>, <code>central workspaces</code>, <code>central machines</code>, <code>central machine allow-workspace|revoke-workspace</code> (with fresh 2FA + idempotent retry), and <code>central approvals list|read|decide</code> directly against Central person WS, asserting zero auth-service frame routing and zero central-to-auth pushes (<code>V4</code>, <code>V8</code>, <code>V9</code>).</td>
+            <td>Uses isolated Keychain/temp profile &amp; owned Central processes; tears down cleanly with evidence outside Git.</td>
+            <td><ex-badge>Needed · Lasting (0 person-WS journeys today)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> / UI · <strong>Browser direct person-WS <code>/machines</code> + approvals + <code>Bombadil</code></strong> <em>(needed)</em></td>
+            <td><em>Needed:</em> cold-start script with <code>--help</code>; readiness via JWKS 200 + UI HTTP 200 + Central WS reachable</td>
+            <td>Authenticates in real Chromium, mints <code>&lt;= 60s</code> person-link token, connects directly to Central person WS (asserting exact scoped workspace list result with zero auth-relay traffic) for <code>/machines</code> (3-arm presence, pagination, allowance grant/withdraw, 2FA prompt) and approvals decide, then runs <code>Bombadil</code> temporal-invariant exploration across reloads, double-submits, and mid-flight WS drops — requiring <strong>&gt;= 1 successful <code>/machines</code> workspace-allowance grant/withdraw AND &gt;= 1 successful browser approval decision</strong>, each correlated directly to its real host effect, and testing a separate no-op button red control for EACH action family.</td>
+            <td>Closes browser &amp; local services; retains trace/seed report outside Git.</td>
+            <td><ex-badge>Needed · Lasting</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Wire <strong><code>@vitest/browser</code></strong> (real Chromium) component/DOM/a11y tests for <code>/machines</code> inventory table, 3-arm presence union, allowance grant/withdraw dialogs, fresh-2FA modal, and browser approval decide controls</td>
+            <td>Tier 1</td>
+            <td><code>R5</code>, <code>approvals/R10</code> · <code>V4</code>, <code>V8</code>, <code>V9</code></td>
+            <td>Lasting</td>
+            <td>UI Lead / <code>switchboard-public</code></td>
+          </tr>
+          <tr>
+            <td>Build pure <strong><code>Hegel</code></strong> PBT suites (Rust <code>hegeltest</code> + TS <code>@hegeldev/hegel</code>) for allowance FSM, dual-path 512-allowance cap, <code>operationId</code> replay/conflict/audit exclusion, and <code>approvals/R6</code> self-decision refusal with red/restore guard probes</td>
+            <td>Tier 2</td>
+            <td><code>R5</code>, <code>approvals/R10</code>, <code>approvals/R6</code> · <code>V8</code>, <code>V9</code></td>
+            <td>Lasting</td>
+            <td>Central + UI Leads / <code>codex-router</code> &amp; <code>switchboard-public</code></td>
+          </tr>
+          <tr>
+            <td>Build <strong><code>Hegel</code> + <code>Turmoil</code></strong> dual-host (Tokio &amp; Workerd) deterministic WS simulation covering <code>&lt;= 60s</code> token expiry, single-use replay, bad <code>Origin</code>/<code>aud</code>/<code>cnf</code>, mid-call WS drop + idempotent retry, batch pagination, and zero central-to-auth pushes (<code>DEL-20</code>)</td>
+            <td>Tier 3</td>
+            <td><code>R5</code>, <code>approvals/R10</code>, <code>approvals/R6</code> · <code>V4</code>, <code>V8</code>, <code>V9</code></td>
+            <td>Lasting</td>
+            <td>Central Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Install and wire Antithesis <strong><code>Bombadil</code></strong> temporal-invariant UI E2E PBT for <code>/machines</code> &amp; approvals UI (reloads, back/forward, double-submit, WS disconnect/reconnect, token expiry, 2FA modal interruption)</td>
+            <td>Tier 4</td>
+            <td><code>R5</code>, <code>approvals/R10</code> · <code>V4</code>, <code>V8</code>, <code>V9</code></td>
+            <td>Lasting</td>
+            <td>UI Lead / <code>switchboard-public</code></td>
+          </tr>
+          <tr>
+            <td>Complete <code>DEL-16</code> (delete signed-relay TS types), <code>DEL-19</code> (direct browser WS cutover), <code>DEL-20</code> (retire central-to-auth push), <code>DEL-21</code> (<code>ListOrganizationMachines</code> &amp; <code>SetMachineWorkspaceAllowance</code>), run live staging <code>V4</code>/<code>V8</code>/<code>V9</code>, and add cold-start CLI + browser person-WS Tier 5 journeys</td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>N2</code>, <code>R5</code>, <code>approvals/R10</code>, <code>approvals/R6</code> · <code>V4</code>, <code>V8</code>, <code>V9</code></td>
+            <td>Lasting</td>
+            <td>Central, Sign-in, UI &amp; Mac Leads / both repos</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>0 / 8</code> deliverables accepted; direct browser cutover (<code>DEL-19</code>), push retirement (<code>DEL-20</code>), and signed-relay TS deletion (<code>DEL-16</code>) still open</td>
+            <td>Owner ruling <code>D1</code> (28 Nov) superseded the merged interim forwarder <code>DEL-06</code> (<code>79d4b4a79</code>); remaining M1 Track A cutover deliverables await implementation and dual-host verification.</td>
+            <td>Central + Sign-in + UI Leads</td>
+          </tr>
+          <tr>
+            <td>Live staging <code>V8</code> (person WS approvals) and <code>V4</code>/<code>V9</code> CLI &amp; browser journeys unrun</td>
+            <td><code>DEL-09</code> passed hosted Tokio and Workerd conformance at <code>1e46aab2a</code> and signed routes returned <code>404</code> at <code>3c8dd21f1</code>, but live staging <code>V8</code> deployment and owner-auth verification have not run yet.</td>
+            <td>Staging + Mac + Sign-in Leads + Owner</td>
+          </tr>
+          <tr>
+            <td>Live <code>connected</code> / <code>offline</code> machine presence calculation</td>
+            <td><code>DEL-21</code> emits the agreed 3-arm presence union with <code>kind: 'unknown'</code> (per <code>01a22e83</code>) until M2 machine-link run-status wiring populates live presence.</td>
+            <td>M2 Central / Mac Leads</td>
+          </tr>
+          <tr>
+            <td>Switchboard web UI <code>/machines</code> &amp; topology consumption (<code>DEL-UI-5</code>), <code>@vitest/browser</code>, and <code>Bombadil</code></td>
+            <td>Live web UI consumption awaits <code>DEL-UI-5</code> after <code>DEL-21</code> merges; neither <code>@vitest/browser</code> nor <code>Bombadil</code> is installed or wired in <code>switchboard-public</code> yet.</td>
+            <td>UI Lead (<code>switchboard-public</code>)</td>
+          </tr>
+          <tr>
+            <td>Zero person-WS journeys in <code>verify-codex-router/SKILL.md</code></td>
+            <td>No cold-start CLI or browser direct person-WS script exists yet in the living verification skills.</td>
+            <td>Verifier + Mac/UI Leads</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

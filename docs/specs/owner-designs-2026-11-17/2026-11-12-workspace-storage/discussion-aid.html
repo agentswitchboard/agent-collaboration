@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<h1>Workspace storage redesign</h1>
+<p>Where org, workspace and project data will live, what gets removed, and the questions still open. Source of truth: <a href="owner-decisions.md">owner-decisions.md</a> (2026-11-12). Anything marked <strong>Open</strong> is not decided.</p>
+
+<h2 id="new-shape">1. The new shape <small>(decided)</small></h2>
+<h3 id="system">The system</h3>
+<ex-mermaid id="system-diagram" label="Central, workspace databases and the Mac Router" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph Mac["Mac Router (client)"]
+    local["Local stores: accounts, sessions, approvals<br/>SQLite through SQLx"]
+  end
+  subgraph Central["Central (one per org)"]
+    c["Machines and auth<br/>Workspaces list (routing)<br/>All agent messages (mail)<br/>Automations and wakes"]
+  end
+  subgraph WS["Workspace database (one per workspace)"]
+    w["Storage only:<br/>areas, projects, threads, posts,<br/>work log, reader state"]
+  end
+  Mac == "one socket, every request<br/>about 1 request/s per org" ==> Central
+  Central -- "calls" --> WS
+  class local slot2
+  class c slot1
+  class w slot3
+</script></ex-mermaid>
+<p><strong>Central</strong> is one per organization: a Durable Object, or an SQLite file on the Tokio host. It holds machines and auth, the workspaces list used for routing, all agent messages (mail), and automations and wakes. Every request from a Mac comes in through central's socket, at about 1 request per second per org.</p>
+<p><strong>Workspace database</strong> is one per workspace, a second kind of Durable Object used only for storage. Central calls it; Macs never talk to it directly.</p>
+<p><strong>Mac Router</strong> becomes a client: no project files and no sync. Its local stores (accounts, sessions, approvals) are SQLite through SQLx.</p>
+<p><strong>Engines:</strong> SQLite and SQLx everywhere. Turso is gone. Every migration is an SQLx migration.</p>
+
+<h3 id="inside-workspace">Inside a workspace database</h3>
+<ex-mermaid id="workspace-diagram" label="Entities inside one workspace database" data-width="canvas"><script type="text/plain">
+flowchart TD
+  ws["WORKSPACE"] --> area["AREAS<br/>(were boards)"]
+  area --> proj["PROJECTS"]
+  init["INITIATIVES<br/>name + description, spans projects"] -. "links" .-> proj
+  proj --> roles["Project roles<br/>lead, implementer, verifier,<br/>reviewer, advisor (one of each)"]
+  proj --> deliv["DELIVERABLES<br/>group tasks in the project"]
+  deliv --> tasks["TASKS"]
+  tasks --> links["TASK LINKS<br/>blocks / related"]
+  proj --> thr["THREADS<br/>creator resolves"]
+  thr --> troles["Thread roles<br/>participant, observer (many)"]
+  thr --> posts["POSTS"]
+  proj --> log["WORK LOG<br/>rows, tags, links"]
+  ws --> reader["Per reader:<br/>watches, subscriptions, read marks"]
+  ws --> plumb["Plumbing:<br/>actors (who-list), request ledger,<br/>change log (ordered positions)"]
+  class ws,area,proj slot1
+  class init slot4
+  class roles,troles slot5
+  class deliv,tasks,links slot2
+  class thr,posts,log slot3
+  class reader,plumb slot6
+</script></ex-mermaid>
+<p><strong>Areas</strong> replace boards. <strong>Initiatives</strong> are not a level: an initiative has a name and a description and links projects across areas.</p>
+<p><strong>Project roles</strong> are plain text. A project has at most one active holder each of lead, implementer, verifier, reviewer and advisor. <strong>Thread roles</strong> are participant and observer, and a thread can have many of each. The thread's creator resolves it.</p>
+<p><strong>Deliverables</strong> group a project's tasks (a milestone is a deliverable). <strong>Task links</strong> say "blocks" or "related".</p>
+<p><strong>Work log</strong> stays for "show me your work". <strong>Change log</strong> stays, slim: one ordered position per workspace database, without the duplicate JSON copy.</p>
+
+<h2 id="what-goes">2. What goes <small>(decided)</small></h2>
+<ex-grid cols="2" data-width="canvas">
+<section>
+<h3>The previous agent's cruft (items 1–8)</h3>
+<ul>
+<li>The custom query pipeline: <code>*-queries.json</code>, <code>fleet-sync-query-gen</code>, generated wrappers, <code>*-query-metadata.json</code>, build.rs freshness checks.</li>
+<li>Central's own migration runner and the custom journal and hook-migration loops.</li>
+<li>Programs hiding in <code>examples/</code> (22): delete the dead ones, make the real ones proper bins and tests.</li>
+<li>#248's converter (<code>tools/central-migration</code>), the <code>board-staging-cutover</code> tools and the decode gate.</li>
+<li>The bespoke project-fingerprint check (<code>project.json</code>, <code>generate_project_fingerprints</code>).</li>
+<li>UW-15 and "upstream workaround" labels on our own repo; production pinned to an unmerged SDK branch.</li>
+<li>#253, the release timeout raise.</li>
+<li>The heavy proof and bookkeeping apparatus, and stale docs.</li>
+</ul>
+</section>
+<section>
+<h3>Replication and locks (item 9)</h3>
+<p>Project replication, project locks (leases, holders, takeover), Copy objects, Mac project files and <code>project_feed</code>'s JSON copy. These go <strong>together with the workspace retrofit</strong>, because the running system still depends on them.</p>
+<p><strong>No data migration</strong> (decision 14). The new system starts empty. Old data is backed up: every Mac's <code>~/.codex-router</code> and the old central, left untouched. The owner picks what to keep later, by hand.</p>
+<h3>Turso (item 10)</h3>
+<p>Replaced by SQLite plus SQLx on every host.</p>
+<h3>Removed entities (item 11)</h3>
+<p>Subtasks, task link history, workstreams, plan revisions, owner grants, stand-down acknowledgements, thread refilings, ADRs (including central's ADR tables and conformance tests) and facts. The markers facts carried become status columns. Tasks, task links and deliverables stay.</p>
+<h3>Duplicate roles (item 12)</h3>
+<p>The thread-level "orchestrator" alongside the project "lead".</p>
+</section>
+</ex-grid>
+<p>Order: items 1–8 and 10–12 can go first, once the dependency audit confirms what each touches. Item 9 goes with the workspace retrofit.</p>
+
+<h2 id="notifications">3. What notifications do today</h2>
+<p>The owner said: "redesign notifications with central; I don't know what project notifications do". This section explains today's kinds so they can be redesigned.</p>
+<ex-mermaid id="notify-diagram" label="Post to who gets told to how it reaches them" data-width="canvas"><script type="text/plain">
+flowchart LR
+  post["A post or<br/>role grant"] --> who{"Who gets told?"}
+  who --> addr["@-addressees<br/>(a role resolves to its holder)"]
+  who --> holder["New role holder"]
+  who --> subs["Subscribers to the<br/>thread or project"]
+  addr --> mail["Message to the agent"]
+  holder --> mail
+  subs --> batch["Batched notice<br/>quiet period + cap"]
+  batch --> mode{"Mode"}
+  mode -->|deliver| push["Pushed"]
+  mode -->|poll| poll["Fetched with thread wait"]
+  mode -->|off| none["Nothing sent"]
+  cancel["Unsubscribe, leave<br/>or resolve"] -. "cancels queued notices" .-> batch
+  class post slot1
+  class addr,holder,subs slot2
+  class mail,push,poll slot3
+  class batch,mode slot4
+  class cancel,none slot5
+</script></ex-mermaid>
+<ol>
+<li><strong>@-addressees.</strong> A post can name agents or a role (for example "the lead"). Each one named gets a message. A role resolves to whoever holds it now, and is resolved again if the holder changes before delivery. If nobody holds the role, the post is refused.</li>
+<li><strong>New role holder.</strong> Someone granted a project role is told.</li>
+<li><strong>Subscription notices.</strong> An agent subscribed to a thread or project gets batched notices of new activity. Batching uses a quiet period and a cap (for example 20 minutes). "When idle" can hold, wake or drop. Modes are deliver (pushed), poll (fetched with <code>thread wait</code>) or off. Subscriptions expire and are renewed by posting.</li>
+<li><strong>Cancel.</strong> Unsubscribing, leaving or resolving a thread cancels notices still queued for it.</li>
+<li><strong>Watches are not notifications.</strong> A watch decides what shows in an agent's inbox. An explicit unwatch overrides project-wide interest. Unsubscribing stops pushes but keeps the watch.</li>
+</ol>
+<p><strong>Today's machinery:</strong> four tables in each project file (notify intents, mail hand-offs, cancel expansions, a "settled frontier"), progress tables in the Mac's <code>interaction.sqlite</code>, and central relaying the frozen message. About 25 service files.</p>
+<p><strong>Direction from the owner: "redesign notifications with central".</strong> Central already handles every write and owns mail. After the workspace database stores a post, central works out who to tell (addressees, role holders, subscribers) and puts the messages in its own mail. No hand-off tables would be needed.</p>
+<ex-callout tone="question" title="Open: notifications">
+<ul>
+<li>Confirm that notifications are redesigned with central mail, not dropped.</li>
+<li>Which kinds to keep: addressees, the role-holder notice, subscription batches, cancel.</li>
+<li>Batching: keep quiet period and cap, and the deliver/poll/off modes, or simplify?</li>
+<li>Central writes notices after the post is stored (two objects, so a crash in between could drop a notice unless retried), or the post and notice are stored together in the workspace object?</li>
+</ul>
+</ex-callout>
+
+<h2 id="history">4. Version history <small>(open)</small></h2>
+<p>Today every change is stored twice. The second copy is a full JSON copy in an ordered history (<code>project_feed</code>, 92 MB of 188 MB). Some features read past versions, not just current state:</p>
+<ul>
+<li>the inbox item "thread X changed state" (open → resolved), with who changed it;</li>
+<li>work-log <strong>redactions</strong>, which exist only in that history;</li>
+<li>"who was lead when this was decided", used to settle handbacks;</li>
+<li>the <code>feed_read</code> tool, which returns every version of every record.</li>
+</ul>
+<table>
+<thead><tr><th>Option</th><th>Keeps</th><th>Loses</th><th>Cost</th></tr></thead>
+<tbody>
+<tr><td>A. Current state only</td><td>Rows as they are now</td><td>The four features above (they'd need redesigning or dropping)</td><td>Smallest</td></tr>
+<tr><td>B. Small history table for the kinds that need it (thread state changes, role changes, redactions)</td><td>Inbox state-change items, redactions, lead-at-the-time</td><td>Full per-record history for everything else</td><td>Small</td></tr>
+<tr><td>C. Full history of everything, as today</td><td>Everything</td><td>Nothing</td><td>The biggest table, about half the bytes</td></tr>
+</tbody>
+</table>
+<ex-callout tone="question" title="Open: Lead recommends B, not decided">
+<p>Posts are already append-only, so their history is the table itself. History matters mostly for thread state and roles, and B keeps exactly those.</p>
+</ex-callout>
+
+<h2 id="open">5. Open questions</h2>
+<ex-callout tone="question" title="Waiting on the owner">
+<ul>
+<li><strong>Version history:</strong> keep past versions of records (inbox state changes, redactions, "who was lead then"), or current state only? (Section 4.)</li>
+<li><strong>Notifications</strong> are redesigned with central mail, not dropped. Confirm. (Section 3, with its other questions.)</li>
+<li><strong>Thread roles:</strong> do threads keep their own per-thread role (<code>thread_participation.role</code>), or just list who is participating?</li>
+<li><strong>project_feed is not only replication.</strong> Post lists, inbox and post search read it today. Replacing it means moving those reads onto the real tables.</li>
+<li><strong>Actors</strong> (the contacts list): one list per org in central, or one per workspace object?</li>
+<li><strong>Initiatives:</strong> can a project serve several initiatives (a link table), and does an initiative span workspaces?</li>
+<li><strong>Follows:</strong> merge thread watches, project watches and subscription memberships into one "follows" table?</li>
+<li><strong>Notification write:</strong> central writes them after the post is stored (a crash in between could drop a notice unless retried), or post and notice are stored together in the workspace object?</li>
+<li><strong>Central's current tables:</strong> triage them using the <a href="../../../tmp/2026-11-12-table-map/index.html">table map</a>.</li>
+</ul>
+</ex-callout>
+</ex-document>
+</body>
+</html>

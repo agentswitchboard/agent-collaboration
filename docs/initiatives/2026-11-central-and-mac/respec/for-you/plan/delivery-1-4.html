@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1.4 · A command-line client for a person</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a> · <a href="milestone-1.html">Milestone 1 · The typed relay and its TypeScript are gone</a></p>
+<h1>1.4 · A command-line client for a person</h1>
+<ex-callout title="What it is" tone="tldr">
+<p>One Rust command that connects as you, lists your workspaces over the websocket, and reconnects by itself when the five-minute connection closes. Later calls (create, look up) are added to it.</p>
+</ex-callout>
+<p><strong>Stands:</strong> partly built. Built this morning; the Lead has not read it yet. It reads the login the Node owner tool saved, so two programs write one credential until a Rust login exists.</p>
+<p><strong>Needs first:</strong> <a href="delivery-1-1.html">1.1 Central accepts a person on a websocket</a>, <a href="delivery-1-3.html">1.3 Sign-in passes a person's websocket through</a>. <strong>Needed by:</strong> <a href="delivery-1-6.html">1.6 Workspace calls on the websocket, relay deleted</a>.</p>
+<h2 id="steps">What will be done</h2>
+<ex-markdown id="steps-table" label="Every step and where it stands"><script type="text/markdown">
+| Step | State |
+| --- | --- |
+| New crate with the connection as one state machine | built, unread |
+| Command: list workspaces | built, unread |
+| Proof against staging | waits on sign-in's route being on |
+</script></ex-markdown>
+<h2 id="decisions">Decisions in this delivery</h2>
+<ex-markdown id="decisions-table" label="Each decision, whose it is, and whether it is made"><script type="text/markdown">
+| Decision | Whose | State |
+| --- | --- | --- |
+| A Rust login to replace the Node owner tool: now, or later? | yours | open |
+</script></ex-markdown>
+<p>Each of your decisions gets its picture (what exists today, the options, what you would see differently) on this page before you are asked. Those pictures are not drawn yet.</p>
+<h2 id="design">Design</h2>
+<p>Not written yet. It is written before this delivery starts.</p>
+</ex-document>
+</body>
+</html>

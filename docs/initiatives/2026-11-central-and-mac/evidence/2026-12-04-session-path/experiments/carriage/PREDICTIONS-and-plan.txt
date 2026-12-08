@@ -1,0 +1,76 @@
+Carriage experiment, notes written before the first measured run (2026-12-04, ~08:55 local).
+
+Predictions from the brief:
+1. With no loss all ways are within 5 ms of each other at the median, except C, which adds about half its interval.
+2. At 1% loss S has a p99 delay near one round trip above its median; D with K = 256 cuts that by more than half.
+3. U behaves like D for delay and costs several times more bytes and packets.
+4. S-ack improves the burst pattern's worst case and little else.
+5. In the queueing condition D is no better than S, and may be worse, because datagrams queue behind the cap without expiring.
+6. D-only at 5% loss with K = 64 gets stuck at least once in a 60-second run at 363 pieces a second.
+
+My own, before running:
+7. Forced loss of the last piece before a silence (taildrop): D and U gain nothing over S, because the next datagram or stream
+   that would repair the gap comes 3 s later; every way recovers through the probe timeout. S-ack may shorten that slightly.
+8. The D-only view with K = 64 at 47 pieces/s of 23 B gets stuck under bursty loss (runs of 3 to 5 packets = 69 to 115 bytes > 64).
+9. C cuts packets per second at 363 pieces/s to about 50 (C20) and 20 (C50) and wire bytes per text byte by several times.
+
+What would mean what:
+- If D's p99 at 1% loss is within the repeat spread of S's, the overlapping tail does not shorten the tail in this setup.
+- If U's p99 is far above D's, per-stream setup or stream credit is costing time (open_wait events are logged).
+- If D is worse than S in the queueing condition, the datagram queue is adding delay (no age limit).
+
+Plan: RTT 50 matrix first (all ways, all loss cells, three rates, 5 reps), then the queueing condition, then D-only 60 s,
+then RTT 20, then RTT 150 if time allows (the brief says drop U then 150 ms first if short).
+Every condition runs all eight ways side by side at the same time with the same relay seed per repeat (control interleaved).
+
+--- Phone profile addition (written 2026-12-04 ~09:30, before any phone run) ---
+Profile: RTT 300 (150 ms each way) with per-packet uniform jitter of +-30 ms in each direction (relay keeps packets in
+arrival order, so jitter never reorders); bursty loss 5% overall in runs of 3 to 8 packets, both directions; cap 256 KiB/s
+with a 64 KiB tail-drop queue; one 2 s total outage (both directions) 15 s after the relay's first packet. 30 s of text.
+Ways: S, S-ack, D256, C50, U256. Rates: 47/s x 23 B and 363/s x 5 B. 5 repeats, all ways side by side.
+Lead's predictions:
+ P7-phone: D256 keeps stalls over 250 ms to fewer than half of S's, outside the outage itself.
+ P8-phone: after the outage every way is current again within two round trips (600 ms) of the link returning.
+My own:
+ P10: at 363/s D256 is worse than S on the phone profile (its ~96 KB/s of datagrams exceeds what Cubic allows under 5% loss at 300 ms).
+ P11: U256 at 363/s falls seconds behind, as at RTT 150.
+Recovery measures: (a) catch-up = time after the link returns until every piece produced before it returned is shown;
+(b) time after the link returns until the shown text is again no more than 250 ms behind (first moment lag <= 250 ms).
+
+--- Added AFTER the first phone series (09:25), not a prediction ---
+In the first phone series a loss run was a count of packets, so a run that started just before the outage (or during a
+probe back-off) kept dropping the sparse probe packets that came seconds apart. One S run never recovered and was closed
+by the 30 s idle timeout. Series "phone2" repeats the profile with one change: a loss run ends if no packet arrived for
+100 ms, and the outage ends any loss run. Both series are reported; the change was made after seeing the first results.
+
+--- Follow-up series "dg" (written 2026-12-04 ~09:40, before implementing or running) ---
+Ways: S, DG (one datagram per 20 ms wall-clock tick when the text grew: [u64 start][last K bytes], K=128; K=256 also at
+363/s), DG+R (DG plus a repeat of the last datagram 30 ms and 100 ms after it when no new text came). DG and DG+R keep the
+per-piece ordered stream fallback. Each under Cubic (default) and BBR (quinn congestion::BbrConfig default, sender and receiver).
+Conditions: RTT 50 + 1% random; RTT 150 + 5% random; phone profile (as phone2: loss runs end after 100 ms idle);
+burst + taildrop at RTT 50 and 150. 5 repeats, all ways of a condition side by side with S-Cubic.
+Lead's predictions:
+ P9: at 363/s DG within 15 ms of S at the median on the 50 ms link and p99 cut by more than half; at 150 ms / 5% DG p99 < 400 ms.
+ P10: DG+R taildrop p99 < one-way + 150 ms (i.e. < 175 at RTT 50, < 225 at RTT 150), where S is at 154 and 404 ms.
+ P11: phone: S-BBR has fewer than half the >250 ms stalls of S-Cubic; DG+R-BBR has the fewest of all.
+ P12: DG wire bytes per text byte < 6 at 47/s and < 4 at 363/s.
+My own:
+ P13: at 47/s with K=128, DG wire cost is about 1 + 128*... i.e. ~ (S 2.8) + 47 datagrams of ~170 B / 1081 B/s text ~ 7.4 -> P12 fails at 47/s;
+      at 363/s ~ 7.6 + 50*170/1815 ~ 12 -> P12 fails at 363/s too (S alone is already 7.6 there).
+ P14: DG adds up to 20 ms of tick wait to the datagram path, so where DG repairs a loss the repaired piece arrives ~10 ms later than D's.
+
+--- Adaptive-tick series "ad" (written 2026-12-04 ~09:50, before implementing or running) ---
+CA: one ordered stream; text gathered and written on a tick = clamp(conn.rtt()/2, 20 ms, 150 ms), re-read every tick.
+DGA: same tick; each tick with new text sends one datagram [u64 start][last 128 B] and writes the new bytes to the ordered
+stream (not per piece); when the text pauses the last datagram is repeated once 1 tick and once 3 ticks after it.
+Each under Cubic and BBR; S-Cubic and C50-Cubic in the same rounds. Conditions: phone (phone2 loss model), RTT150 5%,
+RTT50 1%; both text rates; 5 repeats.
+Lead's predictions:
+ P13: phone, Cubic: CA and DGA have no more >250 ms stall time outside the outage than C50; DGA has a lower p99 outside the outage than C50.
+ P14: RTT50 1%: CA median within 15 ms of S; DGA p99 under half of S's.
+ P15: phone, BBR: DGA has the lowest p99 of all ways.
+My own:
+ P16: on the phone profile the CA/DGA tick sits at the 150 ms clamp most of the time (smoothed RTT 300+ ms), so CA's median
+      is about 75 ms above S's there, and above C50's.
+ P17: DGA at 363/s under Cubic sends far fewer packets than DG128 did (one packet per tick for both datagram and stream bytes
+      is not guaranteed; expect about 2 packets per tick), so its wire bytes per text byte fall well below DG128's 12.3.

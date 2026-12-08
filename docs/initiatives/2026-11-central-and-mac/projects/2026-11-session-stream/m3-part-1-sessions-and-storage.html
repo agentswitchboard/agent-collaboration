@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Part 1: sessions in the Router, what is saved, and what the Router gives the daemon</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>Sessions in the Router: what is saved, and what the Router gives the daemon</h1>
+<p>Part 1 of <a href="m3-whole.html">M3, whole</a>. Written on 6 December 2026, revised after two checks.</p>
+
+<ex-callout title="Provisional design, 6 December" tone="risk">
+  <p>Converging; not ready to build from. Your decisions of 6 December are in. M4's scope waits on D22 to D27 (which TUI commands join M4); building also waits on D46 (a stop when the disk cannot write), your yes on five homes, the compiled app with real agents on two Macs, and Central pieces not designed yet. Reviewed independently throughout 6 December; each pass and its verdict are in the work log.</p>
+</ex-callout>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>Every session is one stream in the Router, and only the Router writes it. Lasting events are saved one at a time into a numbered log in SQLite, with the readable view and the search entry in the same save; text still being written is saved in batches about 100 ms apart; live text goes to readers before it is saved, so a Router crash can lose live text that was not yet saved. The read calls give the daemon what a screen needs (inspect, a page, a follow, a search, waiting approvals); the saved tables, the read calls shared with the other parts, and whether they are correct and fast enough are proposed below (Sol's candidate, shown in a model); they still need typed structure and planned checks.</p>
+</ex-callout>
+
+<h2 id="asked">What you asked for</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Requirement</th><th>Your words</th></tr></thead>
+<tbody>
+<tr><td>An event log, saved and streamed, in SQLite</td><td>"I thought the system should use an event log, persisted and streamed." "SQLite, good, that's settled." (2 Dec)</td></tr>
+<tr><td>Materialized for search</td><td>"An event-log based system that has materialization for searching." (2 Dec) "This is core work." (6 Dec)</td></tr>
+<tr><td>One typed stream feeding storage and the gateway's clients; only the Router writes</td><td>"A typed session via the Router … going to any clients of the gateway and our own persistence system." (26 Nov) "The Router writes." (2 Dec)</td></tr>
+<tr><td>Text saved while it streams</td><td>"I thought we should save the live text at X interval in an intermediate table?" (5 Dec) "Live streaming can live save to SQLite." "So we are saving partials with batches in a separate column, then committing at the end?" (6 Dec)</td></tr>
+<tr><td>One id forever, no lost links</td><td>"We can keep the provider id and still also have our own ordered UUIDv7." (2 Dec) "We still have UUIDv7 at one place forever; make sure we lose no correlation to any systems and their own ids." (6 Dec)</td></tr>
+<tr><td>A pipeline with compression in it</td><td>"Think of things as a pipeline with zstd included or we won't be able to design it." (2 Dec)</td></tr>
+<tr><td>Read fast, without the agent. My reading: the saved past reads back after a restart.</td><td>"Should be fast." (2 Dec) "M3 had session storage, so where is that?" (6 Dec)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="writer">The writer: three paths</h2>
+<ex-mermaid id="p1-writer" label="One writer: live text goes to readers before any save; text in progress goes to a draft journal and lasting events to the numbered log, both in batches flushed to disk; a lasting event is shown only after its batch succeeds"><script type="text/plain">
+flowchart TB
+  agent["Agent"]
+  writer["One writer for the whole log,<br/>every session<br/>gives each item its id and place"]
+  hot["Live text<br/>sent to readers<br/>before any save"]
+  subgraph file["SQLite: the Router's one log file"]
+    direction TB
+    draft["Text in progress<br/>a draft journal per open part<br/>flushed every 100 ms"]
+    log["Lasting events<br/>numbered log + view + search<br/>one flushed batch"]
+  end
+  shown["Shown as confirmed<br/>only after its batch succeeds"]
+  agent --> writer
+  writer --> hot
+  writer --> draft
+  writer --> log
+  log --> shown
+  class agent slot1
+  class writer slot2
+  class hot slot3
+  class draft slot4
+  class log slot5
+  class shown slot6
+</script></ex-mermaid>
+<p>Only the Router writes. A lasting event is confirmed, and shown, only after the batch that holds it has been flushed to disk (a forced save; proposed, D39). Live text is not a save: it reaches your screen before any save, and a power cut can lose what came after the last flush.</p>
+<p>Two words used below. <strong>A part:</strong> one piece of a message as the screen draws it: a block of text, of thinking, or a tool call. <strong>An attempt:</strong> one run at producing a part; a replay gets its own drafts.</p>
+<details>
+<summary>What one flushed batch holds (proposed)</summary>
+<ul>
+  <li>The event, the session's head, the view row, the search entry and any removal of draft rows, together.</li>
+  <li>A power cut loses only work since the last flush: text in progress and events not yet confirmed. Nothing a reader was told is confirmed is ever lost, and no event number is ever reused.</li>
+  <li>The first text of a part waits for its opening event's batch to be flushed to disk.</li>
+  <li>The draft tick targets 100 ms; it is not an upper bound (in the model, 12 to 50 of 400 draft changes were older than 100 ms when flushed).</li>
+  <li>Drafts must not starve: each open part's oldest draft is served within a bound even while lasting events keep arriving, and a group's work and bytes are capped. When drafts are overdue, the Router shows recording as behind (your D41: the 100 ms is a target): no new prompt, steer or queue change for that session (a turn already running finishes); a stop is still accepted. Whether a stop is still sent once when the disk cannot write at all is yours to decide (<a href="m4-driving.html#yours-disk-stop">D46</a>).</li>
+  <li>A lasting event is flushed to disk as soon as it waits (your <a href="decisions.html#D40">D40</a>).</li>
+</ul>
+</details>
+
+<h3 id="one-message">One message, from start to end</h3>
+<ex-mermaid id="p1-one-message" label="One message: its opened event is flushed to disk and confirmed before its first text is shown; live text and draft batches run side by side; then one flush finishes the message"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant S as SQLite
+  participant T as Readers
+  A->>R: message starts
+  R->>S: flush: event 5, message opened
+  R->>T: event 5, confirmed
+  Note over R,T: the first text waits for this
+  par live text
+    A->>R: pieces of text
+    R->>T: live text, before it is saved
+  and every 100 ms
+    R->>S: flush: draft journal rows
+  end
+  A->>R: message ends
+  R->>S: one flush: the finish
+  Note over R,S: final text, event 6, view row,<br/>search entry; drafts deleted
+  R->>T: event 6, message finished
+</script></ex-mermaid>
+<p>The first text of a part waits for its opening event's batch to be flushed to disk. Then the two middle paths run side by side: live text to readers, and draft batches to SQLite.</p>
+
+<h3 id="draft-place">Where the text in progress sits</h3>
+<ex-callout title="Your idea of 6 December" tone="note" icon="chat-circle">
+  <p>"I was thinking an event log that's moved … pros and cons? Why, why not? Does that make sense?" Yes: the design below is that idea, a draft journal that moves into the log when the part finishes.</p>
+</ex-callout>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The draft journal</th><th>Proposed</th></tr></thead>
+<tbody>
+<tr><td>Where it is</td><td>A table in the log's file. Never numbered, never in a pinned page, never in search.</td></tr>
+<tr><td>One per</td><td>Open part and attempt.</td></tr>
+<tr><td>Each row</td><td>An ordinal with no gaps, the version of the text it extends, a kind (replace or append), its size and encoding. A gap, a stale or a duplicate row is refused inside the save.</td></tr>
+<tr><td>A part the agent rewrites</td><td>A tool call's rolling content writes a bounded replace and retires the older rows in the same save. Rows and bytes are bounded.</td></tr>
+<tr><td>Finish is the move</td><td>One flush to disk writes the final body, the event, the view row and the search entry, and deletes the drafts. After a crash there is either the open part with its drafts or the finished item, never both.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Status: your idea, measured in a model.</strong> For text that only grows, append wrote about a ninth of the bytes (1.2 MB against 10.7 MB for a 384 KiB message); for a part the agent rewrites the two are the same; no timing win is claimed. Both layouts gave the right text through append, append, replace, append, and 99 double-kill schedules for each layout, 396 kills in all, passed (at statement boundaries, not during a flush to disk or a power cut). <strong>Append is in M3 for growing text, after the replace row:</strong> one replace row per part first, as the reference, then append once the same crash and size tests pass on the product; a rewritten part stays replace.</p>
+<p>The batches are not numbered events: deleting them would break follows and pins, and keeping them would store every body twice.</p>
+<details>
+<summary>The comparison of layouts, and the earlier model</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The comparison: layout</th><th>What a restart brings back</th><th>What it costs</th></tr></thead>
+<tbody>
+<tr><td><strong>Overwrite one row</strong> (the starting point: one replace row per part)</td><td>The saved text, read straight from its row</td><td>Kept apart from the index of finished items; rewrites the growing text on each save</td></tr>
+<tr><td>Append batches (in M3 for text that only grows, after the replace row)</td><td>The batches, read back in order</td><td>Smaller writes in some cases; more rows, harder to correct; cleared on finish</td></tr>
+<tr><td>A column on the item's row</td><td>The saved text, read straight from the row</td><td>Ties each batch to the indexed view of finished items</td></tr>
+</tbody>
+</table>
+</div>
+<p>In an earlier model test (4 unfinished messages, 40 saves each), all three layouts brought back the tested message's 80 KiB (81,920 bytes) after the model undid the save and reopened the store. Overwriting one row writes more temporary journal data (2.5 MB against 0.8 MB for appending batches; growth only, no rewrite case, no flush to disk), takes about 0.15 ms per save of all four messages, and is the simplest to recover.</p>
+<details>
+<summary>The exact numbers</summary>
+<p>Sol's model: 4 open items, 40 synthetic 100 ms ticks replayed without pacing, 3 repeats. All three layouts recovered the tested message's 80 KiB (81,920 B) after the model undid the save and reopened the store, refused old or late batches, and kept the finished message.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Layout</th><th>Growth of SQLite's write-ahead journal</th><th>Typical save, across repeats</th></tr></thead>
+<tbody>
+<tr><td>Overwrite one row</td><td>2,517,352 B</td><td>0.135 to 0.157 ms</td></tr>
+<tr><td>Append batches</td><td>819,912 B</td><td>0.080 to 0.106 ms</td></tr>
+<tr><td>Column on the item's row</td><td>2,356,672 B</td><td>0.154 to 0.165 ms</td></tr>
+</tbody>
+</table>
+</div>
+<p>The journal growth is its logical size, not bytes physically written, and there is no power-cut claim. An earlier test did kill and reopen the writer for real (1,240 crash cases passed).</p>
+<p>Earlier timing at 100 ms: with the overwrite row, lasting events waited 0.89 ms typical and 96.20 ms for the slow one in a hundred, against 0.97 and 127.88 ms with no batches; appending batches gave 0.90 and 520.15 ms. These do not rank the layouts by cause. One held batch delayed a lasting save by about 161 ms, and a 100 ms timer recovered 2,047 of 2,392 B from a save 320 ms old. So the design sets a budget for how old the saved text may get and measures it, rather than promising at most 100 ms of loss.</p>
+</details>
+</details>
+
+<h2 id="ids">One id forever</h2>
+<ex-mermaid id="p1-id-chain" label="The chain of ids: the session address, turn, group, item and part, the agent's ids beside the item, and the screen's ids derived from group, item and event"><script type="text/plain">
+flowchart TB
+  central["Central<br/>the session's portable id<br/>the enrolled Mac's id"]
+  ref["Session address<br/>machine id + session id"]
+  turn["Turn<br/>id given when it starts"]
+  group["Group<br/>one message on the screen"]
+  item["Item<br/>the Router's UUIDv7<br/>never changes"]
+  agentids["The agent's own ids, beside it<br/>message id · tool-call id<br/>its session id"]
+  part["Part<br/>a piece of the item"]
+  event["Events<br/>each change to an item<br/>numbered in its history"]
+  screen["What your screen draws<br/>message, part and row ids"]
+  central --> ref
+  ref --> turn
+  turn --> group
+  group --> item
+  item --- agentids
+  item --> part
+  item --> event
+  group -.->|message id| screen
+  part -.->|part id| screen
+  event -.->|row ids| screen
+  class central slot1
+  class ref slot2
+  class turn slot3
+  class group slot4
+  class item slot4
+  class agentids slot5
+  class part slot3
+  class event slot5
+  class screen slot6
+</script></ex-mermaid>
+<p>Proposed: each link in the picture is stored, so from what is on the screen you can reach the agent's own id and back. Whether each agent's ids arrive completely is still to be checked on real turns. Central handles sign-in, which sessions you may read, which Mac has each, and approvals; session text never passes through it.</p>
+
+<h3 id="every-id">The ids that matter</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The id</th><th>Who gives it</th><th>What it keeps linked</th></tr></thead>
+<tbody>
+<tr><td>Central's session id</td><td>Central, when the session is registered: a time-ordered id (UUIDv7)</td><td>The session, even after it moves to another Mac</td></tr>
+<tr><td>Session address: machine id + session id</td><td>The machine id is Central's id for the enrolled Mac</td><td>Where the session runs now; with a generation beside it, so an old machine is blocked after a move</td></tr>
+<tr><td>Item, turn and event ids</td><td>The Router, once (UUIDv7; events also get a number in their history)</td><td>Each version of an item, each page, search hit and part on the screen</td></tr>
+<tr><td>The agent's own ids, beside them</td><td>The agent, when it gives them</td><td>Updates from the agent, and finding the agent's own record</td></tr>
+<tr><td>Command request and receipt ids</td><td>Your device gives the request id; the Router gives the receipt</td><td>Retry and status; the receipt is an event in the session's log (your D33), from M4</td></tr>
+</tbody>
+</table>
+</div>
+<p>The address form machine id + session id is the one you decided for the command-line identity call (initiative <a href="../../decisions.html#D124">D124</a>); the same address form is proposed here. A session can move machines because Central keeps which Mac has it (initiative <a href="../../decisions.html#D111">D111</a>).</p>
+<details>
+<summary>Every id, in full</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The id</th><th>Who gives it</th><th>Where it is kept</th><th>What it must stay linked to</th></tr></thead>
+<tbody>
+<tr><td>Session address</td><td>The pair machine id + session id; the machine id is Central's id for the enrolled Mac</td><td>With the attachment generation beside it, so a session can move machines</td><td>The session wherever it now runs</td></tr>
+<tr><td>The agent's session id</td><td>The agent</td><td>Its original text, with the agent kind, endpoint and the machine it first ran on</td><td>Loading, restoring and interrupting it in the agent. The same text on two agents or machines cannot name a session that moves.</td></tr>
+<tr><td>The agent's message id and tool-call id</td><td>The agent, when it gives one</td><td>Beside the Router's item and group, one kind of id at a time</td><td>Updates, refilling a page, matching a tool to its approval. One agent message can become several parts or groups.</td></tr>
+<tr><td>The agent's input, turn or operation id</td><td>The agent, when it reports one; the Router gives its own input and operation ids on arrival</td><td>Beside the first attempt</td><td>Sending and repair. A replayed turn must never be read as new words from you.</td></tr>
+<tr><td>The session's id on this Mac and in Central</td><td>The Router, if it needs one before registering; Central gives the portable UUIDv7 on registration</td><td>The Router keeps Central's id with its own; Central owns which machine holds the session</td><td>The list of logs, routing, search and your view. A portable id survives a move and does not quietly point at another history.</td></tr>
+<tr><td>Machine id, installation id and attachment generation</td><td>Central gives the enrolled Mac's id and owns the enrolment and its generation; the Router gives its own installation id on first start, kept apart</td><td>Credentials in their own database; the log keeps only public references</td><td>Routing, matching to the agent, blocking an old machine after a move. A new enrolment never makes new ids for the history.</td></tr>
+<tr><td>Item, group and turn ids</td><td>The Router: an item and group id once, when the item first arrives; a turn id when the turn starts (UUIDv7)</td><td>The log, with the item's first place and order, its group and turn, and the agent's ids beside it</td><td>Each version of the item, each page, search hit and part on the screen. A late tool stays at its first place.</td></tr>
+<tr><td>Event id and event number</td><td>The Router's writer, inside the save</td><td>The log: the event id is the key, the number is unique within one history</td><td>Replay, search and the moment a page is read at. A correction is a new event; the item keeps its id.</td></tr>
+<tr><td>History id and run id</td><td>The Router: a saved history id with its generation; a run id for positions held only in memory</td><td>History in the log; run in memory</td><td>Continuing a follow, and refusing a stale page. A new history after a destructive reset.</td></tr>
+<tr><td>Page position, follow id, request and attempt, view revision, link generation</td><td>The Router gives the moment and position; the gateway and shim give their own read ids and attempts</td><td>In memory, unless resuming them is supported</td><td>What the screen has, and who sent what. Reading a page never moves the follow's position.</td></tr>
+<tr><td>Text in progress: part, version, byte offset</td><td>The Router, for each open item and part</td><td>The text-in-progress row holds the last saved text</td><td>Finishing correctly. An old offset or an old part is never applied after the finish.</td></tr>
+<tr><td>OpenCode message, part and event ids; the draft id of a prompt you type</td><td>The shim derives them from the group, item and event; the client makes its own draft id</td><td>In the shim</td><td>Pages, the event stream, added rows and revert. The draft row is dropped once the real one is placed.</td></tr>
+<tr><td>Command request, receipt and approval ids</td><td>Your device gives the request id before sending; the Router gives the receipt once; the Router gives an approval's request id and Central owns the decision</td><td>The receipt is an event in the session's log (your D33), from M4</td><td>Retry and status, where a turn lands, an exact interrupt or answer. An uncertain result stays "unknown" and is not re-sent because someone asked for status.</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<details>
+<summary>Read in the source</summary>
+<p>The full table shortens the first table in Sol's identity inventory, <code>tmp/2026-12-06-unknowns/sol/IDENTITIES.md</code>, with Sol's corrections of round 60. Its anchors:</p>
+<ul>
+  <li>Owner authority: Session D16 in <code>design-decisions.ts</code>, and your words of 6 Dec 11:55 in <code>handoffs/m3-m4-lead-notes/owner-words.md</code>.</li>
+  <li>The address form: initiative D124 in <code>initiative-decisions.ts</code> (the command-line identity call: the machine id is Central's enrolled id, the Router's installation id is reported apart, and the address is machine id + session id).</li>
+  <li>Agent session restore: <code>crates/acp-client-runtime/src/agent_session_client/provider_session_restore.rs:122</code>.</li>
+  <li>Agent message and tool ids today: <code>crates/acp-client-runtime/src/provider_item_projection.rs:320</code> and <code>:355</code>.</li>
+  <li>Replayed turns and cancel operations: <code>crates/acp-client-runtime/src/owner_session_replay.rs:63</code>; <code>crates/codex-router-host/src/provider_acp_delivery_route/provider_active_turn_cancel.rs:44</code>.</li>
+  <li>Central's session id: <code>crates/fleet-actor-identity/src/session_register_service.rs:182</code>; Sessions project <code>design.ts:749</code> and <code>:209</code>.</li>
+  <li>Installation id given on first start: <code>crates/switchboard-credentials-store/src/machine_identity_store.rs:85</code>; Mac Cutover <code>design.ts:413</code>; initiative D110 in <code>initiative-decisions.ts:2667</code>.</li>
+  <li>Approval request ids given by the Router: <code>crates/switchboard-approval-custody/src/ports.rs:37-45</code>.</li>
+  <li>Item, group and turn ids: Session D25 (<code>design-decisions.ts:362</code>), R25 (<code>design.ts:146</code>), <code>crates/switchboard-session-payloads/src/session_item.rs:9</code>.</li>
+  <li>Events and numbers: R34 and R24 (<code>design.ts:208</code>).</li>
+  <li>History and run: <code>crates/switchboard-session-calls/src/lib.rs:14</code>.</li>
+  <li>Page and follow positions: Sol round 54, <code>tmp/2026-12-05-partner/sol/round54/FINDINGS.md:12</code>.</li>
+  <li>Text in progress: <a href="session-design-from-the-evidence.html">Session design from the evidence</a>, "three positions".</li>
+  <li>OpenCode ids: Sol round 2, <code>tmp/2026-12-05-partner/sol/round2/FINDINGS.md:21</code>.</li>
+  <li>Commands and receipts: <a href="session-design-proposal.html">Session design proposal</a>, targets and the receipt choice.</li>
+</ul>
+</details>
+<p>Commands will need a request id and a receipt. The format leaves room now for an event to name the request that caused it, so driving adds to the log rather than changing saved events. You decided the receipt is an event in the session's log (D33); it arrives with M4.</p>
+
+<h2 id="reads">The read calls</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Call</th><th>What the reader sends</th><th>What comes back</th><th>What a retry does</th></tr></thead>
+<tbody>
+<tr><td><strong>inspect</strong></td><td>The session address, and the history it expects</td><td>Ready, saved or live; the current history; the newest saved number; what the session supports. It never starts the agent.</td><td>Reads the current state again</td></tr>
+<tr><td><strong>a page</strong>: the newest, older than a place, or around a place</td><td>A new pin or one it holds; which page; a limit in items and bytes</td><td>The pin and its point N; whole items as of N, each with its place, revision and the message it belongs to; what the page covers; where the next older or newer page starts, or that there is no more</td><td>The same pin gives the same items. A lost first request may take a new N only if nothing was shown yet; otherwise start again. An expired pin, an item too large, or a hit that changed or is gone is said plainly.</td></tr>
+<tr><td><strong>follow</strong></td><td>The first time: after the page's point N. On a resume: after the last point our plugin saw the screen's store holding.</td><td>Saved events after that point, in order; then whole live text and its updates</td><td>Resumes from the last point our plugin saw the screen's store holding; if that is in doubt (a lost report or a reconnect), from a fresh first page instead (proposed). Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#applied">see part 3</a>.</td></tr>
+<tr><td><strong>search</strong></td><td>The words, within the sessions you may read</td><td>A bounded list of current hits: session, history, item, place, revision, the field that matched, a line of text</td><td>A new search can see newer state. Picking a hit takes a fresh page around it and checks it again.</td></tr>
+<tr><td><strong>waiting approvals</strong>, as the history saw them at N</td><td>The same pinned scope as the page or follow</td><td>Only that a wait opened or closed, as of N (<a href="#approvals-at-n">below</a>)</td><td>Reading never answers a wait</td></tr>
+</tbody>
+</table>
+</div>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>After a loss</th><th>What happened</th><th>What the screen does</th><th>What you see</th></tr></thead>
+<tbody>
+<tr><td><strong>It continues</strong></td><td>No report was lost and the position is confirmed.</td><td>Live text resumes right after that position.</td><td>Text keeps arriving; nothing else changes.</td></tr>
+<tr><td><strong>A fresh start</strong></td><td>A reconnect, a lost report, or unknown coverage.</td><td>A fresh first page at the newest point is confirmed; older pages the screen had loaded are dropped and read again when you scroll to them.</td><td>A notice that the view was refreshed.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Not promised in M3: keeping your scroll position, or a jump to the start, across such a refresh; when a refresh interrupts a jump or drops loaded history, our plugin says "history refreshed; jump again" (<a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#applied">part 3</a>).</p>
+<p>M4 adds one more read: the waiting prompt queue (<a href="m4-driving.html#queue">M4 page</a>).</p>
+<h3 id="call-endings">How a call can end</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Ending</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td><strong>Success</strong></td><td>The whole reply arrived and was checked, with its end mark</td></tr>
+<tr><td><strong>Refused</strong></td><td>Not yours to read, an admission that is wrong or expired, a version not supported, or a bad request. It does not say whether the session exists.</td></tr>
+<tr><td><strong>Start again</strong></td><td>You may read it, but the history, attachment, pin or run is no longer valid; the reason is given</td></tr>
+<tr><td><strong>Unavailable</strong></td><td>The Router is repairing, the store has a fault, or the authority cannot be reached; ask again after recovery</td></tr>
+<tr><td><strong>Cancelled or timed out</strong></td><td>Ended on the reader's side</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Who may read (your D43).</strong> Every read call is allowed only for sessions in the caller's readable workspaces; anything else is refused with no hint that it exists; search returns only those sessions; a revoked membership ends a live follow at once.</p>
+<p>A dropped link is not an answer: the reader throws away the unfinished reply and asks again.</p>
+<ex-mermaid id="p1-open-session" label="Opening a session: inspect, a page as of event N, a follow after N, then live text"><script type="text/plain">
+sequenceDiagram
+  participant S as Screen side
+  participant D as Daemon
+  participant R as Router
+  S->>D: open this session
+  D->>R: inspect
+  R->>D: ready
+  D->>R: page, newest
+  R->>D: newest page, as of event N
+  D->>S: the page
+  D->>R: follow, after N
+  R->>D: events N+1, N+2 and on
+  R->>D: live text
+  D->>S: events and live text
+</script></ex-mermaid>
+<p>Opening a session is these calls in order. The page and the follow meet at one event number, N.</p>
+<p><strong>Pages and whole messages.</strong> The Router and the link page in items, bounded in bytes. The screen needs whole messages. The shim asks the gateway for item pages until the messages it will hand over are complete, and only then answers the screen; one very large message can take more than one item page.</p>
+
+<h3 id="join">How a page and the live stream join</h3>
+<ex-mermaid id="p1-join" label="A page is read as of moment N and the follow starts after N, so saved history has no gap and no repeats"><script type="text/plain">
+flowchart TB
+  log["The session's log<br/>events 1 to N,<br/>then N+1 and on"]
+  cut["One moment: event N"]
+  page["Page<br/>whole<br/>items<br/>as of N"]
+  follow["Follow<br/>each<br/>saved<br/>event<br/>after N"]
+  screen["The screen<br/>saved history<br/>with no gap<br/>and no repeats"]
+  log --> cut
+  cut --> page
+  cut --> follow
+  page --> screen
+  follow --> screen
+  class log slot5
+  class cut slot2
+  class page slot1
+  class follow slot3
+  class screen slot6
+</script></ex-mermaid>
+<p>Opening a session picks one moment N: the page shows saved history up to N, and the follow starts right after N. Without pinning N, 179 of 200 simulated runs briefly showed a mixed-up view; pinning N had none. This is shown in a model, not yet on the real Router.</p>
+<p><strong>Proposed: pin the view at N.</strong> Merging pages by each item's revision also came out clean, if the page waits until the follow has caught up (Gemini's alternative; Sol's model shows it). Pinning is chosen because its promise is simpler to state and test; merging is the fallback if reading as of N proves costly.</p>
+<p>A reader's position is which session, which history of it, and the last event the screen has actually applied. On the wire this also names which attachment of the session it is, and pages and live text each carry their own version. A pin is held for a bounded time; when it expires the reader is told and asks again.</p>
+<details>
+<summary>What the join must also handle (proposed)</summary>
+<ul>
+  <li>The pin names the session, its history and which Mac holds it, and when it expires. Positions held only in memory also name the Router's run, so they are refused after a restart.</li>
+  <li>Three things are kept apart: the last event the screen applied, which pages the screen holds, and which version of live text it has.</li>
+  <li>The page and the start of the follow are taken together, with any approvals waiting at that moment. How the session's own record of a waiting approval and Central's list of approvals are kept in step, when a session opens and while it changes, is proposed (two clocks: what the log saw, what Central says now; see the <a href="m4-driving.html#approvals">M4 page</a>); Central's list of approvals for one session is still missing.</li>
+  <li>A long read continues in bounded pieces. A page that arrives late is merged by each item's revision; removed items are marked, not silently dropped.</li>
+  <li>Updates to items the screen has not loaded are kept up to a bound; past it, the screen fetches again.</li>
+  <li>The versions an open pin needs are kept, indexed, until the pin expires, without holding a long read open on SQLite.</li>
+</ul>
+</details>
+<details>
+<summary>The exact numbers</summary>
+<p>Sol's model: Python SQLite 3.54.1, 200 generated runs per design with duplicated, reordered and dropped events, replay on reconnect, pages across updates and repeated corrections, separate read and write connections. No real TUI and no agent. The runs test that the screen ends right, not how often a problem happens.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Design</th><th>Ends right / each event applied once</th><th>Runs that showed a mixed-up view</th></tr></thead>
+<tbody>
+<tr><td>Pin the view at N</td><td>200/200, 200/200</td><td>0</td></tr>
+<tr><td>Merge by revision</td><td>200/200, 200/200</td><td>179</td></tr>
+<tr><td>Merge by revision, page waits for the follow</td><td>200/200, 200/200</td><td>0</td></tr>
+<tr><td>Deliberate mistake: a page moves the follow's position</td><td>90/200, 5/200</td><td>157</td></tr>
+<tr><td>Deliberate mistake: a page overwrites newer rows</td><td>97/200, 200/200</td><td>197</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<details>
+<summary>How we got here</summary>
+<p>The independent review of 6 December found that how a page joins the live stream was not designed (its first blocker; Sol's review F1 and F5). Sol then built the model above.</p>
+</details>
+
+<h3 id="places">What names a place</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Name</th><th>What it is</th><th>How long it lasts</th></tr></thead>
+<tbody>
+<tr><td><strong>Session address</strong></td><td>The enrolled Mac's id from Central and the session's portable id, with the attachment generation beside it</td><td>Follows the session; Central decides where it is, and a reconnect never makes a new session id</td></tr>
+<tr><td><strong>History</strong></td><td>An id the Router gives and saves</td><td>Kept across an ordinary restart; a destructive replacement makes a new one, and an old number is never accepted in the new history</td></tr>
+<tr><td><strong>Fixed place of an item</strong></td><td>Given once in a history; a message has its own fixed place and its members in order</td><td>For the life of the history, whatever is updated later</td></tr>
+<tr><td><strong>Position</strong></td><td>Session address, attachment generation, history and event number; zero means before the history</td><td>A position held only in memory also names the Router's run, and is never honoured after a restart</td></tr>
+<tr><td><strong>Pin</strong></td><td>A short token the Router gives one reader: the session, the history, the Router's run, the newest saved number N, and when it expires</td><td>Until it expires. Each use is checked; it gives no permission of its own and holds no read open on SQLite.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A position from before a restart is honoured only in a history that was saved; a position from a replaced history gets "start again".</p>
+
+<h3 id="limits">Proposed starting limits</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Limit</th><th>Proposed, not measured</th></tr></thead>
+<tbody>
+<tr><td>A page</td><td>At most 64 items and 512 KiB</td></tr>
+<tr><td>Gathering whole messages in the shim</td><td>Up to 4 MiB</td></tr>
+<tr><td>A pin lasts</td><td>5 minutes</td></tr>
+<tr><td>Pins per connection</td><td>8</td></tr>
+<tr><td>Search</td><td>At most 2,000 hits per query, 50 per page</td></tr>
+</tbody>
+</table>
+</div>
+<p>If one message cannot fit, the reader is told "too large"; nothing is cut silently.</p>
+
+<h3 id="approvals-at-n">Waiting approvals at N</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What</th><th>Where it comes from</th></tr></thead>
+<tbody>
+<tr><td>That a wait opened, and that it closed</td><td>The log, as of N</td></tr>
+<tr><td>The offer, the answer, any secret</td><td>Never in the log</td></tr>
+<tr><td>The list a person can act on</td><td>Central</td></tr>
+</tbody>
+</table>
+</div>
+<p>The log is not a second approval service: it keeps only what the session saw. Approvals you can act on are on the <a href="m4-driving.html#approvals">M4 page</a>.</p>
+
+<h2 id="search">Search</h2>
+<ex-mermaid id="p1-search" label="Search: words in, hits out, pick one, the gateway asks for the page around that place, and the Router checks the hit is still current"><script type="text/plain">
+sequenceDiagram
+  participant S as Screen side
+  participant G as Gateway
+  participant R as Router
+  S->>G: search, these words
+  G->>R: search
+  R->>G: hits: session, item, place, a line
+  G->>S: hits
+  Note over S: you pick one hit
+  S->>G: open this hit
+  G->>R: page around that place
+  alt item unchanged
+    R->>G: the page, with the hit in it
+  else item changed since
+    R->>G: the page, with the current text
+  else item gone, or no longer yours to read
+    R->>G: the hit has expired
+  end
+  G->>S: the answer
+</script></ex-mermaid>
+<p>Search runs only over sessions you may read and returns a bounded list. A hit names its session and history, the item, its place, which field matched, the item's revision and an optional line of text. The search index is updated in the same save as the event, and an item's old text leaves the index when the item is replaced (proposed).</p>
+<p>A hit names its place in the session, and the gateway asks the Router for the page around that place. A script run (<a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#search">part ③</a>) showed the unchanged screen cannot jump to a hit in the middle. Proposed: the hit opens in our plugin's own page, and "open in the transcript" works up to 600 messages from the newest.</p>
+<p>Which text is searchable was researched on 2 December (<a href="specification.html#D31">D31</a>) and you decided it on 6 December (<a href="m3-whole.html#yours">M3, whole</a>): messages plus what each tool was asked.</p>
+
+<h2 id="restart">After a restart</h2>
+<ex-mermaid id="p1-restart" label="After a restart: open turns and items are closed as interrupted before any reader is served"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  [*] --> Starting
+  Starting --> Closing: open<br/>turns found
+  Starting --> Serving: none<br/>open
+  Closing --> Serving: all closed<br/>as<br/>interrupted
+  Serving --> [*]
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>State</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td>Starting</td><td>The Router opens the log. No reader is served yet.</td></tr>
+<tr><td>Closing</td><td>Each open turn and item is closed as interrupted, each with its last saved text.</td></tr>
+<tr><td>Serving</td><td>The session reads back, pages and search included, without starting the agent.</td></tr>
+</tbody>
+</table>
+</div>
+<p>On a test store with real kills (not the real Router): with saves 100 ms apart, 460 of 621 bytes of an unfinished item came back; with none, 0.</p>
+<h3 id="failures">When things fail (proposed)</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What fails</th><th>What you see</th><th>How it recovers</th></tr></thead>
+<tbody>
+<tr><td><strong>The store is busy</strong></td><td>A few bounded retries. Nothing counts as saved until the save is known to be done; recording shows as delayed, with the last confirmed state and live text marked provisional.</td><td>The failed save is undone and tried again with the same event. If it is unclear whether it was saved, the Router looks for that exact event.</td></tr>
+<tr><td><strong>The disk is full, or the file is damaged</strong></td><td>No new confirmed saves; the store shows as unavailable. Reads and search never answer "empty", and nothing is made up.</td><td>Once there is room or the file checks out, the saved part is matched exactly. What cannot be matched is marked as a gap. A history is never deleted or replaced on its own.</td></tr>
+<tr><td><strong>A power cut</strong></td><td>Only work since the last flush to disk is lost: text in progress and events not yet confirmed. Nothing you were told is confirmed is lost, and no event number is reused.</td><td>Proof for M3, the storage half: a real power cut on a test machine, cut before, during and after a flush and a checkpoint, with an independent record of what was generated, confirmed and done (session-stream V35). The commands half is checked with M4 (session-stream V36). A process kill proves the save is all-or-nothing, not that it is on the disk.</td></tr>
+<tr><td><strong>The disk stalls</strong></td><td>The oldest unflushed work gets older than 100 ms; recording shows as behind.</td><td>Readers are told; no new prompt, steer or queue change for that session (a turn already running finishes) until the flushes catch up; a stop is still accepted. Whether a stop is still sent once when the disk cannot write at all is yours to decide (<a href="m4-driving.html#yours-disk-stop">D46</a>).</td></tr>
+<tr><td><strong>Killed before the save</strong></td><td>Nothing new is confirmed; the open item, the old search entry and the text in progress are still there.</td><td>Repaired from the last saved text</td></tr>
+<tr><td><strong>Killed after the save, before readers are told</strong></td><td>The finished event, its view, its search entry and the removed text in progress are all saved together.</td><td>The same event is sent again at the same number; it is never finished twice.</td></tr>
+<tr><td><strong>Killed again during repair</strong></td><td>No reader is served until every open item, turn and old wait is repaired.</td><td>Each repair checks the item is still open and saves exactly one "interrupted" event. Repairs already saved are skipped next time.</td></tr>
+<tr><td><strong>A pin expires, or the Router restarts, mid-page</strong></td><td>"Expired" or "start again"; the unfinished page is thrown away. Rows already shown are marked as last checked.</td><td>A new pin at the item you are looking at (or the newest, if it is gone). Older positions in pages are dropped.</td></tr>
+</tbody>
+</table>
+</div>
+<ex-callout title="Sol's honest limit" tone="risk">
+  <p>If the Router dies while the disk is failing, some agent output cannot be recovered and cannot be counted. The store being unavailable is shown; it is never shown as empty.</p>
+</ex-callout>
+
+<h2 id="pipeline">The pipeline, with compression in it</h2>
+<ex-mermaid id="p1-pipeline" label="The pipeline: live items in memory, numbered plain event rows, then sealed compressed frames"><script type="text/plain">
+flowchart TB
+  live["Live items in memory"]
+  subgraph stored["Saved in the session's log"]
+    direction TB
+    draft["Draft journal"]
+    rows["Numbered event rows<br/>plain"]
+    sealed["Sealed into<br/>compressed frames"]
+  end
+  reader["A reader<br/>cannot tell which form<br/>an event is in"]
+  live --> draft
+  live --> rows
+  rows -->|later, once a turn has ended| sealed
+  stored --> reader
+  class live slot1
+  class draft slot4
+  class rows slot5
+  class sealed slot2
+  class reader slot6
+</script></ex-mermaid>
+<p>In the approved cut (<a href="../../decisions.html#D127">initiative D127</a>), M3 keeps event bodies plain and each event names its encoding, so sealing old turns into compressed frames, and later shipping them off the Mac, can be added without changing saved events. That later work has a home (Session DEL-17).</p>
+
+<h2 id="tables">The saved tables (proposed)</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Table</th><th>What it keeps</th></tr></thead>
+<tbody>
+<tr><td><strong>Sessions and their histories</strong></td><td>The session's workspace id (given by Central when the session is registered; a local-only session has none and is invisible to remote readers), the session's ids here and in Central, where the agent came from, its attachment, its history, the newest saved number, the next fixed place, and a mark for repair after a crash</td></tr>
+<tr><td><strong>The item log (numbered events)</strong></td><td>Each entry is an item at one version; the view is an index over it, built in the same save and rebuildable from it; nothing is cleared when the view is built; only drafts are deleted when a part finishes. Each numbered fact, never changed, with its versioned body, the item, message and turn it belongs to, and what caused it if known</td></tr>
+<tr><td><strong>Items, messages and turns, with the agent's ids</strong></td><td>Each one's fixed place, its state, a pointer to its latest event, and the agent's original ids</td></tr>
+<tr><td><strong>Text in progress: the draft journal</strong></td><td>One journal per open part and attempt; each row has an ordinal, the version it extends, a kind (replace or append), its size and encoding, and when it was captured and saved</td></tr>
+<tr><td><strong>Approvals the session saw</strong></td><td>A private id, the Router's run, the local state and a pointer to its event</td></tr>
+<tr><td><strong>Search</strong></td><td>The chosen finished fields, the item and revision each came from, and the word index; an old entry is removed in the same save</td></tr>
+<tr><td><strong>Receipt events (M4)</strong></td><td>A command's receipt as events in this log (your D33): no place among the messages, not searchable</td></tr>
+<tr><td><strong>The waiting list (M4)</strong></td><td>Queued prompts, rebuilt from those events; no place in the history until delivered</td></tr>
+<tr><td><strong>Large prompt bodies (M4)</strong></td><td>A prompt too large for one item, kept by reference and saved before its receipt (rule R78)</td></tr>
+</tbody>
+</table>
+</div>
+<p>M3's log holds no receipt events, no waiting-list index and no stored bodies; those rows arrive with M4. M3 keeps only the room: each event names its format version and has room for the request that caused it and who sent it (<a href="m4-driving.html">M4 page</a>).</p>
+<p><strong>One log file for the whole Router, not one per session</strong>, so search can cross sessions. This is how the Lead reads your <a href="specification.html#D32">D32</a> ("its own database file, with its own single writer").</p>
+<h3 id="save-order">One save, in order</h3>
+<ol>
+  <li>Begin the batch.</li>
+  <li>Add the events, with the next numbers.</li>
+  <li>Update the view and the search entry.</li>
+  <li>Delete the drafts of any part that finished.</li>
+  <li>Move the history's newest saved number.</li>
+  <li>Commit, flushed to disk.</li>
+  <li>Only then tell readers the events are confirmed.</li>
+</ol>
+<p>Proposed: one SQLite save, so a reader never sees half of it (shown in a model, not yet on the real Router). On macOS "flushed to disk" means SQLite's write-ahead journal with full sync and the full flush on, for checkpoints too; the check verifies the calls were made and succeeded, not just the setting.</p>
+<ex-callout title="Gap" tone="risk">
+  <p>Not on this page yet: how long things are kept.</p>
+</ex-callout>
+
+<h2 id="settled">What is settled, what is open</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+<tbody>
+<tr><td>SQLite; the log in its own file; the Router's id with the agent's beside it</td><td>Settled by your decisions (2 and 6 Dec)</td><td>You; the Lead recorded them</td><td>Settled</td></tr>
+<tr><td>The page and follow join; text in progress coming back after a crash; a late batch refused; search entries replaced with their item</td><td>Shown in a model, not yet on the real Router</td><td>Sol</td><td>The same checks on the real Router</td></tr>
+<tr><td>Cost of reading as of N, save times and how old saved text gets, under real load</td><td>Open</td><td>Sol (model and test store)</td><td>Measure on the real Router, from the agent to the screen</td></tr>
+<tr><td>Agents' ids across a restart; whole messages across item pages; landing on a hit mid-session</td><td>Ids and whole messages: open. The hit landing: a script run in part ③ showed our plugin's own page, and opening in the transcript up to 600 messages; the compiled app is open</td><td>Sol (source only); an Opus helper (part ③)</td><td>Run real Claude, Cursor and Antigravity turns through the real TUI, and the hit landing in the compiled app</td></tr>
+<tr><td>Saved before shown; how strong a save must be; which text is searchable; flush now or on the tick; a target or a hard limit; where a command's receipt lives</td><td>All decided by you on 6 December (D28, D38, D31, D40, D41, D33)</td><td>Sol; the Lead</td><td>Settled; the proofs are the checks on this page</td></tr>
+<tr><td>A pinned page, or merging by revision with a wait for the follow</td><td>Proposed: pinned. Sol would switch if reading history proves too slow.</td><td>Sol; Gemini proposed the merge</td><td>Measure on long mixed sessions on the real Router</td></tr>
+<tr><td>Leave room for commands: events carry the request id that caused them and who sent it</td><td>Proposed; the receipt's home is decided (your D33)</td><td>Sol; the Lead</td><td>The M4 kill tests on the real Router</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+<summary>Every row, in full</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+<tbody>
+<tr><td>SQLite for the log</td><td>Settled by your decision (2 Dec)</td><td>You; the Lead recorded it</td><td>Settled</td></tr>
+<tr><td>The log has its own file (<a href="specification.html#D32">D32</a>)</td><td>Settled by your decision (2 Dec)</td><td>You; the Lead recorded it</td><td>Settled</td></tr>
+<tr><td>The Router's id with the agent's beside it</td><td>Settled by your decision (2 and 6 Dec)</td><td>You; the Lead recorded it</td><td>Settled</td></tr>
+<tr><td>Does a page pinned at N join the follow with no gap and no repeats?</td><td>Shown in a model, not yet on the real Router</td><td>Sol</td><td>The real join, what the screen publishes, and its cost, on the real Router</td></tr>
+<tr><td>Do all three text-in-progress layouts bring back the same bytes after a simulated crash?</td><td>Shown in a model, not yet on the real Router</td><td>Sol</td><td>Kills on the real Router</td></tr>
+<tr><td>Can a late batch bring text back into a finished item?</td><td>Shown in a model that it cannot; not yet on the real Router</td><td>Sol</td><td>The same check on the real Router</td></tr>
+<tr><td>Are an item's versions kept per history, and the follow's position kept apart from the page's?</td><td>Shown in a model and read in source; not yet on the real Router</td><td>Sol</td><td>The real join on the real Router</td></tr>
+<tr><td>Does replacing an item replace its search entry?</td><td>Shown in a model; who may search was not tested</td><td>Sol</td><td>Search with permissions on the real Router</td></tr>
+<tr><td>What does reading as of N cost while the writer is busy, including expiry and asking again?</td><td>Open</td><td>Sol (model only)</td><td>Measure pinned pages on the real Router during heavy saving</td></tr>
+<tr><td>How long a save takes and how old saved text gets under real load, with kills</td><td>Open</td><td>Sol (model and test store)</td><td>Measure on the real Router, from the agent to the screen</td></tr>
+<tr><td>Does a reader see a lasting event before or after it is saved? How strong must a save be?</td><td>Decided by you on 6 December: saved, then shown; a forced save in batches every 100 ms</td><td>Sol</td><td>Proof: a real power cut on a test machine (session-stream V35)</td></tr>
+<tr><td>Which text is searchable</td><td>Decided by you on 6 December: messages plus what each tool was asked</td><td>The Lead (research of 2 Dec)</td><td>Settled</td></tr>
+<tr><td>Where a command's receipt lives</td><td>Decided by you on 6 December: an event in the session's log (<a href="decisions.html#D33">D33</a>)</td><td>You; Sol kill-tested the options at 128 crash points</td><td>The kill tests on the real Router</td></tr>
+<tr><td>How completely each agent's own ids arrive, and survive a restart</td><td>Open</td><td>Sol (source only)</td><td>Check on real Claude, Cursor and Antigravity turns, replayed across a restart</td></tr>
+<tr><td>The real TUI's first page against its events: whole messages, repeated pages, reconnecting from what the screen applied</td><td>Open. What the screen applied: observation tested at store level. Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#applied">see part 3</a>.</td><td>Sol</td><td>Run with the real TUI</td></tr>
+<tr><td>Landing on a hit in the middle of a session in the unchanged screen</td><td>A script run (part ③): it cannot jump to a hit in the middle. Proposed: our plugin's own page, and "open in the transcript" up to 600 messages</td><td>Gemini; Sol</td><td>The same in the compiled app (<a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#search">part ③</a>)</td></tr>
+<tr><td>Search limited to readers of the session, and landing on a hit whose item has changed</td><td>Open</td><td>Sol</td><td>Test search with permissions</td></tr>
+<tr><td>A second crash while closing open turns; a failing store</td><td>Proposed (<a href="#failures">the failures table</a>); shown in a model, not yet on the real Router</td><td>Sol</td><td>Kill the Router during the repair, on the real Router</td></tr>
+<tr><td>A pinned page, or merging by revision with a wait for the follow</td><td>Proposed: pinned. Sol would switch if reading history proves too slow.</td><td>Sol; Gemini proposed the merge</td><td>Measure on long mixed sessions on the real Router</td></tr>
+<tr><td>Measure pinned pages (newest, older, around) on long mixed sessions while the writer and its checkpoints run, against merging by revision: typical, slow one in a hundred and worst times, bytes kept, expiry and asking again, and what the screen really applied, with the load beside each</td><td>Open</td><td>Sol</td><td>The measurement on the real Router</td></tr>
+<tr><td>Measure text in progress saved 100 ms apart, overwrite against append, with turns at once and a large tool: how old the saved text gets, the writer's queue, and the time from a confirmed event to the screen, with kills at aged moments and a second repair</td><td>Open</td><td>Sol</td><td>The measurement on the real Router</td></tr>
+<tr><td>Measure search with writes going on (which text is searchable, <a href="specification.html#D31">D31</a>), with corrected and not-permitted hits: time from query to hit and from hit to screen, the size of SQLite, its index and journal, and no stale result</td><td>Open</td><td>Sol</td><td>The measurement on the real Router</td></tr>
+<tr><td>Leave room for commands: events carry, beside our ids, the request id that caused them and who sent it</td><td>Proposed; the receipt's home is decided (your D33)</td><td>Sol; the Lead</td><td>The M4 kill tests on the real Router</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<details>
+<summary>What Sol's model showed (a model, not the product)</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Case</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>The process really killed after every step of a finish or a correction</td><td>13 and 13 cut points pass. Killed before the commit: the old state. After it: the final state, search included. A control that split the save in two was caught with a view that did not match.</td></tr>
+<tr><td>A second kill during the repair at start</td><td>42 cut points after an unfinished save and 30 after a finished one pass: saved parts in order, exactly one interruption for each item or turn still open, local waits closed. A third repair does nothing.</td></tr>
+<tr><td>Generated read schedules</td><td>120 of 120 exact, each applied once: a held write, late pages, a changed hit, search within scope, expiry, and the history really replaced at the same N. A wrong hand-over acknowledgement loses a fact in 120 of 120.</td></tr>
+<tr><td>Made-up races between Central and reads</td><td>200 of 200: a known ending never goes back to waiting, unavailable stays distinct, a stale permission reply is ignored. Treating the local history as the pending list was wrong in 200 of 200.</td></tr>
+<tr><td>Made-up whole live text</td><td>100 of 100 right part and version; a late finish or an old run is refused. Simply appending was wrong in 100 of 100.</td></tr>
+<tr><td>Real SQLite errors</td><td>Busy, full (a page cap) and "not a database" seen; the checked state and the newest saved number did not change.</td></tr>
+</tbody>
+</table>
+</div>
+<p>SQLite 3.54.1. Sol's first draft of the model sorted recovered parts by their id; looking at it showed the order was missing, and the final run checks the exact fixed order of parts. The test data is simplified (plain JSON and search, one message group, a model of applying and of Central). It does not prove the screen, admitting a person, gathering whole messages, real calls to Central, uncertain disk writes or a real power cut. No Rust was built.</p>
+</details>
+
+<h2 id="yours">Your decisions, and what is still open</h2>
+<p id="yours-search">Nothing on this page is still open. <span id="yours-power">You decided on 6 December:</span></p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The question</th><th>Your answer</th><th>What it means here</th></tr></thead>
+<tbody>
+<tr><td>Who may read (<a href="decisions.html#D43">D43</a>)</td><td>Workspace permissions, from day one</td><td>Every read is checked against your readable workspaces.</td></tr>
+<tr><td>Flush now or on the tick (<a href="decisions.html#D40">D40</a>)</td><td>"Sounds good": flush as soon as a lasting event waits</td><td>A reader waits about one flush.</td></tr>
+<tr><td>Target or hard limit (<a href="decisions.html#D41">D41</a>)</td><td>"Target."</td><td>Recording can fall behind; then no new prompt is taken.</td></tr>
+<tr><td>Where a receipt lives (<a href="decisions.html#D33">D33</a>)</td><td>An event in the session's log</td><td>The Lead's design from that: flushed before "received", not a message, not searchable; its rows arrive with M4 (<a href="#tables">tables</a>).</td></tr>
+<tr><td>How strong a save must be (<a href="decisions.html#D38">D38</a>)</td><td>"Every 100 ms, batched"</td><td>Drafts flushed every 100 ms.</td></tr>
+<tr><td>Saved before shown (<a href="specification.html#D28">D28</a>) · which text is searchable (<a href="specification.html#D31">D31</a>)</td><td>Saved, then shown · plus what each tool was asked</td><td>See <a href="m3-whole.html#yours">M3, whole</a>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="yours-cut">Decided without you: what is cut when a message is too large</h3>
+<p>A single message over 320 KiB, or oversized titles, commands and file lists, are cut and marked with their full size, in the Router's log and search too; the agent's own history keeps the whole. The numbers are the Lead's and yours to change; what was already cut stays cut.</p>
+<ex-section id="p1-agent-decisions" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="p1-settled-decisions" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D47"></ex-section-item>
+
+<p><strong>Still open, and where:</strong> a stop when the disk cannot write (D46; <a href="m4-driving.html#yours-disk-stop">the M4 page</a>).</p>
+
+<h2 id="today">Builders' note: what exists today</h2>
+<p>From the Router survey of 6 December by an Opus helper; a helper's finding the Lead has not opened.</p>
+<ul>
+  <li>Today the session's id is the agent's own.</li>
+  <li>Items use the agent's id or a Router id, not both.</li>
+  <li>Turn, input and operation links live only in memory.</li>
+  <li>Event numbers restart at 1.</li>
+  <li>The hub keeps only the latest state of each item in memory, and nothing of a session's content survives a restart.</li>
+  <li>The richer item types exist as unused contract crates.</li>
+</ul>
+<p>None of this shaped the design; it is the distance to cover.</p>
+</ex-document>
+</body>
+</html>

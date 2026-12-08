@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sessions in central</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M2">M2 · Autonomous Agents</a> (cutover gates <code>DEL-01,16,03</code>; follow-up <code>DEL-21</code>) · <a href="../../milestones.html#M5a">M5a</a> (<code>DEL-14</code>) · <a href="../../milestones.html#M5c">M5c</a> (<code>DEL-19</code>) · <a href="../../milestones.html">All milestones</a></p>
+    <p><strong>DEL-21 Portable Session Move (<code>D111</code> + <code>D114</code> Option B) four-document set:</strong> <a href="portable-session-move-requirements.html">Requirements</a> · <a href="portable-session-move-spec.html">Specification</a> · <a href="portable-session-move-program.html">Program design</a> · <a href="portable-session-move-verification.html#del-21">Verification design</a></p>
+    <p><strong>Foundation design pages:</strong> <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program Design</a> · <a href="verification.html">Verification Design</a> · <a href="session-persistence-step-2.html">Local Persistence Choice</a></p>
+    <h1>Sessions in central</h1>
+    <p>Every session the Router runs is registered with central once, and central checks the session, not only the Mac, when something is sent to it.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="sessions-work" data-width="canvas" label="This project's deliverables and what each waits on, updated 1 December 2026"><script type="text/plain">
+flowchart LR
+  sessions_DEL_01["DEL-01 · Central's half of sessions<br/>waits on a decision"]
+  sessions_DEL_16["DEL-16 · One register call,<br/>both sides<br/>in progress (PR 4a merged)"]
+  sessions_DEL_03["DEL-03 · The switch to<br/>live-session admission<br/>waits on another deliverable"]
+  sessions_DEL_14["DEL-14 · Join and prove: sessions<br/>through central, on the Mac<br/>waits on another deliverable"]
+  sessions_DEL_19["DEL-19 · Codex: start, first<br/>message, then bind<br/>waits on another deliverable"]
+  sessions_DEL_21["DEL-21 · Portable session move<br/>Mac reattach + Option B move primitives<br/>in design review (M2 follow-up)"]
+  harness_contract_DEL_07(["Harness contract · DEL-07<br/>the one interface<br/>paused"])
+  harness_contract_DEL_06(["Harness contract · DEL-06<br/>the controller's move<br/>paused"])
+  harness_contract_DEL_02(["Harness contract · DEL-02<br/>Codex behind the interface<br/>waits on another deliverable"])
+  link_calls_DEL_04(["Link calls · DEL-04<br/>the connection<br/>accepted"])
+  sessions_DEL_01 --> sessions_DEL_16
+  link_calls_DEL_04 --> sessions_DEL_16
+  sessions_DEL_01 --> sessions_DEL_03
+  sessions_DEL_16 --> sessions_DEL_03
+  sessions_DEL_01 --> sessions_DEL_14
+  sessions_DEL_16 --> sessions_DEL_14
+  harness_contract_DEL_06 --> sessions_DEL_14
+  harness_contract_DEL_07 --> sessions_DEL_14
+  harness_contract_DEL_02 --> sessions_DEL_19
+  sessions_DEL_16 --> sessions_DEL_21
+  class sessions_DEL_01,sessions_DEL_21 slot2
+  class sessions_DEL_16 slot1
+  class harness_contract_DEL_07,harness_contract_DEL_06 slot4
+  class sessions_DEL_03,sessions_DEL_14,sessions_DEL_19,harness_contract_DEL_02 slot5
+  class link_calls_DEL_04 slot6
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · updated 1 December 2026 to record PR #491 (PR 4a merged on main, PR 4b pending) -->
+    <p><ex-badge tone="question">waits on a decision</ex-badge> <ex-badge tone="note">in progress</ex-badge> <ex-badge tone="decision">paused</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge> <ex-badge tone="done">accepted</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-01 · Central's half of sessions · waits on a decision · <a href="index.html#DEL-01">Open deliverable</a></li>
+      <li>DEL-16 · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link · in progress (PR 4a merged in PR #491 at <code>7dbb84f29</code>; PR 4b pending) · <a href="index.html#DEL-16">Open deliverable</a></li>
+      <li>DEL-03 · The switch to live-session admission · waits on another deliverable · <a href="index.html#DEL-03">Open deliverable</a></li>
+      <li>DEL-14 · Join and prove: sessions through central, on the Mac · waits on another deliverable · <a href="index.html#DEL-14">Open deliverable</a></li>
+      <li>DEL-19 · Codex · The same lifecycle: launch, first message, then single D57 register · waits on another deliverable · <a href="../2026-11-mac-side/index.html#DEL-19">Open deliverable</a></li>
+      <li>DEL-21 · Portable session move: Mac ReattachSession caller (D111) + Option B live-session move primitives (D114) · in design review (M2 follow-up; initiative milestone sync queued for Initiative Lead) · <a href="portable-session-move-program.html">Open design</a></li>
+      <li>One contract for every harness · DEL-07 · One interface between the controller and a harness; the controller stops using the ACP client directly · paused · <a href="../2026-11-harness-contract/../2026-11-mac-side/del-07-provider-interface.html#DEL-07">Open deliverable</a></li>
+      <li>One contract for every harness · DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are · paused · <a href="../2026-11-harness-contract/../2026-11-mac-side/del-06-controller-crate.html#DEL-06">Open deliverable</a></li>
+      <li>One contract for every harness · DEL-02 · Codex behind the provider interface (Schema Lead) · waits on another deliverable · <a href="../2026-11-harness-contract/moved-records.html#DEL-02">Open deliverable</a></li>
+      <li>The Mac and central call each other · DEL-04 · One link driver, admitted and renewed · accepted · <a href="../2026-11-link-calls/moved-records.html#DEL-04">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="sessions_DEL_01" title="DEL-01 · Central's half of sessions" tone="question">
+      <p><strong>Where it stands:</strong> waits on a decision.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-18 · Central's half of the message contract (accepted); Central's engine and machine login · DEL-03 · Machine login, with the typed close code (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-16 · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link; DEL-03 · The switch to live-session admission; DEL-14 · Join and prove: sessions through central, on the Mac; Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm; Approvals · DEL-06 · Destinations, sessions answering, passing on, and notices.</p>
+      <p><strong>Work:</strong> 4 of 4 done.</p>
+      <ul>
+        <li>Done: Add actor tables and indexes beside the old table</li>
+        <li>Done: Make the session state machine the sole writer</li>
+        <li>Done: Expose state as a read function</li>
+        <li>Done: Create a repository of checked statements</li>
+      </ul>
+      <p><strong>Checks:</strong> 2 of 2 passed.</p>
+      <p><a href="index.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="sessions_DEL_16" title="DEL-16 · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link" tone="note">
+      <p><strong>Where it stands:</strong> in progress — <strong>PR 4a merged on <code>main</code></strong> in <code>codex-router</code> PR #491 (<code>7dbb84f29</code>, 1 Dec 2026: Central D57 single-call lifecycle, migration <code>0017_actor_machine_sessions.sql</code>, and R50 Option A' data-key custody/sealers). <strong>PR 4b pending</strong> (Mac Router local store <code>R46</code>/<code>F8</code> awaits owner choice on <a href="session-persistence-step-2.html"><code>session-persistence-step-2.html</code></a>). Typed Demistify acceptance remains open until PR 4b lands.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Central's half of sessions (waits on a decision); The Mac and central call each other · DEL-04 · One link driver, admitted and renewed (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-03 · The switch to live-session admission; DEL-14 · Join and prove: sessions through central, on the Mac; Approvals · DEL-14 · Workspace and machine provenance on approval_requests, governance-table separation, and RecordOwnerDecision one-tap approval; Approvals · DEL-12 · The approval core on the Mac; Approvals · DEL-08 · The whole system accepted, on each host.</p>
+      <p><strong>Work:</strong> PR 4a (Central + R50) merged on <code>main</code> (<code>7dbb84f29</code>); PR 4b (Mac Router local store &amp; full end-to-end delivery acceptance) pending.</p>
+      <ul>
+        <li>Merged (PR 4a · #491): Implement Central single-call register, end, and ended-since transaction keyed by session address (D57)</li>
+        <li>Merged (PR 4a · #491): Retire legacy Create/Bind link calls and tests under D57</li>
+        <li>Merged (PR 4a · #491): Forward migration <code>0017_actor_machine_sessions.sql</code> (<code>actor_machine_sessions</code> with <code>workspace_id NOT NULL</code>, D83) and R50 Option A' custody/sealers</li>
+        <li>Merged (PR 4a · #491): Require explicit <code>workspace_id</code> on register, enforce Workspace W allowance withdrawal (D84/D85), and delegate bilateral checks (D86)</li>
+        <li>Pending (PR 4b): Mac Router local persistence (<code>R46</code>/<code>F8</code>, <a href="session-persistence-step-2.html">owner table choice</a>) and Mac-side link register/end/ended-since acceptance</li>
+      </ul>
+      <p><strong>Checks:</strong> PR 4a Central &amp; MCP proofs verified at <code>43c264ef1</code> (merged <code>7dbb84f29</code>); full deliverable acceptance waits on PR 4b.</p>
+      <p><a href="index.html#DEL-16"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="sessions_DEL_03" title="DEL-03 · The switch to live-session admission" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Central's half of sessions (waits on a decision); DEL-16 · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link (in progress · PR 4a merged, PR 4b pending).</p>
+      <p><strong>Work:</strong> 0 of 4 done.</p>
+      <ul>
+        <li>Open: Admit session requests using a secret</li>
+        <li>Open: Check for a live session before send, wake, and schedule</li>
+        <li>Open: Remove the record on first use and when named</li>
+        <li>Open: Remove the old actor table and start fresh</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-03"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="sessions_DEL_14" title="DEL-14 · Join and prove: sessions through central, on the Mac" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Central's half of sessions (waits on a decision); One contract for every harness · DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are (paused); One contract for every harness · DEL-07 · One interface between the controller and a harness; the controller stops using the ACP client directly (paused); DEL-16 · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link (in progress · PR 4a merged, PR 4b pending).</p>
+      <p><strong>Holds up:</strong> The Mac cutover · DEL-04 · The old client interfaces and the Tailscale exposure removed.</p>
+      <p><strong>Work:</strong> 0 of 2 done.</p>
+      <ul>
+        <li>Open: Join A, B, and C</li>
+        <li>Open: Send the first message on staging for each harness</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-14"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="sessions_DEL_19" title="DEL-19 · Codex · The same lifecycle: launch, first message, then single D57 register" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> One contract for every harness · DEL-02 · Codex behind the provider interface (Schema Lead) (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> The Mac cutover · DEL-04 · The old client interfaces and the Tailscale exposure removed.</p>
+      <p><strong>Work:</strong> 0 of 3 done.</p>
+      <ul>
+        <li>Open: Launch Codex, send its first message, then register with Central in one D57 call</li>
+        <li>Open: Use one tool address per Codex thread</li>
+        <li>Open: Send Codex a notice every minute</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="../2026-11-mac-side/index.html#DEL-19"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="sessions_DEL_21" title="DEL-21 · Portable session move: Mac ReattachSession caller (D111) + Option B live-session move primitives (D114)" tone="question">
+      <p><strong>Where it stands:</strong> M2 follow-up deliverable in design review (explicitly separate from <code>D113</code> cutover gates <code>DEL-01/16/03</code>; <code>milestones.html#M2</code> entry will be updated in sync with Initiative Lead; <code>D111</code> + <code>D114</code> settled by owner; <code>D87</code> open for owner choice on same-user mapping; <code>D88</code>&ndash;<code>D89</code> agent design decisions). Central Option A half merged on <code>main</code> in PR <code>#521</code> (mig <code>0027</code>); Demistify dependency-blocked until <code>DEL-16</code> typed acceptance.</p>
+      <p><strong>Four-document design set:</strong> <a href="portable-session-move-requirements.html">Requirements (<code>U16</code>)</a> &middot; <a href="portable-session-move-spec.html">Specification (<code>R51</code>&ndash;<code>R56</code>)</a> &middot; <a href="portable-session-move-program.html">Program design (<code>M2</code>&ndash;<code>M6</code>, <code>D87</code>&ndash;<code>D89</code>)</a> &middot; <a href="portable-session-move-verification.html#del-21">Verification design (<code>V17</code>&ndash;<code>V20</code>)</a>.</p>
+    </ex-card>
+    <ex-card id="harness_contract_DEL_07" title="One contract for every harness · DEL-07 · One interface between the controller and a harness; the controller stops using the ACP client directly" tone="decision">
+      <p><strong>Where it stands:</strong> paused 27 Nov by the owner's stop, until the layout is agreed.</p>
+      <p>This one belongs to another project: <a href="../2026-11-harness-contract/overview.html"><strong>One contract for every harness</strong></a>.</p>
+    </ex-card>
+    <ex-card id="harness_contract_DEL_06" title="One contract for every harness · DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are" tone="decision">
+      <p><strong>Where it stands:</strong> paused 27 Nov by the owner's stop, until the layout is agreed.</p>
+      <p>This one belongs to another project: <a href="../2026-11-harness-contract/overview.html"><strong>One contract for every harness</strong></a>.</p>
+    </ex-card>
+    <ex-card id="harness_contract_DEL_02" title="One contract for every harness · DEL-02 · Codex behind the provider interface (Schema Lead)" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p>This one belongs to another project: <a href="../2026-11-harness-contract/overview.html"><strong>One contract for every harness</strong></a>.</p>
+    </ex-card>
+    <ex-card id="link_calls_DEL_04" title="The Mac and central call each other · DEL-04 · One link driver, admitted and renewed" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p>This one belongs to another project: <a href="../2026-11-link-calls/overview.html"><strong>The Mac and central call each other</strong></a>.</p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html#for-you">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

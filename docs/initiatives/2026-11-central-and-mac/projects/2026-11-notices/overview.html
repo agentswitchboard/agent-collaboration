@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Isolated notices and cadence</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M2">M2 · Autonomous Agents: Sessions, Wakes, Schedules, Notices &amp; Approvals</a> · <a href="../../milestones.html">All milestones</a></p>
+    <h1>Isolated notices and cadence</h1>
+    <p>Restored from 19 November deliverable 8d. Board and system notices honor caller cadence and isolate bad notices under O2; waits on wakes/DEL-02.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="nt-work" data-width="canvas" label="Notices deliverable and blocker"><script type="text/plain">
+flowchart LR
+  notices_DEL_01["DEL-01 · Isolated notices and<br/>cadence (O2 isolation)<br/>waits on another deliverable"]
+  wakes_DEL_02(["Wakes · DEL-02<br/>waits on another deliverable"])
+  wakes_DEL_02 --> notices_DEL_01
+  class notices_DEL_01,wakes_DEL_02 slot5
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 27 November 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="risk">waits on another deliverable</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-01 · Isolated notices and cadence (O2 bad-notice isolation) · waits on another deliverable · <a href="index.html#DEL-01">Open deliverable</a></li>
+      <li>Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm · waits on another deliverable · <a href="../2026-11-wakes/index.html#DEL-02">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="notices_DEL_01" title="DEL-01 · Isolated notices and cadence (O2 bad-notice isolation)" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> The Mac cutover · DEL-03 · One interface that does everything the old ones did.</p>
+      <p><strong>Work:</strong> 0 of 2 done.</p>
+      <ul>
+        <li>Open: Wire SetNoticeCadence and Mac board notice handover end to end</li>
+        <li>Open: Implement and prove O2 bad-notice isolation so one failing notice never blocks others</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="wakes_DEL_02" title="Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p>This one belongs to another project: <a href="../2026-11-wakes/overview.html"><strong>Wakes across central</strong></a>.</p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

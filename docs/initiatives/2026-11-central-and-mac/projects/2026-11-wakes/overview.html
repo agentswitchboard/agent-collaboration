@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Wakes across central</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M2">M2 · Autonomous Agents: Sessions, Wakes, Schedules, Notices &amp; Approvals</a> · <a href="../../milestones.html">All milestones</a></p>
+    <h1>Wakes across central</h1>
+    <p>Restored from 19 November deliverable 8a. Central wake storage is on main awaiting verification; cross-Mac wake delivery, all 11 S4a operations, jiff 1, CO1-CO2, and cache keep-warm wait on sessions, staging, and owner choices D1 and D2.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="wk-work" data-width="canvas" label="Wakes deliverables and cross-project blockers"><script type="text/plain">
+flowchart LR
+  wakes_DEL_01["DEL-01 · Central wake storage and<br/>F+G base on main<br/>accepted"]
+  wakes_DEL_02["DEL-02 · Wake delivery offer, 11 S4a<br/>ops, jiff 1, CO1-CO2, keep-warm<br/>waits on another deliverable"]
+  sessions_DEL_01(["Sessions · DEL-01<br/>waits on a decision"])
+  staging_DEL_06(["Staging · DEL-06<br/>waits on another deliverable"])
+  wakes_DEL_01 --> wakes_DEL_02
+  sessions_DEL_01 --> wakes_DEL_02
+  staging_DEL_06 --> wakes_DEL_02
+  class wakes_DEL_01 slot6
+  class wakes_DEL_02,staging_DEL_06 slot5
+  class sessions_DEL_01 slot2
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json on 30 November 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="done">accepted</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge> <ex-badge tone="question">waits on a decision</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-01 · Central wake storage and F+G base on main · accepted · <a href="index.html#DEL-01">Open deliverable</a></li>
+      <li>DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm · waits on another deliverable · <a href="index.html#DEL-02">Open deliverable</a></li>
+      <li>Sessions in central · DEL-01 · Central's half of sessions · waits on a decision · <a href="../2026-11-sessions/index.html#DEL-01">Open deliverable</a></li>
+      <li>Staging · DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address · waits on another deliverable · <a href="../2026-11-staging/index.html#DEL-06">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="wakes_DEL_01" title="DEL-01 · Central wake storage and F+G base on main" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm.</p>
+      <p><strong>Work:</strong> 2 of 2 done.</p>
+      <ul>
+        <li>Done: Persist automation_wakes rows and handle SetWake and CancelWake on main</li>
+        <li>Done: Fire due wakes into Central mail storage on Tokio and Cloudflare</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="wakes_DEL_02" title="DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Central wake storage and F+G base on main (accepted); Sessions in central · DEL-01 · Central's half of sessions (waits on a decision); Staging · DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> Schedules and runs · DEL-02 · Mac /mcp/coordination schedule and run-log tools over switchboard-coordination-ports (U16, CO3); Isolated notices and cadence · DEL-01 · Isolated notices and cadence (O2 bad-notice isolation); The Mac cutover · DEL-03 · One interface that does everything the old ones did.</p>
+      <p><strong>Work:</strong> 0 of 4 done.</p>
+      <ul>
+        <li>Open: Extend Central mail query and link delivery validation to offer fired wakes to Macs</li>
+        <li>Open: Implement all 11 S4a wake operations (d5 through d10) with jiff 1 time rules</li>
+        <li>Open: Enforce CO1-CO2 wake invariants and implement cache keep-warm support</li>
+        <li>Open: Verify cross-Mac wake firing and delivery end to end on staging</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-02"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="sessions_DEL_01" title="Sessions in central · DEL-01 · Central's half of sessions" tone="question">
+      <p><strong>Where it stands:</strong> waits on a decision.</p>
+      <p>This one belongs to another project: <a href="../2026-11-sessions/overview.html"><strong>Sessions in central</strong></a>.</p>
+    </ex-card>
+    <ex-card id="staging_DEL_06" title="Staging · DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p>This one belongs to another project: <a href="../2026-11-staging/overview.html"><strong>Staging</strong></a>.</p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,7 @@
+quinn,cubic,worse,full+no-loss,29,device,0,generation=1,focus_seq=5,focus_session=0,log_a=496,log_b=205,text_a=41236,text_b=15800,page_rows=17,staged_logical_bytes=4570289,stream_accounts=20,page_writers=17,queued_down=0,queued_up=0,peak_bulk=65536,peak_urgent=8118,resets=1,cold_text_base_a=41223,cold_text_base_b=0,peak_control_down=586,peak_control_up=1024,replica_inline=280
+quinn,cubic,worse,full+no-loss,29,confirmed,0,log_a=494,text_a=41038,log_b=205,text_b=15800
+quinn,cubic,worse,full+no-loss,29,device,1,generation=1,focus_seq=3,focus_session=0,log_a=497,log_b=495,text_a=41304,text_b=41304,page_rows=1,staged_logical_bytes=29093,stream_accounts=3,page_writers=1,queued_down=0,queued_up=0,peak_bulk=29389,peak_urgent=1909,resets=0,cold_text_base_a=15918,cold_text_base_b=0,peak_control_down=586,peak_control_up=180,replica_inline=280
+quinn,cubic,worse,full+no-loss,29,confirmed,1,log_a=497,text_a=41290,log_b=495,text_b=41290
+quinn,cubic,worse,full+no-loss,29,session,0,entries=497,volatile_fragments=41314,entry_inline=16,fragment_time_inline=8
+quinn,cubic,worse,full+no-loss,29,session,1,entries=495,volatile_fragments=41314,entry_inline=16,fragment_time_inline=8
+quinn,cubic,worse,full+no-loss,29,layout,0,action_keys=2,action_key_inline=48,outcome_inline=16,cuts_inline=16,page_inline=56,debit_inline=80,page_writer_inline=48,focus_inline=24

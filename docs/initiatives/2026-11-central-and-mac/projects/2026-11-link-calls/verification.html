@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The Mac and central can call each other · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="moved-records.html">Moved records</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>The Mac and central can call each other · Verification design</h1>
+    <p><strong>Milestone:</strong> M1 · Enrolled Macs (<code>DEL-04</code> accepted; <code>DEL-13</code> Pieces 1–5) · <strong>Upgraded from 25 November 2026 plan to 5-Tier Verification Standard (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> an enrolled Mac keeps its sealed credential out of plain text, registers its run after every welcome before writing non-housekeeping work, renews its token on the open link and reconnects on its own with the same run ID (or a new run ID on Host rebuild / enrollment replacement), completes typed calls in both directions with exact custody and mismatch handling, and holds together against both native Tokio Central and Cloudflare Worker Central.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Already proved &amp; shipped (1 / 2 deliverables accepted):</strong> <code>DEL-04</code> (one link driver, admitted and renewed — <code>R21</code>, <code>R22</code>, <code>R23</code>, <code>V4</code>) was accepted at <code>80a012e8d</code>. Under <code>DEL-13</code> (<code>R45</code>, <code>V13</code>, Pieces 1–5), <code>origin/main</code> (<code>17e3897c25</code>) already includes <strong>Piece 1</strong> (<code>b11893e8f</code>, PR #442 — run registration; earlier draft receipt at <code>eaa3e2b53</code> remains tied to its own build), <strong>Piece 2</strong> (<code>295dc6f10</code>, PR #444 — work waits for registration), and <strong>Piece 3</strong> (<code>6c5147fab</code>, PR #448 — typed session and approval calls). In addition, <code>crates/switchboard-central-link-test</code> already provides a directed <code>turmoil = "0.7.2"</code> baseline against real Tokio Central (seeded scheduling, manual clock, reconnect re-offer, and 15-minute partition cases). <strong>Piece 4</strong> (Central-to-Mac handler proof), <strong>Piece 5</strong> (staging + real driver-vs-Worker proof), and formal <code>DEL-13</code> acceptance remain open.</p>
+      <p><strong>Retroactive 5-Tier Verification Uplift Plan (Planned — Not Yet Executed):</strong> Preserves every requirement (<code>U1</code>–<code>U7</code>, plus carried-over <code>U3</code>/<code>U10</code>/<code>U13</code>), every specification rule (<code>R1</code>–<code>R17</code>, <code>R21</code>–<code>R23</code>, <code>R45</code>), and every piece (1–5) from the 25 November design while closing its remaining structural blind spots: (1) adding Tier 2 pure Rust <code>Hegel</code> PBT over enrollment + <code>run_gate</code> + bidirectional call lanes against an independent oracle with coverage floors across all 11 <code>R16</code> registration outcomes, (2) expanding the existing directed <code>turmoil 0.7.2</code> fixture into randomized <strong><code>Hegel</code> + <code>Turmoil</code> campaigns</strong> covering <code>30s</code> <code>SIGN_IN_WAIT</code> vs <code>300s</code> refresh replay, CF Worker/DO eviction, lost-ack custody, slow handlers across heartbeats+renewal, and clock jumps, (3) replacing the 25 November "not planned" gap with a <strong>local real-driver ↔ real-<code>workerd</code> integration fixture</strong> before staging, and (4) landing Piece 4 + Piece 5 staging + Tier 5 cold-start <code>"call each way"</code> and <code>"cut and recover"</code> journeys.</p>
+      <p><strong>Explicit N/A boundaries &amp; honest limits:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>link-calls</code> is a headless Rust link driver and protocol crate set (browser enrollment UI lives in <code>central-foundation</code>). Need <code>U7</code> stays partially open until <code>mac-cutover</code> deletes the Host's two remaining legacy identity reads.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><strong>Preserved 25 November ground truth &amp; what changes now:</strong> Today, <code>switchboard-central-link-test</code> binds the real Mac link driver, message system, and custody to <code>collaboration-central-tokio</code> (<strong>native Central only</strong>) using a directed <code>turmoil = "0.7.2"</code> harness (<code>Cargo.toml:31</code>, <code>tests/integration/simulated_link.rs:460–477</code>, <code>loss_cases.rs:189</code>, <code>recovery_cases.rs:412</code>), while Worker tests start <code>collaboration-central-cloudflare</code> and drive it with a small scripted WebSocket client. The 25 November page accepted that the real driver would meet the real Worker for the first time on staging (Piece 5). Under the 5-Tier Standard, that blind spot is promoted to a required Tier 3 local fixture alongside expanded <code>Hegel</code> + <code>Turmoil</code> randomized simulation.</p>
+
+    <ex-mermaid id="lc-tiers-diagram" data-width="canvas" label="Five-tier verification map for the Mac-to-central link"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust &amp; Arch Checks<br/>Codec/mismatch, writer custody, secret scan,<br/>zero-transport arch check (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel)<br/>Enrollment + run_gate (11 R16 rows) +<br/>bidirectional call lanes vs independent oracle"]
+  t3["Tier 3: Turmoil &amp; Driver-vs-Worker<br/>Turmoil WS/partition/SIGN_IN_WAIT/eviction sim<br/>+ real Mac driver against local workerd"]
+  t4["Tier 4: Staging Piece 5 E2E<br/>Real Mac debug Router on CF &amp; Tokio staging:<br/>restart, cut, renewal, calls (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>DO hibernation, Central runtime/staging +<br/>needed call-each-way &amp; cut-and-recover"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Architecture</td>
+            <td>Rust <code>cargo test</code> + <code>workspace-architecture-check</code>.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — pure Rust link driver, custody, and protocol crates; browser enrollment UI lives in <code>central-foundation</code>.</em></td>
+            <td>Typed call/reply codec &amp; mismatch classification (<code>R9</code>), fenced writer custody outcomes (<code>Flushed</code> / <code>Untouched</code> / <code>DiscardUntouched</code> / <code>PossiblyWritten</code> for <code>R5</code>/<code>R6</code>/<code>R16</code>), secret redaction scanner across files/logs/errors/status/events (<code>R13</code>), handler table bounds (64 in-flight / 4,096 seen numbers), and zero-transport dependency check beneath contract/rules (<code>R10</code>).</td>
+            <td><strong>Observed:</strong> <code>DEL-04</code> accepted (<code>80a012e8d</code>); Pieces 1–3 merged on <code>origin/main</code> (<code>b11893e8f</code> PR #442, <code>295dc6f10</code> PR #444, <code>6c5147fab</code> PR #448; earlier PR #442 draft receipt at <code>eaa3e2b53</code> remains tied to its own build). <strong>Open:</strong> Piece 4 handler-table unit/boundary cases and formal <code>DEL-13</code> acceptance.</td>
+            <td><ex-badge tone="note">Partial (DEL-04 ACC; Pieces 1–3 merged; Piece 4 open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> over enrollment client + <code>run_gate</code> + outbound &amp; inbound call-lane machines</td>
+            <td>Interleaves enrollment rotations, concurrent refresh owners, failed local writes, all 11 rows of <code>specification.html#registration-answers</code> (<code>R16</code>), mismatched replies (<code>R9</code>), duplicate Central calls (<code>R7</code>), unannounced calls (<code>R8</code>), writer fence outcomes, and connection tears against an independent reference model (zero production helper imports).</td>
+            <td><strong>Partial / Unbuilt:</strong> Legacy 200-case property test exists on <code>run_gate.rs</code> alone; no unified <code>hegeltest</code> campaign covers enrollment + registration + bidirectional call lanes with structural compound rules and full <code>R16</code> coverage floors.</td>
+            <td><ex-badge tone="risk">Partial (Unified Hegel model planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br><code>Turmoil</code> Simulation &amp; Local Driver-vs-Worker</td>
+            <td>(1) Rust <strong><code>Turmoil</code></strong> deterministic TCP/WS/timer simulator with real enrollment + link driver + native Central;<br>(2) <strong>Local driver-vs-Worker integration fixture</strong> joining real Mac link driver to local <code>workerd</code> (<code>collaboration-central-cloudflare</code>)</td>
+            <td><strong>Harness 1 (<code>Turmoil</code>):</strong> Expands the existing directed <code>turmoil 0.7.2</code> baseline into randomized <code>Hegel</code>+<code>Turmoil</code> campaigns covering TCP/WS partitions, packet stalls, <strong>response loss spanning <code>30s</code> <code>SIGN_IN_WAIT</code> timeout into the <code>300s</code> refresh-replay window</strong>, simulated eviction with calls/messages outstanding (real Worker eviction claims strictly use Harness 2 on local <code>workerd</code>, not native Tokio alone), lost-ack call custody (<code>R5</code>/<code>R6</code>/<code>R7</code>), duplicate inbound call during a slow handler across 2 heartbeats + token renewal (<code>R4</code>/<code>R14</code>/<code>R22</code>), wall-clock jumps forward/backward, and reconnect registration (same run ID across cut vs new run ID on Host rebuild / enrollment replacement, <code>R2</code>/<code>R11</code>/<code>R23</code>).<br><strong>Harness 2 (Driver ↔ Worker):</strong> Proves real driver ↔ local <code>workerd</code> framing, refusal-before-typed-close ordering (<code>R4</code>), all 4 Worker registration answers, and <strong>real Worker/DO eviction with calls/messages outstanding</strong> locally before staging — closing the 25 November native-only blind spot.</td>
+            <td><strong>Observed baseline:</strong> <code>crates/switchboard-central-link-test</code> already runs a directed <code>turmoil = "0.7.2"</code> harness (<code>Cargo.toml:31</code>, <code>tests/integration/simulated_link.rs:460–477</code>, <code>loss_cases.rs:189</code>, <code>recovery_cases.rs:412</code> — real Tokio Central, seeded scheduling, manual clock, reconnect re-offer, and 15-minute partition cases), with Pieces 1–3 merged on <code>origin/main</code> (<code>b11893e8f</code>, <code>295dc6f10</code>, <code>6c5147fab</code>). Worker tests drive <code>collaboration-central-cloudflare</code> with a scripted WS client only. <strong>Planned / Unbuilt uplift:</strong> expanded <code>Hegel</code>+<code>Turmoil</code> randomized campaigns, <code>SIGN_IN_WAIT</code> (<code>30s</code>) vs refresh-replay (<code>300s</code>) timeout race, CF Worker/DO eviction simulation, and the local real-driver-vs-Worker <code>workerd</code> fixture.</td>
+            <td><ex-badge tone="note">Partial (Directed turmoil 0.7.2 exists; Hegel+Turmoil &amp; Driver-vs-Worker planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real-Entry Staging E2E</td>
+            <td>Real Mac debug Router enrolled against staging Cloudflare Worker &amp; Tokio Central (Piece 5 / <code>V13</code> case 9).<br><em><code>Bombadil</code> browser UI PBT: <strong>N/A</strong> — headless link daemon/driver with no web UI.</em></td>
+            <td>Real Mac enrolls with sealed Keychain store (no plain file), connects, registers run, survives Router restart, network cut/restore, and token renewal, completes one call each way including lost answer, and refuses a call while unregistered.</td>
+            <td><strong>Unrun / Open:</strong> Piece 5 has not executed on staging; real driver has not yet met real Worker end-to-end.</td>
+            <td><ex-badge tone="risk">Open (Piece 5 unrun)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>Maps <code>Durable Object hibernation</code> (lasting local <code>workerd</code> driver, <code>C2</code> product target draft), <code>Central runtime</code>, and <code>Central staging</code> (unavailable until deliverable C), plus two needed lasting cold-start journeys: <code>"call each way"</code> and <code>"cut and recover"</code>.</td>
+            <td><strong>Partial / Unbuilt:</strong> Local DO hibernation stand-in driver exists; M1 <code>link-calls</code> journeys (<code>"call each way"</code>, <code>"cut and recover"</code>) are not yet built or registered.</td>
+            <td><ex-badge tone="risk">Unbuilt (2 lasting journeys needed)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Tier 2 Hegel + Tier 3 Turmoil + Guard Sensitivity)</summary>
+      <ul>
+        <li><strong>Concrete generators:</strong> Interleaved sequences of dial attempts, welcome/timeout delays, registration answers (every row of the 11-row <code>R16</code> table), writer custody outcomes (<code>Flushed</code>, <code>Untouched</code>, <code>DiscardUntouched</code>, <code>PossiblyWritten</code>), concurrent outbound calls (all 17 protocol kinds, including person-only calls expecting <code>wrong target</code>), mutated/misrouted replies (wrong number, right number + wrong name/target, invalid operator reply), duplicate/unannounced/wrong-run inbound Central calls, slow handlers spanning <code>&gt; 2</code> heartbeats + renewal, enrollment replacements, Host runtime rebuilds, wall-clock jumps, and <code>Turmoil</code> network partitions/stalls/evictions.</li>
+        <li><strong>Independent reference oracle:</strong> A pure state-machine oracle derived strictly from <code>specification.html</code> and <code>program-design.html</code> with <strong>zero imports of <code>run_gate</code>, <code>central-link-client</code>, or driver custody helpers</strong>. Tracks active enrollment, active run ID, connection registration evidence, exact in-flight call custody, and inbound handler dedup set; any disagreement reports a defect and preserves the minimal failing seed.</li>
+        <li><strong>Structural compound rules (PR #40 F1 discipline):</strong> Rare tie-breaks and defining fault edges are constructed <em>structurally</em> by composite generator rules rather than discarded via <code>assume()</code>: (1) deadline due at exact same instant as valid reply (limit wins tie); (2) frame staged with zero bytes flushed then timed out (<code>DiscardUntouched</code> forces connection close); (3) two concurrent refresh owners racing a failed local write (asserting exactly one rotation per version and zero usable token published before persisted state); (4) <strong>response loss spanning <code>30s</code> <code>SIGN_IN_WAIT</code> into the <code>300s</code> refresh replay window</strong> — explicitly correlating the <strong>original committed rotation</strong>, the <strong>retry result</strong> (reusing that committed rotation), and a <strong>subsequent Router call</strong> on the recovered/surviving link, asserting the <strong>same enrollment</strong> and <strong>exactly one rotation</strong> (neither silent re-enrollment nor a second rotation may pass); (5) <strong>eviction with calls and messages outstanding</strong> (simulated in Tokio <code>Turmoil</code>, with real Worker eviction behavior claimed strictly through the local <code>workerd</code> driver-vs-Worker fixture, isolating old vs new connection custody); and (6) <strong>duplicate inbound call arriving during a slow handler across a token renewal</strong> (reading both single handler effect and renewal completion on the surviving real boundary).</li>
+        <li><strong>Run-level coverage floors:</strong> Minimum <code>300</code> pure Tier 2 sequences and <code>50</code> Tier 3 <code>Turmoil</code> fault schedules per campaign; campaign assertions fail if any of the 11 <code>R16</code> registration outcomes, any of the 5 <code>R5</code> call endings, any <code>R9</code> mismatch class, any <code>R3</code> ending/non-ending branch, OR any of the three defining fault schedules above (<code>SIGN_IN_WAIT</code>-to-replay response loss, eviction with outstanding work, duplicate inbound call during slow handler across renewal) records zero hits.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate each load-bearing guard in isolated scratch — (1) open custody at <code>admitted</code> instead of <code>registered</code> (<code>R1</code>), (2) reuse connection after <code>DiscardUntouched</code> (<code>R16</code>), (3) settle call immediately on mismatched reply (<code>R9</code>), (4) run inbound handler on socket loop or break 64/65 / 4,096/4,097 / renewal fairness bounds (<code>R7</code>/<code>R14</code>), (5) resend call or leak old connection custody onto next connection after eviction (<code>R6</code>), (6) end enrollment on refused registration (<code>R3</code>), (7) publish token before persisting rotation or rotate twice for one version (<code>V13</code> case 1), (8) shorten the Sign-in replay window to <code>&lt;= 30s</code>, or make a post-<code>SIGN_IN_WAIT</code> retry trigger a second rotation / revoke the refresh family / silently re-enroll instead of replaying the committed rotation — verify the named test/property turns red, then restore green.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Traces <strong>100%</strong> of <code>link-calls/design.ts</code> records (Needs <code>U3</code>, <code>U10</code>, <code>U13</code>; Rules <code>R45</code>, <code>R21</code>, <code>R22</code>, <code>R23</code>; Checks <code>V13</code>, <code>V4</code>) AND <strong>100%</strong> of <code>requirements.html</code> / <code>specification.html</code> records (Needs <code>U1</code>–<code>U7</code>; Rules <code>R1</code>–<code>R17</code>; Pieces <code>1</code>–<code>5</code>).</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule &amp; Need</th>
+            <th scope="col">Planned Check &amp; Piece</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R45</strong> (serves <code>mac-foundation/N2</code>; umbrella of <code>U1</code>–<code>U7</code> &amp; <code>R1</code>–<code>R17</code>)<br>An enrolled Mac keeps one connection to central, registers its run, and carries typed calls both ways</td>
+            <td><strong>V13</strong> (cases 1–9; <code>DEL-13</code> Pieces 1–5)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Owner rule of 22 Nov + <code>specification.html</code> + independent enrollment/gate/lane oracle.</td>
+            <td>All 9 cases of <code>V13</code> pass: (case 1) enrollment client races assert <strong>exactly one rotation per version</strong>, <strong>no usable token published before persisted state</strong>, ended/replaced enrollment never restored, and zero secret leaks; registration gating; dial refusals/revoked close; renewal/clock-jumps/expired close + forced <code>30s</code> <code>SIGN_IN_WAIT</code>-to-<code>300s</code> replay loss correlating the <strong>original committed rotation</strong>, the <strong>retry result</strong> (reusing that committed rotation), and a <strong>subsequent Router call</strong> on the recovered/surviving link under the <strong>same enrollment</strong> and <strong>exactly one rotation</strong> (never silent re-enrollment or a second rotation); outbound call custody/mismatches + <strong>isolated old vs new connection custody</strong> across eviction/reconnect (real Worker eviction verified on local <code>workerd</code> fixture); inbound call once/slow/cut (including duplicate inbound call during slow handler across renewal); injected-clock ties/heartbeats/backoff; same-run reconnect vs new-run rebuild; and Piece 5 real Mac on staging.</td>
+            <td>Any bypass of registration, duplicate rotation per version, token published before persistence commit, replay window <code>&lt;= 30s</code> or post-<code>SIGN_IN_WAIT</code> retry triggering a second rotation / revoking the refresh family / silently re-enrolling instead of replaying the committed rotation, leaked custody from evicted/old connection onto replacement connection, duplicate call write, secret leak, or stale-run resurrection turns the corresponding <code>V13</code> case red.</td>
+            <td><ex-badge tone="note">Partial (Pieces 1–3 merged; Pieces 4–5 &amp; DEL-13 ACC open)</ex-badge> Pieces 1–3 merged on <code>origin/main</code> (<code>b11893e8f</code> PR #442, <code>295dc6f10</code> PR #444, <code>6c5147fab</code> PR #448; earlier PR #442 draft receipt at <code>eaa3e2b53</code> remains tied to its own build). Piece 4 (Central-to-Mac handler proof), Piece 5 (staging), real driver ↔ Worker proof, and formal <code>DEL-13</code> acceptance remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>R21</strong> (serves <strong>U13</strong>)<br>Central admits only an enrolled machine's token</td>
+            <td><strong>V4</strong> (case 1; <code>DEL-04</code>)</td>
+            <td>T1, T3</td>
+            <td>Sign-in machine-token contract &amp; live enrollment standing on both hosts.</td>
+            <td>Forged token, another machine's token, and a revoked machine's token are each refused at dial; live enrolled machine is welcomed.</td>
+            <td>Accept an expired/revoked/foreign-machine token at dial: <code>V4</code> case 1 fails immediately.</td>
+            <td><ex-badge tone="done">Proved (DEL-04 accepted 80a012e8d)</ex-badge> Uplift adds local driver ↔ Worker dial check &amp; expanded <code>Hegel</code>+<code>Turmoil</code> revocation-at-dial timing.</td>
+          </tr>
+          <tr>
+            <td><strong>R22</strong> (serves <strong>U13</strong>)<br>The token is renewed on the open connection</td>
+            <td><strong>V4</strong> (case 2; <code>DEL-04</code>)</td>
+            <td>T2, T3, T4</td>
+            <td><code>link-calls/design.ts</code> <code>R22</code> + renewal exchange state oracle (lapsed connection refused at next frame).</td>
+            <td>A connection held past one token lifetime renews on the open link and keeps working; one that fails to renew is refused at its next frame (overlaps legacy spec <code>R4</code> typed-call renewal witness tracked under <code>R45</code> below).</td>
+            <td>Connection drops at the old token deadline, or a lapsed unrenewed connection continues serving frames: <code>V4</code> case 2 fails red.</td>
+            <td><ex-badge tone="done">Proved (DEL-04 accepted 80a012e8d)</ex-badge> Earlier report exercised a message across renewal; typed-call witness under <code>R4</code>/<code>R45</code> and <code>Hegel</code>+<code>Turmoil</code> <code>SIGN_IN_WAIT</code> vs <code>300s</code> replay race are planned uplift.</td>
+          </tr>
+          <tr>
+            <td><strong>R23</strong> (serves <code>design.ts</code> <strong>U3</strong> outbox &amp; <strong>U10</strong>)<br>A Router reconnects on its own</td>
+            <td><strong>V4</strong> (case 3; <code>DEL-04</code>)</td>
+            <td>T2, T3, T4, T5</td>
+            <td><code>link-calls/design.ts</code> <code>R23</code> + existing directed <code>turmoil 0.7.2</code> partition/reconnect baseline (<code>simulated_link/loss_cases.rs:189</code>, <code>recovery_cases.rs:412</code>).</td>
+            <td>Under a <strong>two-minute cut</strong> (<code>link-calls/design.ts</code> <code>V4</code> case 3), the Router reconnects unattended and sends queued during the cut arrive while receiving resumes without operator intervention. Under the <strong>directed past-15-minute partition</strong> (<code>recovery_cases.rs:453–509</code>), the two timed-out writes end as <code>NotConfirmedWithin15Minutes</code> and <code>NotSentWithin15Minutes</code>, the replacement connection recovers unattended and answers a fresh status request, Central's queue stays empty, and neither expired write is submitted after healing (overlaps legacy spec <code>R2</code>/<code>R11</code> run-ID witnesses tracked under <code>R45</code> below).</td>
+            <td>Require operator action after a network cut, drop still-eligible queued sends during a two-minute cut, or submit already-expired writes after a past-15-minute partition heals: <code>V4</code> case 3 / <code>recovery_cases.rs</code> fails red.</td>
+            <td><ex-badge tone="done">Proved (DEL-04 accepted 80a012e8d)</ex-badge> Directed <code>turmoil 0.7.2</code> partition/reconnect cases exist; expanded <code>Hegel</code>+<code>Turmoil</code> campaigns and lasting staging <code>"cut and recover"</code> journey are planned uplift.</td>
+          </tr>
+          <tr>
+            <td><strong>R4</strong> (spec rule under <code>R45</code>; serves <code>req</code> <strong>U3</strong>)<br>The Mac's token is renewed on the open connection and keeps working across the old deadline</td>
+            <td><strong>V13</strong> (case 4; <code>DEL-13</code>)</td>
+            <td>T2, T3, T4</td>
+            <td><code>specification.html#R4</code> + renewal exchange state oracle (including refused renewal keeping prior deadline &amp; wall-clock jumps).</td>
+            <td>A real typed call completes on the same unbroken connection after the old token deadline; refused renewal retains last confirmed deadline without ending enrollment; stale renewal answer extends nothing; wall-clock jumps cause no extra lifetime or refresh burst.</td>
+            <td>Connection drops at old deadline, stale renewal reply extends lifetime, or refused renewal ends enrollment: fails red.</td>
+            <td><ex-badge tone="note">Partial (Pieces 1–3 merged; typed-call &amp; Hegel+Turmoil uplift planned)</ex-badge> Expanded <code>Hegel</code>+<code>Turmoil</code> campaigns will add <code>SIGN_IN_WAIT</code> (<code>30s</code>) vs refresh-replay (<code>300s</code>) race.</td>
+          </tr>
+          <tr>
+            <td><strong>R2</strong>, <strong>R11</strong> (spec rules under <code>R45</code>; serves <code>req</code> <strong>U3</strong>)<br>Same run ID registered after cut; new run ID on Host rebuild or enrollment replacement; connection loss ends no run or saved work</td>
+            <td><strong>V13</strong> (case 8; Piece 1 &amp; Piece 5)</td>
+            <td>T2, T3, T4, T5</td>
+            <td>Owner check of 22 Nov ("same run id registered again; then a new run id") + <code>specification.html#R2</code>/<code>#R11</code>.</td>
+            <td>After a cut, Router reconnects unattended and registers the exact same <code>RouterRunId</code>; Host runtime rebuild in same process registers a new <code>RouterRunId</code> and closes old connection; in-place enrollment replacement starts a new scope/run ID with old evidence unable to open it.</td>
+            <td>Mint a fresh run ID per dial, keep old run ID across Host rebuild or enrollment replacement, or drop saved messages on disconnect: check fails red.</td>
+            <td><ex-badge tone="note">Partial (Piece 1 merged at b11893e8f; Piece 4/5 &amp; uplift open)</ex-badge> Earlier PR #442 draft receipt (<code>eaa3e2b53</code>) stays tied to its own build; no-old-handler-reachable proof waits on Piece 4 + approvals handler; needs lasting <code>"cut and recover"</code> journey.</td>
+          </tr>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>U1</strong>, <code>req</code> <strong>U3</strong>)<br>Connected only after welcome AND acknowledged run registration; only 4 housekeeping frames allowed before</td>
+            <td><strong>V13</strong> (case 2; Piece 2)</td>
+            <td>T2, T3</td>
+            <td><code>specification.html#R1</code> + exact frame log received by Central on that connection.</td>
+            <td>With registration held: Central receives ONLY "what I handle", "register this run", token renewal, and heartbeat; outbound typed calls are refused immediately with status "registering" and zero wire write; outbox messages &amp; receipts wait; inbound Central call before registration closes connection with no reply; prior-connection evidence opens nothing.</td>
+            <td>Custody writing a waiting message at welcome, or accepting prior-connection registration evidence: fails <code>R1</code> check red.</td>
+            <td><ex-badge tone="note">Piece 2 merged on main (295dc6f10, PR #444); Worker &amp; DEL-13 ACC open</ex-badge> Local driver ↔ Worker fixture and formal <code>DEL-13</code> acceptance remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>R15</strong> (serves <code>req</code> <strong>U3</strong>)<br>Incoming messages kept from welcome; nothing written back until registered; failed registration loses no work</td>
+            <td><strong>V13</strong> (Piece 2)</td>
+            <td>T2, T3</td>
+            <td><code>specification.html#R15</code> + Central receipt record + Mac saved messages.</td>
+            <td>Apply <strong>BOTH refused registration AND timed-out registration</strong> to the same incoming+outgoing message fixture (Central sends saved message immediately after welcome while an outgoing write waits in custody): in BOTH failure modes, the saved incoming message and untouched waiting outgoing write survive intact, refusal/timeout (not the incoming message) drives connection handling, and zero pre-registration receipt is written; once registration later succeeds, exactly one receipt and one outgoing write are sent; custody backlog stalls reads, closes link, and next connection re-offers all messages.</td>
+            <td>Move whole message lane behind registration (closes link on welcome-time incoming message), fail/drop waiting outbox message on either refused registration OR timed-out registration, or emit a pre-registration receipt: fails red.</td>
+            <td><ex-badge tone="note">Piece 2 merged on main (295dc6f10, PR #444); Worker &amp; DEL-13 ACC open</ex-badge> Formal <code>DEL-13</code> acceptance and local driver ↔ Worker verification remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>R12</strong> (serves <strong>U1</strong>, <strong>U5</strong>) &amp; <strong>R16</strong> (serves <strong>U5</strong>)<br>Single registration emitter; all 11 registration endings have exact consequences, backoff, and truthful readable status</td>
+            <td><strong>V13</strong> (case 2, 7; Piece 1)</td>
+            <td>T1, T2, T3</td>
+            <td>All 11 rows of <code>specification.html#registration-answers</code> + <code>program-design.html#registration</code>.</td>
+            <td>Every row produces exact next action, backoff growth (reset only on <code>Registered</code>), and truthful status (never "connected" before registered, never "connecting" for refusal/fault): lost register ack retries on same link → one run; <code>RunNotRegistered</code> retires only that link; <code>RunRetired</code> closes and stops dialing; <code>AuthorityLapsed</code> waits for Central typed close; <code>Untouched</code> reuses link; <code>DiscardUntouched</code> &amp; <code>PossiblyWritten</code> close link at once with zero flush; deadline-vs-reply tie goes to limit.</td>
+            <td>Treat every failure as retry, show "connecting" on refusal, reuse link after <code>DiscardUntouched</code>, emit two registers from two parts, or keep dialing after <code>RunRetired</code>: named tests &amp; Hegel properties fail red.</td>
+            <td><ex-badge tone="note">Piece 1 merged on main (b11893e8f, PR #442); Worker &amp; Hegel uplift open</ex-badge> Earlier draft receipt at <code>eaa3e2b53</code> stays tied to its own build; local driver ↔ Worker fixture must confirm Worker's 4 registration answers and refusal-then-close ordering.</td>
+          </tr>
+          <tr>
+            <td><strong>R3</strong> (serves <strong>U1</strong>, <strong>U5</strong>)<br>Exact enrollment endings vs non-endings</td>
+            <td><strong>V13</strong> (case 1, 3; Piece 1)</td>
+            <td>T2, T3</td>
+            <td><code>specification.html#R3</code> + shared Central close codes (<code>Revoked</code>, <code>Inactive</code>, <code>Expired</code>) + Sign-in permanent refusal codes.</td>
+            <td>Central <code>Revoked</code>/<code>Inactive</code> close, permanent Sign-in refresh refusal/client-disabled, or failed credential save stop dialing permanently with exact reason; dial refusal, refused renewal, setup fault, refused registration, and <code>Expired</code> close leave Mac enrolled.</td>
+            <td>End enrollment on a refused registration, transient dial refusal, or <code>Expired</code> close, or continue dialing after <code>Revoked</code>: fails red.</td>
+            <td><ex-badge tone="note">Partial (Piece 1 merged at b11893e8f; Hegel+Turmoil uplift planned)</ex-badge> Expanded <code>Hegel</code>+<code>Turmoil</code> eviction/refresh campaigns remain planned.</td>
+          </tr>
+          <tr>
+            <td><strong>R5</strong> (serves <strong>U2</strong>, <strong>U5</strong>) &amp; <strong>R6</strong> (serves <code>req</code> <strong>U3</strong>)<br>Every outbound call ends in one of 5 exact outcomes, never written twice, never carried across connections</td>
+            <td><strong>V13</strong> (case 5; Piece 3 &amp; Piece 5)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td><code>specification.html#R5</code>/<code>#R6</code> + Central's own record of received calls.</td>
+            <td>Typed calls across all families end strictly as <code>answered</code>, <code>refused by central</code> (person call from Mac returns unchanged <code>wrong target</code>), <code>refused by link</code> (with link state &amp; valid move), <code>not reached</code> (ONLY when provably withdrawn unwritten before first byte), or <code>answer lost</code> (cut after first byte or deadline); Central receives each call at most once and zero calls carry onto the next connection.</td>
+            <td>Resend call after timeout/reconnect, or report cut call with flushed bytes as <code>not reached</code>, or report provably withdrawn frame as <code>answer lost</code>: fails red.</td>
+            <td><ex-badge tone="note">Piece 3 merged on main (6c5147fab, PR #448); Piece 5 &amp; DEL-13 ACC open</ex-badge> Needs unified <code>Hegel</code>+<code>Turmoil</code> uplift, local driver ↔ Worker verification, and lasting <code>"call each way"</code> staging journey.</td>
+          </tr>
+          <tr>
+            <td><strong>R9</strong> (serves <strong>U2</strong>)<br>Typed call/reply pairs; a reply that does not fit settles nothing</td>
+            <td><strong>V13</strong> (case 5; Piece 1 &amp; Piece 3)</td>
+            <td>T1, T2, T3</td>
+            <td>Each call's own reply expectation (<code>rpc_exchange.rs</code>, <code>session_lifecycle_rpc.rs</code>) + owner rule of 22 Nov.</td>
+            <td>Reply with unknown number, wrong name, wrong target, or invalid operator "no secret" create-session answer settles nothing (mismatch logged): a valid reply arriving before deadline still answers the call/registration; otherwise deadline settles as <code>answer lost</code> / timed out.</td>
+            <td>Ending a call immediately on mismatch (as the pre-Piece-3 draft lane did), or a matcher ignoring call-specific reply validation: fails red.</td>
+            <td><ex-badge tone="note">Pieces 1 &amp; 3 merged on main (b11893e8f, 6c5147fab); DEL-13 ACC &amp; Hegel open</ex-badge> Note: reply check does not hold an expected session ID.</td>
+          </tr>
+          <tr>
+            <td><strong>R7</strong> (serves <strong>U2</strong>, <strong>U5</strong>) &amp; <strong>R8</strong> (serves <strong>U2</strong>)<br>Inbound Central calls handled once, only if announced and addressed to this Mac/run; no answer on later connection</td>
+            <td><strong>V13</strong> (case 6; Piece 4)</td>
+            <td>T1, T2, T3</td>
+            <td><code>specification.html#R7</code>/<code>#R8</code> + <code>program-design.html#handler-arrives</code> (7-step check order) + <code>program-design.html#handler-proof</code> + handler's own effect record + Central record.</td>
+            <td>(1) Duplicate call number ignored (handler runs once), including while waiting, after writing, after refusal, and repeated under an unknown name; (2) <strong>exact 64/65 in-flight and 4,096/4,097 seen-numbers bounds:</strong> 64 in-flight and 4,096 seen numbers keep the connection open, a <strong>duplicate number arriving at a full 64 or 4,096 table is ignored without closing</strong> (check order #2 before #3/#6), and the <strong>65th eligible call / 4,097th new number</strong> closes the connection cleanly; (3) unannounced call refused by Central before send AND refused as <code>unknown call</code> by Mac if scripted peer sends anyway; wrong Mac/run refused as <code>wrong target</code>; (4) <strong>distinct cut-after-effect proofs:</strong> <em>Part 1 (typed caller lost-answer &amp; no-leak)</em> — connection cut before Central's 5s limit returns <code>answer lost</code> to typed caller and late answer from handler never leaks onto replacement connection; <em>Part 2 (owed-debt replay)</em> — seeded owed approval ending re-offered under a new number after reconnect executes handler effect exactly once.</td>
+            <td>Run handler twice on duplicate number; close connection early at 64/4,096 or on a duplicate number at full table; fail to close on 65th eligible / 4,097th new number; leak late answer onto replacement connection; execute unannounced call; let waiting call outlive connection; or duplicate handler effect on Part 2 debt replay: each named scripted case fails red.</td>
+            <td><ex-badge tone="risk">Open (Piece 4 designed 27 Nov; handler proof open)</ex-badge> Production passes empty <code>HandledMacCalls</code> until <code>approvals</code> supplies first handler; Central must gate notices behind registration before Mac announces notices.</td>
+          </tr>
+          <tr>
+            <td><strong>R14</strong> (serves <code>req</code> <strong>U3</strong>)<br>A slow handler does not stop heartbeats or token renewal</td>
+            <td><strong>V13</strong> (case 6; Piece 4)</td>
+            <td>T2, T3</td>
+            <td><code>specification.html#R14</code> + loop fairness rotation &amp; write windows (<code>program-design.html#pd-handler-owners</code>, <code>#handler-proof</code>).</td>
+            <td>(1) Handler held longer than 2 heartbeats and across a token renewal keeps the link alive and lets renewal complete; (2) <strong>three exact renewal/answer write-and-read-order windows:</strong> (a) answer ready before renewal that does not fit waits and is written after, (b) answer ready while renewal reply is awaited is written if it fits before old authority end and renewal is still accepted before that end, (c) with several answers ready, renewal reply next to read, custody with room, and old authority live, the renewal reply is read after <strong>at most one answer (and at most one Mac call)</strong>; (3) idle-while-lease-held check ("nothing spins": ready answer waits until lease arrives); (4) <strong>dropped answer while write window is closed (lease held):</strong> loop closes connection immediately without waiting for lease or writing anything.</td>
+            <td>Execute handler inline on socket loop (starves heartbeat/renewal); write answer crossing old authority end; starve queued renewal reply behind <code>&gt;1</code> ready answers; spin while lease is held; or delay closing on a dropped answer until lease arrives: each scripted checkpoint fails red.</td>
+            <td><ex-badge tone="risk">Open (Piece 4)</ex-badge> Handler slower than Central's 5s wait leaves debt owed until reconnect (documented cost, not a link defect).</td>
+          </tr>
+          <tr>
+            <td><strong>R10</strong> (serves <strong>U4</strong>)<br>Contract and rules name no transport</td>
+            <td>Structural architecture check</td>
+            <td>T1</td>
+            <td>Pinned crate dependency policy (<code>central_link_dependency_policy.rs</code>).</td>
+            <td><code>central-link-protocol</code> and <code>central-link-client</code> build with zero WebSocket/network transport crates beneath them; architecture check exits <code>0</code>.</td>
+            <td>Import WebSocket library into rules or protocol crate: <code>workspace-architecture-check</code> fails red.</td>
+            <td><ex-badge tone="done">Proved (Structural)</ex-badge> Limit: proves decoupling, not a second transport (QUIC is not built here).</td>
+          </tr>
+          <tr>
+            <td><strong>R13</strong> (serves <strong>U6</strong>)<br>Enrollment credential stored only sealed; never in plain text</td>
+            <td><strong>V13</strong> (case 1, 9)</td>
+            <td>T1, T3, T4</td>
+            <td>Exact secrets issued by test Sign-in &amp; Central + strict redaction allowlist (Sign-in enroll/refresh; Central dial/renewal only).</td>
+            <td>Full byte/text scan of all Router files, logs, errors, status, events, and results contains zero issued secrets; locked macOS Keychain returns hard error with zero plain-file fallback.</td>
+            <td>Fall back to plain-text credential file or emit bearer/refresh token into any log/error/status string: scanner fails red.</td>
+            <td><ex-badge tone="note">Partial (store tests pass; full staging scan in Piece 5)</ex-badge> Limit: OS Keychain states outside test reproduction.</td>
+          </tr>
+          <tr>
+            <td><strong>R17</strong> (serves <strong>U7</strong>)<br>Link identity comes solely from enrollment and Mac core store; nothing pre-cutover is read</td>
+            <td><strong>V13</strong> (Piece 1 / 5)</td>
+            <td>T1, T3</td>
+            <td>Owner rule of 22 Nov + Central's record of connected machine ID.</td>
+            <td>Starting message system beside legacy identity files naming a different machine still connects and is welcomed as the enrolled machine ID.</td>
+            <td>Read machine identity from legacy pre-cutover file: Central welcomes/refuses the wrong machine, failing red.</td>
+            <td><ex-badge tone="risk">Partially open (Host legacy reads remain)</ex-badge> <strong>Honest <code>U7</code> limit:</strong> the Host's own startup still reads two old identity files until <code>mac-cutover</code> removes them.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped directly to <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Durable Object hibernation</strong></td>
+            <td><code>verification/observations/central/durable-object-hibernation.ts</code> (<code>references/durable-object-hibernation.md</code>)</td>
+            <td>Real local <code>workerd</code> non-hibernating/hibernating stand-ins: forced same-socket eviction, restored attachment/new instance, phase-attributed heartbeat witnesses.</td>
+            <td>Stops owned local <code>workerd</code> process and removes temp state.</td>
+            <td><ex-badge tone="note">Lasting driver · C2 product target draft</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Central runtime</strong></td>
+            <td><code>references/central-runtime.md</code></td>
+            <td>Tokio conformance suites &amp; local <code>workerd</code> examples for Central's side of link frames and registration answers.</td>
+            <td>Temp SQLite / Miniflare teardown.</td>
+            <td><ex-badge tone="note">Baseline route (one-core incomplete)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Central staging</strong></td>
+            <td><code>references/central-staging.md</code> (<code>verification/run.ts</code> currently exits 2)</td>
+            <td>Two-Mac / staging central harness for deployed Cloudflare &amp; Tokio staging verification.</td>
+            <td>N/A until deliverable C connects new path.</td>
+            <td><ex-badge tone="risk">Unavailable until deliverable C</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong><code>"call each way"</code></strong> <em>(needed — Piece 5)</em></td>
+            <td><em>Needed:</em> cold-start script with <code>--help</code>; readiness via Router status <code>connected</code> (run registered) + Central health</td>
+            <td>Exercises one typed call Mac → Central (answered, central refusal, unregistered link refusal, lost answer) and one typed call Central → Mac (handled once, duplicate ignored, lost answer) against real staging / local Worker (<code>U2</code>, <code>R5</code>–<code>R9</code>).</td>
+            <td>Stops owned debug Router &amp; cleans synthetic run state without touching production Router.</td>
+            <td><ex-badge>Needed · Lasting</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong><code>"cut and recover"</code></strong> <em>(needed — Piece 5)</em></td>
+            <td><em>Needed:</em> cold-start script with <code>--help</code>; readiness via Router status <code>connected</code> + sealed Keychain enrollment check</td>
+            <td>Enrolls debug Router, cuts network with messages &amp; call in flight, verifies same <code>RouterRunId</code> re-registers unattended and queued work drains, restarts/rebuilds Host proving new <code>RouterRunId</code>, and verifies renewal across deadline with zero plain-text secret leaks (<code>U3</code>, <code>R2</code>, <code>R4</code>, <code>R11</code>, <code>R13</code>, <code>R23</code>).</td>
+            <td>Restores network fixture, stops owned debug Router only, retains evidence outside Git.</td>
+            <td><ex-badge>Needed · Lasting</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Complete Piece 4 (Central-to-Mac handler table, announcement, and proof) and obtain formal cross-family <code>DEL-13</code> acceptance covering merged Pieces 1–3 (<code>b11893e8f</code> PR #442, <code>295dc6f10</code> PR #444, <code>6c5147fab</code> PR #448)</td>
+            <td>Tier 1 &amp; Tier 3</td>
+            <td><code>R1</code>, <code>R5</code>–<code>R9</code>, <code>R12</code>, <code>R14</code>–<code>R16</code>, <code>R45</code> · <code>V13</code></td>
+            <td>Lasting</td>
+            <td>Mac Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build pure Rust <code>hegeltest</code> state-machine suite unifying enrollment, <code>run_gate</code> (all 11 <code>R16</code> rows), and bidirectional call lanes against an independent oracle with structural compound rules and coverage floors</td>
+            <td>Tier 2</td>
+            <td><code>R1</code>–<code>R16</code>, <code>R21</code>–<code>R23</code>, <code>R45</code> · <code>V4</code>, <code>V13</code></td>
+            <td>Lasting</td>
+            <td>Mac / Uplift Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Expand the existing directed <code>turmoil 0.7.2</code> harness in <code>crates/switchboard-central-link-test</code> into <strong>randomized <code>Hegel</code> + <code>Turmoil</code> campaigns</strong> covering packet stalls, <code>30s</code> <code>SIGN_IN_WAIT</code> vs <code>300s</code> refresh replay, Worker/DO eviction, lost-ack custody, slow handler across 2 heartbeats + renewal, wall-clock jumps, and reconnect run-ID rules</td>
+            <td>Tier 3</td>
+            <td><code>R2</code>, <code>R4</code>–<code>R7</code>, <code>R11</code>, <code>R14</code>, <code>R22</code>, <code>R23</code>, <code>R45</code> · <code>V4</code>, <code>V13</code></td>
+            <td>Lasting</td>
+            <td><code>codex-router</code> Uplift Track</td>
+          </tr>
+          <tr>
+            <td>Build <strong>local real-driver ↔ real-<code>workerd</code> integration fixture</strong> connecting Mac link driver to local <code>collaboration-central-cloudflare</code> (closing the 25 Nov native-only gap before staging)</td>
+            <td>Tier 3</td>
+            <td><code>R1</code>, <code>R4</code>, <code>R12</code>, <code>R16</code>, <code>R45</code> · <code>V13</code></td>
+            <td>Lasting</td>
+            <td>Mac + Central Leads / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Execute Piece 5 staging proof on real Mac + land cold-start lasting <code>verify-codex-router</code> journeys <code>"call each way"</code> and <code>"cut and recover"</code></td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>U1</code>–<code>U6</code>, <code>R2</code>, <code>R5</code>–<code>R9</code>, <code>R11</code>, <code>R13</code>, <code>R23</code>, <code>R45</code> · <code>V13</code></td>
+            <td>Lasting</td>
+            <td>Verifier + Mac/Staging Leads / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Real Mac driver ↔ real Cloudflare Worker (<code>workerd</code>) untested locally</td>
+            <td><code>switchboard-central-link-test</code> binds only <code>collaboration-central-tokio</code>, while Worker tests use a scripted WS client; real driver ↔ Worker currently waits on the new Tier 3 fixture and Piece 5 staging.</td>
+            <td>Mac + Central Leads (Tier 3 fixture &amp; Piece 5)</td>
+          </tr>
+          <tr>
+            <td>Host startup still reads two pre-cutover identity files (<code>U7</code> / <code>R17</code> partial limit)</td>
+            <td>Message system itself ignores old identity files, but deleting the Host's remaining two legacy identity reads is owned by <code>mac-cutover</code>.</td>
+            <td>Mac Lead (<code>mac-cutover</code> project)</td>
+          </tr>
+          <tr>
+            <td>Randomized <code>Hegel</code>+<code>Turmoil</code> campaigns for <code>SIGN_IN_WAIT</code> races and DO evictions not yet built</td>
+            <td><code>crates/switchboard-central-link-test</code> already runs a directed <code>turmoil = "0.7.2"</code> baseline (<code>simulated_link.rs:460–477</code>, <code>loss_cases.rs:189</code>, <code>recovery_cases.rs:412</code> — real Tokio Central, seeded scheduling, manual clock, reconnect re-offer, and 15-minute partition cases), but does not yet run randomized <code>Hegel</code>+<code>Turmoil</code> fault campaigns, the <code>30s</code> <code>SIGN_IN_WAIT</code> vs <code>300s</code> refresh-replay race, or CF Worker / DO eviction simulation.</td>
+            <td><code>codex-router</code> Uplift Track</td>
+          </tr>
+          <tr>
+            <td>Pieces 1–3 merged without full <code>DEL-13</code> acceptance; Pieces 4–5 remain open</td>
+            <td><code>origin/main</code> (<code>17e3897c25</code>) already contains Piece 1 (<code>b11893e8f</code>, PR #442; earlier draft receipt at <code>eaa3e2b53</code> was same-family only and remains tied to that build), Piece 2 (<code>295dc6f10</code>, PR #444), and Piece 3 (<code>6c5147fab</code>, PR #448), while Piece 4 (Central-to-Mac handler proof), Piece 5 (staging + real driver-vs-Worker proof), and formal <code>DEL-13</code> acceptance remain open; one earlier non-reproducible Host single-instance lock flake (0/25 on main, 0/25 on branch) remains unattributed.</td>
+            <td>Mac Lead + Cross-Family Reviewer/Verifier</td>
+          </tr>
+          <tr>
+            <td>No second transport (QUIC) built; Keychain edge states &amp; delayed DO constructor wakes</td>
+            <td><code>R10</code> proves zero transport dependency beneath contract/rules, not a second transport; macOS Keychain states outside fixture control and natural Cloudflare idle hibernation/billing stay outside local proof.</td>
+            <td>M3 <code>daemon-gateway-tui</code> (QUIC) / Operational observation</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <section id="del-14">
+      <h2><code>DEL-14</code> Verification Design · Sign-in Transient <code>429/5xx</code> Recovery</h2>
+      <p>Moved from <code>approvals/DEL-15</code> into <code>link-calls/DEL-14</code>: zero-body-byte streaming HTTP <code>429/500/502/503/504</code> classification strictly below <code>SIGN_IN_WAIT</code>, separate dial vs welcomed-socket recovery, and real Sign-in <code>&le;300s</code> post-rotation replay recovery vs <code>&gt;300s</code> retirement.</p>
+      <p data-design-record="V14"></p>
+    </section>
+  </ex-document>
+</body>
+</html>

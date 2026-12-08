@@ -1,0 +1,7 @@
+# Predictions before follow-up source and experiments
+
+- INFERRED — A plain delay from `enqueue()` or fetch resolution will fail as a general barrier. I expect a stronger in-process rule to be possible if the shim can observe that the SSE iterator has consumed a complete frame and can delimit the HTTP response's actual body decoding, with only synchronous code and promise jobs left to store publication.
+- INFERRED — A stream-pull callback may be too early because the stream can prefetch. A zero-buffer stream that demands a *subsequent* read may be a usable signal. I expect this to require bounding the wire-frame shape and accounting for cleanup and idle watchdogs.
+- INFERRED — Plugin notifications can prove a reducer batch finished when deferred past its synchronous callback chain. A plugin watching store equality cannot observe stock identical publication. Older `all` pages probably require fencing the whole client merge, beyond one HTTP request.
+- INFERRED — The launch likely leaves the flush interval fixed. Zero still schedules a timer and leaves the two publication paths independently ordered.
+- INFERRED — The app can capture which execution reached the reducer before the interrupt request, but the current route and active tab don't tell it which execution was in the last rendered frame or intended by the first Escape. I expect a conservative refusal on ambiguity to be possible only once the required observation or policy is defined.

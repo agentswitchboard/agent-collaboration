@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M3 and M4 · the deliverables</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>M3 and M4 · the deliverables</h1>
+<p><a href="delivery-overview.html">Open the M3/M4 deliverable overview</a></p>
+<p>The map of what gets built for <a href="m3-whole.html">M3</a> and <a href="m4-driving.html">M4</a>, deliverable by deliverable.</p>
+
+<ex-callout title="Provisional design, 6 December" tone="risk">
+  <p>Converging; not ready to build from. Your decisions of 6 December are in. M4's scope waits on D22 to D27 (which TUI commands join M4); building also waits on D46 (a stop when the disk cannot write), your yes on five homes, the compiled app with real agents on two Macs, and Central pieces not designed yet. Reviewed independently throughout 6 December; each pass and its verdict are in the work log.</p>
+</ex-callout>
+<blockquote><p>"Make sure all deliverables in M3/M4 are well mapped out, and full design for M3/M4, with the rest at higher levels of seams and abstractions for later work." (6 Dec)</p></blockquote>
+
+<ex-callout id="answer" title="The answer" tone="tldr">
+  <p>In M3: 15 deliverables registered in M3 core across five projects (the Session project, Mac cutover, the Gateway project, Sessions, Approvals), including <code>approvals/DEL-17</code> (<a href="../../decisions.html#D128">initiative D128</a>, dependency-blocked on <code>approvals/DEL-08</code>). M4 is 4, in the milestone cut you approved at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>), plus <code>mac-cutover/DEL-16</code> approved as a reservation under <a href="../../decisions.html#D128">initiative D128</a> alongside three later stubs (<a href="#yours-homes">below</a>). M4 now also holds fork and rename (your <a href="decisions.html#D42">D42</a>; rewind moved to a later milestone, your <a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">gateway D28</a>) and prompts sent in pieces (your <a href="../2026-11-daemon-gateway-tui/decisions.html#D18">D18</a>), inside the four deliverables. Every M3 promise has an owner; three are left to a later milestone on purpose (limits that adapt; the map itself), and a few are split in two halves with one owner each. The typed records were rewritten today and are not yet ready to build from (<a href="#records">where they stand</a>).</p>
+</ex-callout>
+
+<h2 id="m3-picture">M3, what depends on what</h2>
+<p>Two pictures, so each stays readable: the session's Mac and Central, then your Mac and the link. Both reach the first live link.</p>
+<ex-mermaid id="m3-session-mac" label="M3, the session's Mac and Central: each deliverable sits below everything it needs, down to the first live link"><script type="text/plain">
+flowchart TB
+  ss11["the typed item<br/>Session DEL-11"]
+  ss12["agents fill it<br/>Session DEL-12"]
+  ss13["the session log<br/>Session DEL-13"]
+  mc11["calls as types<br/>Mac cutover DEL-11"]
+  ss14["the read calls<br/>Session DEL-14"]
+  s23["person ticket<br/>Sessions DEL-23"]
+  mc15["serving the calls<br/>Mac cutover DEL-15"]
+  s22["sessions list<br/>Sessions DEL-22"]
+  ap17["waiting approvals<br/>Approvals DEL-17"]
+  g02["the first live link<br/>Gateway DEL-02"]
+  ss11 --> ss12
+  ss11 --> ss13
+  ss11 --> mc11
+  ss12 --> ss14
+  ss13 --> ss14
+  mc11 --> ss14
+  ss14 --> mc15
+  s23 --> mc15
+  mc15 --> g02
+  s22 --> g02
+  ap17 --> g02
+  class ss11,ss12,ss13,ss14 slot2
+  class mc11,mc15 slot3
+  class s22,s23,ap17 slot6
+  class g02 slot4
+</script></ex-mermaid>
+<ex-mermaid id="m3-your-mac" label="M3, your Mac and the link: what the gateway side needs from the first picture at the top, then down to the first live link and switching"><script type="text/plain">
+flowchart TB
+  ss11["the typed item<br/>Session DEL-11"]
+  ss12["agents fill it<br/>Session DEL-12"]
+  mc11["calls as types<br/>Mac cutover DEL-11"]
+  s22["sessions list<br/>Sessions DEL-22"]
+  s23["person ticket<br/>Sessions DEL-23"]
+  g03["the link<br/>Gateway DEL-03"]
+  g01["TUI on the shim<br/>Gateway DEL-01"]
+  g07["pages and search<br/>Gateway DEL-07"]
+  g08["introduction<br/>Gateway DEL-08"]
+  g02["the first live link<br/>Gateway DEL-02"]
+  g04["switching<br/>Gateway DEL-04"]
+  ss11 --> ss12
+  ss11 --> mc11
+  ss12 --> g01
+  mc11 --> g01
+  g01 --> g07
+  s22 --> g08
+  s23 --> g08
+  g03 --> g08
+  g07 --> g02
+  g08 --> g02
+  g02 --> g04
+  class ss11,ss12 slot2
+  class mc11 slot3
+  class s22,s23 slot6
+  class g01,g03,g07,g08,g02,g04 slot4
+</script></ex-mermaid>
+<p><strong>M3 is done when both the first live link and switching pass.</strong></p>
+<p><strong>Key:</strong> amber is the Router and its log (the Session project); teal is across the Mac boundary (Mac cutover); violet is the link, gateway, shim and plugins (the Gateway project); green is Central (Sessions and Approvals). Each picture repeats the boxes it shares with the other. Not drawn: needs outside M3 (Mac foundation DEL-08, Sessions DEL-03, Approvals DEL-08), needs already carried by a line through the boxes in between, and the link's use of calls as types, which applies only if it reads them; <a href="#m3-table">the table</a> lists every need.</p>
+
+<h2 id="m3-table">M3, deliverable by deliverable</h2>
+<p>"Proven by" says what will be done and seen.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>What a person can check</th><th>Needs</th><th>Proven by</th></tr></thead>
+<tbody>
+<tr><th colspan="4">The Router and its log (Session project)</th></tr>
+<tr id="d-ss11"><td><strong>The typed item</strong><br/><small>Session DEL-11</small></td><td>Every kind of turn, message, tool call and result has one shape, with stable ids, who acted, what caused it and where it came from; unknown, not reported and cut short stay marked. It makes no live ids and saves nothing.</td><td>Nothing built first. Its shape and the calls' shape are agreed with Mac cutover in this design.</td><td>A listed example of every kind of body and every limit will be checked, with ids matching across them. An old or unsupported shape will be refused or fall back as the version rule says.</td></tr>
+<tr id="d-ss12"><td><strong>Each agent fills the item</strong><br/><small>Session DEL-12</small></td><td>Claude (through ACP, the agents' protocol), Cursor and Antigravity each fill the item, with ids as first seen, where each came from, and what is final versus a preview. It promises only what each agent reports.</td><td>The typed item</td><td>Real turns from all three agents, with rich tools, repeated ids and updates out of order, will be checked. A made-up turn proves nothing about an agent.</td></tr>
+<tr id="d-ss13"><td><strong>The session log</strong><br/><small>Session DEL-13</small></td><td>Every lasting event is saved once with its history id and its cause, and search is saved in the same step; text in progress is flushed to disk (a forced save) about every 100 ms, a target, not a hard limit (your D38 and D41). Sealing old turns belongs to a later deliverable; M3 keeps only the format's room for it.</td><td>The typed item; it can start on recorded examples but takes real agent output before M3 ends. You decided on 6 December: searchable text, save strength, a flush as soon as a lasting event waits (<a href="decisions.html#D40">D40</a>) and the 100 ms as a target (<a href="decisions.html#D41">D41</a>).</td><td>A real SQLite store will be killed mid-step and again during repair, with load, tail and index times measured. No save may be reported that did not happen, and a draft's age is measured against 100 ms (a target, your D41). The power-cut proof for storage (M3) is a real power cut on a test machine (session-stream V35).</td></tr>
+<tr id="d-ss14"><td><strong>The read calls</strong><br/><small>Session DEL-14</small></td><td>The only owner of what the read calls mean and of the one shared meaning of "where a reader is": inspect, a page, follow from an exact place, search, and waiting approvals as of that place. Each call ends plainly, a slow reader is bounded, and room is kept for the queue of waiting prompts that M4 adds as one more read.</td><td>Agents fill it; the session log; calls as types. Before it is served between Macs, the M2 session and approval pieces must be live (the live-serving gate, <a href="../../decisions-2026-12-01-owner-review.html#initiative%2FD104">initiative D104</a>).</td><td>The calls will be read on a real store while a writer runs: across a cut, a held writer, expiry, a reset and search permission. Nothing here proves the plugin, the TUI or the network.</td></tr>
+<tr><th colspan="4">Across the Mac boundary (Mac cutover project)</th></tr>
+<tr id="d-mc11"><td><strong>The read calls as exported types</strong><br/><small>Mac cutover DEL-11</small></td><td>One Rust export of the calls' shapes, places and session addresses, with TypeScript and JSON schema generated from it; room is kept for M4's commands, queue and receipts. It does not own what the calls mean.</td><td>Mac foundation DEL-08; the reviewed meaning of the calls; the typed item. It does not wait for the read calls to be built.</td><td>A separate consumer will build against it, and wrong versions, reused places and unknown fields will be refused. The read calls will be confirmed to use these same types.</td></tr>
+<tr id="d-mc15"><td><strong>Serving the read calls</strong><br/><small>Mac cutover DEL-15</small></td><td>The Router's real endpoint serves the read calls only to a person whose ticket covers that session. A bad, expired or revoked ticket is refused before anything is read, and no write is turned on.</td><td>Calls as types; the read calls; the person ticket; Sessions DEL-03; Approvals DEL-08. The live-serving gate applies.</td><td>The real endpoint will admit and refuse tickets, with nothing read on a refusal and no hint whether a session exists. Each request's ending and place will be checked exactly.</td></tr>
+<tr><th colspan="4">The link, gateway, shim and plugins (Gateway project)</th></tr>
+<tr id="d-g01"><td><strong>The TUI on the shim, with recorded turns</strong><br/><small>Gateway DEL-01</small></td><td>The unchanged OpenCode TUI replays recorded sessions through our shim and plugins, keeping no history of its own. It shows scripted status and read-only approvals, plainly refuses any write, and keeps room to tie a key press to a request.</td><td>The typed item and agents fill it (recorded examples); calls as types. It needs neither pages and search nor the first live link.</td><td>A set of the twelve probes will run in the unchanged source and the compiled app against a controlled local source. Late, old and empty pages, a lost observer and a correction will be checked.</td></tr>
+<tr id="d-g03"><td><strong>The link</strong><br/><small>Gateway DEL-03</small></td><td>Only the connection: one stock tokio-quiche connection, inside fixed limits and one shared budget, no credits. It builds four machines and fully specifies the fifth (commands), which is built in M4.</td><td>The agreed meaning and encoding of the calls; calls as types, only if it reads them. A scripted source stands in for everything else.</td><td>Hegel (a generated-case test tool), a simulated network and stock real sockets will test wrong controls, a slow receiver and late restarts; M3 will show no command is accepted. A script acknowledges screen updates here, so nothing is claimed about the screen.</td></tr>
+<tr id="d-g07"><td><strong>Pages and search through the gateway</strong><br/><small>Gateway DEL-07</small></td><td>The gateway's bounded copy hands the shim each page the screen asks for, as whole messages, never the whole history at once. Search, opening a deep hit, a group too large and dropping old copies all work from the TUI.</td><td>The TUI on the shim; calls as types. The link's interface is agreed, but a scripted source can stand in for it.</td><td>The real TUI, shim and gateway will run against a scripted source: pages by group, races, repeats, cancels, deep hits and refusals. Search's fallback will be shown in the real app.</td></tr>
+<tr id="d-g08"><td><strong>Introduction</strong> <strong>(new)</strong><br/><small>Gateway DEL-08</small></td><td>Your Mac's gateway gets the session Mac's address and key from Central's list and proves it reached that Mac. The daemon checks the link and the ticket before passing anything on, and the Router checks again.</td><td>The sessions list; the person ticket; the link. It does not need the first live link.</td><td>Two Macs will connect directly through an introduced address, and a stale or wrong key, address or attachment will be refused. Nothing can be read or driven through it alone.</td></tr>
+<tr id="d-g02"><td><strong>The first live link</strong><br/><small>Gateway DEL-02</small></td><td>On two Macs with all three agents, you list, open, read live, scroll, search, restart, lose the link and catch up, with waiting approvals shown. Switching is not part of it.</td><td>The TUI on the shim; the link; pages and search; introduction; the read calls; serving the calls; the sessions list; the person ticket; waiting approvals (<code>approvals/DEL-17</code>, registered in M3 core per <a href="../../decisions.html#D128">initiative D128</a>, dependency-blocked on <code>approvals/DEL-08</code>); Sessions DEL-03; Approvals DEL-08. The live-serving gate applies.</td><td>The journey will run on two real Macs with all three agents, with real disconnects and catch-up, and timed pages and live text (the "feels local" test). The report will keep "applied" apart from "painted".</td></tr>
+<tr id="d-g04"><td><strong>Switching</strong><br/><small>Gateway DEL-04</small></td><td>Switching puts the session on screen first, and the gateway knows which one has focus. Tabs you left are followed within bounds or refreshed when you return.</td><td>The first live link; pages and search</td><td>Rapid switching on two Macs under load will be timed on one clock, or with a bounded error, with kept tabs and background requests traced.</td></tr>
+<tr><th colspan="4">Central (Sessions and Approvals projects)</th></tr>
+<tr id="d-s22"><td><strong>The sessions list</strong> <strong>(new)</strong><br/><small>Sessions DEL-22</small></td><td>A signed-in person lists the sessions they may read and which Mac has each. Central keeps each session's lasting id and the address each Mac registers for introduction.</td><td>Sessions DEL-03; sign-in; where sessions are placed. How a Mac registers is agreed with introduction, without waiting for it.</td><td>A real Central will list for an allowed owner and refuse stale, wrong or unauthorized ones, page by page. A scripted client will register an address.</td></tr>
+<tr id="d-s23"><td><strong>The person ticket</strong> <strong>(new)</strong><br/><small>Sessions DEL-23</small></td><td>Central makes a short-lived signed ticket naming the person, what they may do and on which Mac: read in M3, drive defined but off until M4. Expiry and revoking are explicit; a machine's identity alone grants nothing.</td><td>Sessions DEL-03; sign-in; the agreed meaning of where a session is attached. The sessions list, if it uses its data. Workspace membership and named permissions, from day one (your <a href="decisions.html#D43">D43</a>): where that work sits on the milestone map is the Initiative Lead's to place; it is not on the typed delivery graph yet.</td><td>A real Central will make tickets, refuse driving in M3, and renew, expire and revoke them. Each checker reading tickets correctly is proven separately.</td></tr>
+<tr id="d-ap17"><td><strong>Waiting approvals</strong> <strong>(registered in M3 core)</strong><br/><small>Approvals DEL-17</small></td><td>Central lists, for one person, the approvals waiting on one session, filtered on the server; no raw offer goes into the log. Who may answer stays the Approvals project's rule.</td><td>Approvals DEL-08; Sessions DEL-03; the person's link to Central. Registered in M3 core (<a href="../../decisions.html#D128">initiative D128</a>), dependency-blocked on <code>approvals/DEL-08</code>.</td><td>A real Central query will be checked for scope, paging, none versus ended, the wrong destination, and another client answering first. No TUI is needed.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Left out of M3 on purpose: limits that adapt (M5d, Gateway DEL-06) and the milestone map itself (the Initiative Lead).</p>
+
+<h2 id="m4-picture">M4, what depends on what</h2>
+<ex-mermaid id="m4-depends" label="M4, driving: what it needs from M3, then commands in the Router, driving over the link and the real journey, one below the other"><script type="text/plain">
+flowchart TB
+  fromm3["From M3:<br/>log and read calls<br/>Session DEL-13, DEL-14"]
+  ss15["commands in the Router,<br/>fork and rename<br/>Session DEL-15"]
+  g05["driving over the link,<br/>prompts in pieces<br/>Gateway DEL-05<br/>also needs from M3:<br/>ticket DEL-23,<br/>switching DEL-04"]
+  ss16["the real journey,<br/>fork and rename proven<br/>Session DEL-16"]
+  fromm3 -.-> ss15
+  ss15 --> g05
+  g05 --> ss16
+  classDef base fill:var(--tone-planned-surface),stroke:var(--tone-planned),color:var(--ink)
+  class fromm3 base
+  class ss15,ss16 slot2
+  class g05 slot4
+</script></ex-mermaid>
+<p>Approvals take their own path to the same journey:</p>
+<ex-mermaid id="m4-depends-approvals" label="M4, approvals: the first live link and waiting approvals from M3, then approvals in the TUI, then the real journey"><script type="text/plain">
+flowchart TB
+  fromm3b["From M3:<br/>the first live link<br/>Gateway DEL-02<br/>waiting approvals<br/>Approvals DEL-17"]
+  g11["approvals in the TUI<br/>Gateway DEL-11"]
+  ss16b["the real journey<br/>Session DEL-16"]
+  fromm3b -.-> g11
+  g11 --> ss16b
+  classDef base fill:var(--tone-planned-surface),stroke:var(--tone-planned),color:var(--ink)
+  class fromm3b base
+  class ss16b slot2
+  class g11 slot4
+</script></ex-mermaid>
+<p><strong>Key:</strong> grey-blue boxes and dotted lines are what M4 stands on from M3. Commands in the Router need the log and read calls; only driving over the link needs the person ticket and switching, named inside its box. Amber is the Router (Session project); violet is the Gateway project. <a href="#m4-table">The table</a> lists every need.</p>
+
+<h2 id="m4-table">M4, deliverable by deliverable</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>What a person can check</th><th>Needs</th><th>Proven by</th></tr></thead>
+<tbody>
+<tr><th colspan="4">The Router and its log (Session project)</th></tr>
+<tr id="d-ss15"><td><strong>Commands in the Router</strong><br/><small>Session DEL-15</small></td><td>The Router takes a prompt, a steer, a queue change or an interrupt at most once, tells "handed on" apart from "ran", and says unknown when it cannot know. You decided: receipts are events in the session's log (<a href="decisions.html#D33">D33</a>); Enter is send now (<a href="../2026-11-daemon-gateway-tui/decisions.html#D20">gateway D20</a>); after an interrupt the queue waits until you send (<a href="decisions.html#D37">D37</a>); a queued prompt is kept and paused across a restart (<a href="decisions.html#D35">D35</a>). Also the Router's rename and fork (<a href="decisions.html#D42">D42</a>), with their kill checks.</td><td>The session log; the read calls; the command rules (R60 to R80).</td><td>A real store with a scripted agent will be killed at each step of taking and handing on, with queue races and repeated keys carrying different text. Live runs on each agent will show the exact target or an unknown. The power-cut proof for commands (M4) is its own check on the same apparatus, cutting the receipt, the claim, the admission and queue changes (session-stream V36).</td></tr>
+<tr id="d-ss16"><td><strong>The real journey</strong><br/><small>Session DEL-16</small></td><td>The eight things on the <a href="m4-driving.html#done">M4 page</a>, on two Macs with all three agents: at most once, and truthful when unknown. No agent is promised exactly once. Also rename and fork (<a href="decisions.html#D42">D42</a>), built in DEL-15, proven here on the three real agents, each done or refused with the reason. Rewind is later (<a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">your D28</a>).</td><td>Commands in the Router; driving over the link; approvals and questions in the TUI; every M4 serving piece; M3 done, switching included.</td><td>The journey will run on two real Macs with all three agents and no stand-ins. A capability you require that an agent lacks stays blocked unless you change the scope.</td></tr>
+<tr><th colspan="4">The link, gateway, shim and plugins (Gateway project)</th></tr>
+<tr id="d-g05"><td><strong>Driving over the link</strong><br/><small>Gateway DEL-05</small></td><td>Enter (send now, your <a href="../2026-11-daemon-gateway-tui/decisions.html#D20">D20</a>), the queue and the stop key send a command once over the link, and your Mac holds the request until it is settled. The TUI's rename and fork reach the Router; its undo, redo and revert are refused with a notice; prompts larger than one frame go in pieces (your <a href="../2026-11-daemon-gateway-tui/decisions.html#D18">D18</a>; what fits is the Lead's proposal, gateway R50, not reviewed by you yet). The screen shows the exact answer or says unknown; it never fakes success.</td><td>Commands in the Router; the first live link; switching; the TUI on the shim; the person ticket with driving on. Also serving commands on the Router (<code>mac-cutover/DEL-16</code>, approved reservation under <a href="../../decisions.html#D128">initiative D128</a>, pending typed authoring).</td><td>The compiled TUI will be driven from key to request, with the socket cut mid-send, replays and lost acknowledgements. Hegel on the command machine alone is not enough.</td></tr>
+<tr id="d-g11"><td><strong>Approvals and questions in the TUI</strong> <strong>(new)</strong><br/><small>Gateway DEL-11</small></td><td>The TUI shows an approval or question with the exact choices offered, and your answer goes straight to Central as you; the first answer wins. Nothing is accepted on your behalf.</td><td>Waiting approvals; your link to Central; the first live link; permission to drive in the session's workspace (your <a href="decisions.html#D43">D43</a>).</td><td>The real TUI and a real Central will be run with another client answering first, a stale list refetched, and a lost answer. Unsupported choices will be shown as unsupported, never made up.</td></tr>
+</tbody>
+</table>
+</div>
+<ex-callout title="One more M4 home, approved reservation" tone="info">
+  <p>Approved as a reservation under <a href="../../decisions.html#D128">initiative D128</a> (pending Project Lead typed authoring): serving commands on the Router's endpoint with permission to drive (<code>mac-cutover/DEL-16</code>). No receipts store is needed: receipts are events in the session's log (your <a href="decisions.html#D33">D33</a>).</p>
+</ex-callout>
+
+<h2 id="requirements">Your requirements, and which deliverable meets each</h2>
+<p>Each row lists the deliverables that own its promises, in build order.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Requirement</th><th>Met by</th></tr></thead>
+<tbody>
+<tr><th colspan="2">M3 (<a href="m3-whole.html#requirements">your fourteen</a>)</th></tr>
+<tr><td><a href="m3-whole.html#q1">1</a> · Event log, saved and streamed</td><td><a href="#d-ss13">The session log</a></td></tr>
+<tr><td><a href="m3-whole.html#q2">2</a> · Search</td><td><a href="#d-ss13">The session log</a>; <a href="#d-g07">pages and search through the gateway</a></td></tr>
+<tr><td><a href="m3-whole.html#q3">3</a> · Feels local</td><td><a href="#d-g01">The TUI on the shim</a>; <a href="#d-g02">the first live link</a></td></tr>
+<tr><td><a href="m3-whole.html#q4">4</a> · One writer</td><td><a href="#d-ss13">The session log</a> (the Router's side); <a href="#d-g07">pages and search through the gateway</a> (the gateway's copy)</td></tr>
+<tr><td><a href="m3-whole.html#q5">5</a> · Shim types from Rust</td><td><a href="#d-ss11">The typed item</a>; <a href="#d-mc11">calls as types</a>; <a href="#d-g01">the TUI on the shim</a></td></tr>
+<tr><td><a href="m3-whole.html#q6">6</a> · MVP with storage, Mac to Mac</td><td><a href="#d-ss12">Each agent fills the item</a> (the agents); <a href="#d-g02">the first live link</a> (two Macs)</td></tr>
+<tr><td><a href="m3-whole.html#q7">7</a> · The link</td><td><a href="#d-g03">The link</a></td></tr>
+<tr><td><a href="m3-whole.html#q8">8</a> · Pages on demand</td><td><a href="#d-g07">Pages and search through the gateway</a></td></tr>
+<tr><td><a href="m3-whole.html#q9">9</a> · Dropped link shown and caught up</td><td><a href="#d-g02">The first live link</a></td></tr>
+<tr><td><a href="m3-whole.html#q10">10</a> · Text saved every X ms while it streams</td><td><a href="#d-ss13">The session log</a></td></tr>
+<tr><td><a href="m3-whole.html#q11">11</a> · Whole, with stubs</td><td>No deliverable, on purpose: the milestone map, kept by the Initiative Lead (<a href="#seams">what later milestones plug into</a>)</td></tr>
+<tr><td><a href="m3-whole.html#q12">12</a> · Compression in the pipeline</td><td><a href="#d-ss13">The session log</a></td></tr>
+<tr><td><a href="m3-whole.html#q13">13</a> · Limits that adapt</td><td>No M3 deliverable, on purpose: limits that adapt are M5d (Gateway DEL-06)</td></tr>
+<tr><td><a href="m3-whole.html#q14">14</a> · More than one application</td><td><a href="#d-g03">The link</a></td></tr>
+<tr><th colspan="2">M4 (<a href="m4-driving.html#done">the eight things</a>)</th></tr>
+<tr><td>1 · A prompt into an idle session appears once and the agent starts</td><td><a href="#d-ss15">Commands in the Router</a>; <a href="#d-g05">driving over the link</a>; then <a href="#d-ss16">the real journey</a></td></tr>
+<tr><td>2 · Enter steers the running turn, or is refused with the reason</td><td><a href="#d-ss15">Commands in the Router</a>; <a href="#d-g05">driving over the link</a>; then <a href="#d-ss16">the real journey</a></td></tr>
+<tr><td>3 · Queue a prompt: send now, delete, or pull back to edit</td><td><a href="#d-ss15">Commands in the Router</a> (the Router's side); <a href="#d-g05">driving over the link</a>; then <a href="#d-ss16">the real journey</a></td></tr>
+<tr><td>4 · Escape twice stops the running turn; a newer turn is untouched</td><td><a href="#d-ss15">Commands in the Router</a>; <a href="#d-g05">driving over the link</a>; then <a href="#d-ss16">the real journey</a></td></tr>
+<tr><td>5 · An approval shown in the TUI, answered through Central; the first answer wins</td><td><a href="#d-g11">Approvals and questions in the TUI</a>; <a href="#d-ss16">the real journey</a></td></tr>
+<tr><td>6 · A question takes the approval's path</td><td><a href="#d-g11">Approvals and questions in the TUI</a>; <a href="#d-ss16">the real journey</a></td></tr>
+<tr><td>7 · Cable pulled mid-send: nothing runs twice, and the screen says which is true</td><td><a href="#d-g05">Driving over the link</a>; <a href="#d-ss16">the real journey</a></td></tr>
+<tr><td>8 · A queued prompt across a Router restart</td><td><a href="#d-ss15">Commands in the Router</a>; <a href="#d-ss16">the real journey</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="records">Where the typed records stand today</h2>
+<p>Before today's rewrite a survey found most of what these pages promise had no rule yet. The typed records were then rewritten for M3 and M4 in both projects; an independent reviewer found them improved and still not ready to build from (the open points are listed on each page's settled-and-open table).</p>
+<details>
+  <summary>The survey, before the rewrite</summary>
+  <div class="ex-table-scroll">
+  <table>
+  <thead><tr><th>Of the 157 promises on the M3 and M4 pages, before the rewrite</th><th>Count</th></tr></thead>
+  <tbody>
+  <tr><td>Covered by a rule or check</td><td>38</td></tr>
+  <tr><td>Covered in part</td><td>24</td></tr>
+  <tr><td>Covered by a title only</td><td>11</td></tr>
+  <tr><td>Covered by nothing</td><td>84</td></tr>
+  </tbody>
+  </table>
+  </div>
+  <p>The survey also found fourteen contradictions; they fell in these eleven places.</p>
+  <div class="ex-table-scroll" data-width="canvas">
+  <table>
+  <thead><tr><th>Record</th><th>What changes</th><th>Who changes it</th></tr></thead>
+  <tbody>
+  <tr><td>Session R37, and Session DEL-14's "never saved"</td><td>Text in progress is saved every X ms (your requirement 10).</td><td>Me</td></tr>
+  <tr><td>Session R40, its case "no output"</td><td>Closed with its last saved text, marked interrupted.</td><td>Me</td></tr>
+  <tr><td>Session R38, "until the session log is in place"</td><td>The log is in M3; the rule says what a saved history honours.</td><td>Me</td></tr>
+  <tr><td>Session R34 to R45, which have no checks</td><td>A planned check for each. Sealing old turns (R42 to R45) belongs to the later deliverable; M3 keeps only the format's room for it.</td><td>Me</td></tr>
+  <tr><td>Gateway R7, R8, R10, V2, V9 and D8</td><td>Your answer applied ("numbers now"; "1 second seems very long"): the bar is "slower than this Mac by at most" numbers, yours to set.</td><td>Me</td></tr>
+  <tr><td>Gateway V5, V6, D16 and DEL-03's title</td><td>Four machines built in M3, and the fifth (commands) fully specified and built in M4; the resume wording as the probes and Sol's ruling say.</td><td>Me</td></tr>
+  <tr><td>Gateway R14, A6, R16</td><td>The limits as on <a href="../2026-11-daemon-gateway-tui/m3-part-2-the-link.html">part ②</a> and <a href="m3-part-1-sessions-and-storage.html">part ①</a>.</td><td>Me</td></tr>
+  <tr><td>Gateway R2, A10</td><td>A person ticket, not machine identity alone.</td><td>Me</td></tr>
+  <tr><td>Gateway R1, its case "(from M4)"</td><td>Marking history incomplete is M3.</td><td>Me</td></tr>
+  <tr><td>Mac cutover R43, V10 (inspect, load, watch; one marker stream; waiting approvals "unavailable")</td><td>The five read calls; pages and follow meet at one point; waiting approvals as of that point. Its read-call records must point at the shared meaning here, not define their own.</td><td>The Mac cutover Lead, through the Initiative Lead: a seam request, not my edit</td></tr>
+  <tr><td>The initiative's milestone page, M4 row</td><td>It already lists the right deliverables; its "exactly once" wording becomes "at most once", with the outcome seen or unknown.</td><td>The Initiative Lead</td></tr>
+  </tbody>
+  </table>
+  </div>
+</details>
+<p>The Mac cutover rows are a request to that project's Lead through the Initiative Lead, not my edit.</p>
+
+<h2 id="seams">What later milestones plug into</h2>
+<p>Later milestones are kept at this level on purpose: a sentence, a stub, and the seam M3 or M4 leaves for it.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Later milestone</th><th>What M3 or M4 really fixes for it</th><th>What it will still need</th></tr></thead>
+<tbody>
+<tr><td>M5a harness trait; M5b Claude through its SDK; M5c Codex</td><td>The typed item and the meaning of the commands: what any agent must fill and honour.</td><td>Agent-neutral ways to start and stop, say what it can do, tie a turn, report what took effect or is unknown, and hand off or cancel exactly; each agent proven again. Nobody promises that nothing above the Router changes.</td></tr>
+<tr><td>M5d hardening (Gateway DEL-06); the Linux VM on Fly (Sessions DEL-24)</td><td>The link's fixed limits, its time inputs and the stock connection.</td><td>Adapting, replacing and pacing the path need more states, not just new values. The Linux VM needs its own credentials and enrollment.</td></tr>
+<tr><td>M5e many to many (Gateway DEL-09); letting go of old sessions (Session DEL-17)</td><td>Every message names its machine and session, the person acting, and its encoding.</td><td>Many to many needs its own restart number for each reader, link, follow and focus, fair shares of memory and sending, rules for two senders, joining and removal, and how far an old name reaches. Letting go needs a way to find an old event wherever it is kept, holds that expire, and search across sealed and restored history.</td></tr>
+<tr><td>M6 integration: the old MCP interfaces and Tailscale access removed after M1 to M5 pass</td><td>No seam of its own.</td><td>Not nothing: who owns storage, credentials and endpoints, and the versions, cutover and retirement, proven on a fresh install.</td></tr>
+<tr><td>M7 thin links (Gateway DEL-10); the iPhone client</td><td>A contract for clients that does not depend on one language.</td><td>The TypeScript types are not the iPhone's contract; it needs sign-in, holding its own requests, sleep, wake, offline, renewal, reconnect, cache and repair. A thin link needs priority that adapts and a plan for when the direct route fails, not just another row of limits.</td></tr>
+<tr><td>Later stubs: session actions in the TUI (Gateway DEL-12); large attachments (Session DEL-18, Gateway DEL-13)</td><td>Still later: rewind (your D28); resuming a broken upload and fetching whole bodies between Macs; and any TUI action you do not choose for M4 (D22 to D27). In M4 these are refused with a notice, and each command's frame carries a version. Fork, rename and prompts in pieces are in M4.</td><td>Session actions, such as settings, need exact identity. Large attachments need a bounded file with an id, a fingerprint and a size, plus staging, cancelling and a count of who still uses it.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="settled">Settled and open</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+<tbody>
+<tr><td>The milestone cut</td><td>Settled by you at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>)</td><td>You</td><td>Settled</td></tr>
+<tr><td>Where each missing piece lives (the homes)</td><td>Eight new homes settled by you at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>), plus all five additional homes approved under <a href="../../decisions.html#D128">initiative D128</a>: <code>approvals/DEL-17</code> registered in M3 core (dependency-blocked on <code>approvals/DEL-08</code>), and four reservations pending typed authoring (<code>mac-cutover/DEL-16</code> in M4, <code>gw/DEL-12..13</code>, and <code>ss/DEL-18</code>).</td><td>You; the Initiative Lead</td><td>Settled (<a href="../../decisions.html#D128">initiative D128</a>)</td></tr>
+<tr><td>This assignment of promises to deliverables</td><td>Checked by Sol; adopted. Sol rewrote it row by row and the Lead adopted the rewrite.</td><td>Sol; the Lead</td><td>Adopted for M3 and M4; the five homes are settled under <a href="../../decisions.html#D128">initiative D128</a></td></tr>
+<tr><td>The one more M4 home</td><td>Approved reservation under <a href="../../decisions.html#D128">initiative D128</a>: <code>mac-cutover/DEL-16</code> (pending typed authoring). No receipts store: receipts are log events (your <a href="decisions.html#D33">D33</a>).</td><td>Sol; the Lead; the Initiative Lead</td><td>Settled (<a href="../../decisions.html#D128">initiative D128</a>)</td></tr>
+<tr><td>The typed records</td><td>Rewritten on 6 December and reviewed independently throughout that day; each pass and its verdict are in the work log. The last pass says M3 can be planned now and M4 can be planned with named waits</td><td>A helper's survey before the rewrite; the independent reviewer</td><td>The corrections, then the reviewer again</td></tr>
+<tr><td>Where the daemon's code lives</td><td>Decided by you: the TUI's repository, beside the gateway (<a href="../2026-11-daemon-gateway-tui/program-design.html#D12">gateway D12</a>)</td><td>You</td><td>Nothing more</td></tr>
+<tr><td>The Mac cutover seam</td><td>Asked, through the Initiative Lead</td><td>The Lead</td><td>The Mac cutover Lead's answer</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="yours">Settled homes</h2>
+<h3 id="yours-homes">Approved under initiative/D128 (five homes: approvals/DEL-17 registered in M3 core; 4 reservations pending typed authoring)</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What</th><th>Home</th><th>When</th></tr></thead>
+<tbody>
+<tr><td>Listing the approvals waiting on one session. M3 needs it to show a waiting approval, M4 to answer one.</td><td>Approvals DEL-17 (registered in M3 core, dependency-blocked on <code>approvals/DEL-08</code>)</td><td>M3</td></tr>
+<tr><td>Session actions in the TUI</td><td>Gateway DEL-12 (approved reservation)</td><td>Later: rewind (D28), and the TUI actions settled for later (<a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#choices">D22 to D27</a>)</td></tr>
+<tr><td>Large attachments: stored</td><td>Session stream DEL-18 (approved reservation)</td><td>Later: fetching whole bodies between Macs. Sending a prompt in pieces is in M4 (D18); attachments from the TUI are settled in D25.</td></tr>
+<tr><td>Large attachments: sent</td><td>Gateway DEL-13 (approved reservation)</td><td>Later: resuming a broken upload. Sending in pieces is in M4 (D18).</td></tr>
+<tr><td>Serving commands on the Router's endpoint, with permission to drive</td><td>Mac cutover DEL-16 (approved reservation)</td><td>M4</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Outcome (<a href="../../decisions.html#D128">initiative D128</a>):</strong> every promise has a home. <code>approvals/DEL-17</code> is registered in M3 core; the four remaining homes are approved reservations pending Project Lead typed authoring.</p>
+<p><strong>Still open, and where:</strong> a stop when the disk cannot write (D46; <a href="m4-driving.html#yours-disk-stop">the M4 page</a>).</p>
+</ex-document>
+</body>
+</html>

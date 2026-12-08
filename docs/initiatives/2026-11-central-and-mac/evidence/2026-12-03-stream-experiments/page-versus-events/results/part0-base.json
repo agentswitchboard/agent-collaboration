@@ -1,0 +1,4598 @@
+{
+ "sessionID": "ses_agree_0001",
+ "T0": 1800000000000,
+ "steps": [
+  {
+   "type": "session.inbox.enqueued",
+   "label": "user prompt enqueued"
+  },
+  {
+   "type": "session.execution.started",
+   "label": "execution started"
+  },
+  {
+   "type": "session.inbox.delivered",
+   "label": "user prompt delivered"
+  },
+  {
+   "type": "session.step.started",
+   "label": "step 1 started"
+  },
+  {
+   "type": "session.step.first-token",
+   "label": "step 1 first token"
+  },
+  {
+   "type": "session.reasoning.started",
+   "label": "reasoning started"
+  },
+  {
+   "type": "session.reasoning.delta",
+   "label": "reasoning delta 1"
+  },
+  {
+   "type": "session.reasoning.delta",
+   "label": "reasoning delta 2"
+  },
+  {
+   "type": "session.reasoning.ended",
+   "label": "reasoning ended"
+  },
+  {
+   "type": "session.text.started",
+   "label": "text block 1 started"
+  },
+  {
+   "type": "session.text.delta",
+   "label": "text 1 delta 1"
+  },
+  {
+   "type": "session.text.delta",
+   "label": "text 1 delta 2"
+  },
+  {
+   "type": "session.text.delta",
+   "label": "text 1 delta 3"
+  },
+  {
+   "type": "session.text.ended",
+   "label": "text block 1 ended"
+  },
+  {
+   "type": "session.tool.input.started",
+   "label": "tool 1 input started"
+  },
+  {
+   "type": "session.tool.input.delta",
+   "label": "tool 1 input delta 1"
+  },
+  {
+   "type": "session.tool.input.delta",
+   "label": "tool 1 input delta 2"
+  },
+  {
+   "type": "session.tool.input.ended",
+   "label": "tool 1 input ended"
+  },
+  {
+   "type": "session.tool.called",
+   "label": "tool 1 called"
+  },
+  {
+   "type": "session.tool.progress",
+   "label": "tool 1 progress"
+  },
+  {
+   "type": "session.tool.success",
+   "label": "tool 1 success"
+  },
+  {
+   "type": "session.text.started",
+   "label": "text block 2 started"
+  },
+  {
+   "type": "session.text.delta",
+   "label": "text 2 delta 1"
+  },
+  {
+   "type": "session.text.delta",
+   "label": "text 2 delta 2"
+  },
+  {
+   "type": "session.text.ended",
+   "label": "text block 2 ended"
+  },
+  {
+   "type": "session.step.streamed",
+   "label": "step 1 streamed"
+  },
+  {
+   "type": "session.step.ended",
+   "label": "step 1 ended"
+  },
+  {
+   "type": "session.step.started",
+   "label": "step 2 started"
+  },
+  {
+   "type": "session.tool.input.started",
+   "label": "tool 2 input started"
+  },
+  {
+   "type": "session.tool.input.ended",
+   "label": "tool 2 input ended"
+  },
+  {
+   "type": "session.tool.called",
+   "label": "tool 2 called"
+  },
+  {
+   "type": "session.tool.failed",
+   "label": "tool 2 failed"
+  },
+  {
+   "type": "session.text.started",
+   "label": "text block 3 started"
+  },
+  {
+   "type": "session.text.delta",
+   "label": "text 3 delta 1"
+  },
+  {
+   "type": "session.text.ended",
+   "label": "text block 3 ended"
+  },
+  {
+   "type": "session.step.ended",
+   "label": "step 2 ended"
+  },
+  {
+   "type": "session.synthetic",
+   "label": "synthetic notice"
+  },
+  {
+   "type": "session.shell.started",
+   "label": "shell started"
+  },
+  {
+   "type": "session.shell.ended",
+   "label": "shell ended"
+  },
+  {
+   "type": "session.execution.succeeded",
+   "label": "execution succeeded"
+  }
+ ],
+ "eventsByCut": [
+  [
+   {
+    "id": "evt_agree_0001",
+    "created": 1800000001000,
+    "type": "session.inbox.enqueued",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "inboxID": "msg_agree_u1",
+     "item": {
+      "type": "user",
+      "payload": {
+       "text": "prompt p0000001z p0000002z"
+      },
+      "delivery": "steer"
+     }
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 0,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0002",
+    "created": 1800000002000,
+    "type": "session.execution.started",
+    "data": {
+     "sessionID": "ses_agree_0001"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 1,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0003",
+    "created": 1800000003000,
+    "type": "session.inbox.delivered",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "inboxID": "msg_agree_u1"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 2,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0004",
+    "created": 1800000004000,
+    "type": "session.step.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "started": 1800000003500
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 3,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0005",
+    "created": 1800000005000,
+    "type": "session.step.first-token",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 4,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0006",
+    "created": 1800000006000,
+    "type": "session.reasoning.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 0
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 5,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0007",
+    "created": 1800000007000,
+    "type": "session.reasoning.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 0,
+     "delta": "r0000001z "
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0008",
+    "created": 1800000008000,
+    "type": "session.reasoning.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 0,
+     "delta": "r0000002z"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0009",
+    "created": 1800000009000,
+    "type": "session.reasoning.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 0,
+     "text": "r0000001z r0000002z"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 6,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0010",
+    "created": 1800000010000,
+    "type": "session.text.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 1
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 7,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0011",
+    "created": 1800000011000,
+    "type": "session.text.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 1,
+     "delta": "s0000001z "
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0012",
+    "created": 1800000012000,
+    "type": "session.text.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 1,
+     "delta": "s0000002z "
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0013",
+    "created": 1800000013000,
+    "type": "session.text.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 1,
+     "delta": "s0000003z"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0014",
+    "created": 1800000014000,
+    "type": "session.text.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 1,
+     "text": "s0000001z s0000002z s0000003z"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 8,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0015",
+    "created": 1800000015000,
+    "type": "session.tool.input.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "id": "call_agree_1",
+     "name": "read"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 9,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0016",
+    "created": 1800000016000,
+    "type": "session.tool.input.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "id": "call_agree_1",
+     "delta": "{\"filePath\":"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0017",
+    "created": 1800000017000,
+    "type": "session.tool.input.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "id": "call_agree_1",
+     "delta": "\"filler-a.txt\"}"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0018",
+    "created": 1800000018000,
+    "type": "session.tool.input.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "id": "call_agree_1",
+     "text": "{\"filePath\":\"filler-a.txt\"}"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 10,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0019",
+    "created": 1800000019000,
+    "type": "session.tool.called",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "id": "call_agree_1",
+     "input": {
+      "filePath": "filler-a.txt"
+     },
+     "executed": false
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 11,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0020",
+    "created": 1800000020000,
+    "type": "session.tool.progress",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "id": "call_agree_1",
+     "metadata": {
+      "progress": "g0000001z"
+     }
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0021",
+    "created": 1800000021000,
+    "type": "session.tool.success",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "id": "call_agree_1",
+     "content": [
+      {
+       "type": "text",
+       "text": "o0000001z o0000002z"
+      }
+     ],
+     "metadata": {
+      "lines": 2
+     },
+     "executed": true
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 12,
+     "version": 2
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0022",
+    "created": 1800000022000,
+    "type": "session.text.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 2
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 13,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0023",
+    "created": 1800000023000,
+    "type": "session.text.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 2,
+     "delta": "s0000004z "
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0024",
+    "created": 1800000024000,
+    "type": "session.text.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 2,
+     "delta": "s0000005z"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0025",
+    "created": 1800000025000,
+    "type": "session.text.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "ordinal": 2,
+     "text": "s0000004z s0000005z"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 14,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0026",
+    "created": 1800000026000,
+    "type": "session.step.streamed",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 15,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0027",
+    "created": 1800000027000,
+    "type": "session.step.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a1",
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 16,
+     "version": 1
+    }
+   },
+   {
+    "id": "evt_2410cf3d30012UJ6zRIi6i3RvV",
+    "created": 1800000027000,
+    "type": "session.usage.updated",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0028",
+    "created": 1800000028000,
+    "type": "session.step.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "started": 1800000027500
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 17,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0029",
+    "created": 1800000029000,
+    "type": "session.tool.input.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "id": "call_agree_2",
+     "name": "read"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 18,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0030",
+    "created": 1800000030000,
+    "type": "session.tool.input.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "id": "call_agree_2",
+     "text": "{\"filePath\":\"filler-b.txt\"}"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 19,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0031",
+    "created": 1800000031000,
+    "type": "session.tool.called",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "id": "call_agree_2",
+     "input": {
+      "filePath": "filler-b.txt"
+     },
+     "executed": false
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 20,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0032",
+    "created": 1800000032000,
+    "type": "session.tool.failed",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "id": "call_agree_2",
+     "error": {
+      "type": "unknown",
+      "message": "synthetic failure f0000001z"
+     },
+     "executed": true
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 21,
+     "version": 2
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0033",
+    "created": 1800000033000,
+    "type": "session.text.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "ordinal": 1
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 22,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0034",
+    "created": 1800000034000,
+    "type": "session.text.delta",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "ordinal": 1,
+     "delta": "s0000006z"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0035",
+    "created": 1800000035000,
+    "type": "session.text.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "ordinal": 1,
+     "text": "s0000006z s0000007z"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 23,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0036",
+    "created": 1800000036000,
+    "type": "session.step.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "assistantMessageID": "msg_agree_a2",
+     "finish": "stop",
+     "cost": 0.025,
+     "tokens": {
+      "input": 200,
+      "output": 20,
+      "reasoning": 2,
+      "cache": {
+       "read": 14,
+       "write": 6
+      }
+     }
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 24,
+     "version": 1
+    }
+   },
+   {
+    "id": "evt_2410cf3db00190jApuOfHU63YC",
+    "created": 1800000036000,
+    "type": "session.usage.updated",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "cost": 0.037500000000000006,
+     "tokens": {
+      "input": 300,
+      "output": 30,
+      "reasoning": 3,
+      "cache": {
+       "read": 21,
+       "write": 9
+      }
+     }
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0037",
+    "created": 1800000037000,
+    "type": "session.synthetic",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "text": "notice n0000001z",
+     "description": "synthetic notice",
+     "metadata": {
+      "source": "agreement-experiment"
+     }
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 25,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0038",
+    "created": 1800000038000,
+    "type": "session.shell.started",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "shell": {
+      "id": "sh_agree_0001",
+      "status": "running",
+      "command": "printf filler",
+      "cwd": "/synthetic",
+      "shell": "/bin/sh",
+      "file": "/synthetic/sh_agree_0001.out",
+      "metadata": {},
+      "time": {
+       "started": 1800000000500
+      }
+     }
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 26,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0039",
+    "created": 1800000039000,
+    "type": "session.shell.ended",
+    "data": {
+     "sessionID": "ses_agree_0001",
+     "shell": {
+      "id": "sh_agree_0001",
+      "status": "exited",
+      "command": "printf filler",
+      "cwd": "/synthetic",
+      "shell": "/bin/sh",
+      "file": "/synthetic/sh_agree_0001.out",
+      "exit": 0,
+      "metadata": {},
+      "time": {
+       "started": 1800000000500,
+       "completed": 1800000000900
+      }
+     },
+     "output": {
+      "output": "filler\n",
+      "cursor": 7,
+      "size": 7,
+      "truncated": false
+     }
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 27,
+     "version": 1
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_agree_0040",
+    "created": 1800000040000,
+    "type": "session.execution.succeeded",
+    "data": {
+     "sessionID": "ses_agree_0001"
+    },
+    "durable": {
+     "aggregateID": "ses_agree_0001",
+     "seq": 28,
+     "version": 1
+    }
+   }
+  ]
+ ],
+ "cuts": [
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [],
+   "inbox": [
+    {
+     "id": "msg_agree_u1",
+     "sessionID": "ses_agree_0001",
+     "time": {
+      "created": 1800000001000
+     },
+     "type": "user",
+     "payload": {
+      "text": "prompt p0000001z p0000002z"
+     },
+     "delivery": "steer"
+    }
+   ]
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [],
+   "inbox": [
+    {
+     "id": "msg_agree_u1",
+     "sessionID": "ses_agree_0001",
+     "time": {
+      "created": 1800000001000
+     },
+     "type": "user",
+     "payload": {
+      "text": "prompt p0000001z p0000002z"
+     },
+     "delivery": "steer"
+    }
+   ]
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": []
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": []
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "",
+       "time": {
+        "created": 1800000006000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "",
+       "time": {
+        "created": 1800000006000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "",
+       "time": {
+        "created": 1800000006000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "state": {
+        "status": "streaming",
+        "input": ""
+       },
+       "time": {
+        "created": 1800000015000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "state": {
+        "status": "streaming",
+        "input": ""
+       },
+       "time": {
+        "created": 1800000015000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "state": {
+        "status": "streaming",
+        "input": ""
+       },
+       "time": {
+        "created": 1800000015000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "state": {
+        "status": "streaming",
+        "input": "{\"filePath\":\"filler-a.txt\"}"
+       },
+       "time": {
+        "created": 1800000015000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": false,
+       "state": {
+        "status": "running",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "metadata": {}
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": false,
+       "state": {
+        "status": "running",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "metadata": {}
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": []
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "state": {
+        "status": "streaming",
+        "input": ""
+       },
+       "time": {
+        "created": 1800000029000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "state": {
+        "status": "streaming",
+        "input": "{\"filePath\":\"filler-b.txt\"}"
+       },
+       "time": {
+        "created": 1800000029000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": false,
+       "state": {
+        "status": "running",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "metadata": {}
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000006z s0000007z"
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.037500000000000006,
+    "tokens": {
+     "input": 300,
+     "output": 30,
+     "reasoning": 3,
+     "cache": {
+      "read": 21,
+      "write": 9
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500,
+      "completed": 1800000036000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000006z s0000007z"
+      }
+     ],
+     "finish": "stop",
+     "cost": 0.025,
+     "tokens": {
+      "input": 200,
+      "output": 20,
+      "reasoning": 2,
+      "cache": {
+       "read": 14,
+       "write": 6
+      }
+     }
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.037500000000000006,
+    "tokens": {
+     "input": 300,
+     "output": 30,
+     "reasoning": 3,
+     "cache": {
+      "read": 21,
+      "write": 9
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500,
+      "completed": 1800000036000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000006z s0000007z"
+      }
+     ],
+     "finish": "stop",
+     "cost": 0.025,
+     "tokens": {
+      "input": 200,
+      "output": 20,
+      "reasoning": 2,
+      "cache": {
+       "read": 14,
+       "write": 6
+      }
+     }
+    },
+    {
+     "id": "msg_agree_0037",
+     "metadata": {
+      "source": "agreement-experiment"
+     },
+     "time": {
+      "created": 1800000037000
+     },
+     "text": "notice n0000001z",
+     "description": "synthetic notice",
+     "type": "synthetic"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.037500000000000006,
+    "tokens": {
+     "input": 300,
+     "output": 30,
+     "reasoning": 3,
+     "cache": {
+      "read": 21,
+      "write": 9
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500,
+      "completed": 1800000036000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000006z s0000007z"
+      }
+     ],
+     "finish": "stop",
+     "cost": 0.025,
+     "tokens": {
+      "input": 200,
+      "output": 20,
+      "reasoning": 2,
+      "cache": {
+       "read": 14,
+       "write": 6
+      }
+     }
+    },
+    {
+     "id": "msg_agree_0037",
+     "metadata": {
+      "source": "agreement-experiment"
+     },
+     "time": {
+      "created": 1800000037000
+     },
+     "text": "notice n0000001z",
+     "description": "synthetic notice",
+     "type": "synthetic"
+    },
+    {
+     "id": "msg_agree_0038",
+     "time": {
+      "created": 1800000038000
+     },
+     "type": "shell",
+     "shellID": "sh_agree_0001",
+     "command": "printf filler",
+     "status": "running"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.037500000000000006,
+    "tokens": {
+     "input": 300,
+     "output": 30,
+     "reasoning": 3,
+     "cache": {
+      "read": 21,
+      "write": 9
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500,
+      "completed": 1800000036000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000006z s0000007z"
+      }
+     ],
+     "finish": "stop",
+     "cost": 0.025,
+     "tokens": {
+      "input": 200,
+      "output": 20,
+      "reasoning": 2,
+      "cache": {
+       "read": 14,
+       "write": 6
+      }
+     }
+    },
+    {
+     "id": "msg_agree_0037",
+     "metadata": {
+      "source": "agreement-experiment"
+     },
+     "time": {
+      "created": 1800000037000
+     },
+     "text": "notice n0000001z",
+     "description": "synthetic notice",
+     "type": "synthetic"
+    },
+    {
+     "id": "msg_agree_0038",
+     "time": {
+      "created": 1800000038000,
+      "completed": 1800000039000
+     },
+     "type": "shell",
+     "shellID": "sh_agree_0001",
+     "command": "printf filler",
+     "status": "exited",
+     "exit": 0,
+     "output": {
+      "output": "filler\n",
+      "cursor": 7,
+      "size": 7,
+      "truncated": false
+     }
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "session": {
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "cost": 0.037500000000000006,
+    "tokens": {
+     "input": 300,
+     "output": 30,
+     "reasoning": 3,
+     "cache": {
+      "read": 21,
+      "write": 9
+     }
+    }
+   },
+   "page": [
+    {
+     "id": "msg_agree_u1",
+     "time": {
+      "created": 1800000003000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_agree_a1",
+     "time": {
+      "created": 1800000003500,
+      "firstToken": 1800000005000,
+      "streamed": 1800000026000,
+      "completed": 1800000027000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "reasoning",
+       "text": "r0000001z r0000002z",
+       "time": {
+        "created": 1800000006000,
+        "completed": 1800000009000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      },
+      {
+       "type": "tool",
+       "id": "call_agree_1",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "completed",
+        "input": {
+         "filePath": "filler-a.txt"
+        },
+        "content": [
+         {
+          "type": "text",
+          "text": "o0000001z o0000002z"
+         }
+        ],
+        "metadata": {
+         "lines": 2
+        }
+       },
+       "time": {
+        "created": 1800000015000,
+        "ran": 1800000019000,
+        "completed": 1800000021000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000004z s0000005z"
+      }
+     ],
+     "finish": "tool-calls",
+     "rawFinish": "tool_use",
+     "cost": 0.0125,
+     "tokens": {
+      "input": 100,
+      "output": 10,
+      "reasoning": 1,
+      "cache": {
+       "read": 7,
+       "write": 3
+      }
+     }
+    },
+    {
+     "id": "msg_agree_a2",
+     "time": {
+      "created": 1800000027500,
+      "completed": 1800000036000
+     },
+     "type": "assistant",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "tool",
+       "id": "call_agree_2",
+       "name": "read",
+       "executed": true,
+       "state": {
+        "status": "error",
+        "input": {
+         "filePath": "filler-b.txt"
+        },
+        "error": {
+         "type": "unknown",
+         "message": "synthetic failure f0000001z"
+        }
+       },
+       "time": {
+        "created": 1800000029000,
+        "ran": 1800000031000,
+        "completed": 1800000032000
+       }
+      },
+      {
+       "type": "text",
+       "text": "s0000006z s0000007z"
+      }
+     ],
+     "finish": "stop",
+     "cost": 0.025,
+     "tokens": {
+      "input": 200,
+      "output": 20,
+      "reasoning": 2,
+      "cache": {
+       "read": 14,
+       "write": 6
+      }
+     }
+    },
+    {
+     "id": "msg_agree_0037",
+     "metadata": {
+      "source": "agreement-experiment"
+     },
+     "time": {
+      "created": 1800000037000
+     },
+     "text": "notice n0000001z",
+     "description": "synthetic notice",
+     "type": "synthetic"
+    },
+    {
+     "id": "msg_agree_0038",
+     "time": {
+      "created": 1800000038000,
+      "completed": 1800000039000
+     },
+     "type": "shell",
+     "shellID": "sh_agree_0001",
+     "command": "printf filler",
+     "status": "exited",
+     "exit": 0,
+     "output": {
+      "output": "filler\n",
+      "cursor": 7,
+      "size": 7,
+      "truncated": false
+     }
+    },
+    {
+     "id": "msg_agree_0040",
+     "time": {
+      "created": 1800000040000
+     },
+     "type": "idle",
+     "outcome": "succeeded"
+    }
+   ],
+   "inbox": []
+  }
+ ]
+}

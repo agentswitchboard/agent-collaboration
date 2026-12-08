@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M4 · TUI Full Driving &amp; TUI Approvals (D127) — Central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <ex-milestone-overview src="../initiative.generated.json" milestone="M4">
+      <div slot="intro"><p><strong>Outcome &amp; checkable proof of done:</strong> From the OpenCode TUI on the second Mac, send prompts, steer or queue them, edit or cancel queued prompts, interrupt a turn, and answer approval requests and questions through the Central Person WebSocket. Commands take effect at most once across link drops and Router restarts; when the Router cannot determine whether an effect happened, it reports unknown rather than trying the command again. Receipts are events in the <a href="../projects/2026-11-session-stream/decisions.html#D33">session log (Session Stream D33)</a>, so no separate <code>sessions/DEL-25</code> is needed. Prompts larger than one frame are sent in pieces (<a href="../projects/2026-11-daemon-gateway-tui/decisions.html#D18">Gateway D18</a>). Fork and rename are in M4 (<a href="../projects/2026-11-session-stream/decisions.html#D42">Session Stream D42</a>); rewind is deferred under the later <a href="../projects/2026-11-daemon-gateway-tui/m4-tui-commands.html#D28">Gateway D28</a> ruling, and M4 refuses undo, redo and revert with a notice. Under <a href="../decisions.html#D128"><code>initiative/D128</code></a> (Review <code>c7d70662</code>), M4 includes <code>daemon-gateway-tui/D22</code> (new session / Part&nbsp;2 Person auth), <code>D23</code> (model/effort/mode pickers), <code>D24</code> (skills &amp; slash commands), and <code>D25</code> (screenshots, images, file attachments, and clipboard copy/paste &amp; normal TUI usability), while deferring <code>D26</code> (compact from TUI) and <code>D27</code> (full transcript export) with refusal notices, pencils both Part&nbsp;2 <code>D119</code> TUI cards (<code>session_admission</code> and <code>session_full_access</code>) into M4, and reserves <code>mac-cutover/DEL-16</code> as an M4 pending stub. <strong>M4 planning hold:</strong> M4 implementation planning stays held until the owning M3/M4 Lead records <code>D128</code> dispositions for <code>daemon-gateway-tui/D22</code>&ndash;<code>D27</code> in <code>projects/2026-11-daemon-gateway-tui/design-decisions.ts</code> and binds both Part&nbsp;2 <code>D119</code> cards plus <code>D22</code>&ndash;<code>D25</code> scopes in <code>deliverables/del-05</code> and <code>del-11</code>; <code>session-stream/D46</code>, <code>approvals/D44</code>, and <code>mac-side/D40</code> remain explicitly <code>owner-open</code>.</p><p><strong>Decision evidence:</strong> <a href="../decisions.html#initiative/D127">Approved milestone cut (D127)</a> · <a href="../decisions-2026-12-01-owner-review.html#initiative/D104">Live-serving gate (D104)</a> · <a href="../decisions-directory.html?milestone=M4">Decisions for M4</a>.</p><p><a href="../milestones.html#M4">Earlier milestone detail and evidence</a> · <a href="../milestones-directory.html">All milestones</a></p></div>
+    </ex-milestone-overview>
+  </ex-document>
+</body>
+</html>

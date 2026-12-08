@@ -1,0 +1,21 @@
+# A third assignment: does the fence freeze the screen behind a slow page?
+
+First, one rule that cut off five Sol turns tonight: **call no MCP tool** (no deepwiki, no mcp__ anything). In this managed session a tool call that asks for approval ends your turn. Use the shell and the vendored source. The owner is asleep and asked for work to run through the night: decide reversible things yourself, record them, and do not end your turn at a milestone.
+
+## Where your follow-up stands
+The Lead reran followup-orders.ts (same 79 passes, same 6 deliberate failures), opened the client lines it rests on, accepted the fence as a proven route on the pinned client, and put it on the report (/Users/shravansunder/code/projects/codex-router.design-central-and-mac/docs/initiatives/2026-11-central-and-mac/projects/2026-11-daemon-gateway-tui/transport-paths.html, section #fence). The Lead's check: /Users/shravansunder/code/projects/codex-router.design-central-and-mac/docs/initiatives/2026-11-central-and-mac/evidence/2026-12-04-session-path/research/verification/client-FOLLOWUP-LEAD-CHECK.md.
+The challenger's round 7 (/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/practices-research/2026-12-04-breadth/challenger/ROUND-7.md, verdict and row 3) now attacks it from the person's side: a fence holds back live events for that screen while a page read is in flight. On a phone link a page read can take seconds. So the fix for correctness may freeze the live text the person is watching, behind a read of older history they scrolled toward. Its third-ranked option: serve a usable cut locally, not an older page wrapped in a long fence.
+
+## Your starting bet
+**As built, the fence will hold live text for as long as the slowest page read takes, and on a phone link that is long enough to feel broken. A fence that never waits on the network (the shim answers page reads from what the device already holds, and fills from the network outside the fence) keeps every guarantee and bounds the hold to milliseconds.** Make the best honest case, then try to break it.
+
+## Do
+1. predictions.md first (new folder /Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-client/round3/).
+2. Measure the hold. In your harness, put a delay on the far side of the shim for the page's data (50 ms, 500 ms, 3 s, never) and feed live events at the rate of streaming text. How long is live text withheld, how many events queue, what does the screen show meanwhile, and what happens to a prompt, an interrupt and a permission answer sent during the hold?
+3. Three arrangements, same harness, same exact-screen oracle: (a) fetch inside the fence (what you built); (b) the shim fetches first, with no fence, into its own store, and only then runs a fence that answers from the store (hold is local work only); (c) b, plus answering at once with what is held and a named hole when the data is not there, the client filling later by its own next read. For each: correctness across your crossing orders, the hold, and what the unchanged client does with a short or empty page (does it stop asking for older pages, mark the top as reached, lose scroll position?). Read the client source for that last part before running it.
+4. The warm switch A to B to A while a page for A is in flight, and a read that never finishes: what bounds the hold, and what does the fence do when the bound passes (fail the read with a name the client recovers from, as you found earlier, or keep holding)?
+5. Reconnect of the far link during a fence, and a revert landing during it.
+6. Lateral: is there an arrangement where the client never issues a network-bound read at all while a session is live (the device store is always ahead of it), and what would that require of the device's store and of the order things arrive from the machine?
+
+## Return
+/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-client/round3/FINDINGS.md: verdict on the bet first, then what it changes in the design (what the shim must hold, what bound to state), then tables. Label statements OBSERVED, SOURCE, INFERRED or UNRESOLVED. A short message to the Lead when it is written.

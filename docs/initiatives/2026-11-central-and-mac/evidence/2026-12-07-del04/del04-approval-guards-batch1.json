@@ -1,0 +1,123 @@
+{
+  "receiptKind": "approval-guard-witnesses",
+  "sourceCommit": "77c988ab116cc2b3f91e4522c7f010443d9248c0",
+  "overlayPaths": [],
+  "manifest": "verification/tooling/approval-guard-witnesses.json",
+  "selection": [
+    "G13",
+    "G18",
+    "G21",
+    "G22"
+  ],
+  "groupCounts": {
+    "anchor_error": 0,
+    "compile_error": 0,
+    "zero_match": 0,
+    "multiple_matches": 0,
+    "baseline_failed": 0,
+    "runner_error": 0,
+    "wrong_signal": 1,
+    "failed_to_catch": 0,
+    "sealed_by_invariant": 0,
+    "fault_model_proven": 0,
+    "proven": 3
+  },
+  "removalCounts": {
+    "anchor_error": 0,
+    "compile_error": 0,
+    "zero_match": 0,
+    "multiple_matches": 0,
+    "baseline_failed": 0,
+    "runner_error": 0,
+    "wrong_signal": 1,
+    "failed_to_catch": 0,
+    "sealed_by_invariant": 0,
+    "fault_model_proven": 0,
+    "proven": 4
+  },
+  "guards": [
+    {
+      "id": "G13",
+      "title": "provider route admission",
+      "status": "wrong_signal",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "provider session ended",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_store_guards::an_ended_parent_remains_destination_but_cannot_act",
+          "status": "wrong_signal",
+          "durationMs": 27483,
+          "excerpt": "FAIL fleet-approvals::integration approval_store_guards::an_ended_parent_remains_destination_but_cannot_act\n    running 1 test\n    test approval_store_guards::an_ended_parent_remains_destination_but_cannot_act ... FAILED\n    failures:\n    failures:\n        approval_store_guards::an_ended_parent_remains_destination_but_cannot_act\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.23s\n    thread 'approval_store_guards::an_ended_parent_remains_destination_but_cannot_act' (28605861) panicked at crates/fleet-approvals/tests/integration/approval_store_fixture_support.rs:88:54:\n    called `Result::unwrap()` on an `Err` value: Store(Corrupt { reason: BadValue { column: \"approval_requests.workspace_id\" } })\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+        }
+      ]
+    },
+    {
+      "id": "G18",
+      "title": "stopped marker digest",
+      "status": "proven",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "marker raise digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
+          "status": "proven",
+          "durationMs": 10273,
+          "excerpt": "FAIL fleet-approvals::integration lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.00s\n    thread 'lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop' (28608172) panicked at crates/fleet-approvals/tests/integration/lifecycle.rs:186:5:\n    assertion `left == right` failed: a raise with other contents was answered by the stop marker\n      left: Raise(AlreadyStopped)\n     right: Raise(ContentsDiffer)"
+        }
+      ]
+    },
+    {
+      "id": "G21",
+      "title": "stopped marker replay",
+      "status": "proven",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "marker stop digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
+          "status": "proven",
+          "durationMs": 4750,
+          "excerpt": "FAIL fleet-approvals::integration lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.00s\n    thread 'lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop' (28608928) panicked at crates/fleet-approvals/tests/integration/lifecycle.rs:181:5:\n    assertion `left == right` failed: a stop with other contents replayed the stop marker\n      left: Stop(Stands { ending: Cancelled { reason: Stopped { cause: AskReplaced } } })\n     right: Stop(NotVisible)"
+        }
+      ]
+    },
+    {
+      "id": "G22",
+      "title": "waiting stop digest family and clock",
+      "status": "proven",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "waiting stop digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending",
+          "status": "proven",
+          "durationMs": 10587,
+          "excerpt": "FAIL fleet-approvals::integration guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.00s\n    thread 'guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending' (28610517) panicked at crates/fleet-approvals/tests/integration/guard_witness_reducer.rs:343:10:\n    a stop with other contents is a reply: Domain(InvalidRetainedEnding)\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+        },
+        {
+          "kind": "witness",
+          "site": "waiting stop deadline",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
+          "status": "proven",
+          "durationMs": 5135,
+          "excerpt": "FAIL fleet-approvals::integration lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.00s\n    thread 'lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop' (28611180) panicked at crates/fleet-approvals/tests/integration/lifecycle.rs:211:5:\n    assertion `left == right` failed: a stop at the deadline did not stand on the timeout\n      left: Stop(Stands { ending: Cancelled { reason: Stopped { cause: AskReplaced } } })\n     right: Stop(Stands { ending: TimedOut })"
+        }
+      ]
+    }
+  ]
+}

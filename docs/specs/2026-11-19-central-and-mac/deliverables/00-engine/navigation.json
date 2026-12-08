@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "0 · Central's engine", "href": "index.html", "icon": "gear" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ]
+}

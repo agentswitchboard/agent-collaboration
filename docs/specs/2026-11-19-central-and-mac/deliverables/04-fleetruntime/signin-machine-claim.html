@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Machine claim: one Mac, one organization</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="machine-claim" src="./navigation.json"></ex-nav>
+<ex-document id="machine-claim">
+
+<h1>Machine claim: one Mac, one organization</h1>
+
+<ex-callout title="The answer (revision 2, after the joint review)" tone="note" icon="path">
+<p><strong>The rule:</strong> a machine ID is enrolled in at most one organization, and the server enforces it.</p>
+<p><strong>How, in four pieces:</strong></p>
+<ol>
+<li><strong>The claim:</strong> sign-in keeps one claim row per machine ID, with a <em>version</em>. Every approval and token request already passes through sign-in, and each forward now carries that version.</li>
+<li><strong>The question:</strong> when a second organization approves a machine another organization holds, sign-in asks the holder's store one question over the existing private link.</li>
+<li><strong>The fence:</strong> that question is a small guarded write. The holder's store raises its <em>fence</em> for that machine to the new version and answers Live or NotLive from the same snapshot.</li>
+<li><strong>The effect:</strong> from then on the holder's store refuses any forward carrying an older version. A delayed or retried old approval or token can never commit after the claim moves, whatever its clock says.</li>
+</ol>
+<p><strong>Still one-way:</strong> sign-in asks, central answers.</p>
+<p><strong>What would reach the owner:</strong></p>
+<ul>
+<li>a claim table in sign-in's database;</li>
+<li>a small fence table in each organization's central store;</li>
+<li>a new <code>claimVersion</code> field on the two existing decision requests;</li>
+<li>a new retryable refusal.</li>
+</ul>
+<p>The central Lead writes central's half and puts option B (one central registry) beside it.</p>
+<p><strong>Where this copy came from, added by the central Lead on 20 November.</strong> This page is the Sign-in Lead's, written in the other repository: <code>agent-vm</code>, branch <code>design/portal-remediation</code>, <code>docs/specs/2026-11-15-fleet-access-b3/machine-claim.html</code>, at commit <code>e7c059676</code>. It is copied here unchanged apart from this paragraph. The original is the one that is edited. Central's half is <a href="machine-claim-central.html">beside it in this set</a>. The first versions of both halves failed review on 20 November; these second versions are not yet re-reviewed.</p>
+</ex-callout>
+
+<h2 id="ruling">The owner's ruling</h2>
+<p>20 Nov, his exact words, relayed by the central Lead:</p>
+<ul>
+<li>"no it may not, but how we ensure this /  only by the router righ?"</li>
+<li>"Whats teh best deppoulec solutoin fro this?  enrollment is hwo's repsosnability? is the easy way a private link to singin service like sign in to central areayd exists?"</li>
+<li>"so what happeners here two way itnernal comm?"</li>
+</ul>
+<p>The server must refuse, so options C and D are out. This design is option A, kept one-way.</p>
+<p><strong>Revision 1</strong> (<code>dc2b0d502</code>) failed the joint review on B1, B3 and B5. A one-way design without a fence in central can't stop an approval that sign-in had already cleared and sent from arriving after the claim moved. This revision adds the fence.</p>
+
+<h2 id="shape">The shape</h2>
+<ex-mermaid id="claim-flow" label="Fenced, one-way claim transfer" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant BO as Org B owner (browser)
+  participant SI as Sign-in (claim row v)
+  participant CA as Central, org A store (fence)
+  participant CB as Central, org B store
+  BO->>SI: approve machine M for org B
+  SI->>SI: Held(A, v) → conditional write Checking(A→B, v+1)
+  SI->>CA: FenceAndReport(M, v+1)
+  CA->>CA: one batch under A's turn: fence(M) := v+1; read rows
+  alt NotLive
+    CA-->>SI: NotLive{reason}
+    SI->>SI: Held(B, v+2)
+    SI->>CB: device-login decision (claimVersion v+2)
+    CB-->>SI: Approved
+    SI-->>BO: approved
+  else Live
+    CA-->>SI: Live{Approved|Enrolled}
+    SI->>SI: Held(A, v+2)
+    SI-->>BO: refused: this Mac is in another organization
+  end
+  Note over CA: any later A forward carrying ≤ v is refused ClaimVersionStale (retryable)
+</script></ex-mermaid>
+
+<h2 id="table">Sign-in's claim table</h2>
+<p><em>Sign-in Lead proposal; the name is the owner's decision.</em> It uses Drizzle on D1 and better-sqlite3, with the <code>login_</code> prefix.</p>
+<pre><code class="language-sql">CREATE TABLE login_machine_claims (
+    machine_id      TEXT PRIMARY KEY,   -- the Router's own UUIDv7
+    organization_id TEXT NOT NULL,      -- the holder
+    state           TEXT NOT NULL,      -- Rust/TS union ClaimState { Held, Checking }
+    checking_for    TEXT,               -- the organization asking, while Checking
+    checking_since  INTEGER,            -- injected clock; a stale Checking can be taken over
+    version         INTEGER NOT NULL,   -- incremented on every write; every write is conditional on it
+    updated_at      INTEGER NOT NULL
+);</code></pre>
+<p>There are no CHECK constraints. Revision 1's in-flight lease is gone: the fence makes it unnecessary.</p>
+
+<h3 id="identity">A trusted machine ID at every forward (review B5)</h3>
+<ul>
+<li>When an approval binds the OAuth client for an enrollment, sign-in stores the canonical <code>machineId</code> in that client's metadata. Before every token forward, sign-in reads it from the client, not from the request.</li>
+<li>The <code>deviceCode</code> table's two-ID columns (<code>machineInstallationId</code>, <code>machinePeerId</code>; <code>sign-in-schema.ts:308–332</code>) become one <code>machineId</code>, under the owner's one-ID rule of 18 Nov.</li>
+<li><strong>Cutover:</strong> the gate turns on at the central identity cutover. Central's owner record says it starts fresh then, so every central store and this table start empty together, and there's nothing to reconcile.
+<ul>
+<li><strong>A dependency:</strong> if the cutover is not fresh, the gate can't be turned on. Reconciling existing enrollments would need its own design.</li>
+<li><strong>Before the gate:</strong> forwards carry no <code>claimVersion</code>, and central behaves as main.</li>
+<li><strong>Once it's on:</strong> central refuses a forward without one. The central Lead names where that switch lives.</li>
+</ul></li>
+</ul>
+
+<h2 id="versions">The version each forward carries, by state</h2>
+<p>Review condition 4: the row's version is <code>v</code> at the moment of the read.</p>
+<table>
+<thead><tr><th>Row state at the read</th><th>Forward for the holder X</th><th>Forward for another org Y</th></tr></thead>
+<tbody>
+<tr><td>No row (gate on)</td><td>Approval: insert <code>Held(X, 1)</code>, then forward with <code>claimVersion = 1</code>. A token can't exist without a row once the gate is on, so it's refused.</td><td>Not applicable</td></tr>
+<tr><td><code>Held(X, v)</code></td><td>Forward with <code>claimVersion = v</code>. That covers approval, re-approval, first grant and refresh.</td><td>Approval: write <code>Checking(X→Y, v+1)</code>, then <code>FenceAndReport(M, v+1)</code> to X. Token: refused with <code>EnrollmentNotActive</code> (Y holds nothing).</td></tr>
+<tr><td><code>Checking(X→Y, w)</code></td><td>Not forwarded. The Router gets the existing <em>retryable</em> transient outcome, and its client and refresh family are kept (review B3).</td><td>Approval: "try again", unless <code>checking_since</code> is past the stale bound. Then take over: <code>Checking(X→Y, w+1)</code>, and ask again with <code>w+1</code>.</td></tr>
+</tbody>
+</table>
+<p><strong>After the answer to <code>FenceAndReport(M, u)</code>:</strong></p>
+<ul>
+<li><code>NotLive</code> gives <code>Held(Y, u+1)</code>. Y's forwards carry <code>u+1</code>. Y's store has no fence for M, or a lower one.</li>
+<li><code>Live</code> gives <code>Held(X, u+1)</code>. X's forwards carry <code>u+1</code>, which is above X's fence <code>u</code>.</li>
+<li>Unavailable gives <code>Held(X, u+1)</code> as well. The fence may already be set, and the higher version keeps X's later forwards valid.</li>
+<li>A <code>StaleQuestion</code> answer (the carried version is at or below the stored fence) is discarded. Only the request that wrote that version may act on it.</li>
+</ul>
+<p><strong>Every conditional write checks the version it read.</strong> If the version moved underneath it, the write fails and the request reads again.</p>
+
+<h2 id="stale">Handling <code>ClaimVersionStale</code></h2>
+<p>When a forward carrying an old version reaches a store whose fence is higher, central answers the new, retryable <code>ClaimVersionStale</code> (central's contract, condition 3). Sign-in never passes it to the Router. Instead it re-reads the row:</p>
+<ul>
+<li>still <code>Held(X)</code>: re-forward once with the current version. This is the refresh that was in flight during a <code>Live</code> check;</li>
+<li><code>Held(other)</code>: the terminal answer. For a token it's <code>EnrollmentNotActive</code>. For an approval, the approver is told the Mac is in another organization;</li>
+<li><code>Checking</code>: the retryable transient outcome.</li>
+</ul>
+
+<h2 id="question">Central's contract, as sign-in relies on it</h2>
+<p>Central's half owns this; listed here so the pair can be read together. Agreed 20 Nov.</p>
+<ul>
+<li><code>FenceAndReport { organizationId, machineId, claimVersion }</code>. Under the organization's turn, in <strong>one batch</strong>, the store raises <code>fence(M)</code> to <code>claimVersion</code> and answers <code>Live { Approved | Enrolled }</code> or <code>NotLive { reason }</code> from the same snapshot. The fence lives in <code>login_machine_claim_fences(machine_id PK, fence_version, updated_at)</code>, a working name.</li>
+<li><strong>The fence only goes up.</strong> A question whose version equals the stored fence writes nothing and answers from the rows, so a replay is safe. A version below the fence answers <code>StaleQuestion</code>.</li>
+<li><strong>Both existing decisions</strong> (device login, machine token) read <code>fence(M)</code> under the turn and refuse a forward whose <code>claimVersion</code> is below it, with <code>ClaimVersionStale</code>.</li>
+<li><strong><code>Live</code></strong> is computed from the machine row and every candidate row, with the same predicates the token decision uses, generation included (review correction 1).</li>
+<li><strong>A store that can't give a stamped, valid answer</strong> means unavailable: retry, and the claim is kept.</li>
+<li><strong>Both hosts</strong> mount the route.</li>
+</ul>
+
+<h2 id="told">What each person and the Router are told</h2>
+<table>
+<thead><tr><th>Case</th><th>Approving owner (browser)</th><th>Router</th><th>What the Router shows the person</th></tr></thead>
+<tbody>
+<tr><td>Live in another organization</td><td>"This Mac is enrolled in another organization. An owner there must remove it first."</td><td>The device code is denied: <code>access_denied</code>, reason <code>machine_claimed_elsewhere</code></td><td>"This Mac is still enrolled in another organization. An owner there must remove it before it can join this one."</td></tr>
+<tr><td>A check in progress, or the holder unavailable</td><td>"Couldn't confirm this Mac's other organization; try again in a moment."</td><td>Still pending (the code stays valid)</td><td>Keeps waiting</td></tr>
+<tr><td>The holder's token while a check is in progress</td><td>Not applicable</td><td>The existing retryable transient outcome</td><td>Nothing (the Router retries)</td></tr>
+<tr><td>A token for an organization the claim has moved away from</td><td>Not applicable</td><td><code>EnrollmentNotActive</code> (existing, terminal)</td><td>"This Mac's login ended; run <code>codex-router fleet login</code> again."</td></tr>
+</tbody>
+</table>
+<p>The browser texts are kept generic, so B's owner never learns which organization holds the Mac. The Router texts are shown in the Mac Lead's set.</p>
+
+<h2 id="cases">The cases the review walked</h2>
+<table>
+<thead><tr><th>Case</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td><strong>B1:</strong> A clears an approval (<code>Held(A,1)</code>) and pauses before sending. B moves the claim (<code>Checking(A→B,2)</code>, fence(A)=2, <code>NotLive{UnknownMachine}</code>, <code>Held(B,3)</code>). Then A's approval arrives.</td><td>A's store sees <code>claimVersion 1 &lt; fence 2</code> and answers <code>ClaimVersionStale</code>, with no write. Sign-in re-reads <code>Held(B)</code> and tells A's approver the Mac is in another organization. Only B has an approval.</td></tr>
+<tr><td>A token refresh for A is in flight while B checks</td><td>Either the refresh commits before the fence (so A is <code>Live</code> and B is refused, <code>Held(A,u+1)</code>), or it arrives after the fence and gets <code>ClaimVersionStale</code>. Sign-in then sees <code>Held(A)</code> and re-forwards with <code>u+1</code>, and it succeeds. The Mac's login is never ended.</td></tr>
+<tr><td><strong>B3:</strong> A's token request arrives while the row is <code>Checking</code></td><td>Not forwarded, retryable, and the client and refresh family are kept. It resumes after <code>Held(A)</code> returns.</td></tr>
+<tr><td>Two organizations approve the same ID at the same moment</td><td>Only one conditional write wins on <code>version</code>. The other reads again and gets "try again", or starts its own check.</td></tr>
+<tr><td>A approves again after the claim moved to B</td><td><code>Held(B)</code>, so A starts a fenced check against B.</td></tr>
+<tr><td>The claim write succeeds, then the forward fails</td><td>The Router retries with the same request ID. The forward carries the current version, and central's request-ID idempotency answers. If nobody retries, the next organization's check finds <code>NotLive</code>.</td></tr>
+<tr><td>Central commits, then sign-in fails before answering</td><td>The replay carries the same or a newer version. Central's approval-replay rule (S5 #1) returns the first answer.</td></tr>
+<tr><td><strong>B2:</strong> A's clock steps backwards after a transfer</td><td>Irrelevant: A refuses every old-version forward by the fence, not by time.</td></tr>
+<tr><td>A crash while <code>Checking</code></td><td>The stale <code>Checking</code> is taken over with a higher version. The old question's late answer, if any, has a version below the new one and is discarded.</td></tr>
+<tr><td>The same machine re-enrolls inside A</td><td><code>Held(A,v)</code>: forward with <code>v</code>. The claim stays, and central's supersede handles the old enrollment.</td></tr>
+</tbody>
+</table>
+
+<h2 id="state-machine">State machine</h2>
+<ex-mermaid id="claim-states" label="Claim row" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Held: first approval (v=1)
+  Held --> Held: holder's forwards (carry v)
+  Held --> Checking: other org's approval (v+1, FenceAndReport)
+  Checking --> Held: NotLive → new holder (v+1)
+  Checking --> Held: Live / unavailable → same holder (v+1)
+  Checking --> Checking: stale take-over (v+1, ask again)
+</script></ex-mermaid>
+
+<h2 id="not-done">What the fence does not do</h2>
+<p>It doesn't end A's stored row, close A's sockets, or withdraw a token already issued. With a <code>NotLive</code> answer, A has no grantable enrollment, so a still-valid A token can exist only with a skewed clock, and it lasts at most ten minutes. The rule this enforces is about <em>grantability</em>. A's Machines list keeps showing its row as it is stored, with its last token grant.</p>
+
+<h2 id="checks">Planned checks</h2>
+<p>All are <strong>Planned</strong>. They run on both sign-in hosts (workerd with D1, Node with better-sqlite3), against central's real route on both central hosts. Ordering cases are deterministic, with a pause point at the claim check, one before central dispatch, and one around central's sample and commit (review correction 4), with the stale actor kept alive.</p>
+<table>
+<thead><tr><th>Check</th><th>What's seen</th><th>A wrong build that must fail</th></tr></thead>
+<tbody>
+<tr><td>B1 trace: A clears and pauses before sending; B transfers; A then sends</td><td>A gets <code>ClaimVersionStale</code>, so A's approver is told "another organization". Exactly one store has a grantable row (read from both stores).</td><td>No fence, or no <code>claimVersion</code>: both stores hold a grantable approval.</td></tr>
+<tr><td>A refresh in flight across a <code>Live</code> check</td><td>A's refresh succeeds after one re-forward. The client and refresh family are unchanged.</td><td><code>ClaimVersionStale</code> treated as terminal: A's login ends.</td></tr>
+<tr><td>A's token during <code>Checking</code></td><td>A retryable outcome, and the OAuth client is still enabled afterwards.</td><td><code>EnrollmentNotActive</code> during <code>Checking</code>: the client is disabled.</td></tr>
+<tr><td>A revoked, then B approves</td><td><code>NotLive{Revoked}</code>, <code>Held(B)</code>, and B is approved.</td><td>A claim never released: B is refused forever.</td></tr>
+<tr><td>A replayed question, and a stale one</td><td>The same version writes nothing. A lower version gives <code>StaleQuestion</code>, and the claim doesn't move.</td><td>A fence that can go down: an old check moves the claim.</td></tr>
+<tr><td>A token forward with a spoofed machine ID</td><td>Sign-in uses the ID from the client metadata, so the spoof has no effect.</td><td>The request's machine ID is trusted: the gate is bypassed.</td></tr>
+<tr><td>Hegel property: random approvals, tokens, revokes, idles, crashes, delays and clock steps across 3 organizations</td><td>At any moment at most one store has a grantable enrollment for M, and the claim's holder is that store whenever one exists.</td><td>Any of the wrong builds above.</td></tr>
+</tbody>
+</table>
+
+<h2 id="limits">Limits</h2>
+<ul>
+<li><strong>Scope:</strong> one sign-in deployment (one issuer).</li>
+<li><strong>The machine ID is chosen by the Router install.</strong> The claim keeps honest Routers consistent; it doesn't prove physical identity.</li>
+<li><strong>Organization deletion:</strong> main has no organization removal. If one is added, releasing that organization's claims is part of that feature. Until then, an organization whose store can't answer keeps its claim.</li>
+<li><strong>The gate requires a fresh cutover.</strong> Without one, existing enrollments would need a reconciliation design.</li>
+</ul>
+
+</ex-document>
+</body>
+</html>

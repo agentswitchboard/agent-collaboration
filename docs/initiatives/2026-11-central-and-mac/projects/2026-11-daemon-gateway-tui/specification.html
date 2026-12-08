@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daemon, Gateway, and TUI · Specification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a> · <a href="../2026-11-session-stream/specification.html">Session stream</a></p>
+<h1>Daemon, Gateway, and TUI · Specification</h1>
+<ex-callout id="superseded-2026-12-06" title="This page's prose is older than its records" tone="risk">
+<p>The rules, checks and decisions shown on this page by their ids are current: the typed records were brought up to the M3 and M4 design on 6 December. The prose and pictures around them on this page are older and have not been rewritten yet. For the current explanation read <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>, its four parts, <a href="../2026-11-session-stream/m4-driving.html">M4 · Driving</a> and <a href="../2026-11-session-stream/m3-m4-deliverables.html">the deliverables</a>.</p>
+</ex-callout>
+
+<p>Written on 1 December 2026; the link rewritten on 6 December 2026. This page says what the TUI, the gateway and the daemon must do that you can see from outside. The item they carry is defined once, in the <a href="../2026-11-session-stream/specification.html#the-item">session stream specification</a>; this page never redefines it.</p>
+<ex-callout title="The answer" tone="tldr">
+  <p>Live text is pushed; history comes only when asked for, a page at a time. An abandoned request lets go of everything, and a stalled page can never block control messages or live text. One connection shows text at a time, and no message grants or repays an allowance.</p>
+</ex-callout>
+
+<h2 id="mix">The mix in one picture</h2>
+<ex-mermaid id="spec-mix" data-width="canvas" label="One connection between two Macs, carrying three kinds of traffic"><script type="text/plain">
+flowchart TB
+  subgraph there["The session's Mac"]
+    direction TB
+    rt["Router"] --> dm["Daemon"]
+  end
+  subgraph here["Your Mac"]
+    direction TB
+    gw["Gateway"] --> tui["TUI"]
+  end
+  dm <-->|"control: small, always first"| gw
+  dm -->|"live text: pushed,<br/>never asked for"| gw
+  dm -->|"a page of history: only when<br/>asked, one request each"| gw
+  class rt,dm slot3
+  class gw,tui slot1
+</script></ex-mermaid>
+<p>This is the mix you chose in <a href="requirements.html#D5">D5</a>: one connection, and three kinds of traffic on it.</p>
+<p>What goes first is decided by three ranks: control; the session on the screen, whose live text and page take turns with live text offered first; and everything else (<a href="program-design.html#classes">the table of classes</a>).</p>
+
+<h2 id="entities">The things this page talks about</h2>
+<ex-mermaid id="spec-entities" label="How an attachment, its live follow, its page requests and the link relate"><script type="text/plain">
+flowchart TB
+  E1["E1 · Attachment"] -->|"has one"| E6["E6 · Live follow"]
+  E1 -->|"has many"| E8["E8 · Page request"]
+  E6 -->|"travels on"| E5["E5 · Link"]
+  E8 -->|"travels on"| E5
+  E8 -->|"answered by one"| E7["E7 · History page"]
+  class E1 slot6
+  class E6 slot3
+  class E8,E7 slot2
+  class E5 slot1
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Entity</th><th>The same one when</th><th>Belongs to</th><th>Must always hold</th><th>States</th></tr></thead>
+<tbody>
+<tr><td id="E1"><strong>E1 · Attachment</strong>: one TUI watching one session through the gateway</td><td>Same TUI process, same session, same open watch</td><td>One TUI and one session</td><td>Carries one session's items only</td><td>Reading history, live, ended (continue, start again or stop), lost</td></tr>
+<tr><td id="E2"><strong>E2 · Screen part</strong>: one thing the OpenCode screen draws</td><td>Same OpenCode message, same part id (the item's id)</td><td>One OpenCode message; an assistant group is one message</td><td>Made from exactly one item: a change to many files is one patch part. A user message is a message of its own, and a usage reading closes its step rather than adding a part</td><td>For a tool: streaming, running, completed, error</td></tr>
+<tr><td id="E3"><strong>E3 · Frame</strong>: one unit the gateway or daemon carries</td><td>Same attachment, same frame number</td><td>One attachment</td><td>Holds whole items only, within the frame limit</td><td>None</td></tr>
+<tr><td id="E4"><strong>E4 · Daemon destination</strong>: the machine a session runs on</td><td>Same machine id</td><td>Central's list of enrolled Macs</td><td>Supplied by Central, never guessed</td><td>Reachable, unreachable</td></tr>
+<tr><td id="E5"><strong>E5 · Link</strong>: the connection between one gateway and one daemon</td><td>Same gateway process and same machine (E4), across reconnects; each connection it makes carries a number that only goes up</td><td>One gateway and one daemon destination; carries any number of live follows and page requests</td><td>At most one of its connections shows text at a time; every message says which connection it belongs to</td><td>Down, connecting, connected, lost</td></tr>
+<tr><td id="E6"><strong>E6 · Live follow</strong>: one session's live events, pushed on a link</td><td>Same link, same session; reopening after a loss or a repair is the same follow, continuing from an event number</td><td>One attachment (E1) and one link</td><td>Events are handed on in the Router's order with none missing</td><td>Opening, live, repairing, waiting for the link, ended (continue, start again or stop)</td></tr>
+<tr><td id="E7"><strong>E7 · History page</strong>: a bounded run of consecutive items of one session's past, as of one event number</td><td>Same session, same event number, same range</td><td>One session</td><td>Whole items only; an item at the size limit may be a page by itself</td><td>None</td></tr>
+<tr><td id="E8"><strong>E8 · Page request</strong>: one ask, by the screen through the gateway, for one history page</td><td>Same attachment and same request number; asking again after a lost connection is the same request, a new attempt</td><td>One attachment and one history page</td><td>It ends exactly once, and its page is shown at most once</td><td>Asked, reading, shown, failed, abandoned</td></tr>
+<tr><td id="E9"><strong>E9 · Session on the screen</strong>: the one session the TUI is showing now</td><td>Same TUI; it changes by a switch, and each switch carries a number that only goes up</td><td>One TUI</td><td>Exactly one while a session is open; a switch message with a lower number than the last applied is ignored; a page request or follow names the session on the screen and its switch number, so a switch is applied from whichever message arrives first</td><td>None</td></tr>
+<tr><td id="E10"><strong>E10 · Gap</strong>: a stretch of a live follow that the gateway did not receive, found by a break in the follow's own count of frames or by the Router saying the reader fell behind; event numbers that skip values are not a gap</td><td>Same follow, same two numbers</td><td>One live follow</td><td>Nothing after it is shown until it is repaired or the follow has ended as start again</td><td>Open, repaired, given up</td></tr>
+</tbody>
+</table>
+</div>
+<p>The session, the item, its place and the reading position are the session stream's entities (<a href="../2026-11-session-stream/specification.html#entities">E1 to E8 there</a>).</p>
+
+<h2 id="reading">Reading the published shape</h2>
+<p data-design-record="R1"></p>
+<p data-design-record="R4"></p>
+<h2 id="screen">From item to the screen's parts</h2>
+<p>This table is the one home of the mapping. It was read from the vendored OpenCode at <code>521ceac</code>: what each screen component actually reads (<code>packages/tui/src/routes/session/index.tsx</code>), the tool part's states (<code>packages/schema/src/session-message.ts</code>) and the events that build parts (<code>packages/core/src/session/message-updater.ts</code>).</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Item</th><th>OpenCode part</th><th>Fields the screen reads</th></tr></thead>
+<tbody>
+<tr><td>User message</td><td>A user message with one text part</td><td>Its text</td></tr>
+<tr><td>Assistant text; thinking</td><td>Text part; reasoning part</td><td>Their text</td></tr>
+<tr><td>Shell action</td><td><code>shell</code></td><td>Input <code>command</code>, <code>workdir</code>; content: the output, then a line with the exit code</td></tr>
+<tr><td>File change, one file or many, added, changed, removed or moved</td><td><code>patch</code>, one part for the whole change</td><td>Metadata <code>files</code>: for each file its <code>type</code> (add, update, delete, move), <code>relativePath</code>, <code>filePath</code>, unified <code>patch</code>, <code>additions</code>, <code>deletions</code>, and <code>movePath</code> for a move. A file whose diff was not reported or was cut keeps its entry with an empty patch. The screen's patch view shows only each file's header for it, so the shim also adds a synthetic transcript line under the part naming the file and saying the diff was not reported, or was cut at its size; the content line remains for OpenCode's schema and the transcript export</td></tr>
+<tr><td>File read</td><td><code>read</code></td><td>Input <code>path</code>, and <code>offset</code> and <code>limit</code> from its lines</td></tr>
+<tr><td>Search over file contents; over file names; over the web</td><td><code>grep</code>; <code>glob</code>; <code>websearch</code></td><td><code>pattern</code> (and <code>path</code> from the first location, when there is one); <code>pattern</code>; <code>query</code></td></tr>
+<tr><td>Fetch</td><td><code>webfetch</code></td><td>Input <code>url</code></td></tr>
+<tr><td>Sub-agent</td><td><code>subagent</code></td><td>Input <code>description</code>; metadata <code>sessionID</code> of the child when known. The screen shows its own default when no agent name is known</td></tr>
+<tr><td>Plan</td><td><code>todowrite</code>, completed</td><td>Input <code>todos</code>: each entry's <code>content</code> and <code>status</code> (<code>pending</code>, <code>in_progress</code>, <code>completed</code>)</td></tr>
+<tr><td>Other, or nothing reported</td><td>A tool part named with the agent's own tool name</td><td>The raw input as its input fields; empty when not reported or too large</td></tr>
+<tr><td>Usage reading</td><td>The token counts at the end of the step</td><td>Input, output, reasoning and cache tokens</td></tr>
+<tr><td>Notice, setting change, other session kinds</td><td>A synthetic line in the transcript</td><td>Its text, or the kind's name</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>States:</strong> pending becomes streaming, running becomes running, completed becomes completed with at least one content line ("no output reported" when there was none, because OpenCode refuses empty content), failed and declined become error with the reason.</p>
+<p data-design-record="R3"></p>
+<p>The mapping holds only for the pinned OpenCode; that assumption is <a href="#A1">A1</a>, under <a href="#assumed">what this page assumes</a>.</p>
+
+<h2 id="live">Live text</h2>
+<ex-mermaid id="spec-live" data-width="canvas" label="Live events are pushed while a page is still in flight, and reach the screen first"><script type="text/plain">
+sequenceDiagram
+  participant Router
+  participant Daemon
+  participant Gateway
+  participant Screen
+  Screen->>Gateway: page request
+  Gateway->>Daemon: page request
+  Daemon->>Router: read one page
+  Router-->>Daemon: the page's items
+  Daemon-->>Gateway: page frames, still in flight
+  Router-->>Daemon: live event
+  Daemon-->>Gateway: live event, pushed
+  Gateway-->>Screen: live text
+  Router-->>Daemon: live event
+  Daemon-->>Gateway: live event, pushed
+  Gateway-->>Screen: live text
+  Daemon-->>Gateway: last page frame
+  Gateway-->>Screen: the page, whole
+</script></ex-mermaid>
+<p data-design-record="R7"></p>
+<p>Live text is what you are watching happen; if it waited behind a page, the session would look frozen.</p>
+<p data-design-record="R12"></p>
+<p>A hole in live text would leave you reading a turn that did not happen that way, with nothing to tell you.</p>
+
+<h2 id="pages">History, a page at a time</h2>
+<ex-mermaid id="spec-pages" data-width="canvas" label="Scrolling to the top asks for one older page"><script type="text/plain">
+sequenceDiagram
+  participant Shim as Screen and shim
+  participant Gateway
+  participant Daemon
+  participant Router
+  Shim->>Shim: scroll to the top
+  Shim->>Gateway: page request
+  Gateway->>Daemon: page request
+  Daemon->>Router: read one page
+  Router-->>Daemon: the page's items
+  Daemon-->>Gateway: frames
+  Note over Gateway: whole and checked
+  Gateway-->>Shim: the page
+  Note over Shim: 20 older messages
+</script></ex-mermaid>
+<p data-design-record="R8"></p>
+<p data-design-record="R11"></p>
+<p data-design-record="R16"></p>
+<p data-design-record="R18"></p>
+<ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D10">
+  <p>The daemon fetches nothing ahead of a request. The screen's own background fetch of another tab's first page is a request, and it is sent last.</p>
+</ex-section-item>
+<p>This section rests on two assumptions, listed under <a href="#assumed">what this page assumes</a>: what the OpenCode screen asks for (<a href="#A8">A8</a>) and the release and page times (<a href="#A9">A9</a>).</p>
+
+<h2 id="page-source">For you to decide: where a page of history comes from</h2>
+<p>The Router's read calls send the whole kept history when a watch opens and have no call for one page. The Mac cutover's <a href="../2026-11-mac-cutover/index.html#DEL-11">DEL-11</a> lists "page reads" as work not yet done.</p>
+<ex-mermaid id="spec-page-source" data-width="canvas" label="Where the history sits and what crosses the link in each option"><script type="text/plain">
+flowchart TB
+  q["Where a page<br/>comes from"]
+  subgraph opt1["The Router answers pages"]
+    direction TB
+    r1["Router:<br/>the session's history"] -->|"one page"| d1["Daemon:<br/>holds nothing"]
+    d1 -->|"one page"| g1["Gateway"]
+  end
+  subgraph opt2["The daemon keeps a copy"]
+    direction TB
+    r2["Router:<br/>the session's history"] -->|"whole history"| d2["Daemon:<br/>a full copy"]
+    d2 -->|"one page"| g2["Gateway"]
+  end
+  subgraph opt3["No pages on the first link"]
+    direction TB
+    r3["Router:<br/>the session's history"] -->|"whole history"| d3["Daemon"]
+    d3 -->|"whole history"| g3["Gateway"]
+  end
+  q --> opt1
+  q --> opt2
+  q --> opt3
+  class q slot6
+  class r1,r2,r3 slot3
+  class d1,d2,d3 slot2
+  class g1,g2,g3 slot1
+</script></ex-mermaid>
+<p>The arrow into the gateway is what crosses the link between your two Macs.</p>
+<ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section-item record="D11">
+  <ex-choice>
+    <template data-record-body>
+      <p>I recommend that the Router answers pages. Both advisers chose it (the partner, round 54; Gemini, 6 December).</p>
+      <p>If this waits, the daemon's bridge (<a href="index.html#DEL-02">DEL-02</a>) and the session stream's watch (<a href="../2026-11-session-stream/where-we-are-going.html#DEL-14">session stream DEL-14</a>) cannot be planned. The link itself (<a href="index.html#DEL-03">DEL-03</a>) and the shim's paging (<a href="index.html#DEL-07">DEL-07</a>) are not held up: the link carries each item as bytes it never opens.</p>
+    </template>
+    <ex-option data-option="router-answers-pages">
+      <template slot="summary">
+- **Gain:** only the pages someone asks for ever leave the Router; the daemon holds nothing (your one-way rule, [session stream D30](../2026-11-session-stream/transport.html#D30)); and the same call reads kept history later.
+- **Cost:** a fourth read in the Router's published contract, built for the first link; `load` stays what it is (it starts a saved session; a page never starts an agent). The watch then starts at a cut with no history before it, which changes the session stream's watch and the Mac cutover's read slice.
+      </template>
+    </ex-option>
+    <ex-option data-option="daemon-keeps-a-copy">
+      <template slot="summary">
+- **Gain:** the Router's contract is untouched.
+- **Cost:** every watched session's whole history is copied into the daemon before the first page, which breaks "the daemon holds nothing" and is thrown away when kept history arrives.
+      </template>
+    </ex-option>
+    <ex-option data-option="no-pages-on-the-first-link">
+      <template slot="summary">
+- **Gain:** nothing new to build in the Router for the first link.
+- **Cost:** the pulled half of the mix is not built or proven until later, the wire changes then, and a long session delays the first screen.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<p>What this choice must make true is <a href="#A7">A7</a>, listed under <a href="#assumed">what this page assumes</a>.</p>
+
+<h2 id="switching">Switching</h2>
+<ex-mermaid id="spec-switching" data-width="canvas" label="A switch puts the new session ahead of the old one's page"><script type="text/plain">
+sequenceDiagram
+  participant You
+  participant TUI
+  participant Daemon
+  Daemon-->>TUI: page of session A, arriving
+  You->>TUI: switch to B
+  TUI->>Daemon: switch to B
+  Note over Daemon: applies the switch
+  Daemon-->>TUI: B's page and live text first
+  TUI-->>You: B on the screen
+  Daemon-->>TUI: rest of A's page, behind
+</script></ex-mermaid>
+<p data-design-record="R10"></p>
+
+<h2 id="letting-go">Letting go</h2>
+<ex-mermaid id="spec-letting-go" label="The life of one page request"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  [*] --> Asked
+  Asked --> Reading
+  Reading --> Shown
+  Reading --> Failed
+  Asked --> Abandoned
+  Reading --> Abandoned
+  Shown --> [*]
+  Failed --> [*]
+  Abandoned --> [*]
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Move</th><th>When</th></tr></thead>
+<tbody>
+<tr><td>Reading to shown</td><td>All of the page has arrived and passed its check (<a href="#R11">R11</a>)</td></tr>
+<tr><td>Reading to failed</td><td>A frame fails its check, or the page time limit passes (<a href="#R18">R18</a>)</td></tr>
+<tr><td>Asked or reading to abandoned</td><td>The screen cancels, or the connection it was made on has ended</td></tr>
+</tbody>
+</table>
+</div>
+<p data-design-record="R9"></p>
+<p>Abandoned means the stream is stopped, the Router read is cancelled and the memory is back, all within the release time.</p>
+
+<h2 id="lost">When the connection is lost</h2>
+<ex-mermaid id="spec-lost" label="The link's connection states"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  [*] --> Down
+  Down --> Connecting
+  Connecting --> Connected
+  Connected --> Lost
+  Lost --> Connecting
+</script></ex-mermaid>
+<p>A follow that was repairing when the connection dropped waits like any other and resumes after the last event shown.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Move</th><th>When</th></tr></thead>
+<tbody>
+<tr><td>Connecting to connected</td><td>The new connection has authenticated and resumed from the last event the screen has; only then does it show text</td></tr>
+<tr><td>Lost to connecting</td><td>The old connection is closed first; one connection at a time (<a href="program-design.html#D9">D9</a>)</td></tr>
+</tbody>
+</table>
+</div>
+<p data-design-record="R15"></p>
+<p data-design-record="R6"></p>
+
+<h2 id="never-blocked">Nothing can block control and live text</h2>
+<ex-mermaid id="spec-window" label="How one connection's window is shared"><script type="text/plain">
+flowchart TB
+  subgraph win["One connection's window"]
+    direction TB
+    reserve["Reserve for control<br/>and live text"]
+    history["Everything unread at once:<br/>3 page streams, 2 live follows<br/>and control, 64 KiB each<br/>= 384 KiB"]
+    slow["The half quiche may<br/>be slow to give back"]
+    reserve --- history
+    history --- slow
+  end
+  class reserve slot3
+  class history slot2
+  class slow slot5
+</script></ex-mermaid>
+<p data-design-record="R13"></p>
+<p data-design-record="R14"></p>
+<p>Live text and the page of the session on the screen take turns, so neither can starve the other (<a href="#R13">R13</a>).</p>
+<p data-design-record="R19"></p>
+<p>R19 exists because you ruled out credits of our own (<a href="requirements.html#D4">D4</a>). With no allowance messages there is nothing to bring back in step after a stall or a reconnect; the transport's windows and each side's fixed caps do the holding back.</p>
+
+<h2 id="endings">What every message says, and how every request ends</h2>
+<p data-design-record="R17"></p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Request</th><th>Its named endings</th></tr></thead>
+<tbody>
+<tr><td>A page request</td><td>Whole page; refused (with the reason); expired; cancelled; failed (with the reason)</td></tr>
+<tr><td>A live follow</td><td>Continue; start again (with the reason); stop (with the reason)</td></tr>
+<tr><td>Either, closed with no ending</td><td>The connection was lost</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="carrying">Carrying items</h2>
+<ex-mermaid id="spec-carrying" label="One item stays one frame, unchanged, at every hop"><script type="text/plain">
+flowchart TB
+  item["One item<br/>from the Router"] --> dmf["One frame at the daemon,<br/>byte for byte"]
+  dmf --> gwf["One frame at the gateway,<br/>byte for byte"]
+  gwf --> same["The same item<br/>at the TUI"]
+  class item,same slot6
+  class dmf,gwf slot1
+</script></ex-mermaid>
+<p data-design-record="R5"></p>
+
+<h2 id="daemon">The daemon</h2>
+<ex-mermaid id="spec-daemon" label="The daemon carries a read to the Router and hands the answer back"><script type="text/plain">
+flowchart TB
+  read["The gateway's read"] --> admitted{"Admitted under<br/>M2's rules?"}
+  admitted -->|"no"| refused["Refused,<br/>told nothing"]
+  admitted -->|"yes"| router["The Router on<br/>the session's Mac"]
+  router --> answer["Answer handed back:<br/>nothing added, dropped<br/>or reordered"]
+  class read slot1
+  class router slot3
+  class refused slot5
+  class answer slot6
+</script></ex-mermaid>
+<p data-design-record="R2"></p>
+
+<h2 id="assumed">What this page assumes</h2>
+<ex-mermaid id="spec-assumed-map" data-width="canvas" label="Each assumption and what settles it"><script type="text/plain">
+flowchart TB
+  page["This page assumes"]
+  page --> a1["A1 · OpenCode stays<br/>at the pinned version"]
+  page --> a7["A7 · a page and a follow<br/>join at one number"]
+  page --> a8["A8 · the screen asks<br/>a page at a time"]
+  page --> a9["A9 · release time<br/>and page time limit"]
+  a1 --> s1["Mapping tests<br/>run on the pin"]
+  a7 --> s7["D11 decided, and<br/>the join shown"]
+  a8 --> s8["A shim test with<br/>a short page"]
+  a9 --> s9["Measured in<br/>V8 and V2"]
+  class page slot6
+  class a1,a7,a8,a9 slot2
+  class s1,s7,s8,s9 slot3
+</script></ex-mermaid>
+<p>Each of these is still open; the picture shows what settles it.</p>
+<ex-section id="spec-assumed" title="Assumed, and what would settle it" holds="assumed"></ex-section>
+<ex-section-item record="A1">
+  <p>If OpenCode is updated without re-pinning, a renamed tool or input key would silently show the wrong row. The pin makes that a failing test instead.</p>
+</ex-section-item>
+<ex-section-item record="A7">
+  <p>This is what <a href="#D11">D11</a> has to deliver: whichever source of pages you choose must show a page and a live follow joining at one event number, with no gap and no repeat.</p>
+</ex-section-item>
+<ex-section-item record="A8">
+  <p>The newest 20 on opening, 20 older on scrolling to the top, and the background fetch of other tabs were read in OpenCode's source. Whether the screen accepts a shorter page with a cursor and asks again still needs a shim test.</p>
+</ex-section-item>
+<ex-section-item record="A9">
+  <p>Both times are still to be measured: the real-socket tests (<a href="verification.html#V8">V8</a>) and the first live journey (<a href="verification.html#V2">V2</a>) settle them.</p>
+</ex-section-item>
+
+<h2 id="not-promised">What this does not promise</h2>
+<ul>
+  <li>No order between different sessions' events.</li>
+  <li>No history sent ahead of a request.</li>
+  <li>No resuming a page half way: a lost page is asked for again, whole.</li>
+  <li>Nothing kept on disk by the gateway or the daemon.</li>
+  <li>No more than one machine at a time on the first link.</li>
+  <li>One TUI per gateway on the first link; a second is refused.</li>
+</ul>
+</ex-document>
+</body>
+</html>

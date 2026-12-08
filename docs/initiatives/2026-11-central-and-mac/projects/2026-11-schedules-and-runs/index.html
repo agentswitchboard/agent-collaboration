@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Schedules and runs (19 Nov 8b)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a> · <a href="overview.html">Project overview</a></p>
+    <h1>Schedules and runs (19 Nov 8b)</h1>
+    <p>Restores the 19 November deliverable <code>8b</code> (schedules and run logs). Central's automation storage base exists on <code>main</code> (<code>58c1f45fe</code>) awaiting verification; run logs (<code>U16</code>), <code>CO3</code> invariants, and Mac MCP/CLI schedule tools follow on top of cross-Mac wake delivery.</p>
+
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+
+    <h2 id="DEL-01">DEL-01 · Central schedule and run storage engine on main</h2>
+    <p>Built on <code>main</code> at <code>58c1f45fe</code> (automation schedule storage and timer base); awaiting formal verification and run-log completion. Per <a href="../../work-logs/worklog-2026-11-28.html#schedules-and-runs-D1"><code>D1</code></a>, mounts strictly on <code>/mcp/coordination</code> and depends only on <code>switchboard-coordination-ports</code> (keeping <code>agent-automation</code> isolated behind a thin port).</p>
+    <p data-design-record="N1"></p>
+    <p data-design-record="R1"></p>
+    <p data-design-record="M1"></p>
+    <p data-design-record="V1"></p>
+
+    <h2 id="DEL-02">DEL-02 · Mac <code>/mcp/coordination</code> schedule and run-log tools over <code>switchboard-coordination-ports</code> (U16, CO3)</h2>
+    <p>Blocked on <code>DEL-01</code> and <code>wakes/DEL-02</code>; per <a href="../../work-logs/worklog-2026-11-28.html#schedules-and-runs-D1"><code>D1</code></a>, mounts strictly on <code>/mcp/coordination</code> and depends only on <code>switchboard-coordination-ports</code>, exposing recurring schedule management and <code>U16</code> run logs with <code>CO3</code> guarantees.</p>
+    <p data-design-record="R2"></p>
+    <p data-design-record="M2"></p>
+    <p data-design-record="V2"></p>
+  </ex-document>
+</body>
+</html>

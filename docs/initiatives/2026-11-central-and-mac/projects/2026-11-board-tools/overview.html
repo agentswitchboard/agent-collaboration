@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Board and work-log tools</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M1">M1 · Enrolled Macs: Staging, Messaging &amp; Board Tools</a> (Track B, parallel inside M1) · <a href="../../milestones.html">All milestones</a></p>
+    <h1>Board and work-log tools</h1>
+    <p>Restored from 19 November deliverable 9a. DEL-01 (thread_show) is merged and accepted; DEL-02 (9 tools) is built on a parked branch awaiting verification; DEL-03 and DEL-04 follow.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="bt-work" data-width="canvas" label="Board tools deliverables in order"><script type="text/plain">
+flowchart LR
+  board_tools_DEL_01["DEL-01 · thread_show MCP and CLI<br/>accepted"]
+  board_tools_DEL_02["DEL-02 · Nine read, list, search,<br/>resolve, leave, workspace tools<br/>waits on another deliverable"]
+  board_tools_DEL_03["DEL-03 · thread_post, request_status<br/>and R9 pending overlay<br/>waits on another deliverable"]
+  board_tools_DEL_04["DEL-04 · thread_create, thread_join,<br/>area_list, inbox and work log<br/>waits on another deliverable"]
+  board_tools_DEL_01 --> board_tools_DEL_02
+  board_tools_DEL_02 --> board_tools_DEL_03
+  board_tools_DEL_03 --> board_tools_DEL_04
+  class board_tools_DEL_01 slot6
+  class board_tools_DEL_02,board_tools_DEL_03,board_tools_DEL_04 slot5
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 27 November 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="done">accepted</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-01 · thread_show MCP and CLI over CentralToolPort · accepted · <a href="index.html#DEL-01">Open deliverable</a></li>
+      <li>DEL-02 · Nine read, list, search, resolve, leave, work-trail, and workspace tools · waits on another deliverable · <a href="index.html#DEL-02">Open deliverable</a></li>
+      <li>DEL-03 · thread_post, request_status (#16), and R9 pending overlay · waits on another deliverable · <a href="index.html#DEL-03">Open deliverable</a></li>
+      <li>DEL-04 · thread_create, thread_join, area_list, inbox tools, and 20 Nov work-log schema alignment · waits on another deliverable · <a href="index.html#DEL-04">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="board_tools_DEL_01" title="DEL-01 · thread_show MCP and CLI over CentralToolPort" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> The Mac and central call each other · DEL-04 · One link driver, admitted and renewed (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-02 · Nine read, list, search, resolve, leave, work-trail, and workspace tools.</p>
+      <p><strong>Work:</strong> 3 of 3 done.</p>
+      <ul>
+        <li>Done: Add shared CentralToolPort and LinkToolOutput contract</li>
+        <li>Done: Wire thread_show on MCP and CLI with readiness precedence and removed-input refusals</li>
+        <li>Done: Merge PR #477 at v0.1.169 after independent verification</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="index.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="board_tools_DEL_02" title="DEL-02 · Nine read, list, search, resolve, leave, work-trail, and workspace tools" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-01 · thread_show MCP and CLI over CentralToolPort (accepted); Central's board, work logs and mail · DEL-01 · All 43 workspace operations and 6 mail operations built on main (cross-host run open) (being built).</p>
+      <p><strong>Holds up:</strong> DEL-03 · thread_post, request_status (#16), and R9 pending overlay.</p>
+      <p><strong>Work:</strong> 4 of 4 done.</p>
+      <ul>
+        <li>Done: Build project_show and post_show on MCP and CLI</li>
+        <li>Done: Build thread_list, post_list, post_search, and work_trail_show</li>
+        <li>Done: Build thread_resolve and thread_leave with clock-minted UUIDv7 request IDs</li>
+        <li>Done: Build workspace_list and unified CLI removed-flag refusals</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-02"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="board_tools_DEL_03" title="DEL-03 · thread_post, request_status (#16), and R9 pending overlay" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-02 · Nine read, list, search, resolve, leave, work-trail, and workspace tools (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> DEL-04 · thread_create, thread_join, area_list, inbox tools, and 20 Nov work-log schema alignment.</p>
+      <p><strong>Work:</strong> 0 of 3 done.</p>
+      <ul>
+        <li>Open: Wire thread_post through CentralToolPort and the Mac outbox</li>
+        <li>Open: Expose request_status (#16) for caller-owned outgoing board and mail writes</li>
+        <li>Open: Add R9 pending overlay to thread and post listings</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-03"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="board_tools_DEL_04" title="DEL-04 · thread_create, thread_join, area_list, inbox tools, and 20 Nov work-log schema alignment" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-03 · thread_post, request_status (#16), and R9 pending overlay (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> The Mac cutover · DEL-03 · One interface that does everything the old ones did.</p>
+      <p><strong>Work:</strong> 0 of 3 done.</p>
+      <ul>
+        <li>Open: Build thread_create, thread_join, and area_list on MCP and CLI</li>
+        <li>Open: Align Central inbox contract and build board inbox fetch and acknowledge tools</li>
+        <li>Open: Align work-log write and read tools with the 20 November schema</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-04"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

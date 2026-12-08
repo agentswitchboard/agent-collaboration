@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Decisions: 9b · Sessions in central; start one on the other Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Decisions: 9b · Sessions in central; start one on the other Mac</h1>
+    <p>These are your decisions for this deliverable, with quotes as recorded.</p>
+    <h2 id="decided">Decided</h2>
+    <ex-markdown id="decided-table" label="Decided"><script type="text/markdown">
+| What | Your decision | Where it is detailed |
+| --- | --- | --- |
+| 19 November · What central knows about sessions | Router sessions only; secrets minted by central; moves out of scope; a moved session is a fork | [Sessions](sessions.html) |
+| 19 November · Where the delegate record lives | "we probably want delegate system stored on central", your comment in the Mac Lead's design set, relayed by the Station Chief. Central stores a delegate's parent, creator, approver, kind and state as part of its session record. The Mac keeps no delegate table | [Seams, sessions](../../seams.html#sessions) |
+| 21 November · Where a session's address is kept in central | "real comlumns". You asked "you mean for central storage /", I answered yes and listed the three shapes, and you chose. The address, machine id and session id, is held in real columns. **My reading of the part you did not say:** this is shape B, so the JSON identity text is not kept as a second copy and a person and a Router component each get their own typed row. Shape C, which keeps the JSON text beside the columns, would put the address in two places | [Sessions, the address](sessions.html#decision-address) |
+| 21 November · Session secrets, restated | You expect central to authenticate a session when it is created. That is your 16 November decision (a random secret per Router session, minted by central, held by the Router) and it is not built. The first proof of a message between two Macs runs before it, as a transient deliverable: "ok proof betwen is delvirable thst transient /  then yes" | [The messages milestone, D6](../../../../initiatives/2026-11-central-and-mac/projects/2026-11-messages/index.html#D6) |
+| 21 November · Indexes, and what a list of sessions shows by default | "w eneed godo idnexes, so do that.  also default shodu be session in the last month.  not alls ession.  you can make the qkeururei sbetter". You said this after the first measurements, where listing a machine's 1,000 sessions read 2,001 rows and selecting them for revoke read 2,000. Each query gets an index so that it reads rows in proportion to what it returns. A list of sessions shows the last month by default; all sessions is an explicit option. **Not said by you and still to settle from measurement:** which time "in the last month" is counted from (when the session was bound, or its last activity), and that the month is one shared constant in code | [Sessions, the address](sessions.html#decision-address) |
+</script></ex-markdown>
+    <h2 id="open">Open</h2>
+    <ul>
+      <li>20 November · You asked how actor identity, sessions and delegates align. On the data page you said: "access_actor_identities probablly rename the prefix? this i spart okf the sesison map / which impacts delgate tables to right /" and "they shokkud all be aled alkong with delgate tables it doesn seem that way". Earlier that day: "t5h actor ideitnyk and sesion id are elated dpeeoknd on our deicoin of how central hods this". The one group I drew from this is my proposal and not your decision: <a href="../../data.html#data-actors">Data, actors, sessions and delegates</a>. The four items below are its open parts.</li>
+      <li>Decided on 21 November and moved to the table above: where a session's address is kept. What the design still owes for the shape you chose is on <a href="sessions.html#decision-address">the sessions page</a>: the tables for each actor kind, the queries, and how a reserved session is held before its harness has given a session id.</li>
+      <li>The prefix for the actor and session tables. I propose <code>actor_</code>.</li>
+      <li>Whether the actor's id may serve as the session's key in central, which you approved on 19 November as a central UUIDv7.</li>
+      <li>Whether a person, not a session, may be a delegate's parent, and where that delegate's turn-end notices then go.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

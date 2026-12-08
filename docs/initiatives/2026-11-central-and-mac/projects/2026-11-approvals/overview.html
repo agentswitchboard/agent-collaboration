@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Approvals — Project Overview</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="../../milestones.html#M2">M2 Milestone</a> · <a href="../../decisions.html">All Decisions</a></p>
+
+    <h1>Approvals &amp; Questions</h1>
+    <p>An agent asks, Central holds the single authoritative request, a parent session or signed-in person answers once before the 1-hour deadline, and the Mac applies the answer once. <strong>Refreshed 2026-12-05</strong> against <code>origin/main @ 6766fecb1</code> (<code>v0.1.180</code>) and aligned with Switchboard Tool Portal contracts (<code>switchboard-public</code> / <code>agent-vm</code>).</p>
+
+    <h2 id="design-pages">Four-document design set</h2>
+    <ex-grid cols="2" data-width="canvas">
+      <ex-card title="1. Requirements" tone="done" icon="flag" tag="N1–N4 + Auto-approval">
+        <p>Owner needs <code>N1</code>–<code>N4</code>, the <strong>four meanings of auto-approval</strong> (Provider <code>mode: auto</code>, Mac pre-Raise allow-once, <code>OptionLifetime</code>, and Tool Portal standing policy), shared-inbox vs. separate-authority boundary, and what <code>DEL-15</code> adds now.</p>
+        <p><a href="requirements.html"><strong>Open Requirements &rarr;</strong></a></p>
+      </ex-card>
+      <ex-card title="2. Specification" tone="done" icon="book-open" tag="Types + 3 Core Machines + DEL-15 Notice Flow">
+        <p>Every approval type &amp; routing diagram, <strong>three core state machines plus the DEL-15 <code>ApprovalNotice</code> flow</strong>, <code>OptionLifetime</code>/<code>PersonRequired</code> rules, entities <code>E1</code>–<code>E11</code>, and <code>DEL-15</code> rules <code>R48</code>–<code>R53</code>.</p>
+        <p><a href="specification.html"><strong>Open Specification &rarr;</strong></a></p>
+      </ex-card>
+      <ex-card title="3. Program design" tone="done" icon="stack" tag="Protocols + Storage + Schemas">
+        <p>End-to-end transfer sequence, exact Mac RAM / <code>credentials.sqlite</code> / Central SQLite tables (<code>0010</code>–<code>0027</code>), wire RPCs &amp; schema standards, <strong>Switchboard MCP Tool Portal comparison &amp; extensibility seams</strong>, and <strong>Built on <code>main</code> vs. <code>DEL-15</code> delta</strong> (<code>M1</code>–<code>M5</code>, <code>D39</code>–<code>D40</code>).</p>
+        <p><a href="program-design.html"><strong>Open Program Design &rarr;</strong></a></p>
+      </ex-card>
+      <ex-card title="4. Verification design" tone="note" icon="shield-check" tag="V13–V15 + R14 gate">
+        <p>Planned <code>DEL-15</code> checks <code>V13</code>–<code>V15</code>, explicit distinction between merged contracts, UI fixtures, and whole-system <code>R14</code> staging proof (<code>DEL-08</code>).</p>
+        <p><a href="verification.html#del-15"><strong>Open Verification Design &rarr;</strong></a></p>
+      </ex-card>
+    </ex-grid>
+    <p><small>Earlier monolithic Nov 22 baseline records (<code>DEL-01</code>–<code>DEL-14</code>, <code>D1</code>–<code>D38</code>): <a href="index.html">Legacy approvals records (<code>index.html</code>)</a>.</small></p>
+
+    <h2 id="work">Deliverables, supersession &amp; separate tracks (2026-12-05)</h2>
+    <ex-mermaid id="approvals-work" data-width="canvas" label="Approvals deliverables as of 2026-12-05 (origin/main @ 6766fecb1). Accepted slices, merged-but-unaccepted slices, superseded DEL-05, DEL-15 next build, and separate future tracks (D118 / MCP Portal) are kept distinct."><script type="text/plain">
+flowchart LR
+  approvals_DEL_01["DEL-01 · Shared request types<br/>Accepted (6a9ca7b56)"]
+  approvals_DEL_02["DEL-02 · Lifecycle machine<br/>Accepted (213f69315)"]
+  approvals_DEL_03["DEL-03 · Central store &amp; 1h limit<br/>Merged on main (acceptance open)"]
+  approvals_DEL_04["DEL-04 · Machine link family<br/>Merged on main (acceptance open)"]
+  approvals_DEL_05["DEL-05 · Legacy signed HTTP entry<br/>Superseded by Person WS (#437/#445)"]
+  approvals_DEL_06["DEL-06 · Destinations &amp; parent RPCs<br/>Merged on main (acceptance open)"]
+  approvals_DEL_14["DEL-14 · Provenance &amp; RecordOwnerDecision<br/>Merged (#516; acceptance open)"]
+  approvals_DEL_12["DEL-12 · Mac approval custody core<br/>Merged (#519; acceptance open)"]
+  sessions_DEL_03(["sessions/DEL-03 · Live-session admission<br/>Merged (#522; acceptance open)"])
+  approvals_DEL_15["DEL-15 · Mac parent MCP/CLI &amp;<br/>ApprovalNotice (Track 1b)<br/>Next Build (D42/D43 settled)"]
+  approvals_DEL_08["DEL-08 · Whole-system R14 acceptance<br/>May Serve Gate (Tokio + Cloudflare staging;<br/>requires parked-call producer &amp; live browser adapter)"]
+  future_D118(["Separate track · D118 MVP2<br/>Non-router Workspace-Join Approval"])
+  future_portal(["Separate track · Tool Portal<br/>MCP Portal Cards Sharing /approvals Inbox"])
+
+  approvals_DEL_01 --> approvals_DEL_02 --> approvals_DEL_03 --> approvals_DEL_04 --> approvals_DEL_06
+  approvals_DEL_04 -.-> approvals_DEL_05
+  approvals_DEL_06 --> approvals_DEL_14 --> approvals_DEL_08
+  approvals_DEL_01 --> approvals_DEL_12 --> approvals_DEL_15
+  approvals_DEL_06 --> approvals_DEL_15
+  sessions_DEL_03 --> approvals_DEL_15 --> approvals_DEL_08
+  approvals_DEL_12 --> approvals_DEL_08
+  approvals_DEL_08 -.-> future_D118
+  approvals_DEL_08 -.-> future_portal
+
+  class approvals_DEL_01,approvals_DEL_02 slot6
+  class approvals_DEL_03,approvals_DEL_04,approvals_DEL_06,approvals_DEL_14,approvals_DEL_12,sessions_DEL_03 slot3
+  class approvals_DEL_05 slot5
+  class approvals_DEL_15 slot1
+  class approvals_DEL_08,future_D118,future_portal slot4
+</script></ex-mermaid>
+    <p><ex-badge tone="done">Accepted (DEL-01, DEL-02)</ex-badge> <ex-badge tone="note">Merged on main, typed acceptance open</ex-badge> <ex-badge tone="risk">Superseded (DEL-05)</ex-badge> <ex-badge tone="planned">Next proposed build (DEL-15; dep-blocked in tree) / May-serve gate (DEL-08 · R14)</ex-badge></p>
+    <p><small><strong>Readiness &amp; release tracks (<code>D42</code> &amp; <code>D43</code> settled):</strong> <strong>Release 1a</strong> closes human-approval checkoffs &amp; live Claude smoke (<code>DEL-01..04, 06, 14, 12</code>; open owner choice: <a href="decision-what-approvers-see.html">What approvers see (<code>D44</code>)</a>) to ungate browser <code>/approvals</code>; <strong>Release 1b</strong> builds pure <code>DEL-15</code> (Parent MCP/CLI + <code>ApprovalNotice</code> — <a href="plans/2026-12-05-del-15-parent-approvals.html">Implementation Plan</a>; sign-in <code>429/5xx</code> backoff peeled cleanly to <a href="../2026-11-link-calls/overview.html"><code>link-calls/DEL-14</code></a>); <strong>Release 1c</strong> (<code>DEL-08</code>) adds parked <code>UnprovenCall</code> + whole-system <code>R14</code> acceptance; <strong>Track 2</strong> specs Parent-first 1-layer Timed Leases separately (<a href="track-2-overview.html">Track 2 Design Set &rarr;</a> · <a href="releases-and-milestones-review.html">D43 Split &rarr;</a>).</small></p>
+
+    <div hidden id="deliverable-cards">
+      <ex-overview-details id="approvals_DEL_01" label="DEL-01 · Shared request types">
+        <p><ex-badge tone="done">Accepted</ex-badge> Accepted on main (<code>6a9ca7b56</code>). <a href="index.html#DEL-01">Legacy record &rarr;</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_02" label="DEL-02 · Lifecycle machine">
+        <p><ex-badge tone="done">Accepted</ex-badge> Accepted on main (<code>213f69315</code>). <a href="index.html#DEL-02">Legacy record &rarr;</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_03" label="DEL-03 · Central store &amp; 1h limit">
+        <p><ex-badge tone="note">Merged on main</ex-badge> Central SQLite/DO store, 1h expiry, 60-day erasure (typed acceptance open). <a href="index.html#DEL-03">Legacy record &rarr;</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_04" label="DEL-04 · Machine link family">
+        <p><ex-badge tone="note">Merged on main</ex-badge> Machine-link approval RPCs live on Tokio + Cloudflare (typed acceptance open). <a href="index.html#DEL-04">Legacy record &rarr;</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_05" label="DEL-05 · Legacy signed HTTP entry">
+        <p><ex-badge tone="risk">Superseded</ex-badge> Replaced by Person WebSocket RPCs (<code>#437</code>) and removed (<code>#445</code>); Person CLI landed in <code>#446</code> (<code>codex-router central approvals</code>).</p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_06" label="DEL-06 · Destinations &amp; parent RPCs">
+        <p><ex-badge tone="note">Merged on main</ex-badge> Central parent chain, 4 session RPCs &amp; notice recovery live on main (typed acceptance open). <a href="index.html#DEL-06">Legacy record &rarr;</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_14" label="DEL-14 · Provenance &amp; RecordOwnerDecision">
+        <p><ex-badge tone="note">Merged on main</ex-badge> PR #516 (<code>e250c54fc</code>, mig 0026; typed acceptance open). <a href="index.html#DEL-14">Legacy record &rarr;</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_12" label="DEL-12 · Mac approval custody core">
+        <p><ex-badge tone="note">Merged on main</ex-badge> PR #519 (<code>9f175b6f6</code>; typed acceptance open). <a href="index.html#DEL-12">Legacy record &rarr;</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="sessions_DEL_03" label="sessions/DEL-03 · Live-session admission">
+        <p><ex-badge tone="note">Merged on main</ex-badge> PR #522 (<code>6766fecb1</code>) Hop 1 per-session MCP proof &amp; <code>create_admitted()</code>. <a href="../2026-11-sessions/overview.html">Sessions overview &rarr;</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_15" label="DEL-15 · Mac parent MCP/CLI &amp; ApprovalNotice">
+        <p><ex-badge tone="planned">Next build</ex-badge> Fail-closed parent approval tools on <code>/mcp/coordination</code> + production bearer CLI, physical cap-8 isolated <code>ApprovalNotice</code> demux + batched Host delivery (sign-in <code>429/5xx</code> backoff moved to <a href="../2026-11-link-calls/overview.html"><code>link-calls/DEL-14</code></a>).</p>
+        <p><a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program Design</a> · <a href="verification.html#del-15">Verification</a></p>
+      </ex-overview-details>
+      <ex-overview-details id="approvals_DEL_08" label="DEL-08 · Whole-system R14 acceptance">
+        <p><ex-badge tone="planned">Queued</ex-badge> Whole-system Tokio + Cloudflare staging acceptance across Mac, Central, and Browser UI (<code>R14</code> gate). <a href="verification.html">Verification plan &rarr;</a></p>
+      </ex-overview-details>
+    </div>
+
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="program-design.html#decisions">DEL-15 decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

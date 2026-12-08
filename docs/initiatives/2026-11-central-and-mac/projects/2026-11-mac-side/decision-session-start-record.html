@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One choice for you: what the Mac writes down about a session central created</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D39">Back to the records</a></p>
+<h1>One choice for you: what the Mac writes down about a session central created</h1>
+<p data-design-record="D39"></p>
+<ex-callout title="Superseded by sessions/D56, sessions/D57, and initiative/D110 (2026-12-04)" tone="changed">
+  <p><strong>Superseded:</strong> There is no <code>session_start_records</code> table and no reserve-first step (<code>sessions/D56</code>, <code>sessions/D57</code>). Per owner ruling <code>initiative/D110</code>, encrypted Central auth material (<code>machine_identity</code> + universal <code>session_credentials</code> keyed by <code>central_session_id</code>) lives exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> wrapped by the Keychain/VM AES-256-GCM envelope key, with ZERO secrets in <code>provider-operations.sqlite</code> or <code>machine_local.sqlite</code>. Historical 22 November options retained below.</p>
+</ex-callout>
+
+<p><strong>In one sentence:</strong> once every session is created through central, the Router has to remember, across a restart, which of central's sessions each of its sessions is and how far a start has got; that is new stored data on the Mac, and there are three places it can go.</p>
+<p>Written by the Mac Lead on 22 November 2026. Second revision after one independent review, which corrected two of my costs and added the third option. Nothing here is built. It is part of <a href="del-14-sessions-through-central.html">sessions through central, on the Mac</a>. The Central Lead's design names this as one decision of yours and gave input, which is in the options below.</p>
+
+<h2 id="decided">What you already decided</h2>
+<ex-card id="c-secret" title="Central mints a secret for every Router session, and its Router holds it" tone="decision" tag="Owner selected · 16 Nov" pick>
+<p>"i asked for tokens"; "i want tokens, i think auth is important for agents"; "i wanted token for agents to be in the router and everything go through the router".</p>
+</ex-card>
+<ex-card id="c-restart" title="A restart is not an end" tone="decision" tag="Decided by the Central Lead · 21 Nov · not your words" pick>
+<p>Closing, unloading, disconnecting or restarting does not end a session (the sessions design, D12). Your own design of 18 November says the same of a lost connection: "On transport loss, the same session can be addressed again." So what ties a session to central has to survive a restart of the Router.</p>
+</ex-card>
+<ex-card id="c-plain" title="No credential is written in plain form" tone="decision" tag="Owner selected · 7 Nov" pick>
+<p>"only macos with di"; the approved design: "No plaintext credential is ever written." That was said of the Mac's own credential. I apply the same to a session's secret: it is kept encrypted under the key the Router already holds in the Keychain, never as a readable value in the database. That part is not a choice below.</p>
+</ex-card>
+<ex-card id="c-clean" title="The new system starts empty" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"Don't repeat same mistakes with keeping old stuff and worrying about backward compatibility." There are no old rows to carry, so the shape can be chosen for what it has to mean.</p>
+</ex-card>
+
+<h3>A9 · Open: your words select option A</h3>
+<p data-design-record="A9"></p>
+
+<p>The Mac Lead's reading of D46; you selected A on 24 November, which settled D39. Note: the Mac Lead asked D39 without showing the session store as the alternative, and reopened the question with you that night (D53 on <a href="../2026-11-sessions/index.html#DEL-17">the milestone home</a>).</p>
+
+<h2 id="what">What has to be remembered</h2>
+<p>A session is one creation at central. It exists there, reserved, before any agent conversation exists and before it has an address.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Fact</th><th scope="col">Known from</th><th scope="col">Needed for</th></tr></thead>
+<tbody>
+<tr><td>The start's operation id, how many times the create was sent, and a fingerprint of what was asked</td><td>The moment a start is asked</td><td>Asking central again after a lost answer is the same start, never a second session</td></tr>
+<tr><td>How far the start has got</td><td>Each step</td><td>After a restart: not launching twice, and never offering a session that was not confirmed</td></tr>
+<tr><td>Central's id for the session, the enrollment it was created under, which issue of its secret is current</td><td>Central's "reserved"</td><td>The whole life of the session: every request in its name, binding, ending it</td></tr>
+<tr><td>The agent program's own session id</td><td>The agent program's answer to the launch</td><td>Binding; the session's address from then on</td></tr>
+<tr><td>The secret itself</td><td>Central's "reserved"</td><td>Binding now; handing it to the agent program when a session is reopened is later work</td></tr>
+<tr><td>Whether the session was opened, and the start's result</td><td>The one opening step</td><td>Never showing a session that was not confirmed; answering the same start asked again</td></tr>
+<tr><td>What central last said about the session (active, ended and why)</td><td>Central's answers</td><td>Not serving a session central has ended</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="today">What the Router keeps today</h2>
+<ex-mermaid id="today-pic" label="Today: two tables and a secret store, none of which knows central" data-width="canvas"><script type="text/plain">
+flowchart TB
+  db["The Router's database<br/>empty at the change-over"]
+  op["Operation records<br/>one per request, by operation id · deleted two months after it finishes"]
+  row["Session records<br/>Claude and Cursor only · keyed by the old three-part address"]
+  sec["Encrypted secret store<br/>key in the Keychain"]
+  db --> op
+  db --> row
+  none["Nothing ties a session to central,<br/>to an enrollment, or to a secret"]
+  row -.-> none
+</script></ex-mermaid>
+<p>Read on main: the operation record holds no request contents and nothing of central's; the session record exists only once a session has its address, is keyed by the address you replaced (<a href="index.html#D28">D28</a>), and a Codex session has no such record at all.</p>
+
+<h2 id="choice">The choice</h2>
+<p>Two things are being recorded, and they do not live equally long. A <strong>start</strong> is one request to start a session; it may fail before central ever makes a session, and it is finished in seconds. A <strong>session</strong> is what central made; it lives until it is ended, and its identity is kept after that.</p>
+<ex-mermaid id="options-pic" label="Where the new facts live under each option" data-width="canvas"><script type="text/plain">
+flowchart TB
+  a["A · One new table, one row per start<br/>the row carries the start and then the session, from 'asked' to 'ended'"]
+  b["B · The two existing tables<br/>the start on the operation record · the session's tie on the session record, moved at the opening"]
+  c["C · Two new tables<br/>a start journal, and a long-lived record per session, filled at the opening"]
+</script></ex-mermaid>
+<ex-choice id="session-start-record" title="Where does the Mac keep what ties a session to central?">
+<ex-option id="one-table" title="**A · One new table: one row per start, which becomes the session's row** (recommended)">
+<template slot="summary">
+One row from the moment a start is asked. If central makes a session, the same row carries it until it has ended; if the start plainly failed before central admitted anything, the row is a failed start and is cleaned up like one. A start that was interrupted, or whose outcome at central is not known, is kept until it is settled.
+
+- **Its key:** an id of its own, by your rule for keys. The operation id is always present and unique. Central's id is unique and empty until "reserved". The agent program's session id is empty until the launch answers.
+- **Gain:** nothing ever moves between rows, so there is no moment to get wrong. A restart reads one row. The same for Claude, Cursor and later Codex.
+- **Cost:** one more table. The row mixes two lifetimes, so its clean-up rule has two cases (a failed start may go; a session's row stays). The existing records stay as what callers see, and one step, the opening, owns writing them; their writers and readers do change.
+- **Who pays:** the Mac line, once, to add it and to keep the two-case clean-up right.
+</template>
+</ex-option>
+<ex-option id="two-existing" title="**B · New columns on the two tables the Router already has**">
+<template slot="summary">
+The start's progress goes on the operation record. At the opening, in one database transaction (both tables are in the same database, and today's code already writes them together), the tie to central moves to the session record.
+
+- **Gain:** no new table.
+- **Cost:** the tie to central exists before the session record can (there is no address yet), so it sits on the operation record first and is moved. Finished operation records are cleaned up after two months by default, so interrupted starts and anything a session still needs must be exempted by rule. The operation record is general (it also records loads, closes and settings) and gains meaning only starts have. Codex has no session record today.
+- **Who pays:** the Mac line at every change to a start's steps or to the clean-up, and you if the exemption is ever wrong: a session the Router can no longer tie to central is dead.
+</template>
+</ex-option>
+<ex-option id="two-new" title="**C · Two new tables: a start journal and a record per session**">
+<template slot="summary">
+A journal row per start, keyed by the operation id. A separate long-lived row per session, keyed by central's id, written in the same transaction as the opening.
+
+- **Gain:** each table has one lifetime and one meaning: starts are cleaned up as starts, sessions are kept as sessions. The general operation record is not touched.
+- **Cost:** two new tables, and one move of the tie from the journal to the session's row at the opening (in one transaction). Between "reserved" and the opening, the tie is on the journal row only.
+- **Who pays:** the Mac line, to add two tables and own that one move.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>I recommend A.</strong> It is the only one in which nothing moves, and the moment between central's "active" and the opening is exactly where a restart must not lose or duplicate anything. C is the cleaner model of the two things and I would build it without complaint; it costs one move. B puts a session's life on a record that was made to be cleaned up. The Central Lead has no reason the progress must live on the operation record, and gave the one constraint a key has to meet (central's id is not known at the start).</p>
+<p><strong>What I ruled out, so you can overrule it:</strong> keeping these facts only in memory. A restart would then lose every session's tie to central and its secret, and every session would be dead after a restart, against the rule that a restart is not an end.</p>
+
+<h2 id="always">The same in all three</h2>
+<ul>
+<li>What is stored: the attempt number, central's id and its time limit, the Mac's own fingerprint of the whole request and central's fingerprint, whether the launch was sent and what is known of it, the agent program's id, an end in progress and its result, whether the session was opened, and the start's result.</li>
+<li>The secret is made durable in the encrypted store first, under its exact enrollment, central id and attempt. The record is then pointed at it only if the start is still on that enrollment and that attempt and nothing has fenced it; a save that finished too late is left unpointed and never used. A failed save permits nothing. Old material is retired only by its exact reference.</li>
+<li>Interrupted starts, starts whose outcome is not known, and the ids they hold are kept out of the ordinary clean-up of failed operations until they are settled.</li>
+<li>An ended session's identity is kept. No fact has two writers.</li>
+</ul>
+
+<h2 id="limits">What none of the three does</h2>
+<ul>
+<li>None changes central. Central's record is the truth; the Mac's is a copy of what it last learned, corrected whenever central answers.</li>
+<li>None re-keys the existing session record to machine id and session id. That belongs to the address change (<a href="index.html#D28">D28</a>).</li>
+<li>None stores the secret readably. The database holds only which issue of the secret is current; the secret is in the encrypted store. If the Keychain is locked or unusable, a start is refused before anything is sent.</li>
+<li>The table's exact name and columns follow your standing rules (an id of the usual kind as its key; no value rules in the table itself; checked in Rust) and are shown to the Schema Lead before they are built.</li>
+</ul>
+
+<h2 id="waits">What waits, and what does not</h2>
+<p><strong>Waits on this choice:</strong> the part of the Mac's session work that saves a start. <strong>Does not wait:</strong> the start's state machine and its types, the calls to central, and the rule that nothing is launched before central says "reserved".</p>
+</ex-document>
+</body>
+</html>

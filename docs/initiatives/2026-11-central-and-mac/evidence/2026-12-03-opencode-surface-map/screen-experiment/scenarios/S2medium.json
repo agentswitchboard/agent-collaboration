@@ -1,0 +1,414 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    },
+    {
+      "id": "msg_0002_asst",
+      "type": "assistant",
+      "agent": "fixture",
+      "model": {
+        "id": "fixture",
+        "providerID": "fixture"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Looking at the example module."
+        },
+        {
+          "type": "reasoning",
+          "text": "Thinking about which files to check.",
+          "time": {
+            "created": "$T-100000",
+            "completed": "$T-99000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_shell_1",
+          "name": "shell",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "echo hello",
+              "workdir": "src",
+              "description": "Print a greeting"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "hello"
+              },
+              {
+                "type": "text",
+                "text": "Exit code: 2"
+              }
+            ],
+            "metadata": {
+              "status": "exited",
+              "truncated": false,
+              "exit": 2
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_patch_1",
+          "name": "apply_patch",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "patchText": "*** Begin Patch\n*** Update File: src/example.ts\n@@\n-  return \"hi\"\n+  return \"hello\"\n*** Add File: src/example-two.ts\n+export const two = 2\n*** End Patch"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Success. Updated the following files:\nM src/example.ts\nA src/example-two.ts"
+              }
+            ],
+            "metadata": {
+              "files": [
+                {
+                  "file": "src/example.ts",
+                  "patch": "Index: src/example.ts\n===================================================================\n--- src/example.ts\n+++ src/example.ts\n@@ -1,3 +1,3 @@\n export function greet() {\n-  return \"hi\"\n+  return \"hello\"\n }\n",
+                  "status": "modified",
+                  "additions": 1,
+                  "deletions": 1
+                },
+                {
+                  "file": "src/example-two.ts",
+                  "patch": "Index: src/example-two.ts\n===================================================================\n--- src/example-two.ts\n+++ src/example-two.ts\n@@ -0,0 +1,1 @@\n+export const two = 2\n",
+                  "status": "added",
+                  "additions": 1,
+                  "deletions": 0
+                }
+              ]
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_read_1",
+          "name": "read",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "src/example.ts",
+              "offset": 1,
+              "limit": 40
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "1: export function greet() {\n2:   return \"hello\"\n3: }"
+              }
+            ],
+            "metadata": {
+              "truncated": false,
+              "loaded": [
+                "src/AGENTS.md"
+              ]
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_grep_1",
+          "name": "grep",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "greet",
+              "path": "src"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "src/example.ts:1: export function greet() {"
+              }
+            ],
+            "metadata": {
+              "matches": 3,
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_glob_1",
+          "name": "glob",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "pattern": "src/**/*.ts"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "src/example.ts\nsrc/example-two.ts"
+              }
+            ],
+            "metadata": {
+              "count": 2,
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_fetch_1",
+          "name": "webfetch",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "url": "https://example.com/docs",
+              "format": "markdown"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "# Example docs"
+              }
+            ],
+            "metadata": {
+              "contentType": "text/markdown"
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_todo_1",
+          "name": "todowrite",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "todos": [
+                {
+                  "content": "Write the example module",
+                  "status": "completed"
+                },
+                {
+                  "content": "Run the example checks",
+                  "status": "in_progress"
+                },
+                {
+                  "content": "Summarise the result",
+                  "status": "pending"
+                }
+              ]
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "3 todos"
+              }
+            ],
+            "metadata": {
+              "todos": [
+                {
+                  "content": "Write the example module",
+                  "status": "completed"
+                },
+                {
+                  "content": "Run the example checks",
+                  "status": "in_progress"
+                },
+                {
+                  "content": "Summarise the result",
+                  "status": "pending"
+                }
+              ]
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_agent_1",
+          "name": "subagent",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "description": "Explore the example module",
+              "agent": "explore",
+              "prompt": "Look at src"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "The example module exports greet()."
+              }
+            ],
+            "metadata": {
+              "sessionID": "ses_exp_child01",
+              "status": "completed"
+            }
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "call_custom_1",
+          "name": "custom_probe",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "target": "src/example.ts",
+              "depth": 2
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "probe ok"
+              }
+            ],
+            "metadata": {}
+          },
+          "time": {
+            "created": "$T-98000",
+            "ran": "$T-97000",
+            "completed": "$T-96000"
+          }
+        },
+        {
+          "type": "text",
+          "text": "All checks done."
+        }
+      ],
+      "finish": "stop",
+      "cost": 0.0421,
+      "tokens": {
+        "input": 2500,
+        "output": 500,
+        "reasoning": 100,
+        "cache": {
+          "read": 1000,
+          "write": 0
+        }
+      },
+      "time": {
+        "created": "$T-100000",
+        "completed": "$T-90000"
+      }
+    },
+    {
+      "id": "msg_0003_idle",
+      "type": "idle",
+      "outcome": "succeeded",
+      "time": {
+        "created": "$T-89000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "capture": "05-end",
+      "delay": 1500
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "capture": "06-end-pageup-1",
+      "delay": 600
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "capture": "06-end-pageup-2",
+      "delay": 600
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "capture": "06-end-pageup-3",
+      "delay": 600
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "capture": "06-end-pageup-4",
+      "delay": 600
+    },
+    {
+      "keys": [
+        "End"
+      ]
+    },
+    {
+      "capture": "07-final",
+      "delay": 600
+    }
+  ],
+  "name": "S2medium",
+  "sessionID": "ses_exp0001",
+  "config": {
+    "session": {
+      "verbosity": "medium"
+    }
+  }
+}

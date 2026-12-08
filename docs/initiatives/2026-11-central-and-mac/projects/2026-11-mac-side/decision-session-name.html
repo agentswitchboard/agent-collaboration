@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One decision: what names a session, on the Mac and in central</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D28">Back to the records</a></p>
+<h1>Decided: what names a session, on the Mac and in central</h1>
+<p data-design-record="sessions/D28"></p>
+
+<p><strong>In one sentence:</strong> today the Mac names a session by three things and central by two, with different rules for the first of them; you said on 21 November that the Mac should follow central, and on 22 November you answered the three open rows: the interface takes the pair and refuses the old form, an installed Mac starts again from nothing, and nothing saved is migrated.</p>
+<p>Written on the night of 21 November 2026 by the Mac Lead, with the Central Lead's facts from central's side, and read and corrected by him, and rewritten on 22 November after your answers. Nothing here is built. It replaces my design DEL-09, which you corrected before it was built.</p>
+
+<section id="said">
+<h2>What you said</h2>
+<p>On being shown my names for the Router's id: "this should follow standards we use in central, machine id, no?" On my row for the endpoint name: "I thought with central we don't need" it. And: "make sure you are coordinated with central."</p>
+<p>My reading, which the rest of this page is built on:</p>
+<ol>
+<li>A Router has one identity, and it is central's: the machine id, with central's rule.</li>
+<li>A session is named by its machine and its session id. Which harness it runs on is a fact about the session, not part of its name.</li>
+<li>Both sides use one set of identifier types.</li>
+</ol>
+</section>
+
+<section id="today">
+<h2>How it is today</h2>
+<ex-mermaid id="today-pic" label="Today: one session, two names with different parts" data-width="canvas"><script type="text/plain">
+flowchart TB
+  s["One session"]
+  mac["On the Mac it is named by three things<br/>Router id · endpoint name · session id"]
+  cen["In central it is named by two<br/>machine id · session id"]
+  r1["Router id: any UUID<br/>this Mac's is version 4"]
+  r2["machine id: version 7 only"]
+  s --> mac
+  s --> cen
+  mac --> r1
+  cen --> r2
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Fact</th><th scope="col">Where it comes from</th></tr></thead>
+<tbody>
+<tr><td>Every tool at the Mac's interface that names a session takes all three parts. The Mac's saved session records are keyed by all three. Its saved request records are keyed by the request's own id and carry all three as the target that was asked for. The board's saved records of who did something hold all three</td><td>Read from main by me and a helper; the two tables' keys checked in their migrations after the Schema Lead corrected an earlier wording</td></tr>
+<tr><td>The endpoint name is how the Router picks the harness adapter: <code>claude-local</code>, <code>codex-local</code>, <code>cursor-local</code></td><td>Read from main</td></tr>
+<tr><td>Central names a session by machine id and session id. Nothing in central or on the link between a Mac and central carries an endpoint name. When central offers a message to a Mac it names the pair, and the Mac has to find which harness holds that session id</td><td>Read from main by the Central Lead's helper</td></tr>
+<tr><td>Nothing today checks that two harnesses on one Mac did not produce the same session id</td><td>Read from main by the Central Lead's helper</td></tr>
+<tr><td>If they did, the second session would resolve to the first one's record in central</td><td>The Central Lead's inference, not observed and not run: the helper read that central's record of an actor is unique on its kind and its identity, and a session's identity there is the pair. In the sessions design, not built, central refuses the second one</td></tr>
+<tr><td>A new install already makes its Router id as a version-7 UUID. An install made earlier may not have: this Mac's is version 4, and central's machine id refuses it</td><td>Read from main and from this Mac</td></tr>
+<tr><td>No shipping code sends a Router's id to central as its machine id yet</td><td>Read from main by the Central Lead's helper</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="proposal">
+<h2>The shape, as the two Leads drew it and you accepted</h2>
+<ex-mermaid id="after-pic" label="One name everywhere; the harness is a fact about the session" data-width="canvas"><script type="text/plain">
+flowchart TB
+  s["One session"]
+  name["Named everywhere by two things<br/>machine id · session id"]
+  rule["machine id: central's rule, version 7<br/>session id: unique on its Mac, whichever harness made it"]
+  fact["Which harness it runs on<br/>a fact kept with the session, on the Mac and in central"]
+  s --> name
+  name --> rule
+  s --> fact
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Proposal</th><th scope="col">Whose</th></tr></thead>
+<tbody>
+<tr><td>The Router's identity</td><td>One: the machine id, version 7, checked and never made by the identifier type itself. The words "Router id" and "service id" stop naming a second thing</td><td>Both Leads</td></tr>
+<tr><td>A session's name</td><td>Machine id and session id, on the Mac and in central. The Mac keeps which harness a session runs on with the session, and looks it up when a request arrives. Creating a session still says which harness to create it on; that is a choice at creation, not part of the name</td><td>Both Leads</td></tr>
+<tr><td>The rule that makes that safe</td><td>A session id is unique on its Mac whichever harness made it. A second session that claims a taken id is refused when it is created or bound, and that conversation is closed. The Mac enforces it locally; central enforces it again</td><td>Both Leads. It is new on both sides</td></tr>
+<tr><td>A session that moves to another Mac</td><td>Is a different session, with its own name. Your words on 19 November: "I don't want to assume sole ownership etc of a session" and "Let's assume when session moves it forks for now so each one is unique"</td><td>Yours already, and "for now"</td></tr>
+<tr><td>The identifier types</td><td>One crate for both sides, grown from the one central already uses, which only checks values and has no clock. It needs a name that does not say "workspace". I propose <code>switchboard-ids</code>; the Central Lead has no objection to the name being mine to pick</td><td>Mac Lead's call; say if you want another name</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="decided">
+<h2>What you decided, on 22 November 2026</h2>
+<p>Your words, with spelling corrected. You gave them as comments on this page, which then showed three rows of choices; those rows are gone because all three are answered.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Question</th><th scope="col">Your words</th><th scope="col">What is decided</th></tr></thead>
+<tbody>
+<tr id="interface"><td>What the Mac's interface accepts</td><td>"yes"</td><td>The interface names a session by the pair, machine id and session id. The three-part form is refused with a message that says what to send. It changes once; there is no period where both are taken.</td></tr>
+<tr id="existing"><td>A Mac that already has an identity</td><td>"yes, we copy and back up my current Mac and Sunclaw, that's good enough"</td><td>It starts again from nothing. At the cut-over the Mac enrolls fresh and gets a new machine id. Nothing remembers the old id.</td></tr>
+<tr id="saved"><td>What is already saved under three parts</td><td>"when we finish we're moving to the new system. I'm fine with not migrating history"</td><td>Nothing is migrated and no new code reads an old record. The new Router starts on empty state, and its session records are keyed by the session id from the first day.</td></tr>
+</tbody>
+</table>
+</div>
+<p>And, to both Leads: "I kept saying cut over, what did you carry over?" I had recommended a re-key migration, a remembered old id and a reader that accepts old records. None of that is built or will be.</p>
+<ex-mermaid id="cutover-pic" label="The cut-over: a clean start. The backup is the only link to the old system, and new code never reads it" data-width="canvas"><script type="text/plain">
+flowchart LR
+  old["Before<br/>this Mac and Sunclaw on 0.1.125<br/>old Router state"]
+  bak["You copy and back up both Macs"]
+  new["After<br/>new Router on empty state<br/>each Mac enrolls fresh: new machine id"]
+  keep["The backup<br/>kept aside, never read by new code"]
+  old --> bak
+  bak --> new
+  bak --> keep
+</script></ex-mermaid>
+</section>
+
+<section id="follows">
+<h2>What follows on the Mac side</h2>
+<ul>
+<li>DEL-09, the types-only crate with the session's name, comes off hold and is redesigned with one address: machine id and session id, no endpoint name.</li>
+<li>The Mac's half of the first message loses its question about sessions that exist before the change-over. There are none.</li>
+<li>No plan on the Mac side carries a migration of old Router state, a reader of an old form, or a proof that an old database still opens.</li>
+</ul>
+<p><strong>Still to check before DEL-09 is designed:</strong> whether two harnesses can in practice produce the same session id. Claude and Codex use long random ids. The ACP protocol that Claude and Cursor speak allows a session id to be any text, and Cursor's ids I have not checked. If they can collide, the second session is refused when it is created or bound; the Central Lead's model of the session protocol includes that case, and the refusal held over 31 million explored states. How often it would happen with Cursor's ids is not known.</p>
+</section>
+</ex-document>
+</body>
+</html>

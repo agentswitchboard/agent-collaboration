@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Work log, 27 November: eight merges, then a stop to put the structure right</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+    <p><strong>Historical record.</strong> <a href="../archive/index.html">Archive index</a> · <a href="../work-log-directory.html">Current reader</a></p>
+<p><a href="../index.html">The initiative</a> · <a href="../work-logs.html">Work logs</a> · <a href="worklog-2026-11-26-evening.html">Yesterday, the day and evening</a></p>
+<h1>Work log, 27 November: eight merges, then a stop to put the structure right</h1>
+<p>Written by the Lead at your request on the evening of 27 November 2026. It covers my trail from 00:00 to 21:30 Eastern. The source is my trail file, entry by entry, and the things I opened myself; where something is a helper's report that I did not re-open, it says so.</p>
+
+<ex-callout title="In short" tone="tldr">
+<p>By 17:10 eight pull requests were on main, each reviewed by someone other than its builder. Then you looked at the ninth, could not follow my explanation, and were right: it added a crate so that a test fixture inside ACP's crate kept compiling. You stopped it. Since then the work is to measure every file against your structure, and to write down what the Router supports as a client of a harness, which you decided tonight in four rulings. <strong>Nothing merged today is released, and nothing new is usable by you yet.</strong> Most of what the pages call "in progress" is paused or waiting; the table under <a href="#moving">what is moving</a> says which.</p>
+</ex-callout>
+
+<h2 id="decide">For you to decide</h2>
+<p>One thing is open from tonight, and one older one. Neither stops the inventory.</p>
+<ex-markdown id="decide-table" label="What waits on you"><script type="text/markdown">
+| What | Why it is yours | What waits on it |
+| --- | --- | --- |
+| **What "passed in from configuration" covers for a custom ACP agent.** I wrote it as: the standard behaviour plus a fixed set of switches; anything else is "not offered". The other reading is that configuration can describe any request an agent invents | It is the meaning of your rule D82 | The shape of a custom agent. I keep the first reading unless you say otherwise. [Where it is written](../projects/2026-11-harness-contract/program-design.html#acp-agents-problems) |
+| **When the Router says done, is it done?** (D60, open since before today) | A promise callers build on | Nothing tonight |
+</script></ex-markdown>
+<p>Coming to you, not ready yet: how a custom agent is named to the terminal client (the list of providers both programs compile against is closed at two), and a rule for what a custom agent may be started with (one launch flag of Antigravity's approves every tool request by itself).</p>
+
+<h2 id="done">What's done / what's next</h2>
+
+<h3 id="moving">What is moving right now, and what only says "in progress"</h3>
+<p>You asked this at about 21:20. On the project pages "in progress" means started and not accepted. It does not mean someone is on it. As of 21:30:</p>
+<ex-markdown id="moving-table" label="Every strand, by whether anyone is working on it now"><script type="text/markdown">
+| State | Work | Who |
+| --- | --- | --- |
+| **Moving now** | Inventory of every file in the Host and in the tests against your structure (the ACP part is finished) | Two helpers |
+| **Moving now** | Antigravity over ACP, a real session on Gemini Hydrogen: steer, model choice, approvals, our own MCP server, skills, compaction | One helper |
+| **Moving now** | The initiative's first page and its decisions page brought to the agreed pattern | The presentation Lead |
+| **Moving now** | The eleven project overview pages; then the layout page; then the map of what is supported | The Lead |
+| **Sent, no answer** | Second staging pair, step one: a read-only list of what must never be touched on the second Mac | The helper on that Mac |
+| **Paused by your stop** | The session task's move (pull request 471) and the table of sessions being opened (pull request 474), both built. So harness DEL-07 and DEL-06 are paused, whatever their state says | Nobody, until the layout is agreed |
+| **Paused by me**, behind the structure work | The link's last piece (the Mac answers a call from central): design corrected three times, no plan | Nobody |
+| **Paused by me** | Central offers a notice only on a registered connection: plan reviewed three times, one point open, last review unread by me | Nobody |
+| **Paused by me** | Tests for the 95 approval store rules that no test notices | Nobody |
+| **Paused**: started on an earlier day, nobody on it today | **Staging on Cloudflare** (its page says "in progress"; nothing moved today). The session stream's step A. People without the relay. Messages, beyond one merge this morning | Nobody |
+| **Not started or blocked** | Sessions in central; the Mac cutover; everything that waits on the harness project | Nobody |
+</script></ex-markdown>
+
+<h3 id="use">What you can use, and what each thing waits on</h3>
+<p>The overview pages show progress, not when something is in your hands. This is the honest answer today, with no dates, because I do not have honest ones while the structure is open.</p>
+<ex-markdown id="use-table" label="From each project's own 'what you check' line"><script type="text/markdown">
+| What you would use | Usable now? | What it waits on |
+| --- | --- | --- |
+| The Router you run every day | Yes, unchanged. It is the installed release; today's merges are on main only | A release, which is your word |
+| One real prompt on each of Claude, Codex, Cursor and Antigravity through one contract, and a steer | No | The structure fix (the controller out of the Host, the test-only executor out of ACP, ACP naming no agent), then Codex and Claude's SDK behind the contract, then Antigravity's adapter |
+| Antigravity with Neon through the Router | No. Nothing in the Router knows Antigravity yet | The same structure fix, plus three places outside ACP that accept exactly two providers today |
+| A message between two Macs through central, on staging | Not as an accepted journey | The link driver's verification, sending and receiving on the Mac, both staging pairs |
+| An approval asked on a real session and answered from the browser, on staging | No | The Mac's approval core, which waits on sessions and on the link |
+| Sessions seen and ended through central | No | Not started on the Mac's side |
+</script></ex-markdown>
+
+<h3 id="release">What a release needs, in your words (decision D86)</h3>
+<p id="D86-source">At about 21:40, when I said "usable" meant the debug Router and that the Router you run daily changes only with a release, you answered: "yes i need what for a release. a rotuer workign, abiltity to enrole meahicnes, messigning, workpace and worklogs and prjeoct smcp and the 3 mcp aprtiallyw orkgin. agetns able to emssag eand set waeks and schemes. thats core base. all hanreses working. then theres the rest" (yes, I need what it takes for a release: a Router working, the ability to enroll machines, messaging, workspace and work logs and projects MCP, and the three MCPs partially working; agents able to message and set wakes and schedules. That's the core base. All harnesses working. Then there's the rest).</p>
+<ex-markdown id="release-table" label="Your list, and what I know about each tonight. 'Not checked' means I have not verified it, not that it is missing"><script type="text/markdown">
+| What the release needs | Where it stands tonight | What I still have to check or build |
+| --- | --- | --- |
+| A Router working | The installed Router works as before. Main is ahead of it by many merges and has not run as your daily Router | A release build from main run end to end on a debug Router: not done |
+| Machines can be enrolled | Central's engine and machine login are accepted. Two debug Routers were enrolled against the Cloudflare staging pair on 24 November, without the planned observations kept | The second staging pair; an accepted run on each pair; nothing exists for production |
+| Messaging | The Mac's half of the contract is built and waits to be verified. Sending is 2 of 8 pieces, receiving 6 of 6, both behind the link driver's verification, which restarted tonight | The link driver verified; sending finished; the journey on staging |
+| Workspace, work log and project tools over MCP | These tools exist in the installed Router and I use them daily on this Mac | Not checked: what each of them needs once central is in the path |
+| The three MCP servers partly working | **I am not sure which three you mean.** The installed programs are the Router, the collaboration tool and the sessions tool | Your word on which three, then a check of each |
+| Agents can message, and set wakes and schedules | Works in the installed Router on one Mac | Not checked across two Macs through central |
+| All harnesses working | Claude, Codex and Cursor work in the installed Router. Antigravity is not known to the Router at all | The structure work, then Antigravity; whether "all" includes Antigravity for the first release is yours to say |
+</script></ex-markdown>
+<p>This list is now what orders the work. The next page I owe you turns it into a checklist where every row names the deliverables it needs and their state, so "how far from a release" can be read off one page.</p>
+
+<h3 id="merged">Merged to main today</h3>
+<ex-markdown id="merged-table" label="Eleven commits on main since midnight; the first three were last night's work"><script type="text/markdown">
+| When | Pull request | What it is |
+| --- | --- | --- |
+| 00:12 | 461 | The session read contract published with examples; an item's first-seen time |
+| 01:23 | 462 | Tooling that records the complete frames an agent sends |
+| 02:35 | 463 | The identifier reader rules stated in the published schemas |
+| 11:01 | 464 | Seven approval store guards that no test reached, now covered |
+| 11:03 | 466 | The link: a lost receipt answer is resent, and only the matching full answer confirms |
+| 11:35 | 467 | The controller's last two reach-backs into the Host's own files removed |
+| 14:23 | 470 | Approvals: a failure injected at every write of 25 more store changes (native) |
+| 14:59 | 469 | Approvals: three open store verification cases, on both hosts |
+| 16:34 | 472 | The controller's code stops naming ACP's runtime in its test hooks |
+| 16:42 | 473 | Approvals: rollback at every write through production dispatch, on both hosts |
+| 17:09 | 468 | The Router's record of work offers, close marks and turn membership becomes a shared run ledger, on your yes to D80 |
+</script></ex-markdown>
+<p>None is released, tagged or deployed. Production was not touched. No version step was taken on any of them: none changes what a user sees.</p>
+
+<h3 id="next">What comes next, in order</h3>
+<ol>
+<li><strong>The layout page.</strong> Where each file is, where it belongs in your picture, and the order to move things. From the three inventories. Reviewed before you see it.</li>
+<li><strong>The map of what is supported</strong>, as a page in the three parts you separated: running a harness (from configuration, including each harness's code mode and MCP setting), using a harness as its client, and what a harness does by itself.</li>
+<li><strong>The build order</strong> comes out of those two: the controller out of the Host; the test-only executor out of ACP and its ninety tests re-homed; the ACP harness naming no agent; Antigravity as the proof.</li>
+<li>Then the parked items return: the link's last piece, the notice change in central, the approval store tests, the second staging pair.</li>
+</ol>
+
+<h2 id="changed">What changed and why</h2>
+
+<h3 id="changed-stop">The stop, and what it uncovered</h3>
+<ex-mermaid id="stop-pic" data-width="canvas" label="Your design, and what the code has around it. Solid is as designed; dashed is what should not be there"><script type="text/plain">
+flowchart TB
+  host["Host<br/>should only start and wire"]
+  ctl["Session controller<br/>still inside the Host"]
+  trait["Contract crate<br/>the traits"]
+  acp["ACP harness"]
+  task["session task file<br/>part of the controller"]
+  copy["test-only copy of the<br/>controller's executor<br/>about 1,750 lines"]
+  tests["about 90 of ACP's tests"]
+  host --> ctl
+  ctl --> trait
+  acp --> trait
+  ctl -. "13 places" .-> task
+  task -. "lives in" .-> acp
+  copy -. "lives in" .-> acp
+  tests -. "run through" .-> copy
+  class task,copy slot4
+</script></ex-mermaid>
+<ex-markdown id="stop-table" label="In order"><script type="text/markdown">
+| When | What happened |
+| --- | --- |
+| 16:55 | You answered D80 yes, and asked "what is arrow?" about my next question (D81). It was my picture's word for one crate depending on another |
+| 17:35 to 17:45 | You could not follow D81 after three rewordings: "you're saying you need something for a test, and you're going to move it out of the ACP crate?", "are you making a trait? why is your dependency so confused?", "something smells super bad or I don't have all the information" |
+| 17:45 | I opened the code and stopped quoting my plan. The session task's ports have a production implementation in the Host and a second, test-only one in ACP's crate, under a test-only session client. Pull request 471's extra crate existed so that fixture kept compiling. You: "step back to our original vision of decoupling properly", "let's fully inventory and properly lay out what should go where", "think of our future selves" |
+| 17:46 | I re-read the harness program design. It already places the task loop in the controller. Pull request 471 had departed from a page you had accepted |
+| 17:54 | You asked whether the contract trait was ever done. Checked on main: it is, ACP implements it, and the controller's code calls ACP through it. What was never done is moving the code around it to match |
+| 17:55 | I compared the two executors. Both handle the same 29 kinds of session effect. The production one reaches ACP only through the trait. The copy never calls the trait's three lifecycle methods and opens sessions through ACP's internals |
+</script></ex-markdown>
+<p><strong>Who decided what.</strong> Stopping pull requests 471 and 474, and withdrawing D81: yours, in the conversation. Commissioning the inventory in three parts with a fixed row shape, and that helpers classify while verdicts are mine: mine.</p>
+
+<h3 id="changed-rulings">Your four rulings on what the Router supports</h3>
+<p>Each is recorded in your words on <a href="../projects/2026-11-harness-contract/index.html#D82-source">the harness project page</a>, and written into its requirements, specification and program design.</p>
+<ex-markdown id="rulings-table" label="D82 to D85, all 27 November"><script type="text/markdown">
+| Ruling | What it says |
+| --- | --- |
+| **D82** | The ACP harness hardcodes no agent. An agent is a parameter: built in, from a closed list, or a custom one from configuration |
+| **D83** | We decide what is supported, not the agents. Approvals yes. Questions yes: an ask and a question are one kind, answered asynchronously. Plan mode no. To-do lists no. Antigravity runs on standard ACP, and steering must work there. A steer goes only into a running turn; otherwise an error, why, and the valid move |
+| **D84** | Skills, compaction, plugins, sub-agents and MCP are supported on every harness. The Router's own tools must work inside Antigravity. Code mode: use each harness's own, with its MCP server, configured when the harness is started |
+| **D85** | Also supported: images and files in a prompt, several working folders, the output in order with which sub-agent is speaking, context and token usage, slash commands, permission presets, quota resets, work that outlives a turn, fork, rename, rewind, cost, image generation, schema-constrained replies, browser use where present. A queue only when a caller asks; nothing queues by default. The list is what the Router does as a client; what a harness does by itself is a different list. This is enough for now; the rest is "not implemented" or passed through where easy |
+</script></ex-markdown>
+<p>D83 also settled a rule that had been "proposed" in the specification: a steer with no running turn is refused. That changes what the Router does today, where such a steer becomes a new prompt.</p>
+
+<h3 id="changed-calls">Calls I made</h3>
+<ex-markdown id="calls-table" label="Each with its reason and its cost"><script type="text/markdown">
+| Call | Why | Cost, and who bears it |
+| --- | --- | --- |
+| Merged pull request 468 after GitHub's conflict-free merge of main, on the hosted checks, without re-reading the merge | My full read was of the commit before; the difference was main's own commits | If the merge had gone wrong the checks were the only net |
+| Ruled, in the opening-table move, that an existing drop inside a lock stays where it is | The piece is a move; the code wins over the plan | A drop the code's own comment says should be outside the lock stays inside. Logged to look at separately |
+| Parked the link's last piece, the notice change and the approval tests behind the structure work | Your stop; one reviewer was carrying every review | Three strands idle; the link's project stays "in progress" with nobody on it |
+| Search, export, delete and file-change review are the Router's own, done on its own record of a session | The Router keeps its own log of the sessions it runs (the session stream's first decision) | None now; you did not contradict it, and it is not yet a typed record |
+| Used an Opus session for the approval rule-weakening run this morning | Two helpers on the usual model declined it | A model you did not choose for helpers |
+</script></ex-markdown>
+
+<h3 id="changed-wrong">What I got wrong</h3>
+<ex-markdown id="wrong-table" label="Five things, with what caught each"><script type="text/markdown">
+| What | Caught by | What I do differently |
+| --- | --- | --- |
+| Recommended merging pull request 471 "as built" because it was ready and moved no tests, and explained it from my plan notes | You, by not being able to follow it | When a decision is hard to explain in your words, open the code and suspect the design |
+| Decided the link's last piece would handle a call inline on the socket's loop, and told you it was decided. The project's own verification page names that as the wrong build | An independent reviewer, in one pass | Read a project's specification, program design and verification pages before deciding a shape |
+| Withdrew the same piece's first plan that morning for writing types without a model | The same reviewer | The same lesson, a second time in one day on one piece |
+| Told you a bookkeeping type in the protocol crate could be reused by the Mac. It refuses that use by design | Reading further the same hour | Corrected to you within the hour |
+| Ran <code>agy models</code>, which reads this Mac's own Antigravity login, after saying I would not lean on that login | A helper's report | You answered: fine, use Hydrogen for testing |
+</script></ex-markdown>
+
+<h2 id="verified">What was verified, and what was missed</h2>
+<ex-markdown id="verified-table" label="Each claim beside what it was checked on"><script type="text/markdown">
+| Claim | Checked on | Result | What it does not show |
+| --- | --- | --- | --- |
+| The eight merges of the day are sound | Each: an independent review, my own read of the diff or of the follow-up fixes, hosted checks green | Five reviews said "not ready" at least once; every finding corrected before merging | Nothing ran on staging. No release build |
+| The contract traits exist and the controller uses them | main `d17154cc7`, by me: the trait declarations, ACP's implementations, the Host's types that hold the harness | True | Whether their shape suits Codex and Claude's SDK |
+| The test-only executor differs from production | The two files, by me: effect arms, and which trait methods each calls | 29 arms each; the copy calls none of the three lifecycle methods | How many of the ninety tests need a session loop at all |
+| Antigravity speaks ACP | The installed `agy` 1.5.18, by me: the hello only, twice | Version 1; load, resume, close, list; asked for version 2 it answers 1 | Anything a session does. The session check is running |
+| Five problems with pluggable ACP agents | A helper's reading of the standard, main and `agy`'s notes. I read the report, not every source | Reported on the program design | Not re-opened by me line by line |
+| What six harnesses offer | A helper's survey of eighty features. I read the rows for what you named and the closing lists | Reported to you in chat | The other rows |
+| The opening-table move keeps behaviour | The builder: 1,217 tests pass; four deliberately wrong builds each turn their named test red | Reported. I read the first commit's diff | My read of the large second commit, and an independent review: both not done. It is held |
+| The approval store's rules are tested | A helper weakened 100 rule checks one at a time against 700 tests | 5 noticed, 95 not: 38 a caller can reach, 57 only if stored rows disagree | The Worker was not included |
+</script></ex-markdown>
+<p><strong>Missed or unfinished, plainly:</strong> a helper read skill and memory files under the Codex home that my brief had excluded; two Host timing tests failed once on one run and passed on rerun, and are only recorded; the second Mac's helper has not answered; the third review of the notice plan is unread; the withdrawn decision page was deleted and exists only in the tree's history.</p>
+
+<details>
+<summary>Where the evidence is</summary>
+<ul>
+<li>My trail, timed, entry by entry: <code>~/dev/memory-logs/work-trails/codex-router/2026-11-20-mac-lane/LEAD-SPACE.md</code>, the entries headed 27 Nov.</li>
+<li>The inventory and tonight's readings: <code>evidence/2026-11-27-structure-inventory/</code> in this tree (the ACP inventory, the pluggable-agents investigation, the feature survey; the Host and tests inventories as they land).</li>
+<li>The reviews of the link's last piece: <code>evidence/2026-11-27-link-piece-4/</code>.</li>
+<li>The reviews of the notice plan: <code>projects/2026-11-approvals/evidence/</code>.</li>
+</ul>
+</details>
+</ex-document>
+</body>
+</html>

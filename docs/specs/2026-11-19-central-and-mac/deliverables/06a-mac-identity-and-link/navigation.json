@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "Home", "href": "index.html", "icon": "folder" },
+    { "id": "verification", "title": "Verification design", "href": "verification-design.html", "icon": "test-tube" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Machine identity, connection and renewal", "description": "Hegel and Turmoil plans for the Mac's identity, link and credentials.", "icon": "gear", "target": { "page": "verification", "fragment": "state-machines" } },
+    { "title": "Reconnect and back up the old stores", "description": "Planned runs with the debug Router and local central.", "icon": "test-tube", "target": { "page": "verification", "fragment": "verification-scripts" } },
+    { "title": "What happens to the old files", "description": "The owner's backup decision on 20 November.", "icon": "database", "target": { "page": "decisions", "fragment": "old-files" } },
+    { "title": "Sessions from before the machine id changes", "description": "The decision whose brief is unwritten.", "icon": "users", "target": { "page": "decisions", "fragment": "open" } }
+  ]
+}

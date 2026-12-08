@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Storage options: compression, search and images</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="specification.html">Specification</a> · <a href="storage-the-tables.html">Storage: the tables</a> · <a href="m3-stage-1-design.html">M3 Stage 1 design</a></p>
+<h1>Storage options: compression, search and images</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<ex-callout title="Superseded on 2 December 2026" tone="risk">
+  <p>You asked for an event-log based system, with the view and the search derived from it (<a href="specification.html#D26">D26</a>). The parts of this page about the kept view, its tables, its writer and "in doubt" describe the design that was replaced. They stay for history. The current design is on <a href="event-log.html">the event log page</a> and the <a href="specification.html">specification</a>.</p>
+</ex-callout>
+
+<p>Written by the M3/M4 Milestone Lead on 1 December 2026, late evening, after you asked to see the alternatives with zstd, the research behind them and how each idea can be checked; updated on the morning of 2 December with your answers on <a href="#doubt-marker">restarts</a> and <a href="#ids">ids</a>. Apart from D16 (ids), nothing here is decided, and nothing is built. The Initiative Lead reviewed the ideas independently; where he and I differ is marked.</p>
+
+<ex-callout title="The short answer" tone="tldr">
+  <p><strong>Proposed, for you to accept or change:</strong> live sessions stay in SQLite on the Mac, with one search index over your messages, the replies and the tool calls' commands, titles and file paths, and each image stored once under its fingerprint. zstd is used when a session leaves the Mac with log shipping: one seekable file per session, one frame per turn. Whether item bodies are also compressed inside SQLite is decided by one measurement on a quiet Mac, not now.</p>
+  <p>The Initiative Lead agrees with the two tiers, the image store and the search shape. We differ on how much splitting and compressing inside SQLite buys; both of us want it measured.</p>
+</ex-callout>
+<p><strong>Restarts and ids, from your answers on 2 December:</strong> a running tool's output goes to the screen only and is written once, when the tool finishes, as OpenCode does. Turns and items carry a small state machine, and every batch saves a stamp. A restart marks open work interrupted, and the next open refills only the turns from the first one in doubt. Every item carries our own ordered id, with the agent's kept beside it (D16, decided).</p>
+
+<ex-callout title="What is not proven yet" tone="risk">
+  <p>The numbers below come from your Claude Code session logs, which stand in for the Router's items: the Router keeps a smaller item per message or tool call, cut to the D22 sizes. No one has measured Router-shaped items, drawn one in the TUI, or had the TUI's Lead review what the TUI needs. Each of those is an experiment at the end of this page.</p>
+</ex-callout>
+
+<h2 id="today">What is stored today, and what the open D19 proposal says</h2>
+<ex-markdown id="today-table" label="Where each kind of session data lives now and in the open D19 proposal"><script type="text/markdown">
+| What | Today on main | The D19 proposal (open, not approved by you) |
+| --- | --- | --- |
+| Messages, tool calls, plans, usage | Kept in memory by the session hub; lost at restart | One row per item in the provider sessions database, the body as plain JSON, written in batches about every 0.1 s |
+| Compression | None for sessions. The Router already builds zstd for its model proxy | None |
+| Search inside sessions | None. The TUI's session search matches **titles only** | None |
+| Images you paste | Sent to the agent as base64; not kept in the history | Not in M3 or M4 ("later, each on its own") |
+| Images the agent sends back | Dropped by the ACP client when it builds items | Not in M3 or M4 |
+| JSONL files or zstd logs | None. The log design that had them was retired today (D21) | None |
+</script></ex-markdown>
+
+<h2 id="measured">What I measured</h2>
+<p>55 of your Claude Code session logs, 315 MiB, on this Mac. The scripts print numbers only and are kept with their commands in <a href="../../evidence/2026-12-01-storage-measurements/README.md">the measurement folder</a>, so anyone can run them again.</p>
+
+<h3 id="measured-what">What a session is made of</h3>
+<ex-markdown id="split-table" label="Share of bytes in Claude's session logs"><script type="text/markdown">
+| Part | Share | Reaches the Router? |
+| --- | --- | --- |
+| Your messages and the replies | about 2% | yes, as items |
+| Tool calls and their results | 16 to 23% | yes, as items, cut to D22 sizes |
+| Images | 9 to 16% | not today |
+| A second structured copy of every tool result (`toolUseResult`) | about 10% | no, Claude's own |
+| Copies of each request sent to the model (`api-request`) | about 17% | no |
+| Hook output | about 9% | no |
+| Injected instructions, skill lists, prompt snapshots | about 6% | no |
+| Fields repeated on every line: ids, folder, version, token usage | about 15% | no |
+</script></ex-markdown>
+<p>So the part people search, the conversation, is tiny. The bulk is tool output and images, and most of Claude's file is its own bookkeeping, which your D20 limit leaves alone.</p>
+
+<h3 id="measured-zstd">How well zstd shrinks it</h3>
+<ex-markdown id="zstd-table" label="zstd level 3 on the same logs"><script type="text/markdown">
+| How it is compressed | Smaller by | What that means |
+| --- | --- | --- |
+| A whole session log as one stream | **5.7x** | The shipping tier: a session leaving the Mac |
+| Each row on its own | 2.4x | Compressing each item inside SQLite |
+| Each row with a dictionary trained on past sessions | 3.3x | The same, with shared context given up front |
+| Images | about 1x | PNG and JPEG are already compressed |
+| Time for one 384 KiB item | 0.42 ms to compress, 0.18 ms to read back | Cheap enough for every write |
+</script></ex-markdown>
+
+<h3 id="measured-search">What a search index costs</h3>
+<ex-markdown id="fts-table" label="SQLite FTS5 index built over 15 of the sessions"><script type="text/markdown">
+| What is indexed | Text | Search database |
+| --- | --- | --- |
+| Your messages and the replies | 1.6 MiB | 2.7 MiB |
+| Plus tool calls and output, cut to 64 KiB | 14.1 MiB | 21.9 MiB |
+</script></ex-markdown>
+<p>Both databases include a copy of the text. An index that reads its text from the item rows (FTS5's contentless mode) stores only the index part, about 1 MiB and 8 MiB here.</p>
+
+<h2 id="zstd">How zstd works</h2>
+<p>zstd reads the data and, each time it meets a run of bytes it has seen before, writes "copy N bytes from M bytes back" instead of the bytes. Then it packs the result with a coder that spends fewer bits on common symbols. Two things follow:</p>
+<ul>
+<li><strong>More history finds more repeats.</strong> A whole session log repeats the same JSON keys, file paths and code for megabytes, and zstd can look back that far, so it shrinks 5.7x. One item on its own has little to look back at, so 2.4x.</li>
+<li><strong>A dictionary is borrowed history.</strong> Train one on past sessions and give it to every small item, and each item starts with the common keys and phrases already seen: 3.3x. The price is that the dictionary becomes part of the stored format. Lose or change it and the rows written with it can't be read, so every row must say which dictionary it used.</li>
+</ul>
+<ex-mermaid id="zstd-context" label="Why the same data shrinks by different amounts"><script type="text/plain">
+flowchart TB
+  whole["A whole session as one stream<br/>zstd sees every earlier turn"]
+  row["One item on its own<br/>zstd sees only that item"]
+  dict["One item plus a trained dictionary<br/>zstd sees the item and common phrases"]
+  whole --> w["5.7x smaller"]
+  row --> r["2.4x smaller"]
+  dict --> d["3.3x smaller"]
+  class whole,w slot3
+  class row,r slot1
+  class dict,d slot2
+</script></ex-mermaid>
+
+<h3 id="seekable">The seekable format</h3>
+<p>A normal compressed file must be unpacked from the start to reach turn 240. The seekable format, which you pasted, cuts the stream into independent frames and adds a table at the end listing each frame's packed and unpacked size. A reader reads the last bytes, finds the frame that holds turn 240, jumps there and unpacks only that frame. Ordinary zstd tools still read the file, because the table sits in a frame they are allowed to skip.</p>
+<ex-mermaid id="seekable-file" label="One shipped session as a seekable zstd file, one frame per turn"><script type="text/plain">
+flowchart TB
+  f0["Frame 0: turn 1<br/>packed on its own"]
+  f1["Frame 1: turn 2"]
+  fn["Frame N: the last turn"]
+  table["Seek table, in a frame other tools skip<br/>each frame's packed and unpacked size"]
+  foot["Footer: frame count and a fixed marker"]
+  f0 --> f1 --> fn --> table --> foot
+  class f0,f1,fn slot2
+  class table,foot slot6
+</script></ex-mermaid>
+<p>The catch for live data: a frame can't be changed once written, and SQLite can't query inside it. A running tool call changes many times, so the session that is still being worked on can't live in sealed frames. That is why zstd fits sessions leaving the Mac, not the live store.</p>
+
+<h2 id="options">The alternatives</h2>
+<p>Four shapes, compared on the same questions. Pick a tab to read one in full.</p>
+<ex-compare label="Where session data lives" view="tabs" data-width="canvas">
+  <section id="option-a" label="A · The D19 proposal (open, not approved)" icon="database">
+    <section data-compare-row="shape"><p><strong>Shape</strong></p><p>What the open D19 proposal says today, written before search and images were raised: every item in the provider sessions database as plain JSON, one row per item. You decided only D17 (a database, written in short batches by one writer); you have not approved D19.</p></section>
+    <section data-compare-row="search"><p><strong>Search</strong></p><p>None.</p></section>
+    <section data-compare-row="images"><p><strong>Images</strong></p><p>Not kept.</p></section>
+    <section data-compare-row="crash"><p><strong>After a crash</strong></p><p>One store, one transaction per batch: an item and its turn ending are saved together or not at all.</p></section>
+    <section data-compare-row="running"><p><strong>A running tool call</strong></p><p>Its row is replaced at each batch while output streams in.</p></section>
+    <section data-compare-row="read"><p><strong>Reading a transcript</strong></p><p>One indexed query by place.</p></section>
+    <section data-compare-row="disk"><p><strong>Disk</strong></p><p>Largest: nothing compressed, nothing let go (D23).</p></section>
+    <section data-compare-row="shipping"><p><strong>Shipping</strong></p><p>Not addressed.</p></section>
+    <section data-compare-row="reopens"><p><strong>Reopens</strong></p><p>Nothing.</p></section>
+  </section>
+  <section id="option-b" label="B · Your split" icon="git-branch">
+    <section data-compare-row="shape"><p><strong>Shape</strong></p><p>SQLite with FTS5 for your messages and the replies; tool calls, thinking and images in seekable zstd files on the Mac, live.</p></section>
+    <section data-compare-row="search"><p><strong>Search</strong></p><p>Messages only. "Which session ran cargo clippy" or "which session edited keep_warm.rs" needs the zstd files unpacked.</p></section>
+    <section data-compare-row="images"><p><strong>Images</strong></p><p>In the zstd files; they don't shrink.</p></section>
+    <section data-compare-row="crash"><p><strong>After a crash</strong></p><p>Two stores with no shared transaction: a message can be saved without its tool calls, or the reverse. Needs a write order (file first, then the pointer in SQLite), clean-up of half-written frames, and makes D24's doubt problem bigger.</p></section>
+    <section data-compare-row="running"><p><strong>A running tool call</strong></p><p>A frame can't be changed, so either every version is appended (and later compacted) or the call is held in memory until it ends. Either way the turn in progress lives somewhere else first.</p></section>
+    <section data-compare-row="read"><p><strong>Reading a transcript</strong></p><p>Joins SQLite with frames from a file for every page; tool calls are most of what the TUI draws.</p></section>
+    <section data-compare-row="disk"><p><strong>Disk</strong></p><p>Smallest on the Mac: bulk at about 5.7x.</p></section>
+    <section data-compare-row="shipping"><p><strong>Shipping</strong></p><p>Natural: the file is the thing shipped.</p></section>
+    <section data-compare-row="reopens"><p><strong>Reopens</strong></p><p>D17 (you chose the database over "both from the first day" on 26 November) and D21 (the log design retired today).</p></section>
+  </section>
+  <section id="option-c" label="C · Parquet for the bulk" icon="chart-line">
+    <section data-compare-row="shape"><p><strong>Shape</strong></p><p>SQLite for messages; tool calls and output in Parquet files, column by column.</p></section>
+    <section data-compare-row="search"><p><strong>Search</strong></p><p>As B.</p></section>
+    <section data-compare-row="images"><p><strong>Images</strong></p><p>Possible as a column, but no gain.</p></section>
+    <section data-compare-row="crash"><p><strong>After a crash</strong></p><p>As B: two stores.</p></section>
+    <section data-compare-row="running"><p><strong>A running tool call</strong></p><p>Parquet files are written whole in batches and never changed; single updates don't fit.</p></section>
+    <section data-compare-row="read"><p><strong>Reading a transcript</strong></p><p>Awkward: Parquet is built to scan one column across many sessions, not one session's 50 items.</p></section>
+    <section data-compare-row="disk"><p><strong>Disk</strong></p><p>Small.</p></section>
+    <section data-compare-row="shipping"><p><strong>Shipping</strong></p><p>Good for a warehouse on Central.</p></section>
+    <section data-compare-row="reopens"><p><strong>Reopens</strong></p><p>D17, D21, and adds a large new dependency (Arrow and Parquet).</p></section>
+  </section>
+  <section id="option-d" label="D · Two tiers (proposed)" icon="stack">
+    <section data-compare-row="shape"><p><strong>Shape</strong></p><p>On the Mac, SQLite only: the items, one search index, and an image table keyed by each image's fingerprint. When a session leaves the Mac: one seekable zstd file, one frame per turn.</p></section>
+    <section data-compare-row="search"><p><strong>Search</strong></p><p>Your messages, the replies, and the tool calls' commands, titles and file paths, in one index with a column per kind (see <a href="#search">search</a>). Full tool output is not indexed.</p></section>
+    <section data-compare-row="images"><p><strong>Images</strong></p><p>Stored once by fingerprint, uncompressed, pointed to from the item, as the TUI's OpenCode already does (see <a href="#images">images</a>).</p></section>
+    <section data-compare-row="crash"><p><strong>After a crash</strong></p><p>One store, one transaction per batch, index and image included. Each batch also saves the stamp; a restart marks open turns and items interrupted (see <a href="#doubt-marker">restarts</a>).</p></section>
+    <section data-compare-row="running"><p><strong>A running tool call</strong></p><p>Its live output goes to the screen only. Its row is written when it starts and once more when it finishes, as OpenCode does, and indexed then. A restart loses the output shown so far; the agent loses it too, because a Router restart stops the agent.</p></section>
+    <section data-compare-row="read"><p><strong>Reading a transcript</strong></p><p>One indexed query by place; images fetched by fingerprint when drawn.</p></section>
+    <section data-compare-row="disk"><p><strong>Disk</strong></p><p>Plain JSON on the Mac until measured; 2.4 to 3.3x more if item bodies are compressed. About 5.7x for shipped sessions.</p></section>
+    <section data-compare-row="shipping"><p><strong>Shipping</strong></p><p>The seekable file is the unit shipped; after Central confirms it, the Mac can drop the bodies and keep the small rows and the index (decided with log shipping, D23).</p></section>
+    <section data-compare-row="reopens"><p><strong>Reopens</strong></p><p>Nothing decided against. Adds to D19: the search index, the image table, the stamp, the turn and item states, and the agent's id beside ours (D16).</p></section>
+  </section>
+</ex-compare>
+
+<ex-mermaid id="option-d-picture" label="Option D: what lives where"><script type="text/plain">
+flowchart TB
+  hub["Session hub<br/>numbers every change to a session"]
+  subgraph mac["On the Mac: the provider sessions database"]
+    items["Items: one row each, our id and the agent's<br/>written when opened and when finished"]
+    search["Search index<br/>a column per kind: yours, replies, tools"]
+    blobs["Images<br/>stored once under their fingerprint"]
+  end
+  ship["Leaving the Mac, with log shipping<br/>one seekable zstd file per session<br/>one frame per turn"]
+  central["Central, or object storage"]
+  hub --> items
+  items --> search
+  items --> blobs
+  items -->|"when log shipping is built"| ship --> central
+  class hub slot1
+  class items,search,blobs slot2
+  class ship,central slot3
+</script></ex-mermaid>
+
+<h3 id="inside-sqlite">Two ways to lay out option D inside SQLite</h3>
+<p>This is where the Initiative Lead and I differ. Both of us want it decided by a measurement.</p>
+<ex-markdown id="layout-table" label="Item body in the same row, or in its own compressed table"><script type="text/markdown">
+| | D1 · Body in the item row, plain, stored last | D2 · Body in its own table, zstd with a dictionary |
+| --- | --- | --- |
+| **Idea** | Small columns first, the body last | Small item rows; bodies in a second table as compressed bytes |
+| **Gains** | Simplest. SQLite reads a big row's overflow pages only when the query reads the column stored there, so listing and index reads skip the body | Smaller database and less written to SQLite's write-ahead log each time a running tool's row is replaced |
+| **Costs** | Every replaced row copies its pages into the write-ahead log, uncompressed; rare once running output is written only at the end | A join on every read; the dictionary becomes part of the stored format, so every row records which one |
+| **Who holds it** | The Lead | The Initiative Lead |
+</script></ex-markdown>
+<details>
+<summary>What the Initiative Lead said about a 4.2-second stall, and why I disagree</summary>
+<p>He linked the 26 November 4.2 s write to large rows and the write-ahead log. The measurement on <a href="storage-the-tables.html#writer-table">the tables page</a> says that write spent all but 0.15 ms waiting in the test's own queue, not in the database; stalls of several seconds appeared in every arrangement, the separate database file included; and a full test suite was running on the Mac at the same time. Its cause is unknown, and a re-run on a quiet Mac was already planned. His point that each replaced row is copied into the write-ahead log stands on its own, and it is why experiment 1 measures log bytes as well as write times.</p>
+</details>
+
+<h2 id="search">Search: one index, a column per kind</h2>
+<p>One search table with three text columns. Each item's text goes into the column for its kind, and the index keeps each column separately.</p>
+<ex-markdown id="search-columns" label="Three items in the search table"><script type="text/markdown">
+| Item | your messages | replies | tools (command, title, file paths) |
+| --- | --- | --- | --- |
+| 1 | fix the gateway timeout | | |
+| 2 | | I raised the gateway timeout to 30s | |
+| 3 | | | error: gateway timeout after 10s |
+</script></ex-markdown>
+<ex-markdown id="search-results" label="Three searches, run tonight"><script type="text/markdown">
+| Search | Found, best first |
+| --- | --- |
+| `gateway timeout` | 1, 3, 2: every kind |
+| `user_text: gateway timeout` | 1 only: your messages |
+| `gateway timeout`, tool column weighted 0.3 | 1, 2, 3: tool noise sinks |
+</script></ex-markdown>
+<ul>
+<li><strong>No second copy of the text.</strong> The index reads its text from the item rows; removing an item removes its entry. Checked tonight on SQLite 3.53 through Node; the Router bundles 3.50.2, which has the same feature (it needs 3.43 or later) and is built with FTS5.</li>
+<li><strong>Indexed when finished.</strong> A running tool call is indexed when it ends, not at each 0.1 s update; messages when they complete.</li>
+<li><strong>Each entry knows its session,</strong> so a search can stay in one session or cover all of them. How best to do that at scale is part of experiment 2.</li>
+<li><strong>It is a new feature, not just an index.</strong> The TUI's session search matches titles only today, so searching inside sessions needs a search screen in the TUI and a new call through the gateway.</li>
+</ul>
+
+<h2 id="images">Images</h2>
+<p>The TUI already solved this: OpenCode keeps each image once in a <code>blob</code> table keyed by its SHA-256 fingerprint, records which message points at it in <code>blob_ref</code>, stores <code>media:&lt;fingerprint&gt;</code> in the message instead of the bytes, and serves the bytes from <code>GET /api/experimental/media/:hash</code> with a cache that never expires. Its screen draws an image from either a <code>data:</code> address or such a reference.</p>
+<ex-mermaid id="images-path" label="An image from the agent to the screen, proposed"><script type="text/plain">
+flowchart TB
+  agent["The agent sends an image<br/>as base64 in its message"]
+  harness["The harness decodes it once<br/>and computes its fingerprint"]
+  store["Image table: fingerprint, type, size, bytes<br/>stored once, even if sent ten times"]
+  item["The item holds only the fingerprint"]
+  tui["The TUI asks the gateway for the fingerprint<br/>when it draws the image"]
+  agent --> harness --> store
+  harness --> item --> tui
+  store -.-> tui
+  class agent slot1
+  class harness,item slot2
+  class store slot3
+  class tui slot6
+</script></ex-mermaid>
+<p>The current design leaves images out of M3 and M4. That was a lead's choice (<a href="where-we-are-going.html">where we are going</a>), not yours; it is your question below. Adding them means a new kind of content in the item, the image table, and a fetch call through the gateway.</p>
+
+<h2 id="doubt-marker">Restarts: a stamp and two small state machines (D24)</h2>
+<p>You asked for a marker instead of three triggers, and then whether a restart should fetch the last events again, with a state machine or a stamp on each commit. Proposed: both. Each batch saves a stamp; each turn and each item carries a small state; and a restart turns whatever was still open into "interrupted", so the next open knows exactly which turns to fetch again.</p>
+
+<h3 id="opencode">What OpenCode does, and what a Router restart does</h3>
+<p>OpenCode keeps each session in one SQLite database: a numbered list of events per session, folded in the same transaction into a session table, a message table and a part table (one row per message and per part, plain JSON, indexed by session and position, with a <code>type</code> column). It saves only what has finished:</p>
+<ex-markdown id="opencode-events" label="What OpenCode saves, and what it only shows"><script type="text/markdown">
+| Saved | Shown live only, never saved |
+| --- | --- |
+| A message's text, thinking or tool input: its start and its end | The text as it streams, sent to the screen in batches about every 100 ms |
+| A tool call made, succeeded or failed | A running tool's output and progress |
+| A step started or ended; a prompt queued or delivered; usage | Usage while it changes |
+</script></ex-markdown>
+<p>So OpenCode never rewrites a running tool's row; a restart in the middle of a tool keeps its start and loses the output shown so far. That fits the Router even better than it fits OpenCode, because a Router restart stops the agent too: the Router runs the agent as its child and kills the agent's process group when the connection retires. A tool that was running at the restart is dead everywhere, so no copy of its partial output exists to fetch again. OpenCode's own storage is the harness's, and D20 leaves it alone; this is only what the Router keeps.</p>
+
+<h3 id="states">The states</h3>
+<ex-mermaid id="turn-and-item-states" label="A turn and an item, each with a small state"><script type="text/plain">
+stateDiagram-v2
+  state "A turn" as turn {
+    state "admitted" as admitted
+    state "may have been sent" as maybe
+    state "ended" as ended
+    state "interrupted" as turnStopped
+    [*] --> admitted
+    admitted --> maybe: about to reach the agent
+    maybe --> ended: ending saved with its last item
+    maybe --> turnStopped: the Router restarted first
+  }
+  state "An item" as item {
+    state "opened" as opened
+    state "finished" as finished
+    state "interrupted" as itemStopped
+    [*] --> opened
+    opened --> finished: written once more, with its output
+    opened --> itemStopped: the Router restarted first
+  }
+</script></ex-mermaid>
+<p>The turn's first two states already exist: the operations table records a prompt as admitted and as "may have been sent" before it reaches the agent. New are the turn's ending saved in the same transaction as its last item, the item's opened and finished, and "interrupted" for both.</p>
+
+<h3 id="stamp">The stamp</h3>
+<p>The session hub already numbers every change to a session, in memory only. Each batch also saves "saved through change N in this Router run".</p>
+<ex-mermaid id="marker-flow" label="A saved-through number, written with every batch"><script type="text/plain">
+sequenceDiagram
+  participant Hub as Session hub
+  participant Writer as The one writer
+  participant DB as Provider sessions database
+  Hub->>Writer: changes 41 to 47
+  Writer->>DB: items, and "saved through 47 in this Router run", in one transaction
+  Hub->>Writer: changes 48 to 52
+  Note over Writer,DB: the write fails
+  Hub->>Writer: changes 53 to 60
+  Writer->>DB: starts at 53, not 48: a hole, so the view is in doubt from the turn of change 48
+</script></ex-mermaid>
+<ex-markdown id="marker-table" label="The three old triggers, caught by the stamp and the states"><script type="text/markdown">
+| What happened | Caught by |
+| --- | --- |
+| A write failed | The next batch doesn't start right after the saved number: a hole |
+| The write queue dropped changes | The same hole |
+| The Router stopped mid-turn | At start, a turn not ended or an item still opened from an earlier Router run |
+</script></ex-markdown>
+
+<h3 id="refill">What happens after a restart</h3>
+<ex-mermaid id="restart-flow" label="From a restart to a repaired view"><script type="text/plain">
+sequenceDiagram
+  participant Router as Router, new run
+  participant DB as Provider sessions database
+  participant Agent as The agent
+  participant TUI as The TUI
+  Router->>DB: at start, one pass: open turns and items from the last run become interrupted, and the view is in doubt from the first such turn, T
+  TUI->>Router: open the session
+  Router->>Agent: load the session (the agent replays its whole history)
+  Agent-->>Router: every turn it remembers
+  Router->>Router: keep our turns before T; match turn T onward
+  alt the turns line up
+    Router->>DB: replace turns T onward; matched items keep our ids
+  else the agent compacted or reverted its history
+    Router->>DB: replace the whole view, as D18 already says for a view in doubt
+  end
+  Router-->>TUI: the view; a tool stopped by the restart shows as stopped, not as running forever
+</script></ex-mermaid>
+<ul>
+<li><strong>Fetching only the last events is not possible over ACP:</strong> a load replays the agent's whole history. We take the part from turn T onward and keep the rest.</li>
+<li><strong>Matching</strong> uses the agent's ids where it sends them, and position within the turn where it doesn't (see <a href="#ids">ids</a>). Our turn T is the agent's T-th prompt, checked against the prompt's text.</li>
+<li><strong>The fallback</strong> keeps it safe: when the count or the text doesn't line up, the whole view is refilled, which is today's behaviour for a view in doubt.</li>
+<li><strong>The cost:</strong> output shown while a tool ran is lost at a restart. Nothing else holds it either.</li>
+</ul>
+
+<h2 id="ids">Ids: ours always, the agent's kept beside it (D16)</h2>
+<p>Decided by you on 2 December. Every item carries our own ordered id, a UUIDv7, which never changes and is the only id clients see. The agent's id, when it sends one, is kept beside it. This replaces "the agent's id where it is safe", which had two problems the 26 November evidence found: a message and a tool call can arrive with the same id string and overwrite each other in the hub, and ids the Router invents for items the agent doesn't name come out different on every load.</p>
+<ex-markdown id="id-fields" label="An item's ids and place"><script type="text/markdown">
+| Field | Example | Meaning |
+| --- | --- | --- |
+| `id` | `01a2…` | Ours, a UUIDv7. What the TUI sees; never changes, survives every load |
+| `order` | 41 | Its place in the session: the reading order |
+| `turn` | 7 | The turn it belongs to |
+| the agent's id family | message, or tool call | Which kind of agent id it is |
+| the agent's id | `toolu_01X…`, or none | Unique in the session within its family. Kept by the Router; clients don't need it |
+</script></ex-markdown>
+<ex-markdown id="id-matching" label="How a refill matches each kind of item"><script type="text/markdown">
+| Item | The agent's id we keep | Matched in a refill by |
+| --- | --- | --- |
+| Tool call | its tool-call id, always sent | that id, exactly |
+| The agent's message or thinking | its message id, only if the agent sends one | that id when present, otherwise position within the turn |
+| Your prompt | none; the Router makes the id when you send it | turn number, checked against the prompt's text |
+| Plan, notice, setting change, usage | none; Router-made | position within the turn |
+</script></ex-markdown>
+<ul>
+<li><strong>Approvals keep working:</strong> D16 originally chose the agent's id so an approval could point at a tool call by the id the agent uses. The Router now sends the agent its own kept id; the client only ever sees ours.</li>
+<li><strong>Read in <code>order</code>, not by id.</strong> A UUIDv7 sorts by when it was made; an item made again in a refill would sort after its neighbours.</li>
+<li><strong>Not yet observed:</strong> whether Claude, Cursor and Codex send the same tool-call and message ids when a session is loaded twice. That is experiment 7.</li>
+</ul>
+
+<h3 id="item-kinds">The kinds of item, as enumerated on Router main</h3>
+<p>A closed set in the typed item (<code>session_item.rs</code>, <code>tool_call.rs</code>). The role decides which bodies an item can carry; <code>Other</code> holds anything an agent sends that isn't typed yet.</p>
+<ex-markdown id="item-kinds-table" label="Roles, bodies and tool-call fields"><script type="text/markdown">
+| Role | Bodies |
+| --- | --- |
+| User | Message (text) |
+| Assistant, in a group | Message (text), Thinking (text), ToolCall, Plan (entries: pending, in progress or completed, with an optional high, medium or low priority), Other |
+| Session | Notice (text), SettingChange (text), Usage, Other |
+
+| Tool call field | Values |
+| --- | --- |
+| kind | Read, Edit, Delete, Move, Search, Execute, Think, Fetch, Other |
+| action | Shell (command, folder), FileChange, FileRead (path, lines), Search (query; file names, file contents or the web), Fetch (url), SubAgent, Other, NotReported |
+| state | Pending, Running (output so far), Completed (output, exit code), Failed (output, exit code, message), Declined (message) |
+</script></ex-markdown>
+<p>Two things follow. The agent's ids come in only two families, message ids and tool-call ids, so that is the "kind" in the agent-id key, not the nine tool kinds. And the search columns map onto the bodies: your messages from User Message; replies from Assistant Message, with Thinking if you want it; tools from a tool call's title, command, path, query and url. There is no "interrupted" tool state today; that is a question below.</p>
+
+<h3 id="your-answers">Your answers this morning</h3>
+<p id="D16-answer">On ids, after the matching problem: "yeah we can use the keep the prkovider id and still also hav eour own ordered uuidv7  no?" Recorded as D16: always our own ordered id, the agent's kept beside it.</p>
+<p id="restart-answer">On restarts: "Yeah, I think if there is a restart, then we should probably refetch the last event? Shouldn't there be a state machine or stamp on fetch or commit?" Written into D24's recommended option above; D24 stays open for you to choose.</p>
+
+<h2 id="tui-needs">What the TUI needs, and how sure we are</h2>
+<ex-markdown id="tui-status" label="What is checked and what is not"><script type="text/markdown">
+| Claim | How it was checked | Not yet |
+| --- | --- | --- |
+| How each item becomes something the TUI draws (the screen table) | Read against the OpenCode source pinned in the TUI; an independent design review found four mistakes, all fixed | Never drawn; the TUI's Lead hasn't reviewed it |
+| How the TUI draws images | Read in the OpenCode source tonight | Not run |
+| The TUI needs search inside sessions | It doesn't today: its search matches titles only | Would be a new feature |
+</script></ex-markdown>
+
+<h2 id="experiments">How to check each idea</h2>
+<p>Each one is small, and each answers one question before anything is built.</p>
+<ex-markdown id="experiment-table" label="Experiments, in the order I would run them"><script type="text/markdown">
+| # | Question | How | Decides |
+| --- | --- | --- | --- |
+| 1 | Do big item rows slow the Router's other writes on the shared database? | Quiet Mac, the 26 November write benchmark, Router-shaped items at the D22 sizes, written when opened and when finished; D1 against D2; measure each caller's write time and the bytes written to the write-ahead log | D1 or D2 |
+| 2 | Is the search index fast and small enough across all sessions? | Build it over a few thousand Router-shaped sessions; time searches in one session and across all | Search shape; how each entry knows its session |
+| 3 | How much does a dictionary buy on Router items, and how is it versioned? | Train on recorded items; compare per-row ratios; write the dictionary id with each row | Whether D2 compresses |
+| 4 | Does the screen table draw what the TUI expects? | The TUI's Lead reviews it as the consumer (asked tonight) | Gaps in the item before it is built |
+| 5 | Does a real item draw right? | Feed real-shaped items through the TUI's fixture and look (after Stage 1 sign-off, because it is code) | The TUI side of the acceptance line |
+| 6 | Which Rust library writes seekable zstd? | Research the candidates; not done yet | The shipping tier, with log shipping |
+| 7 | Does each agent send the same ids when a session is loaded twice? | On a debug Router, load the same Claude, Cursor and Codex session twice and compare the tool-call and message ids each replay carries | How much of a refill matches by the agent's id and how much by position |
+</script></ex-markdown>
+
+<h2 id="choices">What needs you</h2>
+<ol>
+<li><strong>The shape:</strong> option D, or your split (B) on the live path.</li>
+<li><strong>D24:</strong> the stamp and the two state machines, with a refill of only the turns in doubt (<a href="#doubt-marker">restarts</a>).</li>
+<li><strong>A tool stopped by a restart:</strong> add an <code>Interrupted</code> state to the tool call clients read, or show it as <code>Failed</code> with the message "stopped by a restart". The first is clearer on screen and changes the typed item (DEL-11).</li>
+<li><strong>Search:</strong> in one session, across all sessions, or both; whether it is wanted in M3 or M4, given it needs a TUI screen; and whether the agent's thinking is searchable along with its replies.</li>
+<li><strong>Images:</strong> in M4, or later.</li>
+<li><strong>D19:</strong> the tables change with your answers (the search index and the image table), so I would bring the revised tables after the above.</li>
+</ol>
+
+<h2 id="sources">Sources</h2>
+<ul>
+<li>The item's shape: <code>crates/switchboard-session-payloads/src/session_item.rs</code> on main; a user message is text only.</li>
+<li>Agent images dropped: <code>crates/acp-client-runtime/src/provider_item_projection_node_tap_test.rs</code>, "a non-text block closes the open item".</li>
+<li>Pasted images sent to the agent: <code>crates/acp-client-runtime/src/provider_prompt_content.rs</code>.</li>
+<li>The hub's change numbers: <code>crates/switchboard-session-events/src/provider_session_event_hub.rs</code>, <code>next_sequence</code>.</li>
+<li>FTS5 in the Router's SQLite: <code>rusqlite</code> 0.37.0 with <code>libsqlite3-sys</code> 0.35.0, bundling SQLite 3.50.2, built with <code>SQLITE_ENABLE_FTS5</code> (the Router's <code>Cargo.lock</code> on main, 94d8c09aa).</li>
+<li>OpenCode in the TUI (<code>vendors/opencode</code>, 521ceac): <code>packages/core/src/session/sql.ts</code> (<code>blob</code>, <code>blob_ref</code>), <code>packages/core/src/session/blob.ts</code>, <code>packages/schema/src/prompt.ts</code> (<code>MediaRef</code>), <code>packages/server/src/handlers/media.ts</code>, <code>packages/core/src/session/store.ts</code> (title-only search), <code>packages/tui/src/routes/session/index.tsx</code> (image drawing).</li>
+<li>The write benchmark: <a href="storage-the-tables.html#writer-table">Storage: the tables</a>.</li>
+<li>OpenCode's session storage (<code>vendors/opencode</code>, 521ceac): <code>packages/core/src/database/schema.gen.ts</code> (tables), <code>packages/schema/src/session-event.ts</code> (saved and live-only events), <code>packages/core/src/session/runner/publish-llm-event.ts</code> (<code>deltaBatchInterval = 100</code>), <code>packages/core/src/bus.ts</code> (events removed with their session).</li>
+<li>A Router restart stops the agent: <code>crates/acp-client-runtime/src/agent_session_client/provider_connection_task.rs</code>, the agent's process group is killed when the connection retires.</li>
+<li>Item kinds and tool states: <code>crates/switchboard-session-payloads/src/session_item.rs</code> and <code>tool_call.rs</code> on main (94d8c09aa).</li>
+<li>Which agent ids survive a load, and the id collision: <a href="evidence/2026-11-26-step-b-evidence.md">step B evidence</a>, section 4.</li>
+<li>Measurements: <a href="../../evidence/2026-12-01-storage-measurements/README.md">the measurement folder</a>.</li>
+</ul>
+</ex-document>
+</body>
+</html>

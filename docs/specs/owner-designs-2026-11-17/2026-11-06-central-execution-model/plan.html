@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Plan</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Delivery plan: deliverables, their design, and how each is proved</h1>
+
+<p><strong>Seven deliverables, each one PR you can test on its own.</strong> Each section below says what the deliverable builds, which requirements and obligations it covers, which Program Design sections it implements, which journeys prove it, what the reviewers check, what the Verifier observes and where, and when it counts as done. The <a href="#trace">trace matrix</a> at the bottom ties every obligation to the deliverable that builds it and the journey that proves it, so nothing is left without an owner or a proof.</p>
+
+<h2 id="map">The map</h2>
+<ex-mermaid id="plan-map" label="Deliverables and what each one waits on"><script type="text/plain">
+flowchart LR
+  subgraph now["Now: Routers fixed"]
+    D0["D0 · Router fix release<br/>(#228 + link health)"]
+    D1["D1 · Signing runner (#231)"]
+  end
+  subgraph base["Foundation"]
+    D2["D2 · Repo split"]
+    P0["P0 · Cloudflare prototype<br/>(Advisor)"]
+  end
+  subgraph build["Design 2 build"]
+    D3["D3 · Wire additions"]
+    D4["D4 · Central engine"]
+    D5["D5 · Router side"]
+  end
+  D6["D6 · Cutover + release"]
+  D0 --> D2
+  D1 --> D2
+  D2 --> D3 --> D4 --> D5 --> D6
+  P0 --> D4
+  ENG["drive_one<br/>(workflow Lead)"] --> D4
+  PRL["wake helper<br/>(PR L, design-3 Lead)"] --> D5
+  classDef ext fill:#f5eefb,stroke:#8a5bb5;
+  class P0,ENG,PRL ext;
+</script></ex-mermaid>
+
+<h2 id="how">How every deliverable is run</h2>
+<ex-mermaid id="plan-loop" label="Design to proof, for each deliverable"><script type="text/plain">
+flowchart LR
+  R["Requirements (U)"] --> S["Specification (R)"] --> PD["Program Design sections"] --> I["Implementer builds the slices"]
+  I --> V["Verifier observes the journeys (J)<br/>on the named target"]
+  I --> RV["Reviewers (Opus + Sol)<br/>check against the PD sections"]
+  V --> A["Lead accepts:<br/>every R in scope has a passing J"]
+  RV --> A
+  A --> M["Merge (green CI)"]
+</script></ex-mermaid>
+<ul>
+<li><strong>Implementer</strong> gets the deliverable's section below: its slices, the Program Design anchors and the done-when. It doesn't redesign; a design break comes back to me.</li>
+<li><strong>Verifier</strong> (Sol 6.1 high) observes the journeys listed, on the target named, against the pinned commit. Every Rust run goes through the signing runner.</li>
+<li><strong>Reviewers</strong> (fresh Sol 6.1 xhigh, no authoring history) get the "Reviewers check" list plus the Program Design anchors, and judge the diff against them.</li>
+<li><strong>I accept</strong> only when every obligation in the deliverable's scope has its journey passing on its target, both reviews are closed, and CI is green.</li>
+</ul>
+
+<h2 id="d0">D0 · Router fix release: D1 central (#228) + link health</h2>
+<table>
+<tbody>
+<tr><th>Builds</th><td>Link health on the Router (recovery from dead sessions, credential refusals and stuck Welcomes; the visible link record in three typed tables you approved) and the fixed D1 central (notice order, socket isolation, committed replies)</td></tr>
+<tr><th>Design</th><td>Link-health tables page (<code>2026-11-06-link-health-tables</code>, approved); D1 design set; library PR #17 (merged)</td></tr>
+<tr><th>Proved by</th><td>Full package gates under the signed runner (CLI 342 passed); two-Mac staging run J1–J9 (connected, mail both ways, boards across machines, network loss, silent socket, refused credential, duplicate identity, revoked machine, 200-message backlog)</td></tr>
+<tr><th>Reviewers check</th><td>Done: the link-health and D1 fixes were reviewed and verified</td></tr>
+<tr><th>Verifier observes</th><td>The Opus test worker: both Macs on staging, rebuilt from the pushed commit, each Router's cache file moved aside so its staging sign-in is kept</td></tr>
+<tr><th>Done when</th><td>Both PRs merged; then the production runbook is yours to run: back up, stop both Routers, deploy D1 central, re-enroll, <code>brew upgrade</code> each Mac</td></tr>
+<tr><th>Status</th><td>Last package gates, then push, then the two-Mac run</td></tr>
+</tbody></table>
+
+<h2 id="d1">D1 · Signing runner (#231)</h2>
+<table>
+<tbody>
+<tr><th>Builds</th><td>The cargo runner signs every program in the build folder before anything runs, always checks the program it's about to run, and refuses to run unsigned on a Mac</td></tr>
+<tr><th>Proved by</th><td>Hermetic test, 9 cases, on both bash versions; the previous runner fails it; a real check on a real build folder</td></tr>
+<tr><th>Reviewers check</th><td>Done: Sol closed all four findings</td></tr>
+<tr><th>Done when</th><td>CI green, merged</td></tr>
+</tbody></table>
+
+<h2 id="d2">D2 · Repo split</h2>
+<table>
+<tbody>
+<tr><th>Builds</th><td>The fleet crates move into codex-router under their new names; <code>fleet-sync-tokio-runner</code> splits into four crates by job (Tokio objects, session client, native session server, native writer); the separate repo keeps only the general workflow service (<a href="repo-split.html">Repo split</a>)</td></tr>
+<tr><th>Slices</th><td>1. Move each crate with history, renamed. 2. Split tokio-runner and fold session host into <code>fleet-session</code>. 3. Point codex-router at the moved copies; pin the general repo for the engine and drivers only. 4. General-repo PR removes the moved crates (after slice 3 is green; workflow Lead reviews)</td></tr>
+<tr><th>Proved by</th><td>Same test counts before and after in every package; wire contract tests unchanged; full workspace build</td></tr>
+<tr><th>Reviewers check</th><td>No behavior change: only moves, renames and import updates; every moved file accounted for; no fleet crate left behind; nothing in the engine or drivers changed</td></tr>
+<tr><th>Verifier observes</th><td>Not needed beyond the counts: nothing runtime changes</td></tr>
+<tr><th>Done when</th><td>Both PRs merged in order; design-3 Lead told before it starts and when it lands</td></tr>
+</tbody></table>
+
+<h2 id="d3">D3 · Wire additions</h2>
+<table>
+<tbody>
+<tr><th>Builds</th><td><code>RequestBatch</code> / <code>AnswerBatch</code> frames with a UUIDv7 send id per item; <code>NoticesApplied{through}</code>; capability fields (Router in Hello, central in Welcome only when the Router advertised). Both sides understand them; nobody relies on them yet. Capabilities stay off by default (Router offers none; central honors none) until the code that honors them lands: D4 turns on central's, D5 the Router's</td></tr>
+<tr><th>Covers</th><td>U5 · R13, R16 (wire part), R20, R21, R22 (wire part)</td></tr>
+<tr><th>Program Design</th><td><a href="owed-work.html#answers">Answers and send ids</a>, <a href="owed-work.html#batch">Batches</a>, <a href="owed-work.html#notice-ack">Notice acknowledgment</a> (wire), <a href="program-design.html#crates">#crates</a> protocol row</td></tr>
+<tr><th>Proved by</th><td>Wire contract tests for every new frame, old and new; J11 (released Router pair still works), J22 (released Router with many notices)</td></tr>
+<tr><th>Reviewers check</th><td>Single frames byte-for-byte unchanged; new fields optional and sent only after the other side advertised; strict decoding kept; a mixed-type batch refused</td></tr>
+<tr><th>Verifier observes</th><td>A Router on the release before D3 (0.1.134, the first that talks to D1 central) against central on D3: everything it does still works (J11, J22)</td></tr>
+<tr><th>Done when</th><td>Contract tests and J11/J22 pass; reviews closed; merged</td></tr>
+</tbody></table>
+
+<h2 id="d4">D4 · Central engine</h2>
+<table>
+<tbody>
+<tr><th>Builds</th><td>Central stops using jobs for requests, owed work and timed work. One core on Tokio and Cloudflare; objects sleep with Routers connected</td></tr>
+<tr><th>Slices, in order</th><td>1. <code>ObjectPlatform</code> on both shells (storage, lower-only and exact alarm, sockets, event deadline, calls). 2. The event pipeline (open, repair, handle, batch claim, recompute) and the alarm scheduler. 3. <code>central_work_attempts</code> with retirement, and the due sources (feed retention and staged parts out of the request paths). 4. Owed work by kind, answer routing by send id, batches to capable Routers, <code>drive_one</code> for requests that start a long operation. 5. Health read</td></tr>
+<tr><th>Covers</th><td>U1–U9 · R1–R12, R15, R16 (pair rule), R17, R18, R19, R20, R21, R22 (central part)</td></tr>
+<tr><th>Program Design</th><td><a href="program-design.html#platform">#platform</a>, <a href="program-design.html#pipeline">#pipeline</a>, <a href="program-design.html#units">#units</a>, <a href="program-design.html#scheduler">#scheduler</a>, <a href="program-design.html#failures">#failures</a>, <a href="program-design.html#retire">#retire</a>, <a href="program-design.html#fleet-sync-boundary">#fleet-sync-boundary</a>, <a href="program-design.html#long-requests">#long-requests</a>, <a href="program-design.html#long-steps">#long-steps</a>, <a href="program-design.html#state">#state</a>; <a href="owed-work.html#kinds">Owed work</a> (kinds, owners, versions, flow); <a href="work-map.html#map">Work map</a>, <a href="work-map.html#storage">#storage</a></td></tr>
+<tr><th>Proved by</th><td>J1, J1b, J1c, J2, J2b, J2c, J3, J3b, J4, J5, J5b, J6, J6b, J7, J7b (status), J7c, J8, J9, J10, J13, J17, J18, J19, J20, J21, J23, J25, J26, J27 on Tokio (with the rebuild switch) and workerd; J14 and J15 on staging</td></tr>
+<tr><th>Reviewers check</th><td>No timer or waiter outlives its event; nothing the object needs lives only in memory; the alarm is only lowered inside transactions and only set exactly in the recompute; no second path left through the old job engine for requests, owed or timed work; one owner per table (agent-fleet-sync-origin tables written only through their crate, <code>central_work_attempts</code> only by central); every key a UUIDv7; no tables beyond the approved one and <code>applied_through</code>; Tokio and Cloudflare share the core with no platform code in it</td></tr>
+<tr><th>Verifier observes</th><td>Tokio central with injected clock and rebuild switch; local workerd with real alarms; staging for hibernation (constructions after an idle gap) and keepalive (zero invocations); every journey's "wrong build shows" case seeded and caught</td></tr>
+<tr><th>Gates before starting</th><td>P0 results on <a href="assumptions.html">Assumptions</a>; <code>drive_one</code> agreed with the workflow Lead (agreed 2026-11-07: when a holder reply for a long operation arrives (holder change, its cancel, writer registration), the answer handler records it in storage and calls <code>drive_one</code>, and the resumed step reads the stored reply. After design 1, the same handler delivers the operation's <code>waitForEvent</code> instead. The owed row stays design 2's; the wait and resume are the engine's)</td></tr>
+<tr><th>Done when</th><td>Every listed journey passes on its target; reviews closed; merged</td></tr>
+</tbody></table>
+
+<h2 id="d5">D5 · Router side</h2>
+<table>
+<tbody>
+<tr><th>Builds</th><td>The delivery lane (one per sender and recipient session, in item-id order, waiting on a held head, wake loop through PR L's helper) replacing <code>DeliverLocally</code> at all six entry points; the Router answers batches with send ids, sends <code>NoticesApplied</code>, and stops its 60 s and 10 min polls</td></tr>
+<tr><th>Covers</th><td>U5, U9 · R9 (Router part), R16 (lane), R19, R21 (Router part), R22 (Router part)</td></tr>
+<tr><th>Program Design</th><td><a href="owed-work.html#order">#order</a> (lane, entry points, seam with PR L), <a href="owed-work.html#notice-ack">#notice-ack</a>, <a href="owed-work.html#polls">#polls</a>, <a href="program-design.html#crates">#crates</a> Router and delivery rows</td></tr>
+<tr><th>Proved by</th><td>J16 (including held-then-released and a Router restart, local pairs, held releases), J28, J29, J7b (notice part); J15 and J24 on staging with real Routers</td></tr>
+<tr><th>Reviewers check</th><td>The lane is the only route to the agent (all six entry points); the lane stores nothing new; a held head isn't skipped; the Router never sends batches or acknowledgments to a central that didn't advertise them; no poll left</td></tr>
+<tr><th>Verifier observes</th><td>Debug Routers on two Macs against staging central on D4: order to the agent, notice recovery without polling, idle invocation counts</td></tr>
+<tr><th>Gates before starting</th><td>PR L's wake helper available</td></tr>
+<tr><th>Done when</th><td>Listed journeys pass; reviews closed; merged; a new Router version is released</td></tr>
+</tbody></table>
+
+<h2 id="d6">D6 · Cutover and release</h2>
+<table>
+<tbody>
+<tr><th>Builds</th><td>The cutover tool and runbook: keep project data, enrollments and the notice log; drop in-flight work; senders told <code>ExpiredAtUpgrade</code>; every socket closed; preconditions (no long operation running, readmissions activated, appends done); attempt rows for every kept owed row; summaries and claims rebuilt</td></tr>
+<tr><th>Covers</th><td>R14</td></tr>
+<tr><th>Program Design</th><td><a href="work-map.html#cutover">Work map #cutover</a></td></tr>
+<tr><th>Proved by</th><td>J12 on staging with production-shaped data, run twice</td></tr>
+<tr><th>Reviewers check</th><td>Every kept table unchanged; nothing dropped that the drop list doesn't name; preconditions enforced by the tool, not by hand</td></tr>
+<tr><th>Verifier observes</th><td>The staging rehearsal end to end: boards, mail and moves working afterwards; no machine re-enrolled</td></tr>
+<tr><th>Done when</th><td>Rehearsal passes; you approve the runbook; production cutover run; both Routers upgraded</td></tr>
+</tbody></table>
+
+<h2 id="who">Who builds and proves each deliverable</h2>
+<p>I lead all seven, with Sidekicks: no extra Leads, because design 2 is one connected model and a second Lead would have to hold the same picture. Implementers are Opus high for structural work (D4 lane A, D5) and Sol 6.1 high for exact or mechanical work (D2, D3, D4 lane B, D6). Verifiers are Sol 6.1 high; reviewers are fresh Sol 6.1 xhigh, a different model family from me.</p>
+<table>
+<thead><tr><th>Deliverable</th><th>Builds</th><th>Proves</th><th>Runs</th></tr></thead>
+<tbody>
+<tr><td>D0</td><td>Link-health Implementer (Sol)</td><td>Opus test worker on two Macs</td><td>In progress</td></tr>
+<tr><td>D1</td><td>Done; Sol reviewed</td><td>CI</td><td>Merging</td></tr>
+<tr><td>D2</td><td>1 Implementer</td><td>Test counts before and after; workflow Lead reviews the general repo side</td><td>Alone (touches every crate)</td></tr>
+<tr><td>D3</td><td>1 Implementer</td><td>Verifier: released-Router checks</td><td>After D2</td></tr>
+<tr><td>D4</td><td>2 Implementers: lane A (Opus high) platform, pipeline, scheduler, attempts table; lane B (Sol 6.1 high) owed work, answers, batches, health once lane A's contract exists</td><td>Verifier: Tokio, workerd and staging journeys</td><td>Two lanes in parallel</td></tr>
+<tr><td>D5</td><td>1 Implementer (Opus high), starting against D3 while D4 lane B finishes</td><td>Verifier: two Macs on staging</td><td>Overlaps the end of D4</td></tr>
+<tr><td>D6</td><td>1 Implementer</td><td>Verifier: staging rehearsal</td><td>Last</td></tr>
+</tbody></table>
+<p><strong>Other Leads help at seams only:</strong> the workflow Lead (<code>drive_one</code>, the general repo side of D2), the design-3 Lead (the wake helper D5 uses, merge order around D2), the Advisor (P0). <strong>Limit:</strong> at most two Rust lanes on my side at once, because design 3 runs two lanes on the same Mac; full test runs keep using agreed quiet windows.</p>
+
+<h2 id="trace">Trace matrix: every obligation, its deliverable, its proof</h2>
+<table>
+<thead><tr><th>R</th><th>Obligation</th><th>From (U)</th><th>Built in</th><th>Proved by</th></tr></thead>
+<tbody>
+<tr><td>R1</td><td>Requests answered in their event</td><td>U1</td><td>D4</td><td>J1, J1c, J25</td></tr>
+<tr><td>R2</td><td>Alarm sends only due work</td><td>U2</td><td>D4</td><td>J1b</td></tr>
+<tr><td>R3</td><td>Batches at the cadence</td><td>U3</td><td>D4</td><td>J5, J18</td></tr>
+<tr><td>R4</td><td>Frames and alarm run the batch; calls set the alarm</td><td>U3</td><td>D4</td><td>J5, J5b</td></tr>
+<tr><td>R5</td><td>Alarm always right; stale alarm repaired</td><td>U3, U4</td><td>D4</td><td>J2, J2b, J2c, J18</td></tr>
+<tr><td>R6</td><td>Nothing due, no alarm</td><td>U3, U9</td><td>D4</td><td>J4, J14, J17, J19, J24, J26</td></tr>
+<tr><td>R7</td><td>Every unit fails alone</td><td>U4</td><td>D4</td><td>J1c, J2b, J3, J3b, J19, J27</td></tr>
+<tr><td>R8</td><td>Owed work retried by its kind</td><td>U5</td><td>D4</td><td>J2, J2c, J6, J6b, J7, J7c, J20</td></tr>
+<tr><td>R9</td><td>Mail delivered once; sender learns the outcome</td><td>U5</td><td>D4, D5</td><td>J6, J6b, J7, J7b</td></tr>
+<tr><td>R10</td><td>Long operations only on the engine; drive only your own</td><td>U6</td><td>D4</td><td>J3b, J9, J21, J25</td></tr>
+<tr><td>R11</td><td>Health from storage; stuck and retired shown</td><td>U7</td><td>D4</td><td>J3, J8, J19, J26</td></tr>
+<tr><td>R12</td><td>One core on Tokio and Cloudflare</td><td>U8</td><td>D4</td><td>J10</td></tr>
+<tr><td>R13</td><td>Released Routers keep working</td><td>boundary</td><td>D3 (and every later one)</td><td>J11, J22</td></tr>
+<tr><td>R14</td><td>Cutover keeps project data</td><td>boundary</td><td>D6</td><td>J12</td></tr>
+<tr><td>R15</td><td>Window; nothing floods</td><td>U5</td><td>D4</td><td>J6b, J17, J22, J26</td></tr>
+<tr><td>R16</td><td>Mail reaches the agent in send order</td><td>U5</td><td>D3, D4, D5</td><td>J16, J28</td></tr>
+<tr><td>R17</td><td>No timer outlives its event</td><td>U9</td><td>D4</td><td>J14, J21</td></tr>
+<tr><td>R18</td><td>Nothing lost on a rebuild</td><td>U9, U8</td><td>D4</td><td>J13</td></tr>
+<tr><td>R19</td><td>Keepalive doesn't wake</td><td>U9</td><td>D4, D5</td><td>J15, J24</td></tr>
+<tr><td>R20</td><td>Answers routed by send id</td><td>U5, U9</td><td>D3, D4</td><td>J23</td></tr>
+<tr><td>R21</td><td>Batches</td><td>U5</td><td>D3, D4, D5</td><td>J28</td></tr>
+<tr><td>R22</td><td>Notice acknowledgment</td><td>U5, U9</td><td>D3, D4, D5</td><td>J7b, J22, J29</td></tr>
+</tbody></table>
+<p>Every R has a deliverable and at least one journey; every journey on <a href="verification.html">Verification</a> appears in a deliverable above.</p>
+
+<h2 id="you">What you'll be asked for</h2>
+<ul>
+<li>The D0 production runbook, then the D6 cutover runbook.</li>
+<li>Two numbers still open: 24 h before a failing item is retired, and 32 messages in flight per connection.</li>
+<li>Optionally, a new name for the general workflow service repo.</li>
+</ul>
+</ex-document>
+</body>
+</html>

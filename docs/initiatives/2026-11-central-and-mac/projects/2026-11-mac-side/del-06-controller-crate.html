@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-06, the controller and the request code as a crate</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#delivery">Back to the deliverables</a></p>
+<h1 id="DEL-06">DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are</h1>
+<p><strong>In one sentence:</strong> the code that owns a session and admits and records requests, which sits in the Host today, moves into one crate named for that job, with nothing a caller sees changed; the Host keeps start-up, the delivery routes, the old interfaces' adapters and the pruning of old records.</p>
+<p>Fifth revision, 21 November 2026, by the Mac Lead. An independent reviewer sent the first four back and found this one ready for planning. Nothing here has been built or run. What it says exists today is at main commit <code>c172f363b</code>. A helper listed the references between files; I opened the files and lines this page rests on.</p>
+
+<section id="moves">
+<h2>What moves, and what stays</h2>
+<ex-mermaid id="move-pic" label="Shipping code, after DEL-01 and DEL-06. An arrow means 'uses'. The dashed arrow is the dependency DEL-07 removes" data-width="canvas"><script type="text/plain">
+flowchart TB
+  host["codex-router-host<br/>start-up and wiring · commands<br/>delivery routes · old-door adapter · pruning"]
+  rt["collaboration-runtime<br/>old interfaces · delivery"]
+  ctl["switchboard-harness-controller<br/>session controller · request records · four machines"]
+  acp["acp-client-runtime<br/>the ACP client, and today the controller's task loop"]
+  rules["provider-session-machines<br/>the six session machines and the reducer"]
+  ev["switchboard-session-events"]
+  st["switchboard-session-store"]
+  host --> ctl
+  host --> rt
+  ctl -.-> acp
+  ctl --> rules
+  ctl --> ev
+  ev --> st
+  ctl --> st
+</script></ex-mermaid>
+<p>The picture leaves out three kinds of arrow to stay readable: the Host also uses the ACP client, the store and the events crate directly, to start provider programs and to build and hand over the shared store and hub; the controller and the old interfaces both use the interfaces crate, <code>collaboration-contracts</code>; and the ACP client uses the session machines.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Group</th><th scope="col">What it is</th><th scope="col">Where it goes</th></tr></thead>
+<tbody>
+<tr><td>The session controller</td><td>The registry of controllers, the interface each one is reached through, the code that carries out its decisions, recovery when one fails, saving in order, publishing events, loading a saved session, idle cache warming, the list of models a session offers</td><td>Moves</td></tr>
+<tr><td>The request layer</td><td>Admitting a request, recording it, tracking who may still write its record, settling it, and the supervisor that owns all of that for one Host</td><td>Moves</td></tr>
+<tr><td>Four state machines</td><td>Operation record, write custody, binding uncertainty, idle cache warming</td><td>Move. Each is driven by a file in the two groups above, so each stays in the crate that drives it (your rule; <a href="../2026-11-mac-foundation/index.html#D23">D23</a>, my record of it)</td></tr>
+<tr><td>Files the controller cannot work without</td><td>The wrapper around one connected provider and its tests (<code>external_provider_runtime.rs</code>); the work-roots setup with its embedded hook script, byte for byte (<code>provider_work_roots.rs</code>); the supervisor's delivery intake (<code>provider_owner_delivery.rs</code>, which adds methods to the supervisor's own type); the fixtures the controller's code names</td><td>Move</td></tr>
+</tbody>
+</table>
+</div>
+<p>A helper sorted the Host's files into these groups from each file's stated job and estimated about 15,600 non-test lines across 108 files, roughly half of them tests. That is a pointer to the size, not an audited count: this page takes some of those files out and adds others. The plan lists the files one by one.</p>
+
+<h3 id="stays">What stays in the Host, and what it calls</h3>
+<p>Four things stay in the Host and keep calling the controller. Each row is a contract the move must keep; the plan turns each into an exact list of items.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Stays</th><th scope="col">Why it stays</th><th scope="col">What it needs from the controller crate</th><th scope="col">Later</th></tr></thead>
+<tbody>
+<tr><td>Start-up: builds the store, the hub, the provider connections, the supervisor and the interfaces, and hands them to each other</td><td>That is the Host's job as you described it</td><td>The way to build a provider connection, a supervisor and the cache-warming owner; one store, one hub and one supervisor shared by everything</td><td>Becomes the session program's entry in DEL-05</td></tr>
+<tr><td>The command port (<code>provider_session_command_port.rs</code>)</td><td>It is built in one place and handed only to the two old interfaces; the interface uses the supervisor separately</td><td>Whether an input was accepted, the queue of waiting inputs, and the bounded wait on the store with its typed failure</td><td>Removed with the old interfaces in DEL-04</td></tr>
+<tr><td>The ACP delivery route and its two helper files</td><td>It is message delivery, which the messages milestone owns. The helpers add methods to the route's own type and cannot leave it</td><td>Loading a saved session, the live-ownership check, looking at and cancelling a queued input, and the supervisor's delivery intake</td><td>With that milestone</td></tr>
+<tr><td>The worker that prunes old request records</td><td>It is a background task the Host starts</td><td>The supervisor's notice of completed requests and its list of requests still live. It must subscribe to both that notice and the same store's commits before its first pass, as today</td><td>Not decided here</td></tr>
+</tbody>
+</table>
+</div>
+<p>Two more things stay where they are, outside the Host:</p>
+<ul>
+<li><strong>The task loop that runs a controller</strong> (<code>session_owner_task.rs</code> in <code>acp-client-runtime</code>). It uses nothing of ACP, but three of the ACP client's files use its types. Moving it now would make the two crates depend on each other. It moves in DEL-07, when the direction between the two crates turns round.</li>
+<li><strong>The six session machines and the reducer</strong> (<code>provider-session-machines</code>). Already a crate with no input or output. Its name and whether it joins the controller crate are DEL-07's question.</li>
+</ul>
+</section>
+
+<section id="cuts">
+<h2>Five places where the moving code reaches back, and how each is cut</h2>
+<p>Each is changed while everything is still in the Host, in a change of its own, so that the move itself only changes folders, import paths and what is public. None changes an answer a caller gets.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Today</th><th scope="col">Change</th><th scope="col">What must stay true</th></tr></thead>
+<tbody>
+<tr><td><strong>The model list.</strong> The supervisor's answer to "which models does this session offer" calls into the model-list file, whose types are declared in <code>collaboration-runtime</code> beside the app-server-shaped interface. Those types carry private fields that the same file turns into Codex's JSON (<code>provider_model_catalog.rs</code>; <code>app_server_model_catalog.rs</code>)</td><td>The model entry, its reasoning choices, its error and the catalog interface move to <code>collaboration-contracts</code>, with read access to what the JSON needs. Turning a session's settings into model entries moves with the supervisor. Turning entries into Codex's JSON stays with the old interface, as plain functions over those entries</td><td>Missing is told apart from unavailable; the provider-default entry appears when nothing is advertised; reasoning choices stay tied to their model; the old interface's rendered list is the same, compared whole</td></tr>
+<tr><td><strong>The scratch folder.</strong> On create, the supervisor makes a session's scratch folder by calling a helper in <code>collaboration-runtime</code> for the folder's id and one in <code>codex-native-integration</code> to prepare it; that one stamps the folder from the system clock (<code>provider_session_scratch.rs</code>)</td><td>The controller is given, when it is built, one operation: "prepare a fresh scratch folder". The Host supplies it, using the same two helpers and the injected clock for the stamp; the helper that takes an explicit time already exists</td><td>No folder when none is granted; the folder name's shape; owner-only access; the shared lock and the use stamp; a failure refuses the create before anything is sent. The stamp is read back equal to the injected clock's time</td></tr>
+<tr><td><strong>The request snapshot.</strong> The supervisor calls a function in <code>collaboration-service</code> that turns a saved request record into the snapshot a caller is shown (<code>external_provider_supervisor.rs</code>, line 66)</td><td>That function moves to the store crate, beside the record it reads; <code>collaboration-service</code> uses it from there</td><td>The same snapshot for a record with every field set, for one with the optional fields empty, and the same error for a time that cannot be shown</td></tr>
+<tr><td><strong>The cache-warming setting.</strong> Idle cache warming reads its setting through a type declared in the Host's settings reader</td><td>The type moves to the controller crate. The Host's reader produces it, and the Host goes on exporting it under the same name, because the command-line tool's code names it there</td><td>The command-line tool builds unchanged</td></tr>
+<tr><td><strong>The clock.</strong> Four shipping paths in the moving code make or read a clock of their own: two saved records stamped from the system clock (<code>provider_operation_settlement.rs</code>, lines 52 and 61); the supervisor making a new system clock when it is built with no provider connected; the provider wrapper's convenience constructor making one; and the scratch stamp above</td><td>Every shipping entry is given the Router's one injected clock</td><td>A test takes the path that makes both writes (not the early return when a session record is present). It sets the clock to one moment, lets the first write happen and reads its stamp, moves the clock to a later moment, lets the second write happen and reads its stamp; each equals the moment set for it, and both are later than the request's admission. A supervisor built with no provider connected reports the injected clock's start time</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="tests">
+<h2>The tests, before anything moves</h2>
+<p>Three things about the tests have to be put right first, where they are, because the repository's rule is that a move never changes its proof.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Today</th><th scope="col">Change</th><th scope="col">What must stay true</th></tr></thead>
+<tbody>
+<tr><td>Some tests that live in the supervisor's own folder build a delivery route and an endpoint directory, which stay in the Host (the restore-recovery fixture and the cases that use it)</td><td>Cases that need both the supervisor and the delivery route become tests of the Host, with the same rig, the same assertions and the same scheduling. Cases that need only the controller stay with it</td><td>Every case exists before and after under a known old-name-to-new-name list; none is newly ignored</td></tr>
+<tr><td>Test hooks are reached across the future line in both directions: the Host's integration tests call the supervisor's named pause and wait points; one Host start-up test starts the scripted provider that lives beside the provider wrapper, which is compiled only for that crate's own tests</td><td>The controller crate gets a <code>test-support</code> feature carrying exactly the hooks another crate's tests use: the named pause and wait points, the scripted-provider launcher, the binding fixture, and the three controls the Host's pruning tests use on the supervisor (hold a request live, publish a held result, hold a result's reader, with the guard that releases it). It turns on the store's and the hub's test features. No crate reads another's test file by path</td><td>No shipping build turns the feature on</td></tr>
+<tr><td>Twenty places in six test files bound a wait on a scripted provider program with a real timer. One test pauses and advances Tokio's own time to make a product deadline fire. At least three build a real clock: the first-in-first-out queue test, the steering test's fixture and the generation-ownership test</td><td>The twenty watchdog timers are removed and the test runner bounds those cases, as the repository already did for the ACP route cases. The deadline test drives the injected clock at the existing authentication gate, and still asserts the typed timeout and that the child process is cleaned up. Every real clock in the moving tests becomes the test clock; the change lists each one it finds</td><td>Ignored tests stay ignored. A wait that never ends is ended as a failed test by the runner, under the profile that has a limit</td></tr>
+</tbody>
+</table>
+</div>
+<p>The search for clock use was for the system clock, real sleeps, Tokio's timers and its pause and advance, by name, plus the constructor sites the reviewer found. A clock reached through a helper I did not open would escape it; the reviewer of the repair is asked to look for exactly that.</p>
+<p><strong>One thing left outside the clock rule, on purpose.</strong> The scratch folder's name contains a new identifier, and the helper that makes it puts the current time inside the identifier so that identifiers sort by age. Nothing in the Router reads that time back out or decides anything by it. I treat an identifier's inner time as part of making an identifier, not as the Router reading the clock; the helper stays where it is, unchanged, inside the operation the Host supplies. This is my call. If you want identifiers to take their time from the injected clock too, that is one helper used across the whole Router and a change of its own.</p>
+</section>
+
+<section id="boundaries">
+<h2>What the build checks after this</h2>
+<p>The same closed comparison DEL-01 uses: every crate of ours that the new crate uses directly, in shipping or build code, must be on its list.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Crate</th><th scope="col">Its closed list</th><th scope="col">So the build refuses, for example</th></tr></thead>
+<tbody>
+<tr><td><code>switchboard-harness-controller</code></td><td><code>switchboard-session-store</code>, <code>switchboard-session-events</code>, <code>provider-session-machines</code>, <code>state-machine-core</code>, <code>collaboration-protocol</code>, <code>collaboration-contracts</code>, <code>session-event-model</code>, <code>message-board</code>, <code>agent-automation</code>, <code>router-clock</code>, and, until DEL-07, <code>acp-client-runtime</code></td><td>The controller using the Host, <code>collaboration-mcp</code>, <code>collaboration-service</code>, <code>collaboration-runtime</code> or <code>codex-native-integration</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>This list is what I expect once the five cuts are made. It is fixed for certain by the build: the plan derives it from the moved code's actual shipping imports, and anything not on it is either a sixth cut to design or a reason to move less. Test-only dependencies are listed separately in the plan.</p>
+<p><strong>What the build does not check.</strong> That the Host holds no session logic. A dependency list says what a crate may use; it cannot say that a file left in the Host makes no decision. After this move the Host still starts provider programs with the ACP client and still holds the four things in the table above. "The Host is commands and wiring only" is finished by DEL-04 and DEL-05. Until then it is held by review of what stays.</p>
+</section>
+
+<section id="work">
+<h2>The work</h2>
+<ol>
+<li><strong>The clock:</strong> one injected clock on every shipping entry of the moving code, and the test timers. Its own pull request.</li>
+<li><strong>The four other cuts,</strong> each small enough to review alone: the model list, the scratch folder, the request snapshot, the cache-warming setting.</li>
+<li><strong>The tests:</strong> route-spanning cases become Host tests; the test hooks other crates use are gathered behind one feature; the new test of the pruning worker through real start-up is added.</li>
+<li><strong>The move.</strong> Create the crate with its manifest, the <code>test-support</code> feature, <code>autotests = false</code> and <code>tests/README.md</code>. Move the files. Make public only what the four Host consumers use.</li>
+<li>Add the crate to the closed comparison, with the two refused graphs. Point the one scheduling rule at the new crate. Update the node-tap catalogue's source anchors.</li>
+<li>Run the three journeys and the restart check on the final build. Each needs one conclusive run; an inconclusive run is repeated.</li>
+</ol>
+<p>Steps 1 to 3 happen with everything still in the Host and are ordinary changes. Step 4 is large in files and small in content: nothing in the moved files changes but import paths and visibility.</p>
+<p><strong>If the cut does not close.</strong> If the build shows a reach-back that none of the five cuts covers and that cannot be cut cleanly, the answer is to move a smaller, coherent part with the files that drive it, under the same rule. It is not to add the Host or the old interfaces' crate to the closed list, and not to move the shared task loop early.</p>
+</section>
+
+<section id="open">
+<h2>What is left to the plan, and what I have not checked</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Item</th><th scope="col">Fixed here</th><th scope="col">Left to the plan, or not checked</th></tr></thead>
+<tbody>
+<tr><td>The exact list of files and of tests on each side</td><td>The groups, the four things that stay, the rule for a test (does it need the delivery route)</td><td>The file-by-file and case-by-case lists, and the old-name-to-new-name list</td></tr>
+<tr><td>The public surface</td><td>Only what the four Host consumers use, by the contracts in the table</td><td>The item-by-item list. I have not counted it</td></tr>
+<tr><td>Whether there is a sixth reach-back</td><td>The five the reviewer and I found by reading</td><td>The compiler finds the rest: the new crate cannot name the Host, so anything missed is a build error, not a silent change</td></tr>
+<tr><td>The shape of "prepare a fresh scratch folder"</td><td>One operation, given at construction, supplied by the Host, with the results listed in the cuts table</td><td>Its exact signature</td></tr>
+<tr><td>Which read access the model entry needs for the old interface's JSON</td><td>That the JSON code stays with the old interface and reads the entry from outside</td><td>The exact accessors, from the renderer's use of the fields</td></tr>
+<tr><td>The pruning worker's home</td><td>Stays in the Host now</td><td>Whether it belongs with the store or the controller later</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

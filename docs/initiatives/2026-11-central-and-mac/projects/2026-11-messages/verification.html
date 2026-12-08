@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Messages across the link · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="decision-mailbox-seen-and-expiry.html">Decision: mailbox seen &amp; expiry</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>Messages across the link · Verification design</h1>
+    <p><strong>Milestone:</strong> M1 · Enrolled Macs (<code>DEL-02</code>–<code>DEL-06</code>) &amp; M3 Codex (<code>DEL-07</code>, <code>DEL-08</code>) · <strong>Retroactive 5-Tier Verification Uplift (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> direct messages and thread posts enter the Mac outbox at once, flush together on minute marks (while commands, reads, and approvals go immediately), route through Central even on the same Mac, expire cleanly at 15 minutes with honest <code>not sent</code> vs <code>not confirmed</code> outcomes, persist durably in the recipient inbox before acknowledgement, reach the recipient session exactly once across restarts and re-offers, and hold end-to-end on real final builds across both Cloudflare (<code>a03</code>) and Tokio private-network (<code>a02</code>) pairs.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Honest current reality (0 / 7 deliverables formally accepted):</strong> Central's half (<code>central-foundation/DEL-18</code>) is accepted, a directed <code>turmoil 0.7.2</code> baseline already covers reconnect re-offer and 15-minute partition cases in <code>crates/switchboard-central-link-test</code> (<code>loss_cases.rs:189</code>, <code>recovery_cases.rs:412</code>), and a narrow live two-Mac <strong><code>a03</code> Cloudflare forward DM receipt</strong> passed on 2 December (proving forward send, sender <code>Seen</code>, and recipient inbox read with matching message ID and body hash in a model-free session). However, <strong>0 / 7</strong> <code>messages</code> deliverables (<code>DEL-02</code>–<code>DEL-06</code> M1; <code>DEL-07</code>–<code>DEL-08</code> M3 Codex) are formally accepted yet: correlated reverse reply (<code>in-reply-to</code>), gap-free notice-stream coverage, formal <code>V6</code> (<code>DEL-05</code>), and <code>a02</code> Tokio private-network proof (<code>V7</code> / <code>DEL-06</code>, pending <code>DEL-09</code> staging readiness) remain open; witnessable Router-B restart (<code>R28</code>) is claimed only where the checkpoint is observed; and source audits of <code>DEL-03</code>/<code>DEL-04</code> recorded open departures (single-frame-in-flight batch stall, missing 15m push &amp; per-minute outcome summary to sender, open inbox-read-before-notice ruling, and observed Claude long-answer truncation on steered notice at <code>a3d2c3215</code>).</p>
+      <p><strong>Retroactive 5-Tier Verification Uplift Plan (Planned — Not Yet Executed):</strong> Closes the missing property, fault-injection, and cold-start layers across all 27 rules (<code>R1</code>, <code>R3</code>–<code>R28</code>) and all 6 checks (<code>V2</code>–<code>V7</code>): (1) Tier 2 pure Rust <code>Hegel</code> outbox &amp; inbox state-machine PBT covering minute marks, 15m deadlines, all 6 <code>R11</code> status states, and session isolation, (2) Tier 3 expanding the directed <code>turmoil 0.7.2</code> baseline into randomized <strong><code>Hegel</code> + <code>Turmoil</code> network, clock, and crash simulation</strong> over real SQLite + Tokio proving the full 15m outbox expiry vs answer-lost fault matrix (<code>V3</code>), abrupt Router kill injected between durable SQLite keep and ack (<code>V4</code> / <code>R15</code> / <code>R17</code> / <code>R28</code>), reconnect-only re-offer (<code>R20</code>), and unloaded-session expiry (<code>R24</code>), (3) Tier 4 closing formal <code>V5</code>/<code>V6</code>/<code>V7</code> acceptance on both <code>a03</code> Cloudflare and <code>a02</code> Tokio pairs, and (4) Tier 5 lasting cold-start <code>verify-codex-router</code> two-Mac DM journeys reading strictly through product interfaces (<code>R22</code>, <code>R23</code>).</p>
+      <p><strong>Explicit N/A boundaries:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>messages</code> is a pure Rust Router/Central agent-to-agent CLI/MCP messaging pipeline with no web UI.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>messages</code> spans Mac outbox custody, Central offer/receipt/expiry choreography, Mac inbox durable persistence, and per-minute session handover across Claude, Cursor, and Antigravity ACP (M2 Goal #1 per <code>initiative/D113</code>), plus Codex in M5c (<code>DEL-07</code>/<code>DEL-08</code> per <code>initiative/D109</code>). Every tier is declared explicitly below.</p>
+
+    <ex-mermaid id="msg-tiers-diagram" data-width="canvas" label="Five-tier verification map for Messages across the link"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust Unit &amp; Build Scans<br/>Duration-only handoff, req-id conflict,<br/>status isolation, no-test-code (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel)<br/>Outbox &amp; inbox state machines: minute marks,<br/>15m expiry, 6 status states vs pure oracle"]
+  t3["Tier 3: Hegel + Turmoil Simulation<br/>Expand turmoil 0.7.2 baseline: 16m expiry matrix,<br/>kill-between-keep-and-ack, reconnect re-offer"]
+  t4["Tier 4: Two-Mac Staging Proofs (V5-V7)<br/>a03 CF (narrow forward DM) &amp; a02 Tokio<br/>(pending DEL-09); product reads only (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>D1 central mail, Cross-machine/Staging (unavail.)<br/>+ needed cold-start a03 &amp; a02 two-Mac DM journeys"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Build Hygiene</td>
+            <td>Rust <code>cargo test</code> + no-test-code binary/Worker bundle checks.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — pure Rust Router/Central messaging pipeline with no web UI.</em></td>
+            <td>Duration-only handoff calculation (<code>0 &lt; remaining &lt;= 15m</code>, <code>R1</code>), request-ID conflict refusal (<code>R8</code>), status-visibility isolation across sessions (<code>R11</code>, <code>R12</code>), wire refusal enum completeness with zero "send it again later" variant (<code>R16</code>), and no-test-code build checks on deployed Worker bundles, native Central, Routers, and Sign-in (<code>R21</code>, <code>R26</code>, <code>V5</code>).</td>
+            <td><strong>Partial:</strong> Core Rust messaging tests and no-test-code checks exist on <code>main</code>, but <code>DEL-02</code>–<code>DEL-04</code> formal verification receipts remain open (<code>0/7</code> accepted).</td>
+            <td><ex-badge tone="note">Partial (Built; formal receipts open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> over outbox &amp; inbox state machines</td>
+            <td>Generates arbitrary schedules of direct messages, thread posts, immediate commands/reads/approvals (<code>R7</code>), duplicate/conflicting request IDs (<code>R8</code>), minute-mark ticks (<code>±3s</code>, <code>R6</code>/<code>R13</code>/<code>R18</code>), and 15-minute deadline boundaries (<code>R1</code>/<code>R9</code>/<code>R10</code>/<code>R24</code>) against an independent pure model (zero production helper imports).</td>
+            <td><strong>Unbuilt (Planned):</strong> Outbox/inbox state machines exist on <code>main</code>, but no <code>hegeltest</code> PBT with structural compound rules, 6-state status coverage floors, or red/restore guard probes exists yet.</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br><code>Hegel</code> + <code>Turmoil</code> Integration Simulation</td>
+            <td>Rust <code>hegeltest</code> + <strong><code>Turmoil</code></strong> deterministic network, clock, and process-crash simulator over real SQLite + Tokio Central &amp; Router</td>
+            <td>(1) <strong>15m outbox expiry vs answer-lost fault matrix (<code>V3</code> / <code>R9</code>, <code>R10</code>):</strong> Central unreachable 16m → <code>not sent</code>; write left Mac with dropped answer for 16m → <code>not confirmed: may have been delivered</code>; recipient offline 16m → Central cancels &amp; never delivers late.<br>(2) <strong>Three distinct crash checkpoints (<code>V4</code> / <code>R15</code>, <code>R17</code>, <code>R28</code>):</strong> (a) abrupt Router kill <em>BEFORE</em> durable SQLite commit → Central never received <code>Delivered</code>, inbox row absent on reopen, and Central re-offers on reconnect; (b) abrupt Router kill <em>AFTER</em> durable SQLite commit while acknowledgement is still owed → inbox row kept on reopen and exact <code>Delivered</code>/<code>Seen</code> receipt sent/replayed without duplicate; (c) kill after receipt send and before <code>ReceiptResults</code> → replays and retires only on matching correlation ID with exact cardinality 1, delivering 1 notice even across 3× re-offers (scheduled via three reconnects per <code>R20</code>, or separately under an intentionally scripted adversarial peer).<br>(3) <strong>Reconnect-only re-offer (<code>R20</code>):</strong> dropped ack on live unbroken link triggers zero resends until reconnect.<br>(4) <strong>Same-Mac through Central (<code>R14</code>)</strong> and <strong>unloaded-session expiry (<code>R1</code>, <code>R19</code>, <code>R24</code>)</strong>.</td>
+            <td><strong>Observed baseline:</strong> <code>crates/switchboard-central-link-test</code> already runs directed <code>turmoil 0.7.2</code> partition and reconnect cases against real Tokio Central (<code>tests/integration/simulated_link/loss_cases.rs:189</code>, <code>recovery_cases.rs:412</code> — reconnect re-offer and partition past 15 minutes). <strong>Planned / Unbuilt uplift:</strong> expanded randomized <code>Hegel</code>+<code>Turmoil</code> campaigns, separate pre-commit and post-commit abrupt Router kills (<code>V4</code>/<code>R15</code>/<code>R17</code>/<code>R28</code>), and the full 15m outbox expiry vs answer-lost fault matrix.</td>
+            <td><ex-badge tone="note">Partial (Directed turmoil 0.7.2 baseline exists; Hegel+Turmoil crash/expiry matrix planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real Two-Mac Staging Proofs</td>
+            <td>Two physical Macs (Mac A ↔ Mac B) on final recorded commits against <code>a03</code> Cloudflare pair (<code>V6</code> / <code>DEL-05</code>) and <code>a02</code> Tokio private-network pair (<code>V7</code> / <code>DEL-06</code>), covering named provider sessions <strong>Claude and Cursor</strong> (<code>messages/design-decisions.ts:139–147</code>).<br><em><code>Bombadil</code> browser UI PBT: <strong>N/A</strong> — agent/CLI/MCP messaging with no browser UI.</em></td>
+            <td>Full end-to-end chain read strictly through product interfaces (<code>R22</code>, <code>R23</code>) for Claude and Cursor sessions: send + reply with <code>in-reply-to</code>, unknown-session refusal (<code>R27</code>), expired unloaded-session non-delivery (<code>R24</code>), renewed link post-deadline status read (<code>R25</code>), two distinct conditional restart legs (Router-B owed-<code>Seen</code> restart on <code>V6</code>/<code>V7</code> and Tokio Central pending-due-row restart on <code>V7</code> only), and full <code>V5</code> preflight bindings with production Router untouched (<code>R21</code>, <code>R26</code>).</td>
+            <td><strong>Partial:</strong> A 2 December narrow live <strong><code>a03</code> Cloudflare forward DM receipt</strong> proved forward send, sender <code>Seen</code>, and recipient inbox read with matching message ID and body hash in a model-free session; correlated reverse reply (<code>in-reply-to</code>), gap-free notice-stream coverage, formal <code>V6</code> (<code>DEL-05</code>), and <strong><code>a02</code> Tokio private-network proof (<code>V7</code> / <code>DEL-06</code>, pending <code>DEL-09</code> staging readiness)</strong> remain open, with <code>0/7</code> deliverables accepted.</td>
+            <td><ex-badge tone="note">Partial (a03 narrow forward DM; full V6, a02 V7 &amp; ACC open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>Maps <code>D1 central layout and pushed mail</code> (partial Tokio driver), <code>Cross-machine</code> (unavailable until deliverable C), and <code>Central staging</code> (unavailable until deliverable C), plus two needed lasting cold-start M1 two-Mac DM journeys (<code>a03</code> Cloudflare &amp; <code>a02</code> Tokio) reading strictly through product interfaces.</td>
+            <td><strong>Partial / Unbuilt:</strong> Zero lasting cold-start M1 two-Mac DM scripts are registered in <code>verify-codex-router/SKILL.md</code> yet; O5/O6 staging remain unexecuted.</td>
+            <td><ex-badge tone="risk">Unbuilt (a03 &amp; a02 cold-start journeys needed)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Tier 2 Hegel + Tier 3 Turmoil + Guard Sensitivity)</summary>
+      <ul>
+        <li><strong>Concrete generators:</strong> Multi-session, multi-Mac workload generator emitting direct messages, thread posts, immediate commands/reads/approvals, duplicate/conflicting request IDs, same-Mac sends, unknown-session sends, unloaded-session loads, minute-mark clock advances (<code>±3s</code> jitter), 15m/16m partition durations, dropped write answers, dropped receipt acks, and abrupt Router kills injected at exact durability checkpoints (before SQLite commit, between SQLite commit and receipt write, after receipt write before <code>ReceiptResults</code>).</li>
+        <li><strong>Independent reference oracle:</strong> A pure Rust messaging/custody model authored directly from <code>R1</code> and <code>R3</code>–<code>R20</code> with <strong>zero production custody, outbox, inbox, or mail-service imports</strong>. Tracks exact per-session visibility, allowed minute-mark windows, 15m deadline semantics, and single-delivery invariants; every disagreement fails with shrunk seed.</li>
+        <li><strong>Structural compound rules (PR #40 F1 discipline):</strong> Near-expiry handoffs (e.g., <code>remaining = 2s</code> arriving just before a minute mark), <code>&gt; 64</code> same-minute multi-message batches with a slow first frame answer, kill-between-keep-and-ack followed by 3× re-offer (scheduled explicitly across three Router reconnects consistent with <code>R20</code> reconnect-only re-offer, plus a separate intentionally scripted adversarial-peer duplicate-offer probe), and cross-session status/read isolation are built <em>structurally</em> in composite generator rules — never filtered via <code>assume()</code>.</li>
+        <li><strong>Run-level coverage floors:</strong> Minimum <code>300</code> pure Tier 2 sequences and <code>50</code> Tier 3 <code>Turmoil</code> fault runs per campaign, enforcing non-zero campaign hits across all 6 <code>R11</code> status states with full answer/reason payloads (<code>not found</code>, <code>in outbox</code>, <code>sent</code>, <code>accepted</code>, <code>refused</code>, <code>ended</code>), healthy immediate dispatch (<code>R7</code>), mixed-outcome batching (<code>R13</code>/<code>R18</code>), all <code>R9</code>/<code>R10</code> expiry paths (<code>not sent</code>, <code>not confirmed</code>, central <code>cancelled</code>), <strong>SEPARATE pre-commit kill hits, post-commit owed-ack kill hits, and after-send/before-<code>ReceiptResults</code> kill hits</strong> (<code>R15</code>/<code>R17</code>), and <code>R20</code> reconnect-only re-offer.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate in isolated scratch: (1) inbox expiry guard before session handover (<code>R1</code>/<code>R3</code>/<code>R24</code>), (2) request-ID deduplication/conflict check (<code>R8</code>), (3) <code>R12</code>/<code>R11</code> cross-session isolation guard, (4) <strong>early-ack mutation sending <code>Delivered</code> before SQLite commit — MUST execute and fail at the pre-commit kill schedule</strong> (<code>R15</code>), (5) dropping message IDs/reasons in a batched outcome summary (<code>R13</code>) or dropping a message ID at the handover claim / owning inbox read boundary (<code>R18</code>), (6) always-refusing immediate commands (<code>R7</code>), and (7) Central reconnect-only re-offer gate (<code>R20</code>); confirm each named property turns red and restores green.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every single need (<code>N1</code>–<code>N4</code>, <code>U4</code>–<code>U9</code>), every single one of all <strong>27 rules</strong> (<code>R1</code>, <code>R3</code>–<code>R28</code>), and all <strong>6 planned checks</strong> (<code>V2</code>–<code>V7</code>) from <code>messages/design.ts</code> are traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule &amp; Need</th>
+            <th scope="col">Planned Check</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>N1</strong>; <code>D1</code>, <code>D2</code>)<br>Inbox row expires at arrival plus remaining duration (<code>0 &lt; d &lt;= 15m</code>)</td>
+            <td><strong>V2</strong> (real final-code per-host two-Mac check, cross-referencing <code>V6</code> Cloudflare &amp; <code>V7</code> Tokio; plus <code>central-foundation/V16</code>)</td>
+            <td>T1, T2, T3, T4</td>
+            <td>Duration-only handoff contract (never wall-clock timestamp) + arrival-plus-duration expiry rule + <code>V2</code> case 3 per-host final-code readback (<code>initiative/D8</code>).</td>
+            <td>Offer carries remaining duration; Router stores <code>expires_at = arrival + remaining</code>; waiting row is never handed to a session at or after <code>expires_at</code>; <strong>per-host final-code <code>V2</code> readback (case 3, cross-referencing <code>V6</code>/<code>V7</code>):</strong> for an existing non-running recipient left past expiry, sender's product status reads <code>delivered, not seen</code> at deadline with zero waiting reason and no <code>'session not open'</code>.</td>
+            <td>Send wall-clock expiry across skewed clocks, hand a waiting row to a session after <code>expires_at</code>, or emit a waiting reason / <code>'session not open'</code> on sender's <code>V2</code> readback: unit/Hegel/Turmoil/<code>V2</code> checks fail red.</td>
+            <td><ex-badge tone="note">Built (DEL-02); V2 per-host final-code run &amp; Turmoil open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R3</strong> (serves <strong>N1</strong>; <code>D5</code>, <code>initiative/D8</code>)<br>Router saves first, moves waiting→writing in one expiry-guarded step, and repeats receipts until answered</td>
+            <td><strong>V2</strong> (real final-code per-host two-Mac check, cross-referencing <code>V6</code> Cloudflare &amp; <code>V7</code> Tokio)</td>
+            <td>T2, T3, T4</td>
+            <td>Inbox persistence &amp; receipt-retry oracle (including <code>D5</code> mid-write readability rule; relies on <code>A1</code>) + <code>V2</code> case 1 per-host final-code readback.</td>
+            <td>Message is durably saved before <code>Delivered</code> receipt; expiry-guarded transition prevents late handover; <code>Delivered</code>, <code>Seen</code>, and <code>Refused</code> receipts retry until Central answers; mid-write rows at expiry stay readable; <strong>per-host final-code <code>V2</code> readback (case 1, cross-referencing <code>V6</code>/<code>V7</code>):</strong> for a message to a running session on the second Mac, sender's product status reads <code>Seen</code> for that message (<code>Delivered</code> may or may not appear on the way).</td>
+            <td>Send receipt before SQLite commit, skip expiry check at waiting→writing, drop unacked receipt without retry, or leave sender stuck below <code>Seen</code> for a running recipient on <code>V2</code>: fails red.</td>
+            <td><ex-badge tone="note">Built (DEL-02); V2 per-host run &amp; A1 (Codex/ACP) open</ex-badge> <code>A1</code> completed-write signal exists for Claude native peer; Codex tracked in M3 <code>DEL-07</code>/<code>DEL-08</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>R4</strong> (serves <strong>N1</strong>; <code>initiative/D1</code>, <code>D6</code>)<br>No message accepted for nonexistent session (transient Mac refusal before central sessions)</td>
+            <td><strong>V2</strong> (real final-code per-host two-Mac check, cross-referencing <code>V6</code> Cloudflare &amp; <code>V7</code> Tokio; plus <code>central-foundation/V16</code>)</td>
+            <td>T2, T3, T4</td>
+            <td>Transient stopgap rule <code>D6</code> (central checks enrolled machine; receiving Router refuses unknown session with <code>UnknownSession</code>, holds only existing idle session) + <code>V2</code> case 2 per-host final-code readback.</td>
+            <td><strong>Per-host final-code <code>V2</code> readback (case 2, cross-referencing <code>V6</code>/<code>V7</code>):</strong> send to nonexistent session ID on enrolled Mac is accepted by Central, refused immediately by receiving Router with typed <code>UnknownSession</code>, and read by sender as <code>Refused (UnknownSession)</code> with nothing left pending.</td>
+            <td>Hold message for nonexistent session until 15m timeout, silently drop without refusal receipt, or omit <code>UnknownSession</code> reason from sender's <code>V2</code> readback: fails red.</td>
+            <td><ex-badge tone="note">Built (DEL-02); V2 per-host run open; transient until sessions switch</ex-badge> Replaced by central-side session refusal once <code>sessions</code> lands.</td>
+          </tr>
+          <tr>
+            <td><strong>R5</strong> (serves <code>link-calls/U3</code>)<br>Message or post accepted into outbox at once with next-minute-mark receipt</td>
+            <td><strong>V3</strong></td>
+            <td>T1, T2, T3</td>
+            <td>Outbox intake contract (no synchronous wait on Central).</td>
+            <td>Direct message or thread post returns <code>in outbox</code> immediately with a receipt naming the next minute mark even when Central is slow or down.</td>
+            <td>Block caller on Central round-trip before returning outbox receipt: fails red when Central is paused/down.</td>
+            <td><ex-badge tone="note">Built (DEL-03); formal V3 &amp; Hegel open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R6</strong> (serves <code>link-calls/U3</code>)<br>Outbox writes leave only on minute marks (<code>±3s</code>), all pending writes together</td>
+            <td><strong>V3</strong></td>
+            <td>T2, T3</td>
+            <td>Shared-clock minute-mark schedule oracle (<code>±3s</code> tolerance; multi-frame eligible flush per 23 Nov decision).</td>
+            <td>Over an hour of generated sends on injected clock, every outbox write frame starts within <code>±3s</code> of a minute mark and flushes all eligible pending batches together.</td>
+            <td>Flush outbox immediately off-mark, or stall batch #2 past the minute window because batch #1's answer is slow: fails red.</td>
+            <td><ex-badge tone="risk">Departure recorded (DEL-03)</ex-badge> 24 Nov source audit noted single-frame-in-flight stall for <code>&gt;64</code> messages; fix required before acceptance.</td>
+          </tr>
+          <tr>
+            <td><strong>R7</strong> (serves <strong>U4</strong>)<br>Commands, reads, and approvals go at once (never queued in outbox)</td>
+            <td><strong>V3</strong></td>
+            <td>T2, T3</td>
+            <td>Immediate-dispatch policy (<code>U4</code>) covering both healthy and Central-down paths.</td>
+            <td>(1) <strong>Healthy immediate-dispatch case:</strong> with Central up, a command, read, or approval returns Central's exact reply immediately with <strong>zero outbox row created</strong>; (2) <strong>Central-down case:</strong> refused at once as <code>central unavailable</code> and never queued or sent when Central returns.</td>
+            <td>Always refuse immediate commands (fails healthy-path check), queue a command/approval into the outbox on either healthy or down path, or send after reconnect: fails red.</td>
+            <td><ex-badge tone="note">Built (DEL-03); formal V3 open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R8</strong> (serves <code>link-calls/U3</code>)<br>A write is applied at most once; same request ID with different content is a conflict</td>
+            <td><strong>V3</strong></td>
+            <td>T1, T2, T3</td>
+            <td>Idempotency &amp; payload-hash conflict oracle.</td>
+            <td>Resubmitting and resending the same request ID across dropped connections produces exactly one effect on Central; reusing the same request ID with changed content is refused as <code>Conflict</code>.</td>
+            <td>Apply a retried write twice or overwrite/accept a differing payload under the same request ID: fails red.</td>
+            <td><ex-badge tone="note">Built (DEL-03); Hegel/Turmoil uplift planned</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R9</strong> (serves <strong>U5</strong>)<br>15 minutes in outbox ends write as <code>not sent</code> or <code>not confirmed: may have been delivered</code></td>
+            <td><strong>V3</strong></td>
+            <td>T2, T3</td>
+            <td>15m outbox expiry oracle distinguishing never-flushed vs answer-lost writes.</td>
+            <td>Central unreachable 16m → ends <code>not sent</code>; write left Mac with answer dropped 16m → ends <code>not confirmed: may have been delivered</code>; sender is notified at expiry.</td>
+            <td>Report an un-flushed write as <code>not confirmed</code>, report a flushed lost-answer write as <code>not sent</code>, or fail to notify sender at 15m: fails red.</td>
+            <td><ex-badge tone="risk">Partial (DEL-03 departure open)</ex-badge> 24 Nov audit found expiry recorded in status only without notifying the sending session at 15m.</td>
+          </tr>
+          <tr>
+            <td><strong>R10</strong> (serves <strong>U5</strong>)<br>Central cancels undelivered direct message at 15 minutes and tells sender; never delivers late</td>
+            <td><strong>V3</strong></td>
+            <td>T2, T3</td>
+            <td>Central 15m undelivered-cancellation oracle.</td>
+            <td>With recipient offline 16m, Central cancels the message at 15m, sends a cancelled outcome to sender, and never delivers the message when recipient reconnects at 16m+.</td>
+            <td>Deliver message after 15m expiry upon late reconnect, or omit cancelled outcome: fails red.</td>
+            <td><ex-badge tone="note">Partial (Directed turmoil 0.7.2 partition exists; Hegel+Turmoil 16m matrix planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R11</strong> (serves <strong>U6</strong>)<br>Sender asks status of own writes (6 exact states with payloads); other sessions get <code>not found</code></td>
+            <td><strong>V3</strong></td>
+            <td>T1, T2, T3</td>
+            <td>6-state status &amp; payload oracle (<code>not found</code>, <code>in outbox</code>, <code>sent</code>, <code>accepted</code> + exact answer, <code>refused</code> + exact reason, <code>ended</code> + exact ending reason) + caller-session ACL.</td>
+            <td>All 6 states are reachable and carry exact payloads for the authoring session (<code>accepted</code> carries Central's answer, <code>refused</code> carries exact refusal reason, <code>ended</code> carries exact ending reason); a second session querying the same request ID always receives <code>not found</code>.</td>
+            <td>Leak another session's write status, omit answer/reason payloads on <code>accepted</code>/<code>refused</code>/<code>ended</code>, or collapse status states: fails red.</td>
+            <td><ex-badge tone="note">Built (DEL-03); Hegel 6-state payload floor planned</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R12</strong> (serves <strong>U6</strong>)<br>Session's reads show its own unsent writes marked <code>in outbox</code></td>
+            <td><strong>V3</strong></td>
+            <td>T1, T2, T3</td>
+            <td>Read-your-own-writes overlay isolation oracle.</td>
+            <td>Unsent post/message appears in authoring session's thread/message read marked <code>in outbox</code>, and is completely absent from every other session's read.</td>
+            <td>Show unsent outbox row to another session, or omit own unsent row from author's read: fails red.</td>
+            <td><ex-badge tone="note">In progress (DEL-03); formal V3 open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R13</strong> (serves <strong>U7</strong>)<br>Outcomes arrive at most once a minute as one short batched entry</td>
+            <td><strong>V3</strong></td>
+            <td>T2, T3</td>
+            <td>Per-minute batched outcome summary oracle (exact accepted count + every refusal/ending reason + minute-mark alignment).</td>
+            <td>Under a <strong>mixed fixture</strong> of ten sends settling in one minute (accepted + refused + ended outcomes), exactly one concise batched outcome entry arrives at the minute mark carrying the exact accepted count AND every refusal/ending reason with matching IDs.</td>
+            <td>Emit 10 separate per-message chatter notices, deliver off-mark, OR emit <strong>one batched entry that drops any failure reason, message ID, or accepted count</strong>: fails red even when exactly one batched output arrives.</td>
+            <td><ex-badge tone="risk">Unbuilt (DEL-03 departure open)</ex-badge> Explicitly listed as not yet built in 24 Nov audit.</td>
+          </tr>
+          <tr>
+            <td><strong>R14</strong> (serves <strong>U9</strong>)<br>Same-Mac message takes the exact same path through Central</td>
+            <td><strong>V3</strong></td>
+            <td>T2, T3</td>
+            <td>No-local-short-circuit invariant (<code>U9</code>).</td>
+            <td>With Central unreachable, a direct message to another session on the same Mac waits in outbox and never arrives locally; with Central up, it traverses Central identically to cross-Mac mail.</td>
+            <td>Short-circuit same-Mac send directly into local inbox while Central is down: fails red.</td>
+            <td><ex-badge tone="note">Built (DEL-03); Turmoil verification planned</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R15</strong> (serves <strong>U8</strong>)<br>Router keeps message durably before acknowledging to Central</td>
+            <td><strong>V4</strong></td>
+            <td>T2, T3</td>
+            <td>Write-ahead durability invariant with three distinct crash checkpoints (pre-commit, post-commit/pre-ack, post-ack/pre-<code>ReceiptResults</code>).</td>
+            <td><strong>Separate campaign hits required for all three checkpoints:</strong> (1) <strong>kill BEFORE durable SQLite commit</strong> → Central never received <code>Delivered</code>, inbox row absent on reopen, and Central re-offers on reconnect; (2) <strong>kill AFTER durable SQLite commit while ack still owed</strong> → inbox row kept on reopen and exact <code>Delivered</code> receipt sent/replayed without duplicate; (3) <strong>kill after receipt send / before <code>ReceiptResults</code></strong> → exact replay and retirement on matching correlation ID.</td>
+            <td><strong>Early-ack mutation</strong> sending <code>Delivered</code> before SQLite commit MUST execute and fail at the pre-commit kill schedule (central thinks message delivered while reopened Router lost the row), or post-commit kill dropping owed ack: fails red.</td>
+            <td><ex-badge tone="risk">Built (DEL-04); pre-/post-commit Turmoil crash injection unbuilt</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R16</strong> (serves <strong>U8</strong>)<br>Router never answers "send it again later"</td>
+            <td><strong>V4</strong></td>
+            <td>T1, T2</td>
+            <td>Closed wire receipt enum (only "I have it" / <code>Delivered</code>/<code>Seen</code> or permanent <code>Refused</code> per <code>R4</code>).</td>
+            <td>Wire protocol and Router receipt emitter contain no defer/retry-later receipt variant; busy/idle handling stays entirely inside the Mac Router.</td>
+            <td>Add a transient busy/retry-later receipt variant on the wire: Tier 1 schema/enum check fails red.</td>
+            <td><ex-badge tone="note">Built (DEL-04 / PR #438); formal V4 open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R17</strong> (serves <strong>U8</strong>)<br>Agent receives each delivered message exactly once across re-offers and restarts</td>
+            <td><strong>V4</strong></td>
+            <td>T2, T3</td>
+            <td>Message-ID deduplication &amp; single-handover oracle.</td>
+            <td>Offering the exact same message 3× across three Router reconnects/restarts (matching <code>R20</code> reconnect-only re-offer, plus a separate scripted adversarial-peer duplicate-offer case) produces exactly one handover/notice to the recipient session.</td>
+            <td>Emit duplicate notice on Central re-offer or after Router reopen: fails red.</td>
+            <td><ex-badge tone="risk">Built (DEL-04); Hegel+Turmoil 3× reconnect/crash dedup unbuilt</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R18</strong> (serves <strong>U8</strong>)<br>Messages handed to a session at most once a minute</td>
+            <td><strong>V4</strong></td>
+            <td>T2, T3</td>
+            <td>Per-session per-minute inbox batching oracle (short notice count &amp; minute-mark cadence + correlated handover claim and owning inbox read for exact message-ID membership and body access).</td>
+            <td>Five distinct messages arriving for one session within a single minute produce one short written handover notice aligned to the minute mark carrying the <strong>exact count (5)</strong> (per <code>handover_notice.rs</code>, the short written notice carries count while IDs stay internal), AND the <strong>correlated handover claim and owning inbox read</strong> return <strong>complete membership of all 5 exact message IDs and accessible bodies</strong>.</td>
+            <td>Wake/notify the session 5 separate times within one minute, deliver off-mark, misreport the count on the written notice, OR drop any of the 5 message IDs at the <strong>handover claim / owning inbox read boundary</strong>: fails red even when one short notice arrives.</td>
+            <td><ex-badge tone="note">Built (DEL-04); wording &amp; Hegel membership floor planned</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R19</strong> (serves <strong>U8</strong>)<br>Message for an existing non-running session waits until it runs (unless expired)</td>
+            <td><strong>V4</strong></td>
+            <td>T2, T3</td>
+            <td>Idle/unloaded session hold oracle (bounded by <code>R1</code>/<code>R24</code> expiry).</td>
+            <td>Deliver message to an existing idle/unloaded session, then start/load it before expiry: message is handed over then; never refused as unknown.</td>
+            <td>Refuse existing idle session as unknown or drop waiting row before load/expiry: fails red.</td>
+            <td><ex-badge tone="note">Built (DEL-04); formal V4 open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R20</strong> (serves <code>link-calls/U10</code>)<br>Central re-offers unacknowledged messages only on Router reconnect</td>
+            <td><strong>V4</strong></td>
+            <td>T2, T3</td>
+            <td>Reconnect-only re-offer protocol oracle.</td>
+            <td>Drop an acknowledgement frame on an unbroken live connection: Central sends zero timer-based resends while connected; on reconnect, Central re-offers every unacked message it holds for that Mac.</td>
+            <td>Timer-resend an unacked offer on a live unbroken connection, or omit an unacked message on reconnect: Tier 3 <code>Turmoil</code> fails red.</td>
+            <td><ex-badge tone="note">Partial (Directed turmoil 0.7.2 reconnect re-offer exists; dropped-ack Hegel+Turmoil planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R21</strong> (serves <strong>N2</strong> only) &amp; <strong>R26</strong> (serves <strong>N2</strong>, <strong>N3</strong>)<br>Real recorded commits with zero test code, exact process/store/provider bindings, production untouched; later change voids affected observations</td>
+            <td><strong>V5</strong></td>
+            <td>T1, T4</td>
+            <td>Recorded commit manifest, no-test-code archive/bundle checks (<code>central-foundation/V10</code>), exact <code>V5</code> preflight bindings, named provider scope (<strong>Claude and Cursor</strong>, <code>messages/design-decisions.ts:139–147</code>), before/after production Router <strong>PID plus process start time</strong> (stable OS process identity per <code>messages/design.ts:208, 221–222</code>) on both Macs, and voiding rule (<code>D10</code>).</td>
+            <td>Deployed Worker bundles, launched native Central binary, both Routers, and both Sign-in builds match recorded commits (same Central commit on both hosts) and pass no-test-code scans; <strong>every started process is matched to its recorded process identity, build, own state folder with empty mail and credential stores for that pair, bound port, bound sessions, and named agent programs (Claude and Cursor)</strong>; existing production Router <strong>PID and process start time</strong> stay identical before and after on both Macs; any post-run code change marks affected observations void.</td>
+            <td>Launch debug binary with test-support feature, swap agent program, reuse non-empty mail/credential store or production Router state, restart a production Router (including the <strong>same-PID / different-start-time</strong> PID-reuse negative on either Mac), or mismatch Central commit across hosts: <code>V5</code> fails red.</td>
+            <td><ex-badge tone="note">Partially observed on a03; formal V5 preflight receipt open for a02 &amp; a03</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R22</strong> (serves <strong>N2</strong>; <code>D8</code>)<br>Every pass condition is read strictly through product interfaces</td>
+            <td><strong>V6</strong> (Cloudflare) &amp; <strong>V7</strong> (Tokio)</td>
+            <td>T4, T5</td>
+            <td>Product-interface-only audit rule (sender/recipient requests, Sign-in replies, Router operator reads; zero direct SQL/log/test-observer shortcuts).</td>
+            <td>Every assertion in <code>V6</code> and <code>V7</code> cites its product read endpoint; facts lacking a product reader are delegated explicitly to Tier 2/3 permanent tests rather than faked in staging.</td>
+            <td>Prove a staging pass from direct SQLite/log inspection or an untied preexisting notice (as caught in PR #441 review): fails <code>R22</code> audit red.</td>
+            <td><ex-badge tone="note">Partial (a03 narrow forward DM; formal V6/V7 &amp; cold-start scripts open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R23</strong> (serves <strong>N2</strong>; <code>D7</code>, <code>D9</code>)<br>One send and its reply followed end-to-end across a gap-free covered stream (Claude &amp; Cursor sessions)</td>
+            <td><strong>V6</strong> (Cloudflare) &amp; <strong>V7</strong> (Tokio)</td>
+            <td>T4, T5</td>
+            <td>Unique body correlation across send, outbox row/request ID, Central message ID, sender status, recipient inbox row + stored expiry, completed notice write, gap-free stream slice on named <strong>Claude and Cursor</strong> sessions, inbox body read, and reverse reply with matching <code>in-reply-to</code>.</td>
+            <td>For named <strong>Claude and Cursor</strong> sessions, all links in the forward chain and reverse reply chain tie to the exact unique body/message ID over a gap-free stream (completed write, not queued write or echo), and sender reads <code>Seen</code>.</td>
+            <td>Pass with only a queued notice, a stream gap, a drained outbox lacking Router-side proof, an untied preexisting notice, or an unverified provider swap: fails red.</td>
+            <td><ex-badge tone="note">Partial (a03 narrow forward DM proved; reverse reply &amp; gap-free notice stream open)</ex-badge> The 2 December narrow live <code>a03</code> receipt proved a forward send, sender <code>Seen</code>, and recipient inbox read with matching message ID and body hash in a model-free session; correlated reverse reply (<code>in-reply-to</code>), gap-free notice-stream coverage across Claude &amp; Cursor sessions, formal <code>V6</code> (<code>DEL-05</code>), and <code>a02</code> Tokio (<code>V7</code> / <code>DEL-06</code>) remain open. Open nuance: Claude steered-notice long-answer truncation (<code>a3d2c3215</code>) awaits owner priority ruling.</td>
+          </tr>
+          <tr>
+            <td><strong>R24</strong> (serves <strong>N2</strong>; <code>initiative/D8</code>)<br>Expired message to unloaded reloadable session writes no notice, stays hidden from inbox, settles <code>delivered, not seen</code></td>
+            <td><strong>V6</strong> (Cloudflare) &amp; <strong>V7</strong> (Tokio)</td>
+            <td>T3, T4, T5</td>
+            <td>Post-expiry non-delivery &amp; inbox-hiding rule + control ordinary message proving session can receive notices.</td>
+            <td>Unloaded reloadable session receives message while unloaded, waits past stored expiry, then loads and receives an ordinary control message: zero notice for expired message over covered stream, Router marks <code>NotSeen</code> and hides it from <code>message_inbox</code>, and sender reads <code>delivered, not seen</code> with zero waiting reasons.</td>
+            <td>Write notice after stored expiry, expose expired row in <code>message_inbox</code>, or test against a closed/unreceivable session: fails red.</td>
+            <td><ex-badge tone="risk">Open (formal V6/V7 leg &amp; Turmoil sim pending)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R25</strong> (serves <strong>N2</strong>)<br>Renewed link proven in force by a fresh authorized request after old end time</td>
+            <td><strong>V6</strong> (Cloudflare) &amp; <strong>V7</strong> (Tokio)</td>
+            <td>T3, T4, T5</td>
+            <td>Unbroken connection + starting end time + strictly later renewed end time + Central clock (no secrets).</td>
+            <td>Fresh authorized sender status request sent after old end time (with margin) and before new end time on the same unbroken connection returns Central's live status answer.</td>
+            <td>Count a heartbeat, refusal, cached answer, or reconnected link as proof of renewal: fails red.</td>
+            <td><ex-badge tone="risk">Open (formal V6/V7 leg pending)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R27</strong> (serves <strong>N4</strong>; <code>D7</code>)<br>Nonexistent session refused by receiving Mac; first real send precedes any central session record</td>
+            <td><strong>V6</strong> (Cloudflare) &amp; <strong>V7</strong> (Tokio)</td>
+            <td>T3, T4, T5</td>
+            <td>Transient stopgap check (<code>D6</code>/<code>D7</code>) + sender refusal-reason visibility.</td>
+            <td>Send to absent well-formed session ID on enrolled connected Mac yields Central ID, Mac save+refusal leaving nothing pending/no notice, and sender reading <code>refused, unknown session</code>; first send to real recipient occurs before recipient sends anything to Central.</td>
+            <td>Drop refusal reason when printing sender status (as caught 24 Nov), or let recipient touch Central before first real send: fails red.</td>
+            <td><ex-badge tone="note">PR #428 fixed reason display; formal V6/V7 open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R28</strong> (serves <strong>N2</strong>; <code>D10</code>)<br>Two explicit conditional restart legs: (1) Router-B owed-<code>Seen</code> restart (<code>V6</code> &amp; <code>V7</code>) and (2) Tokio Central pending-due-row restart (<code>V7</code> only)</td>
+            <td><strong>V6</strong> (Cloudflare: Leg 1) &amp; <strong>V7</strong> (Tokio: Leg 1 + Leg 2)</td>
+            <td>T3, T4, T5</td>
+            <td>Witnessable checkpoint contract (<code>D10</code>): (Leg 1) Router-B saved owed <code>Seen</code> → replay → exact <code>ReceiptResults</code> cardinality &amp; <code>Recorded</code> → sender <code>Seen</code> &amp; 1 notice; (Leg 2) Tokio Central pending due row before stop → settled after restart.</td>
+            <td><strong>Leg 1 — Router B restart (<code>V6</code> &amp; <code>V7</code>):</strong> Router B stopped with one <code>Seen</code> receipt durably saved and owed → reopened on same state → replays exact <code>Seen</code> receipt on new connection → retires ONLY after <code>ReceiptResults</code> on that connection with replay's correlation ID, <strong>exact cardinality = 1 result per receipt sent</strong>, and <code>Recorded</code> at the replayed position → sender reads <code>Seen</code> → exactly one notice across the covered stream. <em>Not-claimed condition:</em> if checkpoint or covered stream cannot be witnessed live, record explicitly as <code>"not claimed"</code> and hold in Tier 3 recovery tests.<br><strong>Leg 2 — Tokio Central restart (<code>V7</code> only):</strong> Tokio Central restarted while a due row is observed pending → row observed settled after restart. <em>Not-claimed condition:</em> if pending due row cannot be observed before stop, leave Tokio Central restart out of the pass list (idle restart is never credited).</td>
+            <td>(Leg 1) Retire owed receipt on mismatched correlation ID, extra/short <code>ReceiptResults</code> cardinality (<code>!= 1</code> per receipt sent), or non-<code>Recorded</code> slot; omit sender <code>Seen</code> readback; emit duplicate notice after restart; or claim Router-B restart after stopping an idle Router. (Leg 2) Claim Tokio Central restart without observing a pending due row before stop or without seeing it settled after: fails red.</td>
+            <td><ex-badge tone="risk">Open (Tier 3 crash injection unbuilt; both staging restart legs conditional)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped directly to <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>D1 central layout and pushed mail</strong></td>
+            <td><code>references/d1-central-mail.md</code> (<code>--d1-harness</code>, <code>--d1-readback</code>, <code>--d1-plan</code>)</td>
+            <td>Three enrolled native-backed debug Hosts: offline/reopened held mail, same-ID replay, 20-item online inbox timing, settled-store readback. Final Push, failure cuts, retention, and O5/O6 staging stay open.</td>
+            <td>Owned debug Hosts &amp; temp roots torn down; production untouched.</td>
+            <td><ex-badge tone="note">Partial Tokio driver (O5/O6 staging open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Cross-machine</strong></td>
+            <td><code>references/cross-machine.md</code> (<code>node verification/run.ts</code> exits 2)</td>
+            <td>Retained non-import cross-machine behavior cases waiting for deliverable C to wire onto the new path.</td>
+            <td>N/A until deliverable C.</td>
+            <td><ex-badge tone="risk">Unavailable until deliverable C</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Central staging</strong></td>
+            <td><code>references/central-staging.md</code> (<code>verification/run.ts</code> exits 2)</td>
+            <td>Two-Mac staging harness awaiting deliverable C.</td>
+            <td>N/A until deliverable C.</td>
+            <td><ex-badge tone="risk">Unavailable until deliverable C</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>M1 two-Mac DM on <code>a03</code> Cloudflare pair</strong> <em>(needed)</em></td>
+            <td><em>Needed:</em> cold-start script with <code>--help</code>; readiness via <code>V5</code> commit/no-test-code manifest + both debug Routers <code>connected</code> + prod Router PID snapshot</td>
+            <td>Drives <code>V6</code> legs 1–6 strictly through product interfaces (<code>R22</code>, <code>R23</code>): send + reply with <code>in-reply-to</code> tied to unique body over gap-free stream, <code>UnknownSession</code> refusal (<code>R27</code>), expired unloaded-session non-delivery + control send (<code>R24</code>), renewed link post-deadline status read (<code>R25</code>), and conditional Router-B restart (<code>R28</code>).</td>
+            <td>Stops only owned debug Routers &amp; synthetic sessions; verifies prod Router PID identical before/after; writes evidence outside Git.</td>
+            <td><ex-badge>Needed · Lasting</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>M1 two-Mac DM on <code>a02</code> Tokio private-network pair</strong> <em>(needed)</em></td>
+            <td><em>Needed:</em> cold-start script with <code>--help</code> sharing identical <code>V6</code>/<code>V7</code> assertions against private-network Tokio Central + Node Sign-in pair</td>
+            <td>Drives identical <code>V7</code> legs on the second Mac's private-network pair (same Central commit as <code>a03</code> per <code>R26</code>), plus conditional Tokio Central due-row restart when witnessed.</td>
+            <td>Stops only owned debug processes; verifies prod Router PID untouched; retains private evidence outside Git.</td>
+            <td><ex-badge>Needed · Lasting</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Resolve open <code>DEL-03</code> departures (multi-frame flush within minute window for <code>&gt;64</code> messages, 15m sender push notification, batched per-minute outcome summary) and settle <code>DEL-04</code> inbox-read-before-notice &amp; Claude steered-notice priority questions</td>
+            <td>Product + Tier 1/2</td>
+            <td><code>R6</code>, <code>R9</code>, <code>R13</code>, <code>R23</code> · <code>V3</code>, <code>V6</code>, <code>V7</code></td>
+            <td>Lasting</td>
+            <td>Mac Lead + Owner / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build pure Rust <code>hegeltest</code> outbox &amp; inbox state-machine PBT with independent oracle, structural compound rules, 6-state <code>R11</code> coverage floor, and red/restore guard probes</td>
+            <td>Tier 2</td>
+            <td><code>R1</code>, <code>R3</code>–<code>R20</code> · <code>V2</code>, <code>V3</code>, <code>V4</code></td>
+            <td>Lasting</td>
+            <td>Mac / Uplift Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Expand the existing directed <code>turmoil 0.7.2</code> baseline in <code>crates/switchboard-central-link-test</code> into <strong>randomized <code>Hegel</code> + <code>Turmoil</code> network/clock/crash campaigns</strong> over real SQLite + Tokio proving the full 15m outbox expiry vs answer-lost fault matrix (<code>R9</code>/<code>R10</code>), abrupt Router kill between durable SQLite keep and ack (<code>R15</code>/<code>R17</code>/<code>R28</code>), reconnect-only re-offer (<code>R20</code>), same-Mac routing (<code>R14</code>), and unloaded-session expiry (<code>R1</code>/<code>R19</code>/<code>R24</code>)</td>
+            <td>Tier 3</td>
+            <td><code>R1</code>, <code>R3</code>, <code>R8</code>–<code>R10</code>, <code>R14</code>, <code>R15</code>, <code>R17</code>, <code>R19</code>, <code>R20</code>, <code>R24</code>, <code>R28</code> · <code>V2</code>, <code>V3</code>, <code>V4</code></td>
+            <td>Lasting</td>
+            <td><code>codex-router</code> Uplift Track</td>
+          </tr>
+          <tr>
+            <td>Execute formal <code>V5</code>/<code>V6</code>/<code>V7</code> runs on both <code>a03</code> Cloudflare and <code>a02</code> Tokio pairs (once <code>DEL-09</code> unblocks <code>a02</code>) + land lasting cold-start <code>verify-codex-router</code> two-Mac DM journeys (fixing PR #441's untied-notice defects)</td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>R21</code>–<code>R28</code> · <code>V5</code>, <code>V6</code>, <code>V7</code> (<code>DEL-05</code>, <code>DEL-06</code>)</td>
+            <td>Lasting</td>
+            <td>Verifier + Staging/Mac Leads / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Codex provider message handover &amp; staging proof (M3 <code>DEL-07</code>, <code>DEL-08</code>, closing <code>A1</code> for Codex after <code>decision-mailbox-seen-and-expiry.html#D12</code>)</td>
+            <td>Tier 3 &amp; Tier 4</td>
+            <td><code>R3</code>, <code>R23</code> · <code>DEL-07</code>, <code>DEL-08</code></td>
+            <td>Lasting</td>
+            <td>M3 Harness / Mac Lead / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>0 / 7</code> deliverables formally accepted; full <code>V6</code> (<code>a03</code>) and <code>V7</code> (<code>a02</code> Tokio) proofs pending</td>
+            <td>Only a narrow 2 December <code>a03</code> forward DM receipt (send, sender <code>Seen</code>, recipient inbox read) has passed; correlated reverse reply (<code>in-reply-to</code>), gap-free notice-stream coverage, formal <code>V6</code> (<code>DEL-05</code>), and <code>a02</code> private-network staging (<code>V7</code> / <code>DEL-06</code>, awaiting <code>staging/DEL-09</code> readiness) remain open.</td>
+            <td>Staging + Mac + Central Leads</td>
+          </tr>
+          <tr>
+            <td>Expanded <code>Hegel</code>+<code>Turmoil</code> crash-between-keep-and-ack &amp; 15m expiry fault matrix unbuilt</td>
+            <td><code>crates/switchboard-central-link-test</code> already runs directed <code>turmoil 0.7.2</code> reconnect re-offer and 15-minute partition cases (<code>loss_cases.rs:189</code>, <code>recovery_cases.rs:412</code>), but randomized <code>Hegel</code>+<code>Turmoil</code> campaigns, abrupt Router kill between SQLite keep and ack (<code>R15</code>/<code>R17</code>/<code>R28</code>), and the full 15m outbox expiry vs answer-lost fault matrix are not yet built; live staging cannot reliably hit the narrow kill-between-keep-and-ack window on demand.</td>
+            <td><code>codex-router</code> Uplift Track</td>
+          </tr>
+          <tr>
+            <td><code>DEL-03</code> source departures (<code>&gt;64</code> frame stall, missing 15m sender notification, missing 1-min outcome batch summary)</td>
+            <td>Recorded in 24 Nov source audit at <code>5835d9a86</code>; requires product fixes before <code>V3</code> and <code>DEL-03</code> can accept.</td>
+            <td>Mac Lead (<code>DEL-03</code>)</td>
+          </tr>
+          <tr>
+            <td>Owner rulings open on Claude steered-notice long-answer truncation (<code>a3d2c3215</code>) &amp; inbox-read-before-notice <code>Seen</code></td>
+            <td>Steered notice cut a 20,000-line plain Claude answer to ~84% (while tool-call turns completed 20/20); reading inbox before notice currently marks <code>Seen</code> without owner sign-off.</td>
+            <td>Owner (see <a href="decision-mailbox-seen-and-expiry.html">decision page</a>) + Mac Lead</td>
+          </tr>
+          <tr>
+            <td>Transient machine-only session check (<code>D6</code> / <code>R4</code> / <code>R27</code>) &amp; non-Claude harnesses (Cursor steer refusal, Codex <code>DEL-07</code>/<code>DEL-08</code>)</td>
+            <td>M1 proofs validate the message path, not central-owned session creation (owned by <code>sessions</code>); Cursor non-steer refusal and Codex handover remain unobserved on staging.</td>
+            <td>M2 <code>sessions</code> Lead &amp; M3 <code>harness-contract</code> / <code>messages</code> Leads</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

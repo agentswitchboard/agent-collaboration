@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Isolated notices and cadence · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>Isolated notices and cadence · Verification design</h1>
+    <p><strong>Milestone:</strong> M2 · Autonomous Agents (<code>DEL-01</code>) · <strong>5-Tier Verification Design (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> agents configure persistent notice cadence via <code>SetNoticeCadence</code> (enforcing <code>MAX(retry_ms, ceil)</code> retry backoff and bounded per-mark fanout), receive stored board notices cleanly on ready Mac sessions within the same mark under explicit per-session probe shares and separate direct-vs-notice pass budgets (<code>O2</code>), and preserve exact pre-/post-image crash continuity across both hosts without any bad or stalled notice delaying healthy sessions.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Honest current reality (0 / 1 deliverables accepted):</strong> Two bounded implementation/test slices have shipped on <code>codex-router</code> <code>origin/main</code>: (1) <code>0464cf2e0</code> (<strong>PR #498</strong>, Slice 1: <code>notice_cadence_set</code> on <code>/mcp/coordination</code> &amp; CLI, Mac board-notice handover, <code>O2</code> same-mark fairness &amp; restart E2E in <code>board_notice_fairness.rs</code> &amp; <code>handover_task.rs</code>); and (2) <code>10e66917e</code> (<strong>PR #503</strong>, Slice 2: Central per-window <code>O2</code> isolation with migration <code>0019</code> moving notice windows onto per-subject <code>notice_window/&lt;window_id&gt;</code> attempt records, whose Tokio and Workerd test sources exercise a damaged window alongside a healthy recipient firing in the same pass — credited strictly from source inspection with no fresh runtime receipt claimed here). Formal Lead verification and acceptance for <code>DEL-01</code> remain <strong>open</strong> (<code>0/1</code> accepted; joined &amp; staging proof also depends on <code>wakes/DEL-02</code>) pending client handover integration, Tier 2 independent-oracle Hegel PBT, Tier 3 per-cell <code>Turmoil</code> randomized healthy-only baseline comparisons &amp; exact pre-/post-image <code>SIGKILL</code> reopen across both hosts, two-Mac (<code>Mac A ↔ Mac B</code>) staging readback, and Tier 5 cold-start journey registration.</p>
+      <p><strong>5-Tier Verification Plan (Planned Uplift — Building on PR #498):</strong> Covers all 1 Need (<code>N1</code>), 1 Rule (<code>R1</code>), 1 Realization (<code>M1</code>), and 1 Check (<code>V1</code>; 1 exact local check-to-rule pair): (1) Tier 1 core Rust unit tests for <code>MAX(retry_ms, ceil)</code> below-/equal-/above-floor clamping, per-mark probe-share math (<code>left / waiting</code>), and failing-owner error classification (e.g., empty board notice <code>InboxCustodyError</code>), (2) Tier 2 pure Rust <code>Hegel</code> PBT over cadence persistence, retry floors, rotating start-cursor fairness, separate direct-vs-notice pass budgets, and <code>O2</code> poison-pill isolation queues against an independent pure spec oracle, (3) Tier 3 <code>Hegel</code> + <code>Turmoil</code> deterministic same-mark fairness &amp; burst/reconnect simulation (independent simulator vs real-host per-cell floors, compared against a healthy-only baseline with a 1-mark-delay wrong-build mutant) plus dual-host (<code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code>) exact pre-/post-image <code>SIGKILL</code> recovery, (4) Tier 4 real cross-Mac (<code>Mac A ↔ Mac B</code>) board-notice handover &amp; staging readback, and (5) Tier 5 a planned cold-start <code>verify-codex-router</code> M2 <code>notices</code> journey.</p>
+      <p><strong>Explicit N/A boundaries:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>notices</code> is a pure Rust Central dispatch and Mac <code>/mcp/coordination</code> + CLI backend subsystem with no browser UI.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>notices</code> governs <code>SetNoticeCadence</code> persistence, <code>MAX(retry_ms, ceil)</code> retry clamping, explicit per-mark probe shares and separate direct-vs-notice budgets, <code>O2</code> poison-pill &amp; stalled-session isolation, and Mac board-notice handover (<code>R1</code>, <code>M1</code>, <code>V1</code>). Every tier is declared explicitly below.</p>
+
+    <ex-mermaid id="nt-tiers-diagram" data-width="canvas" label="Five-tier verification map for Isolated notices and cadence"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust Unit<br/>MAX(retry_ms, ceil) below/eq/above, probe_deadline<br/>left/waiting, failing-owner errors (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel)<br/>Same-mark fairness, cursor rotation, separate<br/>direct vs notice budgets vs independent pure oracle"]
+  t3["Tier 3: Hegel + Turmoil &amp; Dual-Host PBT<br/>Per-cell floors: healthy-baseline same-mark bound +<br/>exact pre/post-image SIGKILL on Tokio &amp; Workerd"]
+  t4["Tier 4: Cross-Mac Staging &amp; CLI/MCP E2E<br/>Mac A to Mac B board-notice handover,<br/>/mcp/coordination notice_cadence_set (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>Planned cold-start M2 notices journey<br/>over /mcp/coordination and unified CLI"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit Tests</td>
+            <td>Rust <code>cargo test</code>.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — pure Rust Central notice dispatch and Mac <code>/mcp/coordination</code> + CLI backend with no browser UI.</em></td>
+            <td>Exact <code>MAX(retry_ms, ceil)</code> backoff clamping at below-floor (<code>retry_ms &lt; ceil</code>), equal-floor (<code>retry_ms == ceil</code>), and above-floor (<code>retry_ms &gt; ceil</code>) boundaries, <code>probe_deadline</code> equal-share arithmetic (<code>left / waiting</code> clamped by each session's <code>latest</code> deadline, e.g. <code>HALF_MARK = 30 s</code> for 2 waiting sessions per <code>0464cf2e0:handover_task.rs</code>), failing-owner refusal classification (e.g. empty board notice refused with <code>InboxCustodyError</code>), and <code>SetNoticeCadence</code> validation on <code>/mcp/coordination</code> &amp; CLI.</td>
+            <td><strong>Shipped Slice 1:</strong> PR #498 (<code>0464cf2e0</code>) landed <code>notice_cadence_set</code> on <code>/mcp/coordination</code> &amp; CLI, Mac board-notice handover, and local <code>O2</code> same-mark fairness &amp; restart tests (<code>board_notice_fairness.rs</code>); formal <code>DEL-01</code> acceptance stays open.</td>
+            <td><ex-badge tone="note">Slice 1 shipped (PR #498); 0/1 DEL accepted</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> pure cadence &amp; <code>O2</code> fairness/progress state machine</td>
+            <td>Generates arbitrary compound multi-session workloads verifying cadence persistence, below-/equal-/above-floor <code>MAX(retry_ms, ceil)</code> retries, per-mark probe-share budgets (<code>left / waiting</code>) guaranteeing same-mark delivery to every ready healthy recipient, pass-to-pass start-cursor rotation, separate direct-work vs board-notice budgets alternating first turn (<code>board_pass_first</code>), and poison-pill isolation against an <strong>independently written pure spec oracle</strong> (zero production helper imports), recording seeds and independently tabulated expected response, exact effects, and state at every step.</td>
+            <td><strong>Unbuilt (Planned):</strong> No pure <code>hegeltest</code> campaign covering same-mark progress bounds, rotating start cursors, and separate direct-vs-notice budgets against an independent oracle exists yet.</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br><code>Hegel</code> + <code>Turmoil</code> &amp; Dual-Host Storage PBT</td>
+            <td>Rust <code>hegeltest</code> + <strong><code>Turmoil</code></strong> deterministic network/burst/reconnect simulator (driving the production Central notice dispatch &amp; Mac <code>HandoverTask</code> path) + real <strong><code>Tokio+SQLite</code></strong> &amp; persistent local <strong><code>Workerd DO/SQLite</code></strong> (independent simulator vs real-host per-cell floors)</td>
+            <td>(1) <strong>Same-mark progress bound vs healthy-only baseline:</strong> interleaves stalled/poison-pill notices (e.g. <code>StallsReady</code> session sorting first, stalled direct session, malformed/empty notice failing at its actual owner) with healthy ready sessions across bursts and reconnects; compares exact per-recipient handovers delivered <strong>by the first eligible minute mark / progress deadline</strong> against a healthy-only baseline run (never accepting eventual delivery after a 1-mark stall);<br>(2) <strong>Central dual-host exact pre-/post-image crash recovery (<code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code>):</strong> strictly for Central-owned transactions (<code>SetNoticeCadence</code> persistence AND Central per-window <code>O2</code> failure/delivery writes, migration <code>0019</code>), recording which local <code>workerd</code> process owns the persistent DO store and reporting hosted-eviction limits separately, runs separate mid-write fault, pre-commit barrier placed explicitly <strong>after a dependent write and before commit</strong> + unclean <code>SIGKILL</code> of the <strong>actual owning Central writer process</strong> with independent OS exit evidence + <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact <strong>pre-image</strong>, and post-commit reply-withheld durable commit barrier + unclean <code>SIGKILL</code> of the <strong>actual owning Central writer process</strong> + <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong>, followed by single-effect idempotent retry convergence;<br>(3) <strong>Mac local handover crash &amp; <code>NotKnown</code> suppression recovery (<code>board_notice_handover</code>):</strong> strictly on the Mac Router local SQLite inbox store (per <code>10e66917e:board_notice_handover_task.rs</code> &amp; <code>board_notice_handover.rs</code>), proves exact local <code>Waiting</code> pre-image before claim commit and, when the Mac Router dies with a durable <code>Writing { attempt }</code> claim and no conclusive external write receipt, proves exact <code>Writing</code> claim image on first read-only same-root reopen BEFORE recovery, followed by <code>RecoverWriting</code> recording <strong><code>NotKnown</code> and suppressing any re-offer (zero second write that could duplicate the notice)</strong>.</td>
+            <td><strong>Bounded source on <code>origin/main</code> + Planned Uplift:</strong> Local fairness/restart E2E landed in PR #498 (<code>0464cf2e0</code>), and PR #503 (<code>10e66917e</code>) shipped Central per-window <code>O2</code> isolation with migration <code>0019</code> whose Tokio &amp; Workerd test sources exercise a damaged window alongside a healthy recipient firing in the same pass (source inspection only; no fresh runtime receipt claimed here). Joined client handover, randomized healthy-only baseline comparisons, per-cell <code>Turmoil</code>, and dual-host exact pre-/post-image <code>SIGKILL</code> reopen remain unbuilt/planned.</td>
+            <td><ex-badge tone="note">Partial (PR #498 &amp; PR #503 bounded source; Turmoil, baseline &amp; SIGKILL planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real Cross-Mac &amp; Staging E2E</td>
+            <td>Real compiled Router &amp; Central across <code>Mac A ↔ Mac B</code> staging over <code>/mcp/coordination</code> &amp; unified CLI.<br><em><code>Bombadil</code> browser UI E2E PBT: <strong>N/A</strong> — backend agent notice delivery pipeline with no browser UI.</em></td>
+            <td>Real cross-Mac (<code>Mac A ↔ Mac B</code>) board-notice handover to ready sessions within the first eligible mark, <code>/mcp/coordination</code> <code>notice_cadence_set</code> &amp; CLI parity, persistence across Router/Central restarts, and live staging readback confirming exact notice delivery and zero silent drops (depends on <code>wakes/DEL-02</code> joined delivery path).</td>
+            <td><strong>Partial / Open:</strong> Local E2E landed in PR #498 (<code>0464cf2e0</code>); real two-Mac (<code>Mac A ↔ Mac B</code>) staging readback remains unrun/open behind <code>wakes/DEL-02</code>.</td>
+            <td><ex-badge tone="note">Partial (Local PR #498; two-Mac staging open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>A planned lasting cold-start M2 <code>notices</code> journey exercising <code>notice_cadence_set</code> on <code>/mcp/coordination</code> &amp; CLI, <code>O2</code> same-mark non-blocking delivery, and cross-Mac board-notice handover with owned cleanup.</td>
+            <td><strong>Needed / Planned:</strong> Zero cold-start M2 <code>notices</code> journeys exist in <code>verify-codex-router/SKILL.md</code> today.</td>
+            <td><ex-badge>Needed · Planned</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (O2 Same-Mark Progress Bounds, Per-Cell Floors &amp; Exact Pre-/Post-Image Crash Separation)</summary>
+      <ul>
+        <li><strong>Derived <code>O2</code> per-mark budget &amp; independent progress deadline (from <code>0464cf2e0:board_notice_fairness.rs</code> &amp; <code>handover_task.rs</code>):</strong> Every minute mark (<code>60 s</code>) enforces: (a) each waiting session's readiness probe receives strictly its equal share <code>probe_deadline = min(now + left / waiting, session.latest)</code> (e.g., <code>HALF_MARK = 30 s</code> with 2 waiting sessions), so an earlier-sorted stalled session never prevents a ready healthy recipient from receiving its board notice <strong>within the same mark</strong>; (b) consecutive passes rotate the starting session to the session after the prior pass's start; (c) direct-message handover and board-notice handover maintain <strong>separate per-pass budgets</strong> and alternate which runs first (<code>board_pass_first</code>) so stalled direct work never starves board notices (and vice versa); (d) every failure (e.g., empty notice refused with <code>InboxCustodyError</code>, or stalled/bad notice) is classified and recorded at the <strong>actual failing owner</strong>.</li>
+        <li><strong>Pure Tier 2 generators &amp; structural compound rules (strictly in-memory, zero <code>assume()</code> starvation):</strong> Generates compound schedules against an <strong>independently written pure spec oracle (zero production helper imports)</strong> recording seeds and independently tabulated expected response, exact effects, and state at every step: (a) stalled/poison-pill session sorting first ahead of <code>N</code> ready healthy sessions compared directly against an identical <strong>healthy-only baseline</strong>, asserting identical per-recipient handover counts by the first eligible mark / progress bound; (b) stalled direct session running concurrently with ready board-notice recipients across alternating passes; (c) below-floor (<code>retry_ms &lt; ceil</code>), equal-floor (<code>retry_ms == ceil</code>), and above-floor (<code>retry_ms &gt; ceil</code>) retries while session lowers cadence below <code>ceil</code>; (d) burst exceeding bounded fanout cap proving cursor rotation and exact per-recipient progress bound. Minimum <code>&gt;= 300</code> sequences with nonzero per-cell assertion floors across every compound race. Zero SQLite/DO/network faults are placed in Tier 2.</li>
+        <li><strong>Tier 3 independent per-cell floors &amp; exact pre-/post-image crash discipline (strictly separated from Tier 2):</strong> Simulator and real-host denominators stay strictly independent, counting a scenario <strong>only after its planned barrier and deciding assertion have run</strong>: (a) <strong><code>Turmoil</code> simulator cells</strong> (driving the real Central notice dispatch &amp; Mac <code>HandoverTask</code> path): <code>&gt;= 5</code> assertion-bearing hits per cell across <code>{stalled_first_same_mark_vs_baseline, stalled_direct_separate_notice_budget, poison_pill_owner_classified, retry_below_equal_above_floor, burst_cursor_rotation, reconnect_no_silent_drop}</code>; (b) <strong>Central dual-host transaction matrix (explicit valid <code>(check=V1, operation_family, store_owner=Central_notice_writer, participating_central_host, fault_cut)</code> tuples — excluding Mac-local handover):</strong> across <strong>BOTH</strong> <code>Tokio+SQLite</code> and persistent local <code>Workerd DO/SQLite</code> (recording which local <code>workerd</code> process owns the persistent DO store and explicitly reporting hosted-eviction limits separately), <code>&gt;= 3</code> assertion-bearing hits per <code>(operation ∈ {SetNoticeCadence, central_per_window_O2_failure_and_delivery_write} × host ∈ {Tokio, Workerd} × fault_cut ∈ {mid_write_fault, pre_commit_SIGKILL, post_commit_reply_withheld_SIGKILL})</code> cell. At the <strong>pre-commit cut</strong>, the barrier stops explicitly <strong>after a dependent write and before commit</strong>, records independent OS exit evidence of the <strong>actual owning Central writer process</strong> (no orderly shutdown, no supervisor-only kill while writer survives), and runs the <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact <strong>pre-image</strong>; at the <strong>post-commit cut</strong>, the barrier stops at a durable commit barrier with reply withheld, records independent OS exit evidence of the <strong>actual owning Central writer process</strong>, and runs the <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong> (cadence rows, per-window <code>O2</code> failure classification &amp; delivery-window rows), followed by single-effect idempotent retry convergence; (c) <strong>Mac local handover crash &amp; <code>NotKnown</code> recovery cells (<code>board_notice_handover</code>; store owner = Mac Router local SQLite inbox writer; participating Central host = N/A Mac-local):</strong> per <code>10e66917e:crates/switchboard-message-custody/src/board_notice_handover_task.rs</code> &amp; <code>board_notice_handover.rs</code>, the Mac owns the durable <code>Writing { attempt }</code> claim on one side of the external session write and row-by-row settlement on the other (NOT a Central dual-host single-effect retry). Require <code>&gt;= 3</code> assertion-bearing hits per cut: <em>(i) pre-claim <code>SIGKILL</code></em> (after dependent write, before <code>commit_board_notice_handoffs</code> commits) → independent OS exit of Mac writer + first read-only reopen before recovery asserting exact <code>Waiting</code> pre-image and zero external write attempted; <em>(ii) post-claim / mid-external-write <code>SIGKILL</code></em> (after durable <code>Writing { attempt }</code> claim commits, before a conclusive write receipt settles) → independent OS exit of Mac writer + <strong>first read-only same-root reopen BEFORE recovery asserting exact durable <code>Writing { attempt }</code> claim image</strong>, followed by outcome-specific recovery (<code>recover_board_notice_writing</code> / <code>BoardNoticeEvent::RecoverWriting</code>) proving the row settles to <strong><code>NotKnown</code> and suppresses any re-offer (asserting zero second external write that could duplicate the notice!)</strong>; and <em>(iii) proven non-write settlement error</em> (<code>DefinitelyNotWritten</code> / <code>SteerNotInjected</code> / <code>SteerRefused</code> whose return-to-<code>Waiting</code> commit fails) proving in-process retry returns to <code>Waiting</code> while unclean death before return settles <code>Writing</code> to <code>NotKnown</code> with zero duplicate write.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate in isolated scratch: (1) <strong>delay a healthy session's board-notice delivery by 1 minute mark while still eventually delivering every ID</strong> (proving eventual delivery cannot pass the same-mark progress bound!), (2) share one budget between direct and board-notice passes so a stalled direct session starves board notices, (3) disable pass-to-pass start-cursor rotation or abort loop on first bad notice, (4) use raw <code>retry_ms</code> instead of <code>MAX(retry_ms, ceil)</code> at below-floor retry, (5) misclassify or drop failing-owner record (e.g. accept empty board notice instead of <code>InboxCustodyError</code>), (6) break Central pre-/post-image <code>SIGKILL</code> cuts on <code>SetNoticeCadence</code> or per-window <code>O2</code> failure/delivery rows, OR <strong>re-offer / issue a second external write on Mac restart after a durable <code>Writing</code> claim with no conclusive receipt instead of recording <code>NotKnown</code> and suppressing re-offer</strong>; verify <code>V1</code> turns red on every mutation and restores green on revert.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N1</code>), rule (<code>R1</code>), realization (<code>M1</code>), and planned check (<code>V1</code>) from <code>notices/design.ts</code> (<strong>1 exact local check-to-rule pair, 0 extras</strong>) is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule, Need &amp; Realization</th>
+            <th scope="col">Planned Check &amp; Deliverable</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>N1</strong>; realized by <strong>M1</strong>; governed by <code>initiative/D87</code>)<br>Notice cadence (<code>SetNoticeCadence</code>, <code>MAX(retry_ms, ceil)</code>, bounded per-mark fanout) and <code>O2</code> bad-notice / stalled-session isolation protect delivery across sessions</td>
+            <td><strong>V1</strong> (<code>DEL-01</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td><code>SetNoticeCadence</code> persistence + <code>MAX(retry_ms, ceil)</code> below-/equal-/above-floor clamping + derived <code>O2</code> same-mark probe-share bound (<code>left / waiting</code>), cursor rotation, separate direct-vs-notice pass budgets, and failing-owner classification (<code>0464cf2e0:board_notice_fairness.rs</code> &amp; <code>handover_task.rs</code>) + exact pre-/post-image crash oracle.</td>
+            <td>(1) Session configures cadence via <code>notice_cadence_set</code> on <code>/mcp/coordination</code> and CLI; Central enforces <code>MAX(retry_ms, ceil)</code> across below-/equal-/above-floor retries and persists exact cadence &amp; per-window <code>O2</code> failure/delivery rows across restarts and Tier 3 Central dual-host per-cell mid-write fault, pre-commit <code>SIGKILL</code> (exact pre-image on first read-only reopen before retry), and post-commit reply-withheld <code>SIGKILL</code> (exact complete post-image on first read-only reopen before retry, then single-effect idempotent retry) on both Tokio+SQLite and persistent local Workerd DO/SQLite;<br>(2) With a stalled session sorting first, a stalled direct-message session, or a malformed/empty notice failing at its actual failing owner (<code>InboxCustodyError</code>), every ready healthy recipient receives its exact expected board-notice IDs <strong>within the same first eligible mark / progress bound</strong> matching the healthy-only baseline (never merely eventually on a later mark), with start-cursor rotation across passes and separate direct-vs-notice pass budgets;<br>(3) On Mac local <code>board_notice_handover</code> (local SQLite inbox writer), stored board notices arriving on a Mac whose session is ready hand over cleanly across <code>Mac A ↔ Mac B</code> with zero silent drops, AND if the Mac Router suffers unclean <code>SIGKILL</code> with a durable <code>Writing { attempt }</code> claim and no conclusive write receipt, first read-only reopen before recovery verifies the exact <code>Writing</code> claim image and recovery records <strong><code>NotKnown</code> while suppressing any re-offer (zero second write)</strong>.</td>
+            <td><strong>Delay a healthy recipient's delivery by 1 minute mark while still eventually delivering all IDs</strong>, starve board notices behind a stalled direct session, abort dispatch on a bad notice, drop below-floor <code>MAX(retry_ms, ceil)</code> clamping, misclassify or silently drop a failing-owner notice, lose/corrupt Central cadence or per-window <code>O2</code> state across pre-/post-commit <code>SIGKILL</code>, <strong>re-offer / emit a second write on Mac restart after a durable <code>Writing</code> claim with no conclusive receipt instead of settling to <code>NotKnown</code></strong>, or silently drop a board notice on Mac handover: <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">PR #498 (0464cf2e0) &amp; PR #503 (10e66917e, mig 0019) bounded source; DEL-01 ACC open (0/1) — joined/staging depends on wakes/DEL-02</ex-badge> PR #503 ships Central per-window <code>O2</code> isolation with migration <code>0019</code> and Tokio/Workerd damaged-window test sources (source inspection only; no fresh runtime receipt claimed here); joined client handover, pure independent-oracle Hegel, Tier 3 per-cell <code>Turmoil</code> randomized healthy-only baseline suite + dual-host exact pre-/post-image <code>SIGKILL</code> reopen, two-Mac staging readback (blocked on <code>wakes/DEL-02</code> joined path), and Tier 5 script remain open.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped against <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>. No M2 <code>notices</code> cold-start journey exists yet; the planned journey is declared explicitly below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>M2 <code>notices</code> cold-start journey</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing cold-start script with <code>--help</code>; readiness via Router <code>/mcp/coordination</code> ServiceManifest v4 health + Central Tokio/Workerd health check</td>
+            <td>Configures notice cadence cold via <code>/mcp/coordination</code> and unified CLI, verifies persistence across restart, triggers an <code>O2</code> stalled/failing notice ahead of healthy board notices, and confirms exact same-mark board-notice handover on a ready session across <code>Mac A ↔ Mac B</code> matching healthy-only timing with zero silent drop.</td>
+            <td>Stops owned Router &amp; Central processes, removes temp SQLite/DO roots, verifies pre-existing production Router untouched (recording qualified executable path, <code>--router-root</code>, <strong>PID + process start time</strong> — never PID alone — paired with a <strong>same-PID / different-birth-time negative control</strong> where a mutated PID-only checker falsely reports unchanged identity and is failed by the negative-control harness while the healthy PID + start-time checker detects replacement), and writes evidence outside Git.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Build pure Rust <code>hegeltest</code> suite covering <code>SetNoticeCadence</code>, below-/equal-/above-floor <code>MAX(retry_ms, ceil)</code>, same-mark probe-share bounds (<code>left / waiting</code>), cursor rotation, separate direct-vs-notice budgets, and <code>O2</code> failing-owner classification against an independent pure oracle</td>
+            <td>Tier 2</td>
+            <td><code>R1</code> · <code>V1</code></td>
+            <td>Lasting</td>
+            <td>M2 / Central Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build Tier 3 per-cell <code>Hegel</code> + <code>Turmoil</code> healthy-baseline same-mark fairness &amp; 1-mark-delay mutant suite + Central dual-host (<code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code>) mid-write + exact pre-/post-image <code>SIGKILL</code> reopen proof (<code>SetNoticeCadence</code> &amp; per-window <code>O2</code> failure/delivery writes) + Mac local <code>board_notice_handover</code> <code>Writing</code>-claim crash → <code>NotKnown</code> suppression proof</td>
+            <td>Tier 3</td>
+            <td><code>R1</code> · <code>V1</code></td>
+            <td>Lasting</td>
+            <td>M2 / Central &amp; Mac Leads / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Run real two-Mac (<code>Mac A ↔ Mac B</code>) staging board-notice handover E2E (after <code>wakes/DEL-02</code> joined delivery lands) and add lasting cold-start M2 <code>notices</code> script to <code>verify-codex-router/SKILL.md</code></td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>N1</code>, <code>R1</code> · <code>V1</code></td>
+            <td>Lasting</td>
+            <td>Cross-Family Verifier + M2 Lead / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>0 / 1</code> deliverable formally accepted (<code>DEL-01</code>) &amp; joined/staging dependency on <code>wakes/DEL-02</code></td>
+            <td>Slice 1 landed in PR #498 (<code>0464cf2e0</code>) and Slice 2 landed in PR #503 (<code>10e66917e</code>: Central per-window <code>O2</code> isolation with migration <code>0019</code> and Tokio/Workerd damaged-window test sources — source inspection only, no fresh runtime receipt claimed here); independent Verifier/Reviewer audit, joined client handover, Tier 2/3 randomized healthy-only baseline PBT uplift, and staging proof (blocked on <code>wakes/DEL-02</code>) remain open.</td>
+            <td>M2 Lead + Cross-Family Verifier</td>
+          </tr>
+          <tr>
+            <td>No Tier 2 independent-oracle Hegel suite, Tier 3 per-cell <code>Turmoil</code> + dual-host exact pre-/post-image <code>SIGKILL</code> reopen matrix, or hosted DO eviction proof</td>
+            <td>Current proof sources in PR #498 (<code>0464cf2e0</code>) and PR #503 (<code>10e66917e</code>) cover bounded local Mac fairness and Central per-window isolation without randomized burst/poison-pill interleavings, healthy-only baseline comparisons, or dual-host hard-kill reopen; local Workerd process kill remains distinct from Cloudflare hosted DO eviction limits.</td>
+            <td>Central Lead (<code>DEL-01</code>)</td>
+          </tr>
+          <tr>
+            <td>No two-Mac (<code>Mac A ↔ Mac B</code>) staging readback or cold-start Tier 5 <code>verify-codex-router</code> script</td>
+            <td>Planned staging and cold-start M2 <code>notices</code> journey await <code>wakes/DEL-02</code> joined delivery and have not been authored or executed yet.</td>
+            <td>Verifier + M2 Lead</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

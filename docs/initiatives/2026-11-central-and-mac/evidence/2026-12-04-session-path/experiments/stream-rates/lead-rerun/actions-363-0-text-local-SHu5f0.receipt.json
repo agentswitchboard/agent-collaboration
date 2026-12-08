@@ -1,0 +1,1624 @@
+{
+  "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round9/native/runs/actions-363-0-text-local-SHu5f0",
+  "phase": "actions",
+  "rate": 363,
+  "merge": 0,
+  "shape": "text",
+  "link": "local",
+  "samples": 20,
+  "fault": "",
+  "loadStart": [
+    3.76806640625,
+    4.23681640625,
+    5.17919921875
+  ],
+  "actions": [
+    {
+      "iteration": 0,
+      "name": "char",
+      "first": 22,
+      "settled": 22,
+      "at": 1796456035046,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "line40",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456035090,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "up",
+      "first": 8,
+      "settled": 8,
+      "at": 1796456035134,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456035142,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "end",
+      "first": 61,
+      "settled": 61,
+      "at": 1796456035182,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "switchB",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456035247,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "switchA",
+      "first": 35,
+      "settled": 35,
+      "at": 1796456035274,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "palette",
+      "first": 42,
+      "settled": 42,
+      "at": 1796456035310,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "escapeArm",
+      "first": 38,
+      "settled": 38,
+      "at": 1796456035384,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 0,
+      "name": "interrupt",
+      "first": 31,
+      "settled": 52,
+      "at": 1796456035423,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "char",
+      "first": 22,
+      "settled": 22,
+      "at": 1796456035656,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456035693,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456035733,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "down",
+      "first": 12,
+      "settled": 13,
+      "at": 1796456035748,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "end",
+      "first": 66,
+      "settled": 66,
+      "at": 1796456035781,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "switchB",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456035851,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "switchA",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456035877,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "palette",
+      "first": 35,
+      "settled": 35,
+      "at": 1796456035904,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "escapeArm",
+      "first": 30,
+      "settled": 30,
+      "at": 1796456035981,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 1,
+      "name": "interrupt",
+      "first": 31,
+      "settled": 65,
+      "at": 1796456036011,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "char",
+      "first": 25,
+      "settled": 25,
+      "at": 1796456036392,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456036432,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "up",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456036471,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "down",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456036489,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "end",
+      "first": 61,
+      "settled": 61,
+      "at": 1796456036524,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "switchB",
+      "first": 28,
+      "settled": 28,
+      "at": 1796456036589,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "switchA",
+      "first": 29,
+      "settled": 29,
+      "at": 1796456036621,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "palette",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456036650,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "escapeArm",
+      "first": 37,
+      "settled": 37,
+      "at": 1796456036713,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 2,
+      "name": "interrupt",
+      "first": 32,
+      "settled": 55,
+      "at": 1796456036750,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "char",
+      "first": 22,
+      "settled": 22,
+      "at": 1796456037266,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456037302,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "up",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456037340,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456037361,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "end",
+      "first": 60,
+      "settled": 60,
+      "at": 1796456037400,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "switchB",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456037464,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "switchA",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456037485,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "palette",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456037512,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "escapeArm",
+      "first": 37,
+      "settled": 37,
+      "at": 1796456037576,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 3,
+      "name": "interrupt",
+      "first": 32,
+      "settled": 53,
+      "at": 1796456037613,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "char",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456037806,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "line40",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456037835,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456037874,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "down",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456037888,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "end",
+      "first": 66,
+      "settled": 66,
+      "at": 1796456037924,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "switchB",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456037995,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "switchA",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456038016,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "palette",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456038048,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "escapeArm",
+      "first": 31,
+      "settled": 31,
+      "at": 1796456038113,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 4,
+      "name": "interrupt",
+      "first": 31,
+      "settled": 60,
+      "at": 1796456038144,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "char",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456038491,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "line40",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456038520,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "up",
+      "first": 12,
+      "settled": 12,
+      "at": 1796456038557,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "down",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456038570,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "end",
+      "first": 67,
+      "settled": 67,
+      "at": 1796456038609,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "switchB",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456038679,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "switchA",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456038705,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "palette",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456038731,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "escapeArm",
+      "first": 37,
+      "settled": 37,
+      "at": 1796456038796,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 5,
+      "name": "interrupt",
+      "first": 29,
+      "settled": 63,
+      "at": 1796456038834,
+      "load": 3.76806640625
+    },
+    {
+      "iteration": 6,
+      "name": "char",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456039313,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456039342,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "up",
+      "first": 7,
+      "settled": 7,
+      "at": 1796456039386,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456039393,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "end",
+      "first": 65,
+      "settled": 65,
+      "at": 1796456039431,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456039499,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "switchA",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456039519,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "palette",
+      "first": 34,
+      "settled": 34,
+      "at": 1796456039546,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "escapeArm",
+      "first": 36,
+      "settled": 36,
+      "at": 1796456039625,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 6,
+      "name": "interrupt",
+      "first": 33,
+      "settled": 68,
+      "at": 1796456039661,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "char",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456039836,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "line40",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456039877,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "up",
+      "first": 8,
+      "settled": 8,
+      "at": 1796456039919,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456039927,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "end",
+      "first": 65,
+      "settled": 65,
+      "at": 1796456039966,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "switchB",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456040035,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "switchA",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456040062,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "palette",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456040095,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "escapeArm",
+      "first": 31,
+      "settled": 31,
+      "at": 1796456040160,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 7,
+      "name": "interrupt",
+      "first": 37,
+      "settled": 59,
+      "at": 1796456040191,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "char",
+      "first": 16,
+      "settled": 16,
+      "at": 1796456040498,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456040535,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "up",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456040573,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "down",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456040586,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "end",
+      "first": 60,
+      "settled": 60,
+      "at": 1796456040624,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "switchB",
+      "first": 28,
+      "settled": 28,
+      "at": 1796456040687,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "switchA",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456040715,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "palette",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456040741,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "escapeArm",
+      "first": 31,
+      "settled": 31,
+      "at": 1796456040807,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 8,
+      "name": "interrupt",
+      "first": 36,
+      "settled": 52,
+      "at": 1796456040838,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "char",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456041274,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456041307,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456041352,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "down",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456041366,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "end",
+      "first": 65,
+      "settled": 65,
+      "at": 1796456041399,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456041467,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "switchA",
+      "first": 34,
+      "settled": 34,
+      "at": 1796456041487,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "palette",
+      "first": 30,
+      "settled": 30,
+      "at": 1796456041521,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "escapeArm",
+      "first": 35,
+      "settled": 35,
+      "at": 1796456041582,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 9,
+      "name": "interrupt",
+      "first": 54,
+      "settled": 54,
+      "at": 1796456041622,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "char",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456041748,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "line40",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456041777,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "up",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456041814,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456041827,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "end",
+      "first": 64,
+      "settled": 64,
+      "at": 1796456041865,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "switchB",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456041933,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "switchA",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456041954,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "palette",
+      "first": 39,
+      "settled": 39,
+      "at": 1796456041988,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "escapeArm",
+      "first": 35,
+      "settled": 35,
+      "at": 1796456042071,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 10,
+      "name": "interrupt",
+      "first": 30,
+      "settled": 52,
+      "at": 1796456042106,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "char",
+      "first": 24,
+      "settled": 24,
+      "at": 1796456042365,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456042410,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456042449,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "down",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456042463,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "end",
+      "first": 66,
+      "settled": 66,
+      "at": 1796456042497,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456042566,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "switchA",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456042586,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "palette",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456042619,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "escapeArm",
+      "first": 30,
+      "settled": 30,
+      "at": 1796456042684,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 11,
+      "name": "interrupt",
+      "first": 39,
+      "settled": 54,
+      "at": 1796456042714,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "char",
+      "first": 22,
+      "settled": 22,
+      "at": 1796456043113,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456043151,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "up",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456043190,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "down",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456043203,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "end",
+      "first": 64,
+      "settled": 64,
+      "at": 1796456043239,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456043307,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "switchA",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456043328,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "palette",
+      "first": 31,
+      "settled": 31,
+      "at": 1796456043361,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "escapeArm",
+      "first": 35,
+      "settled": 35,
+      "at": 1796456043425,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 12,
+      "name": "interrupt",
+      "first": 31,
+      "settled": 53,
+      "at": 1796456043460,
+      "load": 3.62646484375
+    },
+    {
+      "iteration": 13,
+      "name": "char",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456043994,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "line40",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456044027,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456044065,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456044079,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "end",
+      "first": 59,
+      "settled": 59,
+      "at": 1796456044117,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "switchB",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456044179,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "switchA",
+      "first": 42,
+      "settled": 42,
+      "at": 1796456044198,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "palette",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456044240,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "escapeArm",
+      "first": 30,
+      "settled": 30,
+      "at": 1796456044302,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 13,
+      "name": "interrupt",
+      "first": 37,
+      "settled": 53,
+      "at": 1796456044333,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "char",
+      "first": 17,
+      "settled": 17,
+      "at": 1796456044548,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456044580,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "up",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456044619,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456044632,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "end",
+      "first": 62,
+      "settled": 62,
+      "at": 1796456044670,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456044736,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "switchA",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456044756,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "palette",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456044789,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "escapeArm",
+      "first": 35,
+      "settled": 35,
+      "at": 1796456044853,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 14,
+      "name": "interrupt",
+      "first": 30,
+      "settled": 52,
+      "at": 1796456044888,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "char",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456045246,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "line40",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456045275,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456045312,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456045326,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "end",
+      "first": 64,
+      "settled": 64,
+      "at": 1796456045365,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456045432,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "switchA",
+      "first": 31,
+      "settled": 31,
+      "at": 1796456045452,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "palette",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456045483,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "escapeArm",
+      "first": 39,
+      "settled": 39,
+      "at": 1796456045541,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 15,
+      "name": "interrupt",
+      "first": 32,
+      "settled": 65,
+      "at": 1796456045580,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "char",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456046079,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456046121,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "up",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456046160,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "down",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456046173,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "end",
+      "first": 65,
+      "settled": 65,
+      "at": 1796456046207,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "switchB",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456046275,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "switchA",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456046296,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "palette",
+      "first": 31,
+      "settled": 31,
+      "at": 1796456046328,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "escapeArm",
+      "first": 36,
+      "settled": 36,
+      "at": 1796456046390,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 16,
+      "name": "interrupt",
+      "first": 31,
+      "settled": 52,
+      "at": 1796456046427,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "char",
+      "first": 24,
+      "settled": 24,
+      "at": 1796456046608,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "line40",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456046650,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "up",
+      "first": 12,
+      "settled": 12,
+      "at": 1796456046686,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456046698,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "end",
+      "first": 66,
+      "settled": 66,
+      "at": 1796456046736,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456046806,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "switchA",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456046826,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "palette",
+      "first": 25,
+      "settled": 25,
+      "at": 1796456046859,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "escapeArm",
+      "first": 36,
+      "settled": 36,
+      "at": 1796456046916,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 17,
+      "name": "interrupt",
+      "first": 36,
+      "settled": 58,
+      "at": 1796456046952,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "char",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456047277,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "line40",
+      "first": 22,
+      "settled": 22,
+      "at": 1796456047305,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "up",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456047344,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "down",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456047357,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "end",
+      "first": 64,
+      "settled": 64,
+      "at": 1796456047395,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456047462,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "switchA",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456047482,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "palette",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456047515,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "escapeArm",
+      "first": 37,
+      "settled": 37,
+      "at": 1796456047573,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 18,
+      "name": "interrupt",
+      "first": 31,
+      "settled": 53,
+      "at": 1796456047610,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "char",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456048066,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "line40",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456048104,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "up",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456048142,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456048155,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "end",
+      "first": 59,
+      "settled": 59,
+      "at": 1796456048194,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "switchB",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456048257,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "switchA",
+      "first": 28,
+      "settled": 28,
+      "at": 1796456048277,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "palette",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456048305,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "escapeArm",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456048370,
+      "load": 3.896484375
+    },
+    {
+      "iteration": 19,
+      "name": "interrupt",
+      "first": 30,
+      "settled": 52,
+      "at": 1796456048403,
+      "load": 3.896484375
+    }
+  ],
+  "completed": 20,
+  "ok": true,
+  "loadEnd": [
+    3.896484375,
+    4.24560546875,
+    5.1708984375
+  ]
+}

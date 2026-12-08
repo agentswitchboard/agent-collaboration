@@ -1,0 +1,178 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Before the bad event."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Before the bad event."
+        }
+      }
+    },
+    {
+      "capture": "e3-0-before"
+    },
+    {
+      "event": {
+        "id": "bad_0003",
+        "created": "$T",
+        "type": "session.synthetic",
+        "data": {
+          "sessionID": "ses_exp0001",
+          "text": "bad id",
+          "description": "Synthetic with bad id"
+        }
+      },
+      "raw": true,
+      "delay": 0
+    },
+    {
+      "wait": 1000
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1,
+          "text": "Update one after the bad event."
+        }
+      }
+    },
+    {
+      "capture": "e3-1-after-update-one",
+      "delay": 1000
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_glob_e3",
+          "name": "glob"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_glob_e3",
+          "input": {
+            "pattern": "src/**/*.ts"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "e3-2-after-tool-called",
+      "delay": 1000
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "keys": [
+        "End"
+      ]
+    },
+    {
+      "capture": "e3-3-after-scroll-keys",
+      "delay": 800
+    },
+    {
+      "event": {
+        "type": "session.step.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "finish": "stop",
+          "cost": 0,
+          "tokens": {
+            "input": 2500,
+            "output": 500,
+            "reasoning": 100,
+            "cache": {
+              "read": 1000,
+              "write": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.succeeded",
+        "data": {}
+      }
+    },
+    {
+      "capture": "e3-4-after-execution-succeeded",
+      "delay": 1500
+    }
+  ],
+  "name": "S3e3",
+  "sessionID": "ses_exp0001"
+}

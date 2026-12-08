@@ -1,0 +1,129 @@
+controller	profile	outage_ms	history	reverse	valid	first_p50_ms	first_p90_ms	first_never	stable_p50_ms	stable_p90_ms	stable_never	exit	wall_ms
+quinn-cubic	phone	5000	none	off	400	176	556	0	569	3346	0	0	755
+quinn-cubic	worse	5000	none	off	400	785	1059	0	3545	11814	0	0	855
+quinn-cubic	phone	5000	none	on	400	439	661	0	2058	6371	0	0	1006
+quinn-cubic	worse	5000	none	on	400	951	5635	0	8679	21478	21	0	1206
+quinn-cubic	phone	5000	capped	off	400	2062	2671	0	6464	18926	15	0	1618
+quinn-bbr	phone	5000	none	off	400	176	481	0	482	2549	0	0	779
+quinn-cubic	phone	5000	capped	on	400	2484	4957	0	7001	17501	2	0	1895
+quinn-bbr	phone	5000	none	on	400	389	508	0	1093	4338	0	0	989
+quinn-cubic	worse	5000	capped	off	400	2174	6391	0	17976		92	0	1513
+quinn-bbr	worse	5000	none	off	400	670	803	0	4542	13514	0	0	857
+quinn-cubic	worse	5000	capped	on	400	5555	7291	0	21145		154	0	1977
+quiche-cubic	phone	5000	none	off	400	178	490	0	490	3087	0	0	485
+quinn-bbr	worse	5000	none	on	400	716	1240	0	5399	20282	0	0	1308
+quiche-cubic	phone	5000	none	on	400	419	496	0	1818	10126	0	0	932
+quiche-cubic	phone	5000	capped	off	400	1878	2336	0	5752	18230	10	0	1140
+quiche-cubic	worse	5000	none	off	400	704	1355	0	4975	18144	4	0	621
+quiche-cubic	phone	5000	capped	on	400	1600	2213	0	6809	20999	29	0	1755
+quiche-cubic	worse	5000	none	on	400	704	1185	0	10539		48	0	1353
+quiche-cubic	worse	5000	capped	off	400	3282	6062	0	16914		115	0	1043
+quinn-bbr	worse	5000	capped	off	400	768	1283	0			277	0	5071
+quiche-bbr2	phone	5000	none	off	400	179	491	0	484	3216	0	0	526
+quiche-bbr2	phone	5000	none	on	400	435	501	0	1667	9736	0	0	1120
+quinn-bbr	worse	5000	capped	on	400	787	1366	0			311	0	5870
+quiche-cubic	worse	5000	capped	on	400	1378	4886	0			301	0	2142
+quiche-bbr2	worse	5000	none	off	400	742	1095	0	2919	8698	3	0	626
+quiche-bbr2	worse	5000	none	on	400	748	1255	0	8775		41	0	1791
+quinn-bbr	phone	5000	capped	on	400	699	6215	0	14079	19799	1	0	9017
+quiche-bbr2	phone	5000	capped	off	400	2147	3760	0	12456	22359	0	0	3461
+quinn-bbr	phone	5000	capped	off	400	625	1165	0	11794	15721	0	0	9433
+quinn-cubic	phone	10000	none	off	400	176	556	0	569	3441	0	0	787
+quiche-bbr2	worse	5000	capped	off	400	2222	5314	0	25992		176	0	2443
+quinn-cubic	phone	10000	none	on	400	448	877	1	2453	12253	2	0	1059
+quinn-cubic	worse	10000	none	off	400	789	1059	0	3462	14068	4	0	801
+quinn-cubic	phone	10000	capped	off	400	3834	4886	0	8143	19108	6	0	1632
+quiche-bbr2	phone	5000	capped	on	400	645	1010	0	14221	19198	0	0	4955
+quinn-cubic	worse	10000	none	on	400	974	11639	0	11987	26455	40	0	1321
+quinn-cubic	phone	10000	capped	on	400	4836	6237	1	9829	20787	14	0	1975
+quinn-cubic	worse	10000	capped	off	400	2826	11364	9	18260		120	0	1443
+quiche-bbr2	worse	5000	capped	on	400	1044	1638	0	21575		145	0	3526
+quinn-bbr	phone	10000	none	off	400	176	481	0	482	2549	0	0	750
+quinn-bbr	phone	10000	none	on	400	291	505	0	1106	4334	0	0	1013
+quinn-cubic	worse	10000	capped	on	400	4007	14256	1			204	0	1961
+quinn-bbr	worse	10000	none	off	400	670	803	0	4567	13472	0	0	834
+quiche-cubic	phone	10000	none	off	400	178	490	0	490	3087	0	0	531
+quinn-bbr	worse	10000	none	on	400	713	1240	0	5446	20282	0	0	1291
+quiche-cubic	phone	10000	none	on	400	416	496	0	1701	6605	0	0	988
+quiche-cubic	phone	10000	capped	off	400	3600	4491	0	7680	19076	8	0	1201
+quiche-cubic	worse	10000	none	off	400	708	1383	0	4925	22954	18	0	598
+quiche-cubic	phone	10000	capped	on	400	3343	4249	0	8535	23108	28	0	1857
+quiche-cubic	worse	10000	none	on	400	713	1337	0	10934		47	0	1526
+quiche-cubic	worse	10000	capped	off	400	1784	10651	4	17751		135	0	1044
+quiche-bbr2	phone	10000	none	off	400	179	491	0	484	3300	0	0	527
+quiche-cubic	worse	10000	capped	on	400	1618	9246	0			299	0	2115
+quiche-bbr2	phone	10000	none	on	400	413	499	0	1482	6280	0	0	1181
+quinn-bbr	phone	10000	capped	off	400	961	6245	0	12213	17627	4	0	7713
+quiche-bbr2	worse	10000	none	off	400	749	1095	0	2911	8920	4	0	549
+quinn-bbr	phone	10000	capped	on	400	9571	11823	2	21047	25674	17	0	7995
+quinn-bbr	worse	10000	capped	off	400	1401	5738	0			271	0	7547
+quinn-bbr	worse	10000	capped	on	400	1652	12818	4			309	0	7911
+quinn-cubic	phone	2000	none	off	400	176	546	0	542	2653	0	0	767
+quiche-bbr2	worse	10000	none	on	400	707	844	0	8896	25849	36	0	1723
+quinn-cubic	phone	2000	none	on	400	384	589	0	1448	4957	0	0	914
+quiche-bbr2	phone	10000	capped	off	400	3456	5973	0	14574	24442	4	0	3401
+quiche-bbr2	worse	10000	capped	off	400	2214	8962	0	27902		195	0	2370
+quinn-cubic	phone	2000	capped	off	400	1665	2038	0	6162	20191	7	0	1495
+quinn-cubic	worse	2000	none	off	400	689	975	0	3909	10163	0	0	819
+quiche-bbr2	worse	10000	capped	on	400	1891	3139	0	19956		130	0	3272
+quinn-cubic	worse	2000	none	on	400	860	1904	0	6295	17731	12	0	1084
+quiche-bbr2	phone	10000	capped	on	400	1438	2454	0	14704	21011	0	0	4667
+quinn-cubic	phone	2000	capped	on	400	872	2520	0	5496	15488	10	0	1739
+quinn-bbr	phone	2000	none	off	400	176	481	0	482	2549	0	0	807
+quinn-bbr	phone	2000	none	on	400	389	508	0	1093	4361	0	0	937
+quinn-cubic	worse	2000	capped	off	400	1119	3238	0	13410		91	0	1386
+quinn-bbr	worse	2000	none	off	400	670	803	0	4441	13551	0	0	817
+quinn-cubic	worse	2000	capped	on	400	1275	1994	0	14715		124	0	1768
+quiche-cubic	phone	2000	none	off	400	178	490	0	490	3087	0	0	507
+quinn-bbr	worse	2000	none	on	400	718	1243	0	5499	20022	0	0	1193
+quiche-cubic	phone	2000	none	on	400	432	500	0	1874	9837	0	0	898
+quiche-cubic	phone	2000	capped	off	400	1528	1775	0	5419	16519	4	0	1121
+quiche-cubic	worse	2000	none	off	400	701	1085	0	4768	15027	2	0	666
+quinn-bbr	phone	2000	capped	off	400	456	509	0	12462	15541	0	0	4010
+quiche-cubic	phone	2000	capped	on	400	839	1512	0	6031	18476	18	0	1672
+quinn-bbr	worse	2000	capped	off	400	733	1299	0			355	0	3962
+quinn-bbr	phone	2000	capped	on	400	467	510	0	12852	17362	0	0	4427
+quiche-cubic	worse	2000	none	on	400	713	947	0	10321		52	0	1335
+quiche-cubic	worse	2000	capped	off	400	1073	3070	0	15189		124	0	1076
+quiche-bbr2	phone	2000	none	off	400	179	491	0	484	3216	0	0	533
+quiche-bbr2	phone	2000	none	on	400	435	501	0	1667	9736	0	0	1010
+quiche-bbr2	worse	2000	none	off	400	746	1066	0	2991	11476	0	0	577
+quinn-bbr	worse	2000	capped	on	400	775	1386	0			357	0	4707
+quiche-cubic	worse	2000	capped	on	400	1019	1685	0			306	0	2136
+quinn-cubic	phone	30000	none	off	400	176	556	0	569	3398	0	0	735
+quiche-bbr2	worse	2000	none	on	400	747	1255	0	8799		42	0	1615
+quiche-bbr2	phone	2000	capped	off	400	1851	2107	0	11861	21369	0	0	3244
+quinn-cubic	phone	30000	none	on	400	513	28734	37			229	0	1083
+quiche-bbr2	worse	2000	capped	off	400	1046	1647	0	24146		168	0	2438
+quinn-cubic	phone	30000	capped	off	400	23852	28161	9			300	0	1567
+quinn-cubic	worse	30000	none	off	400	786	1059	0	3431	14768	3	0	800
+quiche-bbr2	worse	2000	capped	on	400	1024	1568	0	23151		155	0	3412
+quinn-cubic	worse	30000	none	on	400	1285	25804	8	21909		182	0	1228
+quiche-bbr2	phone	2000	capped	on	400	637	998	0	14356	19597	1	0	4474
+quinn-bbr	phone	30000	none	off	400	176	481	0	482	2549	0	0	740
+quinn-cubic	phone	30000	capped	on	400	24448	28851	31			366	0	1909
+quinn-cubic	worse	30000	capped	off	400	15427	21249	14			283	0	1531
+quinn-bbr	phone	30000	none	on	400	330	508	0	1099	4315	0	0	1193
+quinn-bbr	worse	30000	none	off	400	670	803	0	4542	13551	0	0	833
+quinn-cubic	worse	30000	capped	on	400	16938	25392	19			335	0	1926
+quiche-cubic	phone	30000	none	off	400	178	490	0	490	3087	0	0	511
+quinn-bbr	worse	30000	none	on	400	719	1243	0	5418	20053	0	0	1449
+quiche-cubic	phone	30000	none	on	400	418	496	0	738	5951	2	0	1230
+quiche-cubic	phone	30000	capped	off	400	21875	26736	0	28144		200	0	1502
+quinn-bbr	worse	30000	capped	on	400			318			399	0	2663
+quiche-cubic	worse	30000	none	off	400	708	6146	0	4975	19865	11	0	725
+quinn-bbr	phone	30000	capped	on	400			300			368	0	4429
+quiche-cubic	worse	30000	capped	off	400	12495	17510	10			210	0	1331
+quiche-cubic	worse	30000	none	on	400	717	8134	0	6886		59	0	1942
+quiche-cubic	phone	30000	capped	on	400	21474	24316	0			232	0	2992
+quiche-bbr2	phone	30000	none	off	400	179	491	0	484	3300	0	0	662
+quinn-bbr	phone	30000	capped	off	400	23827	25874	8			311	0	7230
+quinn-bbr	worse	30000	capped	off	400	16806	21746	18			400	0	6278
+quiche-bbr2	worse	30000	none	off	400	746	1143	0	2998	14351	4	0	639
+quiche-bbr2	phone	30000	none	on	400	413	499	0	1488	6382	0	0	2000
+quiche-cubic	worse	30000	capped	on	400	11056	14831	5			364	0	3474
+quiche-bbr2	worse	30000	none	on	400	707	844	0	8737	25833	36	0	2511
+quiche-bbr2	worse	30000	capped	off	400	11022	18609	4			294	0	2852
+quiche-bbr2	phone	30000	capped	off	400	4652	8360	0	15589	26391	29	0	4667
+quiche-bbr2	worse	30000	capped	on	400	12266	16753	7			262	0	3897
+quiche-bbr2	phone	30000	capped	on	400	4479	8500	0	17282	26490	22	0	6211

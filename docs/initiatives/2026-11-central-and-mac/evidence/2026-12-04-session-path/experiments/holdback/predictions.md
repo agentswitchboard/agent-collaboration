@@ -1,0 +1,9 @@
+# Predictions before measurements
+
+- INFERRED — The bet may hold for one history stream with a small window, reads tied to application consumption, and room in the connection window. I expect it to fail as a general recipe with 32 streams. Aggregate receive credit can be much larger than the individual window and connection credit has no priority reservation.
+- INFERRED — An applied-position window bounds outstanding data during rate changes and application pauses. At 16 KiB it will throttle a phone path because position reports take roughly one RTT to return. A lost report caps progress until a later report repeats or advances the position. A one-shot report can stall.
+- INFERRED — A delivered-rate cap will lag a tenfold drop. In steady state I expect a moderate share to beat the unrestricted tail and finish faster than a 16 KiB applied-position window. If the estimate uses total measured goodput without a probe, cutting the rate can feed back into a lower estimate.
+- INFERRED — Application code must bound offered writes in Way 3 to distinguish flow-control backpressure from acceptance into a local send buffer. An idle application reader makes the distinction measurable.
+- INFERRED — A focus change can stop admission for the old work in every scheme. Reset can discard pending data but cannot recall bytes already sent. Measure how much crosses after the switch and when the new focus becomes useful.
+- INFERRED — An unconditional live tail includes outage time. Post-recovery live delay and recovery time will help explain what happens after connectivity returns.
+- INFERRED — A fourth possibility is one small history batch at a time using the shared local send queue. A combination worth testing is a shared history stream with receiver flow control and a conservative pacing ceiling, at the cost of history head-of-line blocking.

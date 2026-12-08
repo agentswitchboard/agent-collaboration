@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session stream · Verification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a> · <a href="m3-stage-1-design.html">M3 Stage 1 design</a></p>
+<h1>The session stream · Verification</h1>
+<ex-callout id="superseded-2026-12-06" title="This page's prose is older than its records" tone="risk">
+<p>The rules, checks and decisions shown on this page by their ids are current: the typed records were brought up to the M3 and M4 design on 6 December. The prose and pictures around them on this page are older and have not been rewritten yet. For the current explanation read <a href="m3-whole.html">M3, whole</a>, its four parts, <a href="m4-driving.html">M4 · Driving</a> and <a href="m3-m4-deliverables.html">the deliverables</a>.</p>
+</ex-callout>
+
+<p>Rewritten on 1 December 2026 by the M3/M4 Milestone Lead. This is a plan: nothing on this page has been run or observed yet. It replaces the checks of the retired log design (<a href="specification.html#D21">D21</a>).</p>
+
+<ex-callout title="What you will check" tone="tldr">
+  <p><strong>Proposed acceptance line, for you to accept or reword:</strong> you open the TUI and see real Claude, Cursor and Antigravity turns with their commands, output, exit codes and file changes, where a tool that finished late stays in its row; and after a Router restart the same session reads back the same way without the agent starting.</p>
+</ex-callout>
+
+<ex-callout title="What stays unproven, and where it is waiting" tone="risk">
+  <p>The size limits (<a href="specification.html#D22">D22</a>), retention (<a href="specification.html#D23">D23</a>) and doubt triggers (<a href="specification.html#D24">D24</a>) are your choices, so their checks test whichever numbers you pick. Nothing is served live until Stage 2. Codex and Claude's SDK harness are checked in their own milestones after M4. Most journeys below still have to be built; each says so.</p>
+</ex-callout>
+
+<h2 id="recording-path">How real turns become the evidence</h2>
+<p>The checks that matter most are fed by turns recorded on a debug Router, never production. The raw agent messages are kept, so the same recording is replayed through the real harness and the real session hub as many times as the checks need, and the resulting items become the published examples.</p>
+<ex-mermaid id="vd-recording" label="How a recorded real turn feeds the checks"><script type="text/plain">
+flowchart TB
+  live["Debug Router<br/>real Claude Haiku, Cursor Grok, Antigravity Hydrogen turns"]
+  raw["Recorded raw agent messages<br/>kept as test input"]
+  replay["Replay through the real<br/>ACP client harness and session hub<br/>checked by V14, V18, V19"]
+  items["Items and examples<br/>published once, at one revision<br/>checked by V11, V12"]
+  tui["The TUI draws them<br/>through its gateway"]
+  live --> raw --> replay --> items --> tui
+  class live slot1
+  class raw,replay slot2
+  class items slot3
+  class tui slot6
+</script></ex-mermaid>
+
+<h2 id="the-item">The item and its published contract</h2>
+<p data-design-record="V11"></p>
+<p data-design-record="V12"></p>
+
+<h2 id="filling">Agents fill the item; places don't move</h2>
+<p data-design-record="V13"></p>
+<p data-design-record="V14"></p>
+<p data-design-record="V15"></p>
+<p data-design-record="V19"></p>
+
+<h2 id="event-log">The event log, streaming and restarts</h2>
+<p>Rules <a href="specification.html#R34">R34</a> to <a href="specification.html#R41">R41</a> were written on 2 December and have no planned checks yet. Their checks are written after the program design names where each can be observed. The checks of the replaced kept-view design (V16, V17, V18 and V20) were removed with the rules they checked.</p>
+
+<h2 id="journeys-needed">Journeys still to build</h2>
+<p>Each check names the journey that observes it. The project's verification skill (<code>verify-codex-router</code>) has none yet that reads the session item or a watch; recording real turns, the hub's property tests and the retention journey are new and lasting.</p>
+</ex-document>
+</body>
+</html>

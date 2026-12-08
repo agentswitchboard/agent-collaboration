@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The map</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="index.html">The folder</a> · <a href="mac-as-it-is.html">The Mac side as it is</a></p>
+<h1>The map: what we do, in what order, and where</h1>
+<p>Written by the Lead, Monday 23 November 2026, 22:45 Eastern, and kept current through the night; the section "Where it stands" is the latest. Your order tonight: "plan, fix, remediate and build to first message", then "websocket comm for humans". The full detail for agents is <code>respec/for-agents/plan.md</code>.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p><strong>Eleven deliveries in three tracks that run side by side, each ending in something you watch.</strong> (Corrected 06:07, 24 November: this said "one at a time" and the tracks were drawn as a chain. See the note above the picture.) The first four take one message from this Mac to the second Mac on staging, and each one also fixes the code it touches. The next two give people one websocket way in and delete the relay and its TypeScript. The last five finish the remediation. Six of the pieces for the first message are already built; overnight I land them, build the three small missing ones, and remediate as I go.</p>
+</ex-callout>
+
+<h2 id="stands">Where it stands, 24 November, 05:43 Eastern</h2>
+<ex-callout title="A message has crossed between two message systems through central, in a test on this machine. Nothing has run on staging yet." tone="note">
+<p>Deliveries 1, 2 and 3 are built and on main. Sixteen pull requests merged overnight. Both Macs have the same tested commit built as a signed debug build. What is left before a real first message is yours to do, listed under "What needs you".</p>
+</ex-callout>
+<ex-markdown id="stands-table" label="Each delivery: what is on main, how it is known, and what is still open"><script type="text/markdown">
+| Delivery | On main | How it is known | Still open |
+| --- | --- | --- | --- |
+| 1 · A Mac joins | the enroll command; the Router starts its link under ONE state machine; status prints the live line; your token hook | my runs 113 and 173 passed; a test enrolls from a second process while the system runs; the checker read the design and the code | the real Keychain, the browser approval, staging: your watched run. |
+| 2 · An agent sends | send and status on the real link; the outbox row is one state machine; the outbox's minute, batch and recovery are a second state machine (419); "not sent" means it never left | my runs 260, 237 and 621 passed; the checker read each | staging: your watched run |
+| 3 · The other agent receives | the notice wired in; the inbox tool with acknowledge; the test with two complete message systems | my run 277 passed, all three two-system cases; the checker found one real fault, fixed before merging | into a real Claude session and two physical Macs: your watched run |
+| 4 · First message on staging | nothing new is needed | both Macs run commit `da53ebf68`, built and signed; later work on main (including tonight's enrollment state machine) is NOT in the build you watch; the runbook's commands were each confirmed on that build | your sign-in, organization, workspace and approvals; optionally the redeploy of central |
+| 5 · A person connects | central's half: a person on the link, one call, Rust only | the builder's runs on both hosts; the checker read it against the code | sign-in's forward route is built and not merged, with one independent security review (one low finding, fixed for this route): see <a href="delivery-5-a-person-connects.html">delivery 5</a>. A client that reconnects, and staging, are not done |
+| 6 · The relay is gone | the first family of relay calls and its TypeScript are removed (422, about 3,500 lines) | native 611 and Workerd 597 passed; the checker read the removal, asked for one change before merging, and read it again | the other families wait until a person can make those calls over the websocket |
+| 7 · One kind of call | nothing: it changes the wire on both sides | | your ruling M4: see <a href="delivery-7-one-kind-of-call.html">delivery 7</a> |
+| 10 · Every lifecycle is a state machine | the enrollment row (420); device sign-in and saving an approved enrollment (421); retiring an enrollment and renewing its token (423); the enrollment store's worker (425) | each with its table, the shared checker and generated histories; deliberately wrong builds each failed; the checker read each | the session turn (below); central's side of a Mac's connection (in delivery 7). **A survey of every crate at 05:37 found about 40 more lifecycles still kept by hand**, 12 of them stored and written from more than one place: this delivery is about half done. See <a href="every-state-machine.html">every state machine</a> |
+| 8, 9, 11 and the engine | not started | | 9 changes a stored format, so it waits for you to be awake |
+</script></ex-markdown>
+
+<h3 id="found">What the night found that nobody knew at 22:00</h3>
+<p>Six are fixed and on main. The seventh is built and waits for your run. The eighth was found at 05:47 and is only read so far.</p>
+<ex-markdown id="found-table" label="Eight faults, each found by reading code or by joining two pieces"><script type="text/markdown">
+| Found | How |
+| --- | --- |
+| The state machine for start and stop was on main and nothing ran it; a hand-written copy ran instead | reading both before designing delivery 1 |
+| A frame cut off mid-write was reported as never sent, so the message went back to the outbox | writing the outbox's transition table from the code |
+| The piece that starts the message system never gave the inbox its way to write a notice | joining the tools to the notice |
+| The inbox tool hid a kept message once its delivery window closed | the checker reading the pull request against your rule that the inbox keeps a message until it is acknowledged |
+| The new person call made the link protocol depend on the message board | the crate-layer check, after merging main |
+| The status tool said "sent" for a message only claimed for sending | the checker reading the words against the row's states |
+| The Router tells a client "turn completed" before it has finished recording that turn, so a client that starts the next turn at once is refused "provider session is busy". **Not fixed yet**: it is in the Router's connection to the agent programs, not on the message path. Decided: a turn gets an explicit "settling" state, and "turn completed" is told to the client only after the turn is recorded, with a deadline so a stuck write cannot freeze a session. The cost is that "turn completed" arrives one local write later on every turn. It is built as a draft (424). The checker read it and found no way for a session to stay in "settling" for ever; a second, independent review is running. **One limit it has, named:** if the write of a turn's record never answers and never lets go, that one session takes no further turn until the Router restarts. The block is on that session only; a stall that holds the shared store itself can stop other sessions too, and that would be the store failing, not this block. Nothing forces it open, because that would be new machinery and it is yours to ask for. Not merged before you have watched the first message | a test that failed twice in the hosted checks; I had it read instead of rerun, and it is a fault in the product, not in the test |
+| If the part of the Router that owns one session dies while a turn is running, a client watching that session is told nothing. On the next event for that session it learns the session is not loaded, with no end for the turn and no reason. **Not fixed, and on main today.** What a client should be told when a turn is lost is a public signal, so a reading and one proposal come to you before anything is built | the checker asked what a watching client sees when the session fix ends a broken owner; the builder read the recovery code and stopped |
+</script></ex-markdown>
+
+<h2 id="who">Who does what now</h2>
+<ex-markdown id="who-table" label="One Lead, one checker, one helper"><script type="text/markdown">
+| Who | Does |
+| --- | --- |
+| The Lead (me) | owns this map, every design page and every step, for the Mac, central and sign-in |
+| The checker (was the Central Lead) | gets one page and one change per step and answers "holds" or "does not hold", naming your rule and the place |
+| The helper (the Opus session that built sign-in) | facts about staging and sign-in; builds in sign-in when I commission it |
+| Builders | one per piece of work, started and stopped by me |
+</script></ex-markdown>
+
+<h2 id="map">The map</h2>
+<ex-callout title="Redrawn 06:07, 24 November: three tracks side by side, not a chain" tone="note">
+<p>Until this morning this picture was a chain of five boxes, each waiting on the one before, and the page said "one at a time". That was my reading, not your words. You said "1. remediation and path to messages. 2. websocket comm for humans", and remediation means removing the cruft: the typed relay and its TypeScript, hand-written lifecycles, crates without clear boundaries. Nothing in the code makes one track wait for another. Overnight only the first track and the remediation it touched were worked; the other two started late.</p>
+</ex-callout>
+<ex-mermaid id="key" label="What the three colours mean"><script type="text/plain">
+flowchart LR
+  k1["On main"]
+  k2["Partly built,<br/>being worked now"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+
+<h3>Track 1 · The path to the first message</h3>
+<p>Built and on main. Your run on staging is the proof.</p>
+<ex-mermaid id="path-track" label="Track 1 · The path to the first message: built; your run on staging is the proof"><script type="text/plain">
+flowchart LR
+  d1["1 · A Mac joins"] --> d2["2 · An agent sends"] --> d3["3 · The other<br/>agent receives"] --> d4(["4 · First message,<br/>two Macs, staging:<br/>YOUR RUN"])
+  class d1,d2,d3 slot1
+  class d4 slot2
+</script></ex-mermaid>
+
+<h3>Track 2 · Websocket for humans, and the typed relay and its TypeScript removed</h3>
+<ex-mermaid id="people-track" label="Track 2 · Websocket for humans, and the typed relay and its TypeScript removed"><script type="text/plain">
+flowchart LR
+  p1["Central admits a person<br/>and answers a call"]
+  p2["Sign-in authenticates<br/>and passes the socket on:<br/>built, not merged"]
+  p3["A command-line client<br/>that connects<br/>and reconnects"]
+  p4["Each relay family moved<br/>onto the socket and its<br/>TypeScript deleted:<br/>1 of 4 gone"]
+  p5["The generated contract<br/>file between central<br/>and sign-in"]
+  p1 --> p3
+  p2 --> p3
+  p3 --> p4 --> p5
+  class p1 slot1
+  class p2,p3,p4 slot2
+  class p5 slot3
+</script></ex-mermaid>
+
+<h3>Track 3 · Remediation of the code itself</h3>
+<p>None of these waits on another track. Only "sessions prove who they are" waits on "one kind of call".</p>
+<ex-mermaid id="cruft-track" label="Track 3 · Remediation of the code itself; none of these waits on another track"><script type="text/plain">
+flowchart LR
+  r1["Every lifecycle a<br/>state machine:<br/>40 done, about 41 not"]
+  r2["One kind of call<br/>on the link"]
+  r3["Sessions prove<br/>who they are"]
+  r4["Stored times<br/>are numbers"]
+  r5["Boundaries are crates;<br/>the Host holds no logic"]
+  r2 --> r3
+  class r1 slot2
+  class r2,r3,r4,r5 slot3
+</script></ex-mermaid>
+<ex-markdown id="tracks-table" label="Each track: what is being worked right now, and what waits on you"><script type="text/markdown">
+| Track | Being worked now | Waits on you |
+| --- | --- | --- |
+| 1 · Path to the first message | nothing; it is built | your enrollment of both Macs and the watched run |
+| 2 · Websocket for humans, TypeScript removed | the command-line client (started 06:05); the workspace calls moved onto the socket with their relay form deleted (started 06:05); sign-in's route waits for its last test run | nothing to start; the contract file's fate (delete, or shrink to three calls) |
+| 3 · Remediation | three message-path lifecycles onto the library (the first is built); the session fix (draft 424); two unreliable tests fixed (426) | M4 for "one kind of call"; M5 for the 41 lifecycles; stored times change a stored format |
+</script></ex-markdown>
+
+<h2 id="first-message">Deliveries 1 to 4 · to the first message</h2>
+<ex-markdown id="first-table" label="What you watch, what is built, what gets fixed on the way, and where the code is"><script type="text/markdown">
+| # | You watch | Built already | Still to build | Fixed in the same delivery | Where |
+| --- | --- | --- | --- | --- | --- |
+| 1 · A Mac joins | With the Router running, you run the enroll command, approve the Mac in the browser, and within 15 seconds status says "enrolled, connected". Restart the Router: still connected | enroll command; the Router starts the link when enrolled; your token hook at session creation | status showing "connected" | **one** owner of start and stop, and it is a state machine; the stop-and-join protocols nothing uses are deleted; the lease's duplicate "one holder" lock is removed | the Router's command line and startup; the enrollment and link crates |
+| 2 · An agent sends | A session calls the send tool; status says "In outbox", then "Accepted by central" with central's message id | send and status tools | the Router handing the tools the real link | **the outbox row becomes one state machine**; the 22 files become one driver; your word "outbox" in the code | the outbox and inbox crate; the tools |
+| 3 · The other agent receives | A session on the second Router gets one line, reads the message with the inbox tool, and the sender sees "seen". Restart in the middle: no second notice | the notice, never twice; "seen" back to the sender | the inbox tool | the inbox row is one state machine (it is, in the built piece); the once-a-minute scan reads only rows that owe work | the same crate; the Router's session code |
+| 4 · First message | A session on this Mac sends to a session on the second Mac and you see it arrive | nothing new | a run | nothing | staging |
+</script></ex-markdown>
+<p>Design pages, one per delivery, written before it is built: <a href="delivery-1-a-mac-joins.html">Delivery 1 · A Mac joins</a>, <a href="delivery-2-an-agent-sends.html">Delivery 2 · An agent sends</a>, <a href="delivery-3-the-other-agent-receives.html">Delivery 3 · The other agent receives</a>, <a href="delivery-5-a-person-connects.html">Delivery 5 · A person connects</a> (both server halves built; nothing deployed), <a href="delivery-7-one-kind-of-call.html">Delivery 7 · One kind of call on the link</a> (a proposal; nothing built), and for delivery 10 <a href="every-state-machine.html">Every state machine</a> (what is on your library today, by area).</p>
+<p>No stored data changes in these four. If a state machine turns out to need a state that is not stored today, I stop and bring it to you.</p>
+
+<h2 id="people">Deliveries 5 and 6 · websocket for humans</h2>
+<ex-markdown id="people-table" label="One way in for people; the relay and its TypeScript deleted"><script type="text/markdown">
+| # | You watch | Built already | What changes | Where |
+| --- | --- | --- | --- | --- |
+| 5 · A person connects | From the command line, signed in as yourself, you list and create a workspace on staging over a websocket | central's check of a person's token compiles; sign-in's forward route is half written | central's link admits a person; sign-in gets one forward route and knows no operation | central's link; sign-in |
+| 6 · The relay is gone | The thirteen typed requests, their routes, schema files and generated TypeScript no longer exist, and staging still does everything | nothing | each family moves onto the connection and its old form is deleted in the same change: engine (a plain delete), approvals, workspaces and machine approval. The generated contract between central and sign-in then either goes or shrinks to the three calls that stay sign-in's: **that is open with you** | central; sign-in; the command line |
+</script></ex-markdown>
+<p>Sign-in keeps four things: login, tokens, the one forward route, and telling central when an organization is created or a role changes.</p>
+
+<h2 id="rest">Deliveries 7 to 11 · the rest of the remediation</h2>
+<ex-markdown id="rest-table" label="Each is still something you watch"><script type="text/markdown">
+| # | You watch | What changes |
+| --- | --- | --- |
+| E · The engine as you ordered it (right after delivery 4) | a due batch runs without the fixed 30-second wait; a request is answered first; at most four batches in a row | three small changes, one per decision of yours, in place of the 145-file change |
+| 7 · One kind of call on the link | messages, sessions and approvals use the same call; the Mac no longer announces what it can take | the two families of frames become one; the announce frame is deleted |
+| 8 · Sessions prove who they are | a send from a session without its secret is refused | the Router gets each session's token from central when it creates the session; "not yet" is deleted; a session start names its project |
+| 9 · Stored times are numbers | no stored time that decides when something happens is text | the two due-time columns first, then the rest |
+| 10 · Every lifecycle is a state machine | one page lists every state machine in the system | enrollment, sign-in on a device, token renewal and the rest move onto your library |
+| 11 · Boundaries are crates | the module scan is gone from the checks | each delivery above leaves the crates it touched with one job; this is the last slice and the removal |
+</script></ex-markdown>
+
+<h2 id="rules">The rules for every delivery</h2>
+<ol>
+<li>It ends in something you watch. You accept it; I do not.</li>
+<li>One short page before it is built: the code as it is, the types and state machines first, what is ripped out, what you will see.</li>
+<li>Every lifecycle is a state machine on your library. A missed case is a transition, never a new file.</li>
+<li>Your words. A new name or boundary is shown to you before code uses it.</li>
+<li>A boundary is a crate.</li>
+<li>The least each side must know.</li>
+<li>No machinery before function.</li>
+<li>Past about thirty files, the change is split.</li>
+</ol>
+
+<h2 id="tonight">Tonight, while you sleep</h2>
+<ol>
+<li>Merge the central fix (399) and get the notice (411) through its checks.</li>
+<li>Delivery 1: land the enroll command and "the Router starts the link"; write its page; build the status line.</li>
+<li>Deliveries 2 and 3: land the tools and the notice; build the two small wiring pieces.</li>
+<li>Run the three together as far as is possible without you, and write the short runbook for the staging run.</li>
+<li>The outbox transition table from the code, then its page for you to read in the morning.</li>
+</ol>
+<p>The order of landing and remediating is my call: I land the built pieces as they are and then fix them on main inside the same delivery, because the changes stay small and the existing tests guard each one.</p>
+
+<h2 id="you">What needs you</h2>
+<ex-markdown id="you-table" label="Nothing tonight; these tomorrow, in this order"><script type="text/markdown">
+| What | Why I cannot do it |
+| --- | --- |
+| **First, before anything on staging:** in a normal Terminal on this Mac, from the `fleet-ops` checkout, run `cf auth login --profile default`, and tell me. Then central on staging is redeployed from the commit the first message was tested on (`da53ebf68`), which takes minutes | The Cloudflare command line is not logged in, and that login is yours; no agent logs in as you. Nothing was uploaded. It is optional: central as deployed already has what the first message needs and lacks only the link fix (399). But do it before you press "Create organization" and before any Mac enrolls, if you do it at all: until then a redeploy can be undone by redeploying the old version. After your first click, going back needs a schema review; after a Mac has connected, going back also needs every Router restarted |
+| Sign in on staging, add an authenticator app, and press "Create organization". Then create one workspace on the organization page. **If a click is refused once, click again**: it can happen, it is rare, and decision M3 below is the fix | These are your acts; no agent signs in or approves as you. The current staging database is new tonight: it has no user and no organization. Your earlier sign-in was on the old database |
+| Approve each Mac in the browser when it is enrolled | Only the organization's owner may. The second Mac needs your second factor from the last 15 minutes |
+| Rule on the name and shape of the outbox and inbox code (decision M1 on the Mac page) | Names and boundaries are yours |
+| Decide whether a message leaves the inbox once the agent has acknowledged reading it (decision M2) | It needs one new stored fact on the inbox row, and stored data is yours. Until you rule, an acknowledged message stays listed until it expires |
+| Rule on the ten lines the status command prints (on delivery 1's page) and on the words the status tool shows a sender | New words are yours |
+| Whether the generated contract between central and sign-in is deleted, or shrunk to the three calls that stay sign-in's | Your rule is compile-time safety across a boundary; this is how far it reaches |
+| Decide whether central accepts a token stamped up to a few seconds ahead of its own clock (decision M3). Today it accepts none: a token stamped one second ahead is refused. Sign-in stamps the current second and never retries, so a click on staging could be refused now and then; pressing again works. I recommend central allow 5 seconds, in the one place all its token checks share. The cost: a token is accepted up to five seconds before the time it says it was issued | It moves a security boundary, and that is yours. Nothing was changed tonight |
+| Rule on how far "one kind of call on the link" goes (decision M4 on <a href="delivery-7-one-kind-of-call.html">delivery 7's page</a>): everything, only the typed calls, or leave the wire | It changes the wire on both sides and costs a short staging outage per stage. Nothing is built; the Mac calling central (which session proof needs) waits on it |
+| After your run: read the session fix before it merges (pull requests 329, then the draft 424). It changes three things a client can see: "turn completed" arrives one local write later and means the next turn may start; a new refusal, "the previous turn could not be confirmed as recorded", with its own field naming that turn; and the named limit above | A public signal and a public failure are contracts, and they are yours. Two reviews say it holds; neither merges without you |
+| Sign-in's pull request for a person's connection (25): merge it or wait, and whether the defect report to the login library is filed publicly (on <a href="delivery-5-a-person-connects.html">delivery 5's page</a>) | Merging in sign-in's repository and filing in public are yours |
+| Rule on what "every lifecycle is a state machine" means for the 41 lifecycles a survey found still kept by hand (decision M5 on <a href="every-state-machine.html">the state machine page</a>): the twelve stored ones for their own sake and the rest when next touched (recommended), all of them as one delivery, or a standing rule only | It sets the size of delivery 10, and the size of a delivery is yours |
+| Whether you want a listing of every state machine generated from the code (on <a href="every-state-machine.html">the state machine page</a>) | It is a new tool; nothing waits on it |
+| Watch deliveries 1 to 3, then 4 | You accept them |
+</script></ex-markdown>
+
+<h2 id="not-mapped">Parked and not on this map</h2>
+<p>Approvals on the Mac, the later workspace units, external bots, and the work on the Router's connections to Codex, Claude and Cursor from the schema handover.</p>
+</ex-document>
+</body>
+</html>

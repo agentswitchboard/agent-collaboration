@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac and central can call each other · Requirements</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>The Mac and central can call each other · Requirements</h1>
+<p>Written by the Lead, 25 November 2026; revised the same day after the independent review. Who needs this project and what they need, in your words. It decides nothing about how it is built.</p>
+<p><strong>In one sentence:</strong> a Mac's Router holds one connection to central, and over it each side can ask the other a typed question and get a typed answer, so that sessions, approvals and anything later can rely on it.</p>
+
+<h2 id="who">Who this is for</h2>
+<ex-mermaid id="req-who" label="What stands on the link, and what each needs from it"><script type="text/plain">
+flowchart LR
+  ses["Sessions<br/>the Mac registers a session<br/>(a call to central)"] --> link(["The link"])
+  apr["Approvals<br/>central tells the Mac an answer<br/>(a call to the Mac)"] --> link
+  msg["Messages<br/>already ride the link today"] --> link
+  you["You<br/>see whether a Mac is connected, and why not"] --> link
+  class link slot1
+</script></ex-mermaid>
+<ex-markdown id="req-people" label="The people and parts this project serves"><script type="text/markdown">
+| Who | Their job | What hurts today |
+| --- | --- | --- |
+| **Sessions** | Register a session with central when it opens, end it when it closes | The Mac cannot make a call to central at all |
+| **Approvals** | Central tells the Mac that a request was answered | The Mac refuses every call from central |
+| **You** | Know whether a Mac is connected, and why not | "Connected" today means welcomed, before central knows which run of the Router it is talking to. A fault and an ended enrollment both read as "connecting" |
+| **Messages** | Send and receive on the same connection | Nothing; they work, and must keep working |
+</script></ex-markdown>
+
+<h2 id="needs">What you need</h2>
+<ex-markdown id="req-needs" label="The needs, each with its source"><script type="text/markdown">
+| # | Need | Your words | When |
+| --- | --- | --- | --- |
+| <span id="U1">U1</span> | Everything goes through central; a Mac is under central's control | "We have tied everything to central."; "Yes, it's fine, this is what we want. Central control for multi-system machines." | 21 and 22 Nov |
+| <span id="U2">U2</span> | The Mac and central talk through contracts: typed calls, checked when the code is built, declared in a crate both sides share | "from mac to central there should be contracts. we use ws and proper typed rpc like tarpc (schema/types compile time safe rpc with shared contract crate)" | 25 Nov |
+| <span id="U3">U3</span> | A connection is not a session. What must survive a lost connection is held above it | "for all websocket libraries -> connection != session ... to make things more resilient" | 25 Nov |
+| <span id="U4">U4</span> | The transport is separate from the contract. Central on Cloudflare is a websocket; elsewhere it may be QUIC | "transport is different and decoupled from the schemas and how we talk"; "our connection abstraction traits should be clear and know what we use" | 25 Nov |
+| <span id="U5">U5</span> | When something cannot be done, the caller is told it is invalid, why, and what is valid | "not do magic in state transition, and tell the caller its invalid, why, what the right state transitions are" | 25 Nov |
+| <span id="U6">U6</span> | A Mac is enrolled once by a person, and its credential is never written in plain text | "Only macOS with DI."; and the design you approved: "no plaintext credential is ever written" | 22 Nov |
+| <span id="U7">U7</span> | Nothing old is read or kept; one Router, one enrollment | "Two routers racing on enrollment sounds really off the field." | 22 Nov |
+</script></ex-markdown>
+<ex-callout title="No question is open on these needs" tone="note">
+<p><strong>U3 and a call in flight.</strong> Your rule of 22 November stands: when a connection drops with a call unanswered, that call ends then and is never carried to the next connection; the caller decides. What survives the connection is the run and the saved work. I had asked whether a call in flight should resume instead; I have withdrawn the question, because your rule already answers it. Tell me if you meant otherwise.</p>
+</ex-callout>
+
+<h2 id="boundary">What this project is, and is not</h2>
+<ex-markdown id="req-boundary" label="The boundary"><script type="text/markdown">
+| In this project | Not in this project |
+| --- | --- |
+| The Router's run registered with central on every connection | What any call means: registering a session (project: sessions), an approval's answer (project: approvals) |
+| One typed caller on the Mac: any call registered toward central | Messages, receipts and their timing (project: messages); they already ride the link |
+| The Mac answering a call from central, once | How a person enrolls a Mac in the browser (sign-in) |
+| "Connected" meaning what your rule says | A second transport. The design leaves room for it and builds none |
+
+**What already exists and is kept:** the enrollment and its sealed credential; the one link driver, its renewal on the open connection and its reconnecting; the wire's frames for calls both ways; central's side of every call.
+
+**What you will accept it by:** on staging, one call each way including a lost answer, and a refused call when the run is not registered. The Host's own old identity reads are not part of this acceptance; the Mac cutover project removes them.
+</script></ex-markdown>
+
+<h2 id="auth-resilience-need">2026-12-05 Addition · Sign-in edge outage resilience (<code>DEL-14</code>)</h2>
+<p>Moved from Approvals into its proper connection/sign-in link home so enrolled Macs survive brief <code>429/500/502/503/504</code> outages without latching permanent renewal faults:</p>
+<p data-design-record="U14"></p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daemon, Gateway, and TUI · Verification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a> · <a href="../2026-11-session-stream/specification.html">Session stream</a></p>
+<h1>Daemon, Gateway, and TUI · Verification</h1>
+<ex-callout id="superseded-2026-12-06" title="This page's prose is older than its records" tone="risk">
+<p>The rules, checks and decisions shown on this page by their ids are current: the typed records were brought up to the M3 and M4 design on 6 December. The prose and pictures around them on this page are older and have not been rewritten yet. For the current explanation read <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>, its four parts, <a href="../2026-11-session-stream/m4-driving.html">M4 · Driving</a> and <a href="../2026-11-session-stream/m3-m4-deliverables.html">the deliverables</a>.</p>
+</ex-callout>
+
+<p>Written on 1 December 2026; the link designed on 6 December 2026.</p>
+<ex-callout title="The answer" tone="tldr">
+  <p>What you will check: open the TUI on one Mac and watch a live turn on another: the newest page, live text as it is written, older history when you scroll up, and a pulled cable shown as lost and then resumed with nothing repeated. Nothing on this page has been run; these are the checks planned.</p>
+</ex-callout>
+
+<h2 id="layers">Which check sees what</h2>
+<ex-mermaid id="vd-layers" label="Five layers of checks, from the machines alone at the bottom to two Macs at the top"><script type="text/plain">
+flowchart TB
+  layerTwoMacs["V2 and V9 · two Macs, the real TUI,<br/>the daemon and a Router"]
+  layerScreen["V7 · the real shim and screen<br/>against the real gateway:<br/>page requests"]
+  layerSockets["V8 · both ends on real sockets,<br/>stock tokio-quiche:<br/>stalled and abandoned pages"]
+  layerSimulated["V6 · machines and adapters<br/>on a simulated network:<br/>delay, reordering, cuts"]
+  layerMachines["V5 · the four state machines alone:<br/>generated events in any order"]
+  layerTwoMacs --- layerScreen --- layerSockets --- layerSimulated --- layerMachines
+  class layerTwoMacs slot5
+  class layerScreen slot4
+  class layerSockets slot3
+  class layerSimulated slot2
+  class layerMachines slot1
+</script></ex-mermaid>
+<p>Each layer up makes more of the system real and costs more to run. The table says what is real in each check, what stands in, and which rules it decides.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Check</th><th>Real</th><th>Stood in for</th><th>Decides</th></tr></thead>
+<tbody>
+<tr><td><a href="#V5">V5</a></td><td>The four machines</td><td>Sockets, clock, Router</td><td><a href="specification.html#R9">R9</a>, <a href="specification.html#R10">R10</a>, <a href="specification.html#R11">R11</a>, <a href="specification.html#R12">R12</a>, <a href="specification.html#R13">R13</a>, <a href="specification.html#R14">R14</a>, <a href="specification.html#R15">R15</a>, <a href="specification.html#R17">R17</a>, <a href="specification.html#R18">R18</a></td></tr>
+<tr><td><a href="#V6">V6</a></td><td>Machines and adapters</td><td>tokio-quiche (a simulated transport), the Router (a scripted source)</td><td><a href="specification.html#R2">R2</a>, <a href="specification.html#R9">R9</a>, <a href="specification.html#R12">R12</a>, <a href="specification.html#R15">R15</a>, <a href="specification.html#R17">R17</a>, <a href="specification.html#R18">R18</a></td></tr>
+<tr><td><a href="#V8">V8</a></td><td>Machines, adapters, stock tokio-quiche, real sockets on one Mac, a fast path and a slowed one</td><td>The Router (a scripted source), the TUI</td><td><a href="specification.html#R7">R7</a>, <a href="specification.html#R9">R9</a>, <a href="specification.html#R13">R13</a>, <a href="specification.html#R14">R14</a>, <a href="specification.html#R16">R16</a>, <a href="specification.html#R19">R19</a></td></tr>
+<tr><td><a href="#V7">V7</a></td><td>The shim, the vendored OpenCode client, the gateway</td><td>The link and the daemon (the replay source)</td><td><a href="specification.html#R8">R8</a>, <a href="specification.html#R16">R16</a></td></tr>
+<tr><td><a href="#V2">V2</a></td><td>Everything, on two Macs</td><td>Identity (test certificates until <a href="program-design.html#A10">A10</a> is settled)</td><td><a href="specification.html#R2">R2</a>, <a href="specification.html#R5">R5</a>, <a href="specification.html#R6">R6</a>, <a href="specification.html#R7">R7</a>, <a href="specification.html#R8">R8</a>, <a href="specification.html#R15">R15</a>, <a href="specification.html#R16">R16</a></td></tr>
+<tr><td><a href="#V9">V9</a></td><td>Everything, two sessions</td><td>As V2</td><td><a href="specification.html#R10">R10</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="stage-1">Stage 1: recorded turns through the real gateway</h2>
+<ex-mermaid id="vd-stage-1" label="What Stage 1's checks run"><script type="text/plain">
+flowchart TB
+  recordedTurns["Recorded Claude, Cursor<br/>and Antigravity turns"]
+  replaySource["Replay source"]
+  realGateway["The real gateway"]
+  realShim["The real shim"]
+  openCodeScreen["OpenCode screen's rows"]
+  recordedTurns --> replaySource --> realGateway --> realShim --> openCodeScreen
+  class recordedTurns,replaySource slot2
+  class realGateway slot5
+  class realShim,openCodeScreen slot6
+</script></ex-mermaid>
+<p data-design-record="V1"></p>
+<p data-design-record="V3"></p>
+<p data-design-record="V4"></p>
+<p>V4 now runs through the real gateway with the replay source only; the cases that need a connection are in <a href="#V6">V6</a> and <a href="#V2">V2</a>.</p>
+
+<h2 id="link-checks">The link, before the Router is joined to it</h2>
+<p>These three checks cover the bottom three layers of <a href="#layers">the picture above</a>. None needs a Router, a daemon or a second Mac, so the link can be proven before those exist.</p>
+<p data-design-record="V5"></p>
+<p>A wrong build here hands on half a page after a loss, or keeps an abandoned request's room so a fourth request waits. This is the cheapest place to catch it: the machines touch no socket and read no real clock, so any order of events can be tried in a plain test.</p>
+<p>The repository already tests this way: <code>crates/collaboration-central-tokio/tests/integration/organization_signin/engine_stateful.rs</code> drives the Central engine with random Hegel sequences and checks its invariants after every step.</p>
+<p data-design-record="V6"></p>
+<p>A wrong build here resumes a follow from the daemon's position, so events repeat or go missing after the network heals, or shows a page whose cancel was delayed behind its data. The simulated network delays, reorders and cuts messages on demand inside one test, which a real network does not do when asked.</p>
+<ex-section id="vd-agent" title="Decided without you" icon="robot" holds="decided-by-agent"></ex-section>
+<ex-section id="vd-settled" title="You decided" icon="user" holds="settled"></ex-section>
+<ex-section-item record="D17">
+  <p>The simulated network cannot carry tokio-quiche, which drives real UDP sockets, so V8 exists to prove on real sockets what quiche itself does: windows, stream limits, packet order and stop frames.</p>
+</ex-section-item>
+<p data-design-record="V8"></p>
+<p>A wrong build here lets history fill the whole connection window, so a control message waits behind a stalled page, or has no wake of its own, so reading waits until the daemon end sends something. It is the first layer with stock tokio-quiche, and it runs on one Mac with a scripted source, before a Router, a daemon or a second Mac is needed. The slowed path exists because on a fast one a wrong build that writes a whole page in one go still looks fine.</p>
+
+<h2 id="paging-check">The screen's paging</h2>
+<ex-mermaid id="vd-paging" label="What the paging check runs"><script type="text/plain">
+flowchart TB
+  screenClient["The vendored OpenCode client<br/>opens a session, scrolls up"]
+  shimReal["The real shim"]
+  gatewayReal["The real gateway<br/>counts page requests"]
+  scriptedSource["Scripted source<br/>(the replay source)"]
+  screenClient --> shimReal --> gatewayReal --> scriptedSource
+  class screenClient,shimReal slot6
+  class gatewayReal slot5
+  class scriptedSource slot2
+</script></ex-mermaid>
+<p data-design-record="V7"></p>
+<p>V7 belongs to <a href="index.html#DEL-07">DEL-07</a>, the shim's paging, and needs neither the daemon nor the Router.</p>
+
+<h2 id="stage-2">Stage 2: the first live link</h2>
+<ex-mermaid id="vd-stage-2" label="The first live link on two Macs"><script type="text/plain">
+flowchart TB
+  subgraph viewerMac["This Mac"]
+    direction TB
+    tuiReal["The real TUI"]
+    gatewayLive["Gateway"]
+  end
+  subgraph sessionMac["The session's Mac"]
+    direction TB
+    daemonLive["Daemon"]
+    routerDebug["Debug Router<br/>with a live session"]
+  end
+  tuiReal --> gatewayLive
+  gatewayLive <-->|"the link"| daemonLive
+  daemonLive --> routerDebug
+  class tuiReal slot6
+  class gatewayLive slot5
+  class daemonLive slot3
+  class routerDebug slot1
+</script></ex-mermaid>
+<p data-design-record="V2"></p>
+<p data-design-record="V9"></p>
+<p>The time on the screen alone cannot decide this on a fast network, so the check also reads what the daemon offered and in what order.</p>
+<p>The bars these two checks measure against are your open choice <a href="requirements.html#D8">D8</a>; this page does not restate them.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What is measured</th><th>In</th><th>The bar</th></tr></thead>
+<tbody>
+<tr><td>Keypress to the new session's current text</td><td><a href="#V9">V9</a></td><td>The switch bar in <a href="requirements.html#D8">D8</a></td></tr>
+<tr><td>A page scrolled to</td><td><a href="#V2">V2</a></td><td>The page bar in <a href="requirements.html#D8">D8</a></td></tr>
+<tr><td>Live text, 99 pieces in 100</td><td><a href="#V2">V2</a></td><td>The live bar in <a href="requirements.html#D8">D8</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Stage 2 runs only after the session stream's live watch (Stage 2a) and the Router's <code>/mcp/session</code> serving (Stage 2b) are accepted.</p>
+
+<h2 id="unproven">What stays unproven after all of these</h2>
+<ex-callout title="Not tried by any check here" tone="risk">
+  <ul>
+    <li>Poor and changing networks.</li>
+    <li>Phones.</li>
+    <li>Linux.</li>
+    <li>More than one machine.</li>
+    <li>Identity on the link, until <a href="program-design.html#A10">A10</a> is settled.</li>
+    <li>The page source, until <a href="specification.html#D11">D11</a> is decided.</li>
+  </ul>
+</ex-callout>
+</ex-document>
+</body>
+</html>

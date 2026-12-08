@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Requirements · Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Requirements: workspace storage redesign</h1>
+<p>You and your agents need collaboration that just works across all your Macs: areas, conversations, projects, deliverables, messages and automations. Today it often doesn't, because every project is its own database, copied between each Mac and central, with locks and replication around it. This page lists what you need, grouped by capability and in your words, and the limits the redesign must hold to. Open the Map (M) to jump from a capability to its needs and the rules that serve them.</p>
+
+<h2 id="who">Who this is for</h2>
+<ul>
+<li><strong>You</strong>, the owner: you organize the work, read what agents did, and decide.</li>
+<li><strong>Agents</strong> (Codex and Claude sessions on any Mac) use the area, message and automation tools through the CLI and MCP.</li>
+<li><strong>Each Mac's Router</strong> connects a machine to central.</li>
+<li><strong>Sign-in</strong> (the Fleet access Lead's work) talks to central. It must keep working, and it isn't redesigned here.</li>
+</ul>
+<p>Every need below has the same basis: your words in this design conversation (Nov 12), recorded with quotes in <code>owner-decisions.md</code>. Priority: all of them are needed for the first release.</p>
+
+<h2 id="capabilities">The capabilities</h2>
+<p><strong>Proposed:</strong> this grouping is my reading of your decisions. Confirm or correct it <a href="#confirm">at the end</a>.</p>
+<ex-mermaid id="capability-map" label="Nine capabilities and the needs under each"><script type="text/plain">
+flowchart LR
+  C1[C1 Organize work] --> U1[U1 workspace, areas, projects]
+  C1 --> U2[U2 initiatives across projects]
+  C1 --> U14[U14 area backlog]
+  C1 --> U15[U15 links]
+  C2[C2 Roles] --> U3[U3 project lead + optional advisor]
+  C2 --> U13[U13 deliverable roles]
+  C3[C3 Conversations] --> U4[U4 threads in an area]
+  C3 --> U5[U5 participants and observers]
+  C4[C4 Deliverables and issues] --> U7[U7 deliverables sequenced]
+  C4 --> U6[U6 simple issues]
+  C5[C5 Work log] --> U8[U8 show me your work]
+  C6[C6 Messages and notifications] --> U9[U9 messages through central]
+  C6 --> U21[U21 inbox and read marks]
+  C6 --> U10[U10 notifications from central]
+  C7[C7 Automations and wakes] --> U11[U11 defined and fired centrally]
+  C8[C8 Machines and sign-in] --> U12[U12 a new Mac just works]
+  C9[C9 Clean up] --> U16[U16 cruft gone]
+  C9 --> U17[U17 replication and Turso gone]
+  C9 --> U18[U18 dropped entities gone]
+  C9 --> U19[U19 old workflow system gone]
+  C9 --> U20[U20 wake and schedule databases cleaned]
+</script></ex-mermaid>
+
+<section id="organize-work">
+<h2>C1 · Organize work</h2>
+<p>This group is about where work lives and how pieces of work point at each other. A workspace holds areas; an area holds its conversations, projects and backlog; initiatives cut across projects. Items reference each other inside the workspace, and link to things outside it.</p>
+<ex-mermaid id="req-shape" label="How work is organized"><script type="text/plain">
+flowchart TB
+  W[Workspace] --> A[Area]
+  A --> T[Threads: the area's conversations]
+  A --> P[Project: lead, optional advisor]
+  A --> B[Backlog items]
+  P --> D1[Deliverable A]
+  P --> D2[Deliverable B]
+  D1 -- blocking --> D2
+  D1 --> K1[Issues]
+  T -. reference .-> D1
+  B -. link .-> X[a GitHub PR, a page]
+  I{{Initiative: name + description}} -. reference .-> P
+</script></ex-mermaid>
+<section id="U1"><h3>U1 · Work is organized as workspace → areas → projects</h3>
+<p>Your words: "workspace -> Areas -> Projects"; "board is not a good name". An <strong>area</strong> replaces today's "board". A project is a body of work with a lead.</p>
+<p>Why: today's names and levels (boards, workstreams, milestones) don't match how you think about the work.</p>
+<p>Served by <a href="specification.html#R1">R1</a>.</p></section>
+<section id="U2"><h3>U2 · Initiatives cut across projects</h3>
+<p>Your words: "i meant initiative is orthogonal". An initiative has a name and a description, and links to the projects that serve it, in any area. It isn't a level.</p>
+<p>Served by <a href="specification.html#R2">R2</a> and <a href="specification.html#R33">R33</a> (initiative status).</p>
+<p id="U2-order"><strong>Amended 25 November 2026, your words:</strong> "ok inititaitve is what orders proejcts" (the initiative is what orders projects). An initiative holds the projects that serve it <strong>in order</strong>. Everything above still holds: it cuts across areas, it is not a level, and linking never moves a project. The same morning: "mile stone was suposed ot a be aoutcome of deivlelrsbs so we can add that alter." (a milestone was supposed to be an outcome of deliverables, so we can add that later).</p>
+<p><strong>Not designed, not built:</strong> no rule yet says how the order is stored or read. Today the link from an initiative to a project is a reference with no position (<code>workspace_item_references</code>). It is a change to stored data, so its design comes to you before any build. Still open: whether order means stages that hold several projects side by side, or one project after another. Recorded as project decision D37.</p></section>
+<section id="U14"><h3>U14 · Each area has a backlog of described items anyone in the workspace keeps up to date</h3>
+<p>Your words: "backlog … so that lead can update them later"; backlog items "need descriptions". An item has a title, a description, references and links. Anyone in the workspace may add, update or remove an item (your choice P4, 2026-11-13: "there is no area lead ... we can add more safety later").</p>
+<p>Served by <a href="specification.html#R21">R21</a>. Open: what picking an item up does (see <a href="specification.html#open">Still open</a>).</p></section>
+<section id="U15"><h3>U15 · Items reference each other inside the workspace, and link to things outside it</h3>
+<p>Your words: "common reference system sourceEntity uuidv7 -> destination uuidv7"; "don't prescribe too much structure… json". A backlog item, thread, post, log entry or deliverable can <strong>reference</strong> another item in the workspace, or <strong>link</strong> to something outside it, such as a GitHub PR. You keep the two apart: "separate internal links from external like github".</p>
+<p>Why: today each kind of reference is its own table or JSON field, and you can't ask "what points at this?".</p>
+<p>Served by <a href="specification.html#R22">R22</a>.</p></section>
+</section>
+
+<section id="roles">
+<h2>C2 · Roles</h2>
+<p>This group says who is responsible for what. A project has one lead. Each deliverable has its own implementer, verifier and reviewer, so parallel deliverables never share a set.</p>
+<ex-mermaid id="req-roles" label="Who holds which role"><script type="text/plain">
+flowchart LR
+  P[Project] --> L[lead: exactly one]
+  P -.-> Ad[advisor: optional, one]
+  D[Deliverable] --> Im[implementer: one]
+  D --> V[verifier: one]
+  D --> R[reviewer: one]
+</script></ex-mermaid>
+<section id="U3"><h3>U3 · A project has one lead, and optionally one advisor</h3>
+<p>Your words: "project has one lead"; "advisor is optional per project. just keep the role"; "its not part of the system, just keep it as a role". The advisor is recorded on the project, and nothing else is built around it.</p>
+<p>Served by <a href="specification.html#R3">R3</a>.</p></section>
+<section id="U13"><h3>U13 · Each deliverable has its own implementer, verifier and reviewer</h3>
+<p>Your words: "deliverable -> implement verifier reviewer"; each role has at most one holder at a time ("roles can have one of each as enforcement"). Roles are a fixed set, by scope: a project has a lead and an advisor; a deliverable has an implementer, a verifier and a reviewer (your choice P3, 2026-11-13, which replaces the earlier "its not an enum enforced for roles its just text").</p>
+<p>Served by <a href="specification.html#R20">R20</a>.</p></section>
+</section>
+
+<section id="conversations">
+<h2>C3 · Conversations</h2>
+<p>This group is about threads: where they live, who is in them, and who closes them.</p>
+<ex-mermaid id="req-threads" label="A thread lives in an area and is resolved by its creator"><script type="text/plain">
+stateDiagram-v2
+  [*] --> open: an agent starts a conversation in an area
+  open --> open: participants post, observers follow, may reference a deliverable
+  open --> resolved: only the creator resolves
+</script></ex-mermaid>
+<section id="U4"><h3>U4 · Conversations live in an area; a thread may reference deliverables; its creator resolves it</h3>
+<p>Your words: "conversation is about an area"; "we can allow a thread to have links -> deliverable"; "creator -> resolves thread". Today, 61 of 64 resolves were done by the agent running the thread.</p>
+<p>Served by <a href="specification.html#R1">R1</a> and <a href="specification.html#R4">R4</a>.</p></section>
+<section id="U5"><h3>U5 · Threads have participants and observers, many of each; observers only follow</h3>
+<p>Your words: "then we have participant and observer"; "they are separate roles". Your answer: observers read and get notices, but don't post.</p>
+<p>Served by <a href="specification.html#R5">R5</a> and <a href="specification.html#R32">R32</a>.</p></section>
+</section>
+
+<section id="deliverables">
+<h2>C4 · Deliverables and issues</h2>
+<p>This group is about how a project's work is cut and sequenced: deliverables are the lanes, issues are the small items inside them.</p>
+<ex-mermaid id="req-deliverables" label="Deliverables are sequenced; issues sit inside them"><script type="text/plain">
+flowchart LR
+  subgraph Project
+    A[Deliverable A] -- blocking --> B[Deliverable B]
+    A -- blocking --> C[Deliverable C]
+    A --- i1[issue]
+    A --- i2[issue]
+    B --- i3[issue]
+    C --- i4[issue]
+  end
+</script></ex-mermaid>
+<section id="U7"><h3>U7 · Deliverables are a project's lanes, sequenced by blocked-by / blocking</h3>
+<p>Your words: "milestone is a deliverable so call it deliverable"; "deliverable has blocked by -> blocking so it can be sequenced". Later, not now: a deliverable may carry assets in R2, such as HTML pages ("we talk later").</p>
+<p>Served by <a href="specification.html#R7">R7</a> and <a href="specification.html#R33">R33</a>.</p></section>
+<section id="U6"><h3>U6 · Issues are simple, and every issue belongs to one deliverable</h3>
+<p>Your words: "tasks are simple"; "call project tasks issues". Issues have a title and a status and no links of their own (sequencing lives on deliverables). There are no subtasks.</p>
+<p>Served by <a href="specification.html#R6">R6</a> and <a href="specification.html#R33">R33</a> (issue status).</p></section>
+</section>
+
+<section id="work-log">
+<h2>C5 · Work log</h2>
+<p>This group is the record agents keep so you can see what they did and why.</p>
+<ex-mermaid id="req-worklog" label="What the work log is for"><script type="text/plain">
+flowchart LR
+  Ag([Agent works]) --> E[writes a log entry: what and why]
+  E --> You([You: show me your work])
+</script></ex-mermaid>
+<section id="U8"><h3>U8 · Agents keep a work log you can read</h3>
+<p>Your words: "i want work log for show me your work".</p>
+<p>Served by <a href="specification.html#R8">R8</a>.</p></section>
+</section>
+
+<section id="messages">
+<h2>C6 · Messages and notifications</h2>
+<p>This group is about agents reaching each other and hearing about activity they care about, on any Mac.</p>
+<ex-mermaid id="req-messages" label="Every message and notification goes through central"><script type="text/plain">
+flowchart LR
+  A([Agent on Mac A]) -- message --> C[Central]
+  C -- delivers --> B([Agent on Mac B])
+  Post([A post names the lead]) --> C
+  C -- notification --> Lead([The lead, on any Mac])
+  C -- every 15 min, collated --> Sub([Subscribers])
+</script></ex-mermaid>
+<section id="U9"><h3>U9 · All agent messages go through central</h3>
+<p>Your words: "all messages go through central"; "they are not gonna be more than 1 rps per org".</p>
+<p>Served by <a href="specification.html#R9">R9</a> and <a href="specification.html#R18">R18</a>.</p></section>
+<section id="U10"><h3>U10 · Agents are told about activity they care about, from central</h3>
+<p>Your choices: keep @-addressees, the new-role-holder notice, subscription batches and cancelling queued notices. "default should be 15 min, work should be collated".</p>
+<p>Served by <a href="specification.html#R10">R10</a>.</p></section>
+<section id="U21"><h3>U21 · Each agent sees what is new for it since it last looked</h3>
+<p>Today's inbox and read marks stay: an agent asks "what's new for me" and gets the posts and changes in threads it follows since its read mark. This keeps current behavior (Lead decision 13, "change log stays, slim"). <strong>Proposed</strong>, not yet confirmed by you: say if you want it dropped.</p>
+<p>Served by <a href="specification.html#R30">R30</a>.</p></section>
+</section>
+
+<section id="automations">
+<h2>C7 · Automations and wakes</h2>
+<p>This group is about scheduled messages: defined once, fired at the right time, wherever the target agent runs.</p>
+<ex-mermaid id="req-automations" label="Automations are defined once and fired centrally"><script type="text/plain">
+flowchart LR
+  Def[Schedule or wake, defined once] --> C[Central]
+  C -- at its due time --> T([Target agent on any Mac])
+</script></ex-mermaid>
+<section id="U11"><h3>U11 · Automations and wakes are defined and fired in one central place, across machines</h3>
+<p>Your words (Oct 31): "automations are basically definitions of message schedules … it was supposed to be cross system in a central location". Cleaning up the old wake and schedule databases is <a href="#U20">U20</a>.</p>
+<p>Served by <a href="specification.html#R11">R11</a>.</p></section>
+</section>
+
+<section id="machines">
+<h2>C8 · Machines and sign-in</h2>
+<p>This group is about adding a Mac: it should work as soon as it's enrolled.</p>
+<ex-mermaid id="req-new-mac" label="A new Mac: enroll and work, nothing to download"><script type="text/plain">
+flowchart LR
+  M([New Mac]) -- enroll --> C[Central]
+  C --> Ready[Reads and writes everything right away]
+</script></ex-mermaid>
+<section id="U12"><h3>U12 · A new Mac works as soon as it enrolls, with no seeding</h3>
+<p>Your words: the problem is "a cost of getting or seeding a new computer".</p>
+<p>Served by <a href="specification.html#R12">R12</a>.</p></section>
+</section>
+
+<section id="clean-up">
+<h2>C9 · Clean up</h2>
+<p>This group is everything that has to go, so the system is small enough to build fast and understand. Today a release build ran past the 60-minute CI limit, and much of the code serves replication, locks and machinery you never asked for. The full list, with what each item is, is the rip-out list in <code>owner-decisions.md</code>.</p>
+<ex-mermaid id="req-cleanup" label="What goes, and what takes its place"><script type="text/plain">
+flowchart LR
+  subgraph Goes
+    Q[Custom query pipeline, migration runner, converter, fingerprints]
+    Rp[Project replication, locks, Copy objects, Mac project files, Turso]
+    En[Dropped entities: subtasks, workstreams, ADRs, facts...]
+    Wf[Old workflow system: durable-steps]
+    Wk[Mac wake and schedule databases]
+  end
+  Q --> S[Stock SQLx]
+  Rp --> C[Central + one store per workspace]
+  En --> M[The model on this page]
+  Wf --> S
+  Wk --> C
+</script></ex-mermaid>
+<section id="U16"><h3>U16 · The previous agent's cruft is gone</h3>
+<p>Your words: "yes only clean it needs to be clean"; "we must use sqlx for all migration no bespoke stuff"; "compilation time and build went up like crazy". This covers rip-out items 1–8: the custom query pipeline, central's own migration runner, programs hiding in <code>examples/</code>, #248's converter and cutover tools, the project-fingerprint check, UW-15 and the pin to an unmerged SDK branch, #253's timeout raise, and the stale proof apparatus and docs.</p>
+<p>Why: it made builds take over an hour and hid simple SQLx behind bespoke layers.</p>
+<p>Served by <a href="specification.html#R24">R24</a>.</p></section>
+<section id="U17"><h3>U17 · Project replication, project locks and Turso are gone</h3>
+<p>Your words: "multiple project [databases] are mistakes"; "i like the idea of no more project locks"; "switching to sqlite and using sqlx for durable object is what we want". Rip-out items 9 and 10.</p>
+<p>Served by <a href="specification.html#R25">R25</a>.</p></section>
+<section id="U18"><h3>U18 · The entities you dropped are gone from code and storage</h3>
+<p>Your decisions 11 and 22 (see <code>owner-decisions.md</code>): subtasks, task link history, workstreams, plan revisions, owner grants, stand-down acknowledgements, thread refilings, ADRs and facts. Rip-out item 11.</p>
+<p>Served by <a href="specification.html#R26">R26</a>.</p></section>
+<section id="U19"><h3>U19 · The old workflow system is gone</h3>
+<p>Your words: "rip out the old workflow system". Rip-out item 12: <code>durable-steps</code>, its step journal and operations tables. Its one useful piece, SQLx migrations inside the real transaction, moves into the SQLx driver.</p>
+<p>Served by <a href="specification.html#R27">R27</a>.</p></section>
+<section id="U20"><h3>U20 · The old wake and schedule databases are cleaned up</h3>
+<p>Your words: "the database cleanup for wakes and schedules needs to be done". With automations and wakes in central (<a href="#U11">U11</a>), the Macs' own wake and schedule stores and the workers that fire them go.</p>
+<p>Served by <a href="specification.html#R28">R28</a>.</p></section>
+</section>
+
+<section id="limits">
+<h2>What the redesign must hold to</h2>
+<p>These limits apply to every capability. Each is served by a rule in the Specification's <a href="specification.html#platform">platform group</a>.</p>
+<ex-mermaid id="req-limits-shape" label="Where things live after the redesign"><script type="text/plain">
+flowchart LR
+  Mac([Mac Router: a client, no project data]) -- one connection --> Central[Central, one per org: every rule, all messages, automations]
+  Central -- runs statements --> WS[(Workspace store, one per workspace: storage only)]
+  Old[(Old project databases on Macs: backed up, never read)]
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Limit</th><th>Your words</th><th>Rule</th></tr></thead>
+<tbody>
+<tr id="L1"><th scope="row">L1 · No per-project databases on Macs, no project replication, no project locks</th><td>"multiple project [databases] are mistakes"; "i like the idea of no more project locks"</td><td><a href="specification.html#R13">R13</a></td></tr>
+<tr id="L2"><th scope="row">L2 · One central per org; one database per workspace for storage</th><td>"workspace shard makes total sense"; "storage is what we are using second durable objects for"</td><td><a href="specification.html#R13">R13</a></td></tr>
+<tr id="L3"><th scope="row">L3 · SQLite and SQLx on every host; no Turso</th><td>"switching to sqlite and using sqlx for durable object is what we want"</td><td><a href="specification.html#R14">R14</a></td></tr>
+<tr id="L4"><th scope="row">L4 · Every migration is SQLx, nothing bespoke</th><td>"we must use sqlx for all migration no bespoke stuff"</td><td><a href="specification.html#R14">R14</a></td></tr>
+<tr id="L5"><th scope="row">L5 · No data migration: start empty; back up the project databases on each Mac; download nothing from Cloudflare</th><td>"we dont need to migrate we just gonna move everything and back up old drives and manually figure what i want to keep later"; "when i say old data backed up i mean project databases only no need to download anything from cf"</td><td><a href="specification.html#R15">R15</a></td></tr>
+<tr id="L6"><th scope="row">L6 · Online only</th><td>"how would central even be unreachable if agents need internet"</td><td><a href="specification.html#R16">R16</a></td></tr>
+<tr id="L7"><th scope="row">L7 · No Cloudflare Worker crons without asking you</th><td>"dont use cloudflare worker crons without asking me"</td><td><a href="specification.html#R11">R11</a></td></tr>
+<tr id="L8"><th scope="row">L8 · Everything on the rip-out list is gone (needs <a href="#clean-up">C9</a>)</th><td>"rip out the old workflow system"; "the cruft the other agent did"</td><td><a href="specification.html#R17">R17</a></td></tr>
+<tr id="L9"><th scope="row">L9 · Current state only: no past versions of records</th><td>your choice on the home page</td><td><a href="specification.html#R19">R19</a></td></tr>
+<tr id="L10"><th scope="row">L10 · A workspace's storage holds no logic; every rule lives in central</th><td>"we need to be clean that the durable object for workspace does not have any logic its just a store"</td><td><a href="specification.html#R23">R23</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<h2 id="not-doing">What it does not do</h2>
+<p>It doesn't migrate data. It has no offline mode, no Turso Cloud and no R2 replication. It drops subtasks, issue references, workstreams, ADRs, facts, plan revisions, owner grants, stand-downs and thread refilings. It adds no database kinds beyond central and workspace, no workflow engine, and no advisor machinery. Deliverable assets in R2 come later. Sign-in, the proxy and production stay untouched until you give the go-ahead.</p>
+
+<h2 id="done">How you'll know it's done</h2>
+<p>On staging with two Macs: agents start conversations in an area, run deliverables with their own implementer, verifier and reviewer, post, read, get notified and message each other across machines, and a newly enrolled Mac works right away with nothing to download.</p>
+
+<h2 id="confirm">Confirm</h2>
+<ex-choice id="confirm-requirements" title="Are these the capabilities, needs and limits?">
+  <ex-option id="requirements-yes" title="**Yes**, confirm">
+    <template slot="summary">The Specification is written over U1–U21 and L1–L10. Anything outside them comes back to you.</template>
+  </ex-option>
+  <ex-option id="requirements-change" title="**Correct them**">
+    <template slot="summary">Comment on the capability, need or limit that's wrong.</template>
+  </ex-option>
+</ex-choice>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "8c · Approvals and questions", "href": "index.html", "icon": "folder" },
+    { "id": "approvals", "title": "Approvals and questions", "href": "approvals.html", "icon": "shield-check" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Decisions", "description": "Decisions and questions about approvals.", "icon": "user", "children": [
+      { "title": "Decided", "description": "Wait time, tables and Codex questions.", "icon": "user", "target": { "page": "decisions", "fragment": "decided" } },
+      { "title": "Open", "description": "Open items from the overview.", "icon": "file", "target": { "page": "decisions", "fragment": "open" } },
+      { "title": "You asked", "description": "Blocking prompts and Codex questions.", "icon": "chat-circle", "target": { "page": "decisions", "fragment": "asked" } }
+    ] },
+    { "title": "Approvals and questions", "description": "The local path, design and proof.", "icon": "shield-check", "children": [
+      { "title": "What happens today, on one Mac", "description": "The local approval path.", "icon": "hard-drives", "target": { "page": "approvals", "fragment": "today" } },
+      { "title": "What you have already decided", "description": "The recorded decisions.", "icon": "user", "target": { "page": "approvals", "fragment": "decided" } },
+      { "title": "The design", "description": "The proposed approval and question design.", "icon": "stack", "target": { "page": "approvals", "fragment": "target" } },
+      { "title": "What needs you", "description": "The owner questions on this page.", "icon": "user", "target": { "page": "approvals", "fragment": "decisions" } },
+      { "title": "Smaller proposals from the Lead", "description": "The Lead's proposals.", "icon": "book-open", "target": { "page": "approvals", "fragment": "lead-calls" } },
+      { "title": "Contract 3, with session control", "description": "The proposed contract.", "icon": "plug", "target": { "page": "approvals", "fragment": "contract" } },
+      { "title": "What the full design set must settle", "description": "Failure cases before building.", "icon": "path", "target": { "page": "approvals", "fragment": "still-open" } },
+      { "title": "How we will know it works", "description": "The verification cases.", "icon": "shield-check", "target": { "page": "approvals", "fragment": "proof" } }
+    ] }
+  ]
+}

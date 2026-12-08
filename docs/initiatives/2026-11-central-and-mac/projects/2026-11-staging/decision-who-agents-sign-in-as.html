@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For you: who agents sign in as on staging</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to staging</a></p>
+<h1>For you: who agents sign in as on staging</h1>
+<p>Written by the Lead, 25 November 2026; rewritten 25 November 2026, 22:52 EST after a second round of reading changed two of the three options. One decision. It is yours because it changes who can act as a person on staging.</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p>On 24 November you came back to your Mac three times in one evening for staging, and said: "we need a cli for automation and staging… automate verification in some way so you don't need me". I recommend that staging's owner be an account that belongs to the agents, so that every person-side step on staging is theirs and none is yours. Reading for this also found two gaps in sign-in that block person-side proofs on staging whoever signs in; they are listed first.</p>
+</ex-callout>
+
+<h2 id="gaps">Two gaps found on the way, whoever signs in</h2>
+<table>
+<thead><tr><th>Gap</th><th>What the code says</th><th>Read by</th></tr></thead>
+<tbody>
+<tr><td>The Router's command-line login cannot finish against sign-in</td><td><code>codex-router central login</code> prints a link to sign-in's page carrying the command-line client's own request. Sign-in's page continues only one fixed request, the management client's, and answers "invalid request" to any other before it reads a session. The login merged on 24 November was proven against a stand-in, not against sign-in</td><td>Me: the Router's <code>fleet_login.rs:84-101</code> at <code>6f6e1684d</code>; sign-in's <code>minimal-owner-pages.ts:14-47</code> and <code>sign-in-http-handler.ts:354-362</code> at <code>79d4b4a</code></td></tr>
+<tr><td>Nobody can be given the permission to answer an approval</td><td>Sign-in issues nine permissions and "decide an approval" is not one of them. Central asks for it to list, read or decide. Sign-in's pull request for approvals (24) was closed when approvals moved to the person's own connection, and the permission never came back</td><td>Me: sign-in's <code>fleet-permission.ts:4-14</code>. A helper: central's <code>fleet_permission.rs:29</code> and <code>approval_person_admission.rs:76-137</code></td></tr>
+</tbody>
+</table>
+<p>Both are work in sign-in, inside the project "People without relay". Neither is yours to decide. I am planning them as that project's next piece.</p>
+
+<h2 id="today">What needs a person on staging</h2>
+<ex-mermaid id="today-pic" label="The person-side steps; today each ends at you" data-width="canvas"><script type="text/plain">
+flowchart LR
+  you["You<br/>Google or GitHub login<br/>captcha · second factor"]
+  s1["Sign in to sign-in<br/>in a browser"]
+  s2["Approve a Mac's enrollment<br/>the organization's owner only"]
+  s3["Log the command-line client in<br/>browser once, then it renews"]
+  s4["Answer an approval<br/>codex-router central approvals"]
+  you --> s1 --> s2
+  s1 --> s3 --> s4
+</script></ex-mermaid>
+<table>
+<thead><tr><th>Fact</th><th>Read by</th></tr></thead>
+<tbody>
+<tr><td>Sign-in admits only the deployment's configured owner address, an existing member, or someone with a pending invitation</td><td>Me: <code>person-session-store.ts:38-76</code></td></tr>
+<tr><td>There are two roles, owner and member. Only the owner can approve or deny a Mac. A member has no permissions at all, an invitation makes a member, and no route promotes one</td><td>Me: <code>organization-access-control.ts:13-24</code>. A helper: the invitation and role routes</td></tr>
+<tr><td>After an organization's first Mac, each approval needs a second factor no older than 15 minutes: an authenticator code, a recovery code or a passkey confirmation</td><td>Me: <code>second-factor-step-up.ts:8, 29</code>, central's <code>device_login_decision.rs</code></td></tr>
+<tr><td>A person's first sign-in is through Google or GitHub. A passkey can be added only afterwards, once an authenticator app is enrolled</td><td>A helper</td></tr>
+<tr><td>Every sign-in start passes a captcha. Cloudflare's always-pass test keys would be refused, because sign-in checks a field those keys leave out</td><td>Me: that a passkey start sends a captcha answer (<code>passkey-sign-in-turnstile.ts:103-124</code>). A helper: the check itself and Cloudflare's documentation</td></tr>
+<tr><td>A browser session lasts 7 days and is renewed by use in the browser. The command-line client's renewals do not renew it, and stop working when it ends</td><td>A helper's reading of the pinned library</td></tr>
+<tr><td>A Mac, once approved, needs nobody: it renews for 30 days at a time</td><td>A helper</td></tr>
+</tbody>
+</table>
+
+<h2 id="D11">The choice</h2>
+<ex-section id="open-staging-identity" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent-staging-identity" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled-staging-identity" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="staging/D11">
+  <ex-choice>
+    <template data-record-body>
+      <table>
+      <thead><tr><th></th><th>A · as you</th><th>B · staging's owner is the agents' account</th><th>C · a staging-only way in</th></tr></thead>
+      <tbody>
+      <tr><td><strong>What it is</strong></td><td>You stay staging's owner. Agents use the browser session and the command-line login you made</td><td>The staging deployment's configured owner address is an account the agents hold. That person creates the staging organization and is its owner. You can be invited as a member to look</td><td>New code in sign-in creates a session for a named staging person without a browser</td></tr>
+      <tr><td><strong>What agents can then do without you</strong></td><td>Answer approvals, for up to 7 days after you last used staging in a browser. Not approve a second Mac: that needs your second factor each time</td><td>Everything: sign in, approve Macs with their own second factor, log the client in, answer approvals</td><td>Everything</td></tr>
+      <tr><td><strong>What you do, once</strong></td><td>Sign in and log the client in on staging, and say agents may use them</td><td>Say which Google or GitHub account the agents use, or let one be made for them</td><td>Review and accept the new code</td></tr>
+      <tr><td><strong>What agents hold</strong></td><td>Your own staging login</td><td>That account's login, its authenticator secret and a passkey, in the agents' vault</td><td>A secret for the entry, in the agents' vault</td></tr>
+      <tr><td><strong>Change to sign-in's code</strong></td><td>None</td><td>None. One value in staging's configuration</td><td>A way in without a person, which must be impossible to switch on in production</td></tr>
+      <tr><td><strong>What is exercised</strong></td><td>The real paths, as you</td><td>The real paths, as an owner: exactly what you do in production</td><td>Not the real sign-in</td></tr>
+      <tr><td><strong>How it is taken away</strong></td><td>Sign out on staging</td><td>Change the configured owner back and stand staging up again</td><td>Remove the configuration, later the code</td></tr>
+      <tr><td><strong>Not known yet</strong></td><td>Nothing</td><td>Whether an agent's browser gets through the real captcha. Not tested; I will test it before anything is built. If it fails, B needs a change in how staging's captcha is checked, which is code</td><td>Nothing technical; the risk is the code itself</td></tr>
+      </tbody></table>
+      <p><strong>I recommend B.</strong> Staging is a separate deployment with its own storage, made new for each attempt, so giving it an owner of its own costs you nothing in production. It adds no way round sign-in and tests the same paths you use. What I first wrote here, a second member for the agents, does not work: a member has no permissions and cannot approve a Mac. A is the stop-gap if you want proofs running before B is set up, and it means agents act as you. C is the most certain to work and the one I would least like to own: a way in without a person, in the service whose job is to make sure there is one.</p>
+      <p><strong>What waits if you defer:</strong> every staging proof that needs a person: the first message between two Macs, approvals answered on staging, the joined link check. Building continues. The two gaps above are fixed either way.</p>
+    </template>
+    <ex-option data-option="owner-saved-login">
+      <template slot="summary">Agents use your own staging sessions. Gain: nothing to set up. Cost: agents act as you; it lapses 7 days after you last used staging in a browser; a second Mac still needs you.</template>
+    </ex-option>
+    <ex-option data-option="agents-own-person">
+      <template slot="summary">Staging's configured owner is an account the agents hold, with its authenticator secret and passkey in their vault. Gain: every person-side step on staging runs without you, through the real sign-in, as an owner. Cost: an account for the agents; the captcha is untested; staging is stood up again with that owner.</template>
+    </ex-option>
+    <ex-option data-option="staging-only-entry">
+      <template slot="summary">New code in sign-in creates a session for a named staging person, switched on only by staging's configuration. Gain: certain to work. Cost: a way in without a person now exists in sign-in's code and must be kept out of production for good.</template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="evidence">Where this comes from</h2>
+<ul>
+<li>Your words: 24 November, about 22:42 Eastern, after the third trip to your Mac that evening.</li>
+<li>The evidence file, a helper's reading of sign-in at <code>79d4b4a</code> and the Router at <code>6f6e1684d</code>, with file and line for each row, eight questions and four follow-ups: <code>switchboard-public/tmp/2026-11-25-staging-identity/staging-identity-inventory.md</code>. Its briefs: <a href="evidence/2026-11-25-staging-identity-evidence-brief.md">the first</a> and <a href="evidence/2026-11-25-staging-identity-evidence-brief-2.md">the second</a>.</li>
+<li>Opened by me, first-hand: each row above marked "Me".</li>
+<li>Not checked by anyone: whether the agents already have a Google or GitHub account that could be staging's owner.</li>
+</ul>
+</ex-document>
+</body>
+</html>

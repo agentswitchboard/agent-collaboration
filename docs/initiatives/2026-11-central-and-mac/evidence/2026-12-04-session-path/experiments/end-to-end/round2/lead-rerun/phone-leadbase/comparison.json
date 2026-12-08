@@ -1,0 +1,112 @@
+{
+  "arm": "baseline",
+  "seed": 29,
+  "exact": true,
+  "settled": {
+    "open": 1704.300048828125,
+    "interrupt": 387.490966796875,
+    "recovery": 2347.26318359375
+  },
+  "jointPass": false,
+  "open": {
+    "handshake": 315.629416,
+    "requestUp": 166.885986328125,
+    "server": 2.05517578125,
+    "responseDown": 1515.058837890625,
+    "localPaint": 20.300048828125,
+    "bytes": 38208,
+    "load": [
+      22.23681640625,
+      8.43408203125,
+      5.9619140625
+    ],
+    "heldPaintFromReadBody": null,
+    "flightGroups": [
+      {
+        "offset": 0,
+        "start": 1796457276408.199,
+        "last": 1796457276453.397,
+        "bytes": 13423,
+        "chunks": 12,
+        "atMs": 676.9990234375
+      },
+      {
+        "offset": 13423,
+        "start": 1796457276656.781,
+        "last": 1796457276725.088,
+        "bytes": 7655,
+        "chunks": 6,
+        "atMs": 925.5810546875
+      },
+      {
+        "offset": 21078,
+        "start": 1796457276969.979,
+        "last": 1796457277087.631,
+        "bytes": 10577,
+        "chunks": 8,
+        "atMs": 1238.779052734375
+      },
+      {
+        "offset": 31655,
+        "start": 1796457277334.127,
+        "last": 1796457277414.171,
+        "bytes": 6553,
+        "chunks": 6,
+        "atMs": 1602.927001953125
+      }
+    ],
+    "remainderResident": null
+  },
+  "interrupt": {
+    "first": 87.864501953125,
+    "requestUp": 131.233154296875,
+    "replyFromKey": 342.861572265625,
+    "terminalFromKey": 342.66162109375,
+    "localObserved": 13.699951171875,
+    "localToPane": 44.599853515625,
+    "replyCopyWon": false,
+    "sentCopies": 0,
+    "quorumLoad": [
+      25.5009765625,
+      9.33984375,
+      6.2958984375
+    ],
+    "attemptsAtMachine": 1
+  },
+  "recovery": {
+    "first": 1180.48388671875,
+    "probeAfterReturn": 1162.18505859375,
+    "validationAfterProof": 1135.89990234375,
+    "localPaint": 49.2001953125,
+    "mode": "page",
+    "wireOperations": [
+      {
+        "op": "page",
+        "id": 11,
+        "bytes": 38972,
+        "rtt": 1117.343417,
+        "sessionID": "ses_probeA0001",
+        "load": [
+          25.359375,
+          9.85205078125,
+          6.513671875
+        ]
+      }
+    ],
+    "load": [
+      25.359375,
+      9.85205078125,
+      6.513671875
+    ],
+    "skippedFailed": false,
+    "earlyCurrent": false
+  },
+  "liveMedian": 196.40869140625,
+  "relayLoss": {
+    "upstream": 4,
+    "downstream": 4,
+    "queueUp": 0,
+    "queueDown": 0
+  },
+  "quicClosed": []
+}

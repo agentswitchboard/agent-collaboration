@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>3d · Session registry deletion: program design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>3d · Session registry deletion: program design</h1>
+    <p>How the code changes so that the <a href="specification.html">specification</a> holds. Written by the Mac Lead on 20 November 2026. Code facts are from main at <code>1e5b8dbe7</code>; the files named here are unchanged since the inventory at <code>d9440d91f</code> (I compared them). Paths are written as text because the code isn't part of this site.</p>
+
+    <ex-callout title="The design in one paragraph" tone="tldr">
+      <p>One crate, <code>lifecycle-observation</code>, holds the journal store, its retention worker and the Codex watcher. Four other crates reach into it at eleven places. The design removes the crate and those eleven places together, in one change, and adds nothing: no new component, no new stored thing, no new interface. The three places where a retained path passes through journal code (Host start, the Codex backend announcement, the stored session list) keep their retained half and lose their journal half. Two test readers that used the journal as their witness get a witness that doesn't need it.</p>
+    </ex-callout>
+
+    <h2 id="direction">The selected direction, and what was considered</h2>
+    <aside class="design-item" id="PD1" data-design-item="decision" data-authority="author">
+      <p><strong>Selected: delete the crate and every use of it in one pull request.</strong> The journal store, the watcher and their readers only make sense together; any half-state (a watcher with nowhere to write, tools over a store nothing fills) is a new behaviour that would need its own design and tests.</p>
+    </aside>
+    <ex-markdown id="pd-alternatives" label="Directions considered"><script type="text/markdown">
+| Direction | What it gains | What it costs, and who pays | Verdict |
+| --- | --- | --- | --- |
+| **One change removes everything** | No intermediate behaviour to specify or test. The compiler proves nothing still depends on the crate | One larger review. The reviewer pays once | **Selected** |
+| Two changes: tools first, then the store and watcher | Smaller reviews | Between them, the Host runs a store and a watcher nothing can read. That's a state the specification doesn't describe, shipped on main | Rejected |
+| Keep the crate, switch it off with a setting | Easy to turn back on | A setting and dead code to maintain; the hard-cutover rule forbids it; the file would still be opened or not by configuration, which R1 can't allow | Rejected |
+| Keep the watcher, rehoused, without the journal | A Codex status feed for a later deliverable | A background connection, reconnect and back-off with no reader, plus its state machine and tests, now | Rejected by your decision of 20 November (<a href="decisions.html#watcher">Decisions</a>) |
+</script></ex-markdown>
+    <p><strong>What would reopen this:</strong> finding a retained path that reads a journal row or a watcher event. The inventory found none, and the compiler will show one if it exists, because the crate will be gone.</p>
+
+    <h2 id="components">What is removed and what stays</h2>
+    <ex-mermaid id="pd-components" label="Crates and the eleven places that reach into the journal crate" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph GONE["Removed"]
+    LO["crate lifecycle-observation<br/>journal store, migrations, retention worker,<br/>address book, Codex watcher"]
+  end
+  subgraph HOST["codex-router-host (kept, edited)"]
+    H1["start-up: opens the journal"]
+    H2["backend announcement: writes Ready,<br/>starts the watcher"]
+    H3["shutdown: closes the journal"]
+  end
+  subgraph SVC["collaboration-service (kept, edited)"]
+    S1["journal operations: the three tools' logic"]
+    S2["Codex session inventory:<br/>stored-list write-through"]
+  end
+  subgraph RT["collaboration-runtime (kept, edited)"]
+    R1x["stored inventory observation"]
+  end
+  subgraph MCP["collaboration-mcp (kept, edited)"]
+    M1["three tool registrations"]
+  end
+  subgraph CLI["agent-collaboration (kept, edited)"]
+    C1["journal and addresses commands"]
+  end
+  subgraph PROTO["collaboration-protocol (kept, edited)"]
+    P1["journal and address-book message types"]
+    P2["status types a retained path still uses"]
+  end
+  H1 --> LO
+  H2 --> LO
+  H3 --> LO
+  S1 --> LO
+  S2 --> R1x --> LO
+  M1 --> S1
+  C1 --> M1
+  class LO,H1,H3,S1,R1x,M1,C1,P1 slot4
+  class H2,S2 slot2
+  class P2 slot1
+</script></ex-mermaid>
+    <p>Red is deleted outright. Amber is a retained path that loses only its journal half. Green stays untouched.</p>
+    <ul>
+      <li><strong>Deleted outright:</strong> the crate; the Host's journal open and close; the journal operations; the stored-inventory observation module; the three MCP registrations; the two CLI commands and their client methods; the journal and address-book message types.</li>
+      <li><strong>Kept, edited:</strong> the Host's backend announcement (it still publishes "ready"; it no longer writes a record or starts a watcher); the Codex session inventory (it still returns the stored page; it no longer copies it anywhere).</li>
+      <li><strong>Kept, untouched:</strong> the provider database; every retained Codex read path; the status types those paths use.</li>
+    </ul>
+    <aside class="design-item" id="PD2" data-design-item="decision" data-authority="author">
+      <p><strong>A message type stays only if a retained path uses it.</strong> The status types live in <code>collaboration-protocol</code>, not in the journal crate, so removing the crate doesn't remove them. After the removal, any type in that module that only journal code used goes too. Whatever stays keeps its exact wire shape (R7).</p>
+    </aside>
+
+    <h2 id="paths">The four paths that change</h2>
+
+    <h3 id="path-start">Host start and stop</h3>
+    <ex-mermaid id="pd-path-start" label="Host start: today and after" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph T["Today"]
+    t1["Host start-up composition"] --> t2["open session-registry.sqlite<br/>(create if absent, migrate)"]
+    t2 -->|"ok"| t3["prepare: rebuild address book,<br/>expire history"] --> t4["start retention worker"] --> t5["runtime holds the journal handle"]
+    t2 -->|"fails"| t6["log a warning,<br/>run without a journal"]
+  end
+  subgraph A["After"]
+    a1["Host start-up composition"] --> a2["runtime starts.<br/>Nothing about the journal"]
+  end
+  class t2,t3,t4,t5,t6 slot4
+  class a2 slot1
+</script></ex-mermaid>
+    <p><strong>Today</strong> (<code>codex-router-host/src/collaboration_runtime/startup_composition.rs</code>, lines 113–137; shutdown in <code>…/lifecycle.rs</code>, lines 107–124): start-up joins the file name to the runtime folder, opens it, prepares it and starts retention; a failure is logged and the runtime carries on without it. Shutdown stops the worker and closes the store.</p>
+    <p><strong>After:</strong> those steps are gone. Start-up never forms the file's path, so there's nothing to open and nothing to fail (R1, R8). The runtime struct loses its journal and maintenance fields.</p>
+
+    <h3 id="path-ready">The Codex backend becoming ready</h3>
+    <ex-mermaid id="pd-path-ready" label="Backend ready: today and after" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant L as Host lifecycle owner
+  participant B as Backend announcement
+  participant J as Journal
+  participant W as Codex watcher
+  Note over L,W: Today
+  L->>B: new Codex backend run is up
+  B->>B: check schemas, publish "ready"
+  B->>J: append Ready record (if a journal exists)
+  B->>W: start watcher (if a journal exists)
+  W->>J: thread and turn events, coverage, loss
+  W-->>B: restart with back-off when it ends
+  Note over L,W: After
+  L->>B: new Codex backend run is up
+  B->>B: check schemas, publish "ready"
+</script></ex-mermaid>
+    <p><strong>Today</strong> (<code>…/collaboration_runtime/native_backend.rs</code>, lines 31–140 and 175–245; <code>…/observation_recheck.rs</code>): "ready" is published first, then the record is appended and the watcher started, each only when a journal handle exists. The watcher's retry loop and its back-off live here.</p>
+    <p><strong>After:</strong> the announcement ends at "publish ready". The append, the watcher start, the retry loop, the back-off and the recheck module are removed (R5). The publication itself is the same code in the same order, so nothing that waits for "ready" sees a difference (R6).</p>
+    <aside class="design-item" id="PD3" data-design-item="assumption" data-authority="author">
+      <p>I'm relying on "publish ready" not depending on anything after it. The source shows it returns the generation even when the journal write or the watcher start fails, which is that independence. The verification design must observe it, not take it from this reading.</p>
+    </aside>
+
+    <h3 id="path-list">Listing stored Codex sessions</h3>
+    <ex-mermaid id="pd-path-list" label="Stored session list: today and after" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph T["Today"]
+    t1["sessions_list, stored view"] --> t2["read the page from<br/>Codex's own catalogue"] --> t3["check it fits the size budget"] --> t4["copy what was found<br/>into the journal"] --> t5["return the page"]
+  end
+  subgraph A["After"]
+    a1["sessions_list, stored view"] --> a2["read the page from<br/>Codex's own catalogue"] --> a3["check it fits the size budget"] --> a5["return the page"]
+  end
+  class t4 slot4
+  class a2,a3,a5 slot1
+</script></ex-mermaid>
+    <p><strong>Today</strong> (<code>collaboration-service/src/codex_session_inventory.rs</code>, lines 253–308): the write-through happens after the size check and its failure is ignored, so the answer never depended on it.</p>
+    <p><strong>After:</strong> the copy step and the inventory's journal field are removed. The page, its order, its cursor, its filters and its "too large" refusal are untouched (R7).</p>
+
+    <h3 id="path-tools">A journal tool being called</h3>
+    <ex-mermaid id="pd-path-tools" label="A retired tool: MCP and CLI, after" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph M["MCP"]
+    m1["call journal_status,<br/>journal_read or addresses_list"] --> m2["not in the tool table"] --> m3["-32602 'tool not found',<br/>no error data"]
+  end
+  subgraph C["CLI"]
+    c1["agent-collaboration journal …<br/>or addresses …"] --> c2["retired-group check,<br/>before any dispatch"] --> c3["'not available in this build',<br/>exit 2"]
+  end
+  class m3,c3 slot1
+</script></ex-mermaid>
+    <p><strong>Today:</strong> the three MCP tools are registered in <code>collaboration-mcp/src/mcp_server/session_tools.rs</code> (lines 134–167) and call the journal operations. On the CLI, <code>agent-collaboration/src/main.rs</code> checks the retired groups first, then dispatches <code>addresses</code> and <code>journal</code> to their own commands.</p>
+    <p><strong>After:</strong> the three registrations are removed, so the server's ordinary unknown-tool answer applies (R3); the tool-list test's expected count goes from 24 to 21. On the CLI, <code>journal</code> and <code>addresses</code> are added to the existing list in <code>retired_command_groups.rs</code>, and their two dispatch branches and command modules are removed (R4). No new refusal code is written: both answers already exist.</p>
+
+    <h2 id="bindings">Where each thing lives</h2>
+    <p>The specification's five things, and their homes in code today and after. Nothing here is new, and nothing is stored that wasn't before.</p>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">Thing</th><th scope="col">Who is responsible for it</th><th scope="col">Code home</th><th scope="col">Type home</th><th scope="col">Shape at a boundary</th><th scope="col">Stored?</th><th scope="col">Engine and migrations</th><th scope="col">Convention</th></tr></thead>
+        <tbody>
+          <tr><td><a href="specification.html#E1">E1</a> Registry file</td><td>Today: the journal store. After: nobody in the Router</td><td><code>crates/lifecycle-observation</code> (existing; <strong>removed</strong>)</td><td><code>lifecycle-observation/src/journal_schema.sql</code> and its two migrations (existing; removed)</td><td>None after. The file's path is never formed</td><td>Persisted today; not the Router's after</td><td>SQLite through SQLx, SQLx migrations (existing; this use removed). No engine or tool is added</td><td>none needed</td></tr>
+          <tr><td><a href="specification.html#E2">E2</a> Journal tool</td><td>Today: the MCP tool table and the CLI dispatcher. After: the retired-group list (CLI) and the unknown-tool path (MCP)</td><td><code>collaboration-mcp/src/mcp_server/session_tools.rs</code>; <code>agent-collaboration/src/{journal_read_commands,address_book_commands}.rs</code> (existing; removed). <code>agent-collaboration/src/retired_command_groups.rs</code> (modified: two names added)</td><td><code>collaboration-protocol/src/{journal_contract,address_book_contract}.rs</code> (existing; removed)</td><td>MCP: JSON-RPC error <code>-32602</code>. CLI: the existing retirement answer, exit 2. Both existing shapes</td><td>No</td><td>none</td><td>The existing retired-group list and its tests</td></tr>
+          <tr><td><a href="specification.html#E3">E3</a> Codex watcher</td><td>Today: the Host's backend announcement starts and restarts it. After: nobody</td><td><code>lifecycle-observation/src/native_observation_stream.rs</code> and its mapping and reconciliation modules; the start, retry and recheck code in <code>codex-router-host/src/collaboration_runtime/{native_backend,observation_recheck}.rs</code> (existing; removed)</td><td>The observation types in <code>collaboration-protocol/src/lifecycle_observation.rs</code> (existing; each removed unless a retained path uses it, PD2)</td><td>None after</td><td>No</td><td>none</td><td>none needed</td></tr>
+          <tr><td><a href="specification.html#E4">E4</a> Retained Codex read</td><td>Unchanged: the Codex session inventory, native inspect, the delivery routes, native event observation</td><td><code>collaboration-service/src/codex_session_inventory.rs</code> (modified: loses the write-through and its journal field); the others existing, untouched</td><td>Unchanged</td><td>Unchanged, field for field (R7)</td><td>No</td><td>none</td><td>Existing schema and catalog tests pin the shapes</td></tr>
+          <tr><td><a href="specification.html#E5">E5</a> Codex backend announcement</td><td>Unchanged: the Host's backend publication</td><td><code>codex-router-host/src/backend_publication.rs</code> (existing, untouched); <code>…/collaboration_runtime/native_backend.rs</code> (modified: ends at publication)</td><td>Unchanged</td><td>Unchanged</td><td>No (in memory, per backend run)</td><td>none</td><td>none needed</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="rules">Structural rules the change must leave true</h2>
+    <ul>
+      <li><strong>No crate depends on <code>lifecycle-observation</code>.</strong> Four manifests name it today (<code>agent-collaboration</code>, <code>codex-router-host</code>, <code>collaboration-runtime</code>, <code>collaboration-service</code>); all four lose the line, and the crate leaves the workspace. Enforced by the build: the crate doesn't exist.</li>
+      <li><strong>The literal file name appears nowhere in product code.</strong> Enforced by R1's observed file access, not by scanning source text.</li>
+      <li><strong>The module-cycle baseline only shrinks.</strong> The repository's ratchet is re-blessed after the removal, which is allowed only when cycles or edges go down.</li>
+      <li><strong>The provider database is untouched.</strong> No migration is added (R2).</li>
+    </ul>
+
+    <h2 id="na">What this design has none of, and why</h2>
+    <ex-markdown id="pd-na" label="Design dimensions that don't apply"><script type="text/markdown">
+| Dimension | Applies? | Why |
+| --- | --- | --- |
+| New state or lifecycle | No | A lifecycle is removed (the watcher's connect, cover, lose, back off, retire). None is added, so there's no new state machine to write. The verification plan's earlier row for the watcher's machine is withdrawn with the watcher |
+| Failure and recovery | No new behaviour | Three failure paths disappear: journal open failure, journal storage becoming unavailable, watcher loss and retry. Nothing replaces them because nothing depends on what they protected |
+| Concurrency | No new interleaving | The retention worker, the commit watch and the watcher task are removed. Shutdown has fewer things to wait for |
+| Migration or cutover | None | No data moves (U2). Old files are left alone (U5). A Router built before and one built after can run on the same folder in turn: the old one opens the file, the new one ignores it |
+| Trust boundary | Unchanged | One fewer outbound connection to Codex. No new input, secret or process |
+| Compatibility | One deliberate break | Six tool names stop working (U4). Every other message shape is unchanged |
+</script></ex-markdown>
+
+    <h2 id="proof">Where proof can observe each rule</h2>
+    <p>These are the places a check can stand, not the checks themselves. The verification design chooses the checks.</p>
+    <ul>
+      <li><strong>File access over a whole Host run (R1, R8):</strong> the Host is a child process whose data folder the test owns, so file opens under that folder can be observed from outside for the run's length, with the folder seeded or empty.</li>
+      <li><strong>The MCP tool list and a call by name (R3):</strong> the existing catalog test and the existing unknown-tool test.</li>
+      <li><strong>The CLI as a process (R4):</strong> the existing retired-group tests run the real executable and read its exit status and output.</li>
+      <li><strong>What the Host sends a Codex backend (R5):</strong> the existing Host tests start a scripted Codex backend and can record every request it receives. A run with no session request should record none beyond start-up.</li>
+      <li><strong>The announcement and the retained reads (R6, R7):</strong> the same scripted backend, through the real MCP and CLI entry points, compared with the answers recorded at <code>d9440d91f</code>.</li>
+      <li><strong>The provider database's schema and the folder's contents (R2):</strong> the migrations directory and a listing of the data folder after a run.</li>
+    </ul>
+    <aside class="design-item" id="PD4" data-design-item="assumption" data-authority="author">
+      <p><strong>The two verification readers lose their witness and need another.</strong> The debug <code>--lifecycle-readers</code> proof and the TypeScript <code>readObserverJournal</code> use journal rows to show that a backend became ready and that a fresh thread could be prompted and listed. After the removal, the same facts are witnessed at the retained seams: the published backend announcement, and the stored and loaded session lists and inspect. The journal-only checks in them (paging, bounds, address snapshots) are removed with the tools. Which checks, exactly, is the verification design's.</p>
+    </aside>
+
+    <h2 id="trace">From each obligation to its owner and its proof</h2>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">Need</th><th scope="col">Obligation</th><th scope="col">Things</th><th scope="col">Owner after</th><th scope="col">Interface</th><th scope="col">Shape and home</th><th scope="col">State</th><th scope="col">Failure</th><th scope="col">Proof seam</th></tr></thead>
+        <tbody>
+          <tr><td>U1, U5</td><td><a href="specification.html#R1">R1</a> file never touched</td><td>E1</td><td>None: Host start-up no longer forms the path</td><td>None</td><td>None after</td><td>Absent, or present and unchanged</td><td>None possible: nothing is attempted</td><td>File access over a whole Host run, seeded and empty</td></tr>
+          <tr><td>U2</td><td><a href="specification.html#R2">R2</a> nothing kept elsewhere</td><td>E1</td><td>The provider operation store (unchanged)</td><td>Unchanged</td><td>The provider database's migrations (unchanged)</td><td>none: no new state</td><td>none: nothing added</td><td>Migrations directory; data-folder listing after a run</td></tr>
+          <tr><td>U4</td><td><a href="specification.html#R3">R3</a> MCP tool not found</td><td>E2</td><td>The MCP server's tool table</td><td>The unknown-tool path (existing)</td><td>JSON-RPC <code>-32602</code>, no data (existing)</td><td>Retired</td><td>The answer is the failure, and it's the specified one</td><td>Catalog test; call-by-name test</td></tr>
+          <tr><td>U4</td><td><a href="specification.html#R4">R4</a> CLI not available</td><td>E2</td><td>The CLI's retired-group list</td><td><code>refuse_retired_command_group</code> (existing)</td><td>Text or invalid-usage JSON, exit 2 (existing)</td><td>Retired</td><td>As above</td><td>The executable run as a process</td></tr>
+          <tr><td>U6</td><td><a href="specification.html#R5">R5</a> no watcher connection</td><td>E3</td><td>None: the announcement no longer starts one</td><td>None</td><td>None after</td><td>none: the watcher's lifecycle is removed</td><td>none: its loss and retry paths are removed</td><td>Requests a scripted Codex backend receives over an idle run</td></tr>
+          <tr><td>U3</td><td><a href="specification.html#R6">R6</a> backend still announced</td><td>E5</td><td>The Host's backend publication (unchanged)</td><td>Unchanged</td><td>Unchanged</td><td>Not ready, ready, retired, as today</td><td>As today: a schema mismatch still prevents "ready"</td><td>Announcement observed against a scripted backend; loaded list answered</td></tr>
+          <tr><td>U3</td><td><a href="specification.html#R7">R7</a> retained reads unchanged</td><td>E4, E5</td><td>The Codex session inventory, native inspect, delivery routes, native event observation (unchanged)</td><td>Unchanged</td><td>Unchanged, field for field</td><td>As today</td><td>As today, including "too large" and "backend not ready"</td><td>Each entry point against a scripted backend, compared with <code>d9440d91f</code></td></tr>
+          <tr><td>U1, U3</td><td><a href="specification.html#R8">R8</a> start and stop unaffected</td><td>E1</td><td>Host start-up and shutdown</td><td>Unchanged</td><td>None</td><td>none: fewer steps, no new state</td><td>The journal-open warning path is removed</td><td>Host log over a run in each starting state; stop time</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Every need (U1 to U6), every thing (E1 to E5) and every obligation (R1 to R8) from the two earlier pages appears in this table.</p>
+
+    <h2 id="builder">What the builder is not left to decide</h2>
+    <ul>
+      <li>Whether to keep any part of the watcher: no.</li>
+      <li>What a retired tool answers: the two existing answers, named above.</li>
+      <li>Whether to remove, rename or read an old file: never.</li>
+      <li>Whether a status type stays: only if a retained path uses it, with its wire shape unchanged.</li>
+      <li>Whether to add a replacement for anything removed: no. If the removal seems to need one, that reopens the scope with you.</li>
+    </ul>
+    <p>What's left to the plan: the order of edits, the exact files, and the commands.</p>
+  </ex-document>
+</body>
+</html>

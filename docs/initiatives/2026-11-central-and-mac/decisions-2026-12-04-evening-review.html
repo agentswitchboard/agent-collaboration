@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Evening Decision Brief — Plain English (4 Dec 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="navigation.generated.json"></ex-nav>
+  <ex-document id="content" document-id="decisions-2026-12-04-evening-review" revision="r6">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Initiative Overview</a> &middot; <a href="milestones.html">Milestones</a> &middot; <a href="decisions.html">All Decisions</a> &middot; <a href="work-logs/2026-12-04-initiative-worklog.html">4 Dec Work Log</a></p>
+
+    <h1>Evening Decision Brief &mdash; All Resolved (4 Dec 2026)</h1>
+    <p><strong>Updated:</strong> 4 December 2026, 21:08 EST &middot; <strong>Status:</strong> <strong>Complete (0 open items left on tonight's brief)</strong> &mdash; <code>#1</code>, <code>#2</code>, <code>#3</code>, <code>#4A</code>, and <code>#4B</code> settled; <code>#4C</code> cleanly deferred to <strong>M3 (<code>session-stream</code>)</strong> design with M3/M4 Lead.</p>
+
+    <ex-flow id="evening-toc" cols="3" data-width="canvas">
+      <ex-card id="etoc-1" title="1. Moving a Session Between Machines" tone="done" icon="check">
+        <p><a href="#e1-move"><strong>Settled (Option B):</strong> Owner recovery (Lane 3) + additive automatic move between healthy machines — strictly same workspace &amp; same user.</a></p>
+      </ex-card>
+      <ex-card id="etoc-2" title="2. Switchboard Test Speed on PRs" tone="done" icon="check">
+        <p><a href="#e2-ci"><strong>Settled:</strong> Keep all 1,600 randomized tests on every PR (~15–18 min) + explore caching speedups.</a></p>
+      </ex-card>
+      <ex-card id="etoc-3" title="3. Org Owner &amp; Workspace Roles" tone="done" icon="check">
+        <p><a href="#e3-owner"><strong>Settled:</strong> Strict membership + creator auto-added + Org (Owner/Manager/Member) &amp; Workspace (Manager/Member).</a></p>
+      </ex-card>
+      <ex-card id="etoc-4a" title="4A. When the Router Says &ldquo;Done&rdquo;" tone="done" icon="check">
+        <p><a href="#e4a-done"><strong>Settled (Option A):</strong> Universal &ldquo;Done means ready&rdquo; rule (<code>harness-contract/D60</code>).</a></p>
+      </ex-card>
+      <ex-card id="etoc-4b" title="4B. Save First vs. Show First (M3)" tone="done" icon="check">
+        <p><a href="#e4b-save"><strong>Assumed Option A:</strong> Save to disk first, then show in TUI — confirmed with M3 Lead (<code>session-stream/D28</code>).</a></p>
+      </ex-card>
+      <ex-card id="etoc-4c" title="4C. What Search Searches (M3)" tone="note" icon="search">
+        <p><a href="#e4c-search"><strong>Deferred to M3:</strong> Kept open for M3 <code>session-stream</code> design with M3/M4 Lead (<code>D31</code>).</a></p>
+      </ex-card>
+    </ex-flow>
+
+    <!-- ==================== 1. MOVING A SESSION BETWEEN MACHINES (SETTLED) ==================== -->
+
+    <h2 id="e1-move">1. Moving a Session to Another Machine &mdash; Settled</h2>
+    <ex-card id="settled-d1-move" title="Chosen · Option B: Owner recovery (Lane 3 now) + additive automatic live-session move (follow-up PR)" tone="done" icon="check" pick>
+      <p><strong>Owner ruling (4 Dec, review <code>eb1312fe</code>):</strong></p>
+      <ul>
+        <li><strong>Dead-machine / Keychain-wipe recovery:</strong> Owner-authorized reattachment (already being built tonight in Lane 3).</li>
+        <li><strong>Healthy-machine automatic move (additive follow-up PR):</strong> A healthy live machine can also hand off a session automatically to another machine without Owner clicks.</li>
+        <li><strong>Strict invariants for BOTH paths:</strong> Moving a session <strong>must stay in the exact same workspace</strong>, <strong>must belong to the exact same user/owner</strong>, and the destination machine must be allowed for that workspace (never cross-workspace or cross-user).</li>
+      </ul>
+    </ex-card>
+
+    <!-- ==================== 2. SWITCHBOARD PR TEST SPEED (SETTLED) ==================== -->
+
+    <h2 id="e2-ci">2. Switchboard Website CI Speed &mdash; Settled</h2>
+    <ex-card id="settled-d2-ci" title="Chosen · Keep all 1,600 randomized tests on every PR (~15–18 min) + explore caching" tone="done" icon="check" pick>
+      <p><strong>Owner ruling (4 Dec, review <code>d6a676b0</code>):</strong> Keep 100% of fuzz proofs on every Switchboard PR (zero proof reduction), and work with the UI/CI Lead on caching or other execution speedups to go faster without dropping tests. Sent to the UI thread (<code>request 01a243ab</code>).</p>
+    </ex-card>
+
+    <!-- ==================== 3. ORG OWNER & WORKSPACE ROLES (SETTLED) ==================== -->
+
+    <h2 id="e3-owner">3. Multi-Person Workspaces &amp; Roles &mdash; Settled</h2>
+    <ex-card id="settled-d3-owner-scope" title="Chosen · Strict workspace membership + auto-add creator + 2-level roles" tone="done" icon="check" pick>
+      <p><strong>Owner ruling (4 Dec, review <code>d6a676b0</code>):</strong></p>
+      <ul>
+        <li><strong>Organization roles:</strong> <code>Owner</code> (admin), <code>Manager</code>, <code>Member</code> &mdash; Owners and Managers can create workspaces; Members only join workspaces.</li>
+        <li><strong>Workspace roles:</strong> <code>Manager</code>, <code>Member</code> &mdash; whoever creates a workspace is automatically added as its first <code>Workspace Manager</code> (zero friction in a 1-person org).</li>
+        <li><strong>Strict membership:</strong> Even the Org Owner must join a workspace they didn't join at creation before seeing its threads or answering its approvals (leaving a clear audit trail).</li>
+      </ul>
+    </ex-card>
+
+    <!-- ==================== 4A. WHEN THE ROUTER SAYS "DONE" (SETTLED) ==================== -->
+
+    <h2 id="e4a-done">4A. Reliability Rule (<code>harness-contract/D60</code>) &mdash; Settled</h2>
+    <ex-card id="settled-d4a-done" title="Chosen · Option A: Universal &ldquo;Done means ready&rdquo; rule" tone="done" icon="check" pick>
+      <p><strong>Owner ruling (4 Dec, review <code>c21692f2</code>):</strong> Enforce the universal promise that the Router never replies &ldquo;done&rdquo; from a state where the promised effect has only been started &mdash; wait in a declared settling state until the join/save/publish completes. Full 3-case root-cause breakdown: <a href="projects/2026-11-harness-contract/decision-what-a-success-answer-guarantees.html">decision-what-a-success-answer-guarantees.html</a>.</p>
+    </ex-card>
+
+    <!-- ==================== 4B. SAVE FIRST VS SHOW FIRST (ASSUMED A / M3) ==================== -->
+
+    <h2 id="e4b-save">4B. Live TUI History (M3 <code>session-stream/D28</code>) &mdash; Assumed Option A</h2>
+    <ex-card id="settled-d4b-save" title="Assumed · Option A: Save to disk first (~1ms), then show in TUI (M3 Lead working out TUI details)" tone="done" icon="check" pick>
+      <p><strong>Owner ruling (4 Dec, review <code>c21692f2</code>):</strong> Assume save-then-show (Option A) while the M3/M4 Lead (<code>b6c5a046</code>) finishes working out the M3 TUI session-stream design.</p>
+    </ex-card>
+
+    <!-- ==================== 4C. WHAT TUI SEARCH INDEXES (DEFERRED TO M3) ==================== -->
+
+    <h2 id="e4c-search">4C. TUI Search Scope (M3 <code>session-stream/D31</code>) &mdash; Deferred to M3 Design</h2>
+    <ex-callout title="Held Open for M3 (session-stream) Design" tone="note" icon="search">
+      <p><strong>Owner ruling (4 Dec, review <code>c21692f2</code>):</strong> Belongs to <strong>M3 (<code>2026-11-session-stream</code>)</strong>, whose design is still underway with the M3/M4 Lead (<code>b6c5a046</code>). Kept explicitly open there &mdash; zero impact on M2 Wakes or Create-Session work.</p>
+    </ex-callout>
+
+  </ex-document>
+</body>
+</html>

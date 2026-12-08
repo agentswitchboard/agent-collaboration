@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Draft: M3, and the projects and milestones that follow</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<!--
+Source key for the citations in comments on this page. Paths from the worktree root; "INI/" = docs/initiatives/2026-11-central-and-mac/
+OW   = INI/handoffs/m3-m4-lead-notes/owner-words.md                       (the owner's words)
+TIL  = INI/handoffs/m3-m4-lead-notes/TO-INITIATIVE-LEAD-2026-12-06.md      (the note to the Initiative Lead)
+FIL  = INI/handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD.md               (the Initiative Lead's answer, 6 Dec 08:06)
+IN   = INI/initiative.ts                                                   (the project list, read only)
+MH   = INI/milestones.html                                                 (today's milestone map, read only)
+SDD  = INI/projects/2026-11-session-stream/design-delivery.ts
+D14  = INI/projects/2026-11-session-stream/deliverables/del-14-step-d-a-client-watches.ts
+GDD  = INI/projects/2026-11-daemon-gateway-tui/design-delivery.ts
+MS   = INI/projects/2026-11-session-stream/milestone-design-proposal.html
+SP   = INI/projects/2026-11-session-stream/session-design-proposal.html
+GW   = INI/projects/2026-11-daemon-gateway-tui/gateway-design-proposal.html
+LD   = INI/projects/2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html
+RV   = INI/projects/2026-11-session-stream/review-2026-12-06.html
+P42  = tmp/2026-12-05-partner/sol/round42/FINDINGS.md                      (the design partner)
+GN   = tmp/2026-12-06-gemini-verify/NEXT-STEPS.md                          (Gemini)
+P48  = tmp/2026-12-05-partner/sol/round48/FINDINGS.md                      (the partner's accuracy check of this page)
+GM3  = tmp/2026-12-06-gemini-verify/M3-DRAFT-CHECK.md                      (Gemini's cold read of this page)
+P46  = tmp/2026-12-05-partner/sol/round46/FINDINGS.md                      (the partner's attack on the cap state machine)
+GSM  = tmp/2026-12-06-gemini-verify/STATE-MACHINE.md                       (Gemini's attack on the cap state machine)
+R20F = tmp/2026-12-04-experiments/sol-holdback/round20/FINDINGS.md         (round 20: 72 of 72 runs, finished and checked)
+P49  = tmp/2026-12-05-partner/sol/round49/FINDINGS.md                      (the partner's recheck, milestone section)
+-->
+<p><a href="milestone-design-proposal.html">The milestones for Session and Gateway</a> · <a href="review-2026-12-06.html">For your review, 6 December</a> · <a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html">Draft: how we use tokio-quiche</a> · <a href="../../milestones.html">Today's milestone map</a></p>
+<h1>Draft: M3, and the projects and milestones that follow</h1>
+<ex-callout id="superseded-2026-12-06" title="Superseded on 6 December" tone="risk">
+<p>This draft is from before 6 December. It describes things you have since ruled out or that were redesigned (an application credit ledger, a single history-then-live stream). The current design is <a href="m3-whole.html">M3, whole</a>, its four parts, <a href="m4-driving.html">M4 · Driving</a> and <a href="m3-m4-deliverables.html">the deliverables</a>. Kept for its history only.</p>
+</ex-callout>
+
+<p>A draft for you and the Initiative Lead, 6 December. It changes nothing on the map. The design partner and Gemini each checked the previous version. Their fixes are applied here, and where they disagree, both views are shown; neither has checked this version.</p>
+<!-- OW:101 the cut is the Lead's to propose; TIL:5 nothing decided on the map; FIL:20-46 the Initiative Lead's answers; IN and MH unchanged by this page; checks applied: P48 = tmp/2026-12-05-partner/sol/round48/FINDINGS.md (the partner), GM3 = tmp/2026-12-06-gemini-verify/M3-DRAFT-CHECK.md (Gemini) -->
+
+<h2 id="short">1 · Short answer</h2>
+<ex-callout title="The proposed cut" tone="tldr">
+<p>M3 stays watch only and gets one real path: OpenCode's unchanged TUI on one Mac watches real Claude, Cursor and Antigravity turns from a Router on another Mac on your own network. It also lets a person scroll back while live text runs, because a page you scroll to counts as on screen.</p>
+<p>M4 keeps both kept history and driving, and its acceptance locks the rich item that M5a waits on. The Initiative Lead recommends one follow-up milestone, M4b, for bad links, Linux on Fly and more devices, beside M5a to M5c and not in front of them. A native iPhone client becomes a future project of its own.</p>
+<p><strong>Waiting:</strong> M3 waits on your D22 choice, the bar, and evidence for the link on your home network. The Lead will propose separately whether M3 uses a fixed cap or ships the adaptive one. You and the Initiative Lead decide the cut itself.</p>
+</ex-callout>
+<!-- P48 section 1: the adaptive machine is an open placement choice, not a wait; GM3 section 1: the adaptive machine should not gate M3 -->
+<!-- OW:101 Mac to Mac, scrolled history is foreground, MVP that gets every system working; OW:84 TUI fixed, plugins only addition; OW:27 three ACP agents; MS:35 watch only; P42:49,53 watch-and-scroll MVP; FIL:31 say which milestone locks the rich item; FIL:37 kept history stays in M4 and locks the item and history model for M5a; FIL:38 M4b parallel to M5a/b/c; FIL:39 iPhone a separate future project; MH:36 M4 to M5a "rich item locked"; RV:28-32 D22 and the bar block M3 stage 2; LD:575-577 stream map and caps wait on experiments; OW:103 state machine; FIL:46 the Initiative Lead applies after owner approval -->
+
+<details>
+<summary>Words used on this page</summary>
+<ul>
+<li><strong>Router:</strong> the program on a machine that runs agent sessions. It is the only writer of a session.</li>
+<li><strong>Daemon:</strong> the machine end of the link. It accepts connections from gateways and calls the Router.</li>
+<li><strong>Gateway:</strong> the device end of the link, one connection per machine.</li>
+<li><strong>The session's copy:</strong> what a device holds of each session's history: ranges, holes, and one cut it answers from.</li>
+<li><strong>Adapter:</strong> the part next to OpenCode's TUI that speaks its local protocol (also called the shim).</li>
+<li><strong>The rich item:</strong> the typed record of one thing in a session, such as a message or a tool call with its input and output.</li>
+<li><strong>tokio-quiche, BBR v2:</strong> the QUIC library you settled on, and its congestion controller.</li>
+<li><strong>Credit, grant:</strong> how many bytes a machine may hand a device before the device reports them staged.</li>
+<li><strong>In-flight cap:</strong> a limit on bytes handed to QUIC and not yet reported staged by the device.</li>
+<li><strong>D22:</strong> your decision that one item can be 384 KiB, in a frame of up to 512 KiB.</li>
+<li><strong>Watch only:</strong> the TUI reads and shows. It sends no prompts or other driving commands; typing stays a draft on the device.</li>
+<li><strong>The bar:</strong> the delays a path must meet before its speed counts as good enough.</li>
+<li><strong>Hardening:</strong> later steps that make the same journeys work on harder paths and more devices.</li>
+<li><strong>The partner, Gemini:</strong> the two advisers. The partner is a Sol at its highest effort; Gemini is the second verifier.</li>
+<li><strong>The Initiative Lead:</strong> the agent that owns the initiative's map of projects and milestones.</li>
+</ul>
+</details>
+<!-- OW:15 daemon accepts gateways and calls the Router; OW:51 only the Router writes; GW:22-25 adapter, copy, gateway; GW:169 copy owns ranges, holes, the cut; SP:66-75 the item, its bodies, tool calls; MH:341 typed item; LD:57-58 credit and hand-over limit; SP:96 and GW:230 D22 sizes; MS:35 and MS:65 watch only, drafts stay local; RV:561-562 the bar; OW:27 hardening; RV:902-903 partner and Gemini; OW:21 initiative.ts is the Initiative Lead's file -->
+
+<ex-grid cols="3" data-width="canvas">
+<ex-card title="The library: stock tokio-quiche, BBR v2" tone="done" icon="package" tag="You, 6 Dec" pick>
+<p>Public interfaces only, no fork.</p>
+</ex-card>
+<ex-card title="M3's path: Mac to Mac" tone="done" icon="cpu" tag="You, 6 Dec" pick>
+<p>On your own network.</p>
+</ex-card>
+<ex-card title="Two projects: Session and Gateway" tone="done" icon="folder" tag="You, 5 Dec">
+<p>The daemon, the link, the copy and the adapter sit in Gateway.</p>
+</ex-card>
+</ex-grid>
+<!-- OW:100 tokio-quiche settled; OW:81-82 no fork, public interfaces; OW:101 "Mac to Mac, my own network is M3"; OW:19-21 two projects, daemon in Gateway, three boundaries inside Gateway -->
+
+<h2 id="map-today">2 · Where this sits on today's map</h2>
+<p>Today's map has M0 to M6, plus M2b beside M2. M3 is the TUI MVP: watch a real turn on the three ACP agents, in two stages. M4 is the TUI driving a session, with history kept across a restart.</p>
+<!-- MH:18-50 the map; MH:24 M3 node; MH:25 M4 node; MH:319-324 M3's outcome; MH:392-394 M4's outcome -->
+<ex-mermaid id="d-map-today" label="Today's milestone map, top to bottom, as milestones.html draws it. Amber: the two milestones this draft would change. Blue: unchanged"><script type="text/plain">
+flowchart TB
+  M0["M0 · FOUNDATION"]
+  M1["M1 · ENROLLED MACS"]
+  M2["M2 · ADMISSION"]
+  M2b["M2b · WORKSPACES"]
+  M3["M3 · WATCH A TURN"]
+  M4["M4 · DRIVING,<br/>KEPT HISTORY"]
+  M5a["M5a · HARNESS"]
+  M5b["M5b · CLAUDE SDK"]
+  M5c["M5c · CODEX"]
+  M6["M6 · INTEGRATION"]
+  M0 --> M1 --> M2
+  M2 --> M2b
+  M0 -->|"stage 1"| M3
+  M2 -->|"stage 2"| M3
+  M3 --> M4
+  M4 -->|"rich item"| M5a
+  M2 --> M5a
+  M5a --> M5b
+  M5a --> M5c
+  M2b --> M6
+  M4 --> M6
+  M5a --> M6
+  M5b --> M6
+  M5c --> M6
+  class M0,M1,M2,M2b,M5a,M5b,M5c,M6 slot1
+  class M3,M4 slot2
+</script></ex-mermaid>
+<!-- MH:31-44 edges, copied; MH:24-25 node names shortened; M2 is "autonomous agents" on the map, shortened here to the part M3 needs, its admission gate -->
+<p>M3 has seven deliverables across three projects. M4 has one core deliverable and two to promote after design review. This draft would change those two milestones and add two new ones:</p>
+<!-- MH:320 "0 / 7 accepted"; MH:339-386 seven deliverables in session-stream, mac-cutover, daemon-gateway-tui; MH:393 "0 / 1 core (+ 2 later to promote after design review)" -->
+<ex-mermaid id="d-map-changes" label="What this draft proposes. Amber: changed milestones. Teal: new milestones. Dotted: order open"><script type="text/plain">
+flowchart TB
+  cM3["M3 · MAC TO MAC<br/>adds scroll back<br/>and the link's work"]
+  cM4["M4 · KEPT HISTORY<br/>FIRST, THEN DRIVING<br/>locks the rich item"]
+  cM4b["NEW · M4b<br/>gateway hardening"]
+  cPhone["NEW · IPHONE CLIENT<br/>a future project"]
+  cM3 --> cM4
+  cM4 --> cM4b
+  cM4 -.-> cPhone
+  class cM3,cM4 slot2
+  class cM4b,cPhone slot3
+</script></ex-mermaid>
+<!-- changes from P42:53, GN:77, LD:586-617; M4b from FIL:38; iPhone project from FIL:39 -->
+
+<h3 id="depends">What else on the map leans on M3 and M4</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Who</th><th>What it needs from M3 or M4</th></tr></thead>
+<tbody>
+<tr><td>M2 and M2b</td><td>Nothing. They are independent of M3 and M4. The only link is M2's admission gate, which M3's live watch waits on: <code>sessions/DEL-03</code> and <code>approvals/DEL-08</code>.<!-- FIL:30; MH:34; MH:324; MH:370; GDD:10 --></td></tr>
+<tr><td>M4</td><td>Follows M3: watching first, then driving.<!-- MH:35 --></td></tr>
+<tr><td>M5a</td><td>Waits on M4, with the rich item locked. The Initiative Lead asks that the cut say which milestone locks it.<!-- MH:36; FIL:31 --></td></tr>
+<tr><td>M5b and M5c</td><td>Their harnesses fill the same M3 item, so each depends on <code>session-stream/DEL-11</code>.<!-- MH:484; MH:501; MH:510; MH:527 --></td></tr>
+<tr><td>M6</td><td>Integrates M2b, M4, and M5a to M5c.<!-- MH:40-44; FIL:32 --></td></tr>
+<tr><td>Mac cutover</td><td>Cites <code>session-stream/DEL-14</code> and <code>daemon-gateway-tui/DEL-02</code> by id.<!-- FIL:26-27 --></td></tr>
+<tr><td>Three projects</td><td>M3's seven deliverables sit in <code>session-stream</code>, <code>mac-cutover</code> and <code>daemon-gateway-tui</code>.<!-- MH:339-386; IN:77-88; IN:125-130 --></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="m3">3 · M3: every system working together, watch only</h2>
+<p>Each box is one system on M3's path, from the agents down to the screen. Each says what it has to be at M3.</p>
+<ex-mermaid id="d-m3-path" label="M3's whole path, Mac to Mac. Amber: the Session project. Green: the Gateway project. Blue: the link and its library. Violet: not ours, unchanged. Dotted: the device's grant from Central, which the daemon checks"><script type="text/plain">
+flowchart TB
+  pAgents["AGENTS · over ACP<br/>Claude, Cursor, Antigravity<br/>M3: tool detail no longer dropped"]
+  pRouter["ROUTER · Session<br/>the only writer<br/>M3: the typed item; admits<br/>the watch after M2's gate;<br/>pages of the current run"]
+  pCentral["CENTRAL<br/>holds the device's grant"]
+  pDaemon["DAEMON · Gateway<br/>M3: checks the device's grant;<br/>a bounded, cancellable watch;<br/>decides what is handed over"]
+  pQuiche["TOKIO-QUICHE · BBR v2<br/>stock, public interfaces<br/>M3: stream map, ranks, caps<br/>set by experiments"]
+  pLink["THE LINK · MAC TO MAC<br/>your own network<br/>M3: the one path proven"]
+  pGateway["GATEWAY · Gateway<br/>M3: one connection, one machine;<br/>says what is on screen;<br/>stages frames, pays credit"]
+  pCopy["THE SESSION'S COPY · Gateway<br/>M3: ranges, holes, one cut;<br/>in memory only"]
+  pAdapter["ADAPTER · Gateway<br/>M3: answers from one cut;<br/>page reads; refuses driving;<br/>drafts stay local"]
+  pTui["OPENCODE TUI · unchanged<br/>our plugin adds labels<br/>M3: lost and stale shown"]
+  pAgents --> pRouter --> pDaemon --> pQuiche --> pLink --> pGateway --> pCopy --> pAdapter --> pTui
+  pCentral -.-|"device grant"| pDaemon
+  class pRouter slot2
+  class pDaemon,pGateway,pCopy,pAdapter slot6
+  class pQuiche,pLink slot1
+  class pAgents,pTui,pCentral slot4
+</script></ex-mermaid>
+<!-- agents: OW:27; MH:355; SP:265. Router: MS:73; SP:154; MH:369; OW:51. Central admission: MH:324; GW:115; GW:510 rule L9. Daemon: MS:72; LD:69; OW:21 daemon in Gateway. tokio-quiche: OW:100; OW:81-82; LD:575-577. Link: OW:101; RV:576-577. Gateway: MS:67; LD:76; GW:215-216. Copy: MS:66. Adapter: MS:65; GW:512 A2. TUI and plugin: OW:84; GW:22; GW:513 A3; MS:49 "lost". P48 section 3 and GW:184: device authorisation (the daemon checks the Central grant) is separate from the session-watch gate (the Router admits the watch after M2's gate); P48 section 5: current-run page reads assigned to Session -->
+<p>Two checks are separate here. The daemon checks that the device holds a grant from Central. The Router admits the session watch itself, after M2's gate.</p>
+
+<h3 id="m3-outcome">What a person can do at the end</h3>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="m3-stage-1" title="Stage 1: recorded turns on the TUI" tone="planned" icon="file" tag="Internal checkpoint (the partner)">
+<p><strong>A person can:</strong> see recorded real turns from Claude, Cursor and Antigravity in OpenCode's TUI, with every tool row intact: command, output, exit code, file changes.</p>
+<p><strong>Built in this stage:</strong> enough of the session's copy and the adapter to replay recorded turns in OpenCode.</p>
+<p><strong>Proven by:</strong> replaying the recorded turns through the local gateway and a QUIC test peer. The check compares each tool's input and output exactly, and checks that closing the watch cancels its replay upstream. Gemini makes this check the gate before live watch.</p>
+</ex-card>
+<ex-card id="m3-stage-2" title="Stage 2: watch a real turn, Mac to Mac" tone="planned" icon="terminal" tag="The milestone's demo">
+<p><strong>A person can:</strong> open the unchanged TUI on one Mac and watch a real turn from the Router on the other Mac as it happens. The turn starts through an entry that exists today, not from the TUI.</p>
+<ul>
+<li>See tool detail, and a pending approval shown as pending.</li>
+<li>Switch between sessions.</li>
+<li>Scroll back to older rows while live text keeps coming.</li>
+<li>See "lost" when the link drops, and start again after a Router restart.</li>
+</ul>
+<p><strong>Proven by:</strong> the real TUI, gateway and daemon, Mac to Mac, on all three agents. The daemon checks the device's grant, and the real Router admits the watch after M2. Scroll timing is measured to the first and the full verified rows painted. It counts as fast enough only against your bar, which is not set.</p>
+</ex-card>
+</ex-grid>
+<!-- stage 1: MS:48; P42:53 recorded-turn fixture as an internal M3 checkpoint; LD:574; GN:77 "Recorded-turn byte-for-byte check gates live watch". stage 2: MS:49 entry that exists today, lost, restart starts again, drafts local; P42:53 demo: real ACP turn, tool detail, pending approval, cold scroll while live text continues, honest lost/restart; GN:77 switches sessions, scrolls up to in-memory pages; LD:580 all three agents; P42:51 and LD:541 test PV, first and full verified paint; RV:31 and LD:580 the numbers are open -->
+<p>The partner adds one earlier checkpoint: the same demo on one agent, before all three.</p>
+<!-- P42:53 "A one-agent demo is an early checkpoint; complete M3 with Claude, Cursor and Antigravity" -->
+
+<h3 id="m3-parts">Each part: what M3 builds, what waits, who owns it</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Part</th><th>M3 builds</th><th>Deliberately left out</th><th>Project</th></tr></thead>
+<tbody>
+<tr><td>The typed item, and each agent filling it</td><td>The rich item and its published examples; ACP stops dropping tool input, output and file changes; ids and fixed places.<!-- MH:323; MH:355; MS:48; MS:91-92 --></td><td>Claude's own SDK and Codex: M5b and M5c.<!-- MH:484; MH:510 --></td><td>Session</td></tr>
+<tr><td>The Router's live watch</td><td>Served from memory, with positions good for one run. Also page reads of the current run, so a person can scroll back.<!-- MS:73; SP:154; MH:369; P48 section 5 and GM3 section 3: current-run page reads belong to Session's DEL-14 --></td><td>Saved history, interval saves, lasting positions, receipts: M4.<!-- MS:73 --></td><td>Session</td></tr>
+<tr><td>The read slice: types, and serving on <code>/mcp/session</code></td><td><code>inspect</code>, <code>load</code>, <code>watch</code>; served after M2's admission.<!-- MH:346-349; MH:374-377 --></td><td>Open.</td><td>Mac cutover today. Whether it moves: open, the Initiative Lead.<!-- OW:21 "what Mac Cutover's read slice keeps" not settled; FIL does not address it --></td></tr>
+<tr><td>The daemon</td><td>Checks the device's grant; one attachment; a bounded, cancellable watch. The Router's admission of the session watch is a separate gate, on M2.<!-- MS:72; P49 milestone section 3 --></td><td>Many attachments, leases, pacing.<!-- MS:72 --></td><td>Gateway</td></tr>
+<tr><td>The link on stock tokio-quiche</td><td>The stream map, ranks, caps and credit, and a way through for the large item, proven Mac to Mac.<!-- LD:575-580; GN:43 --></td><td>Bad links and network change; Linux pacing; fairness across devices: M4b.<!-- LD:397; LD:545-553; GN:75; FIL:38 --></td><td>Gateway</td></tr>
+<tr><td>How the in-flight cap is set</td><td>Open: a fixed cap or the adaptive one. The Lead proposes separately. Both checkers would start M3 with a fixed cap.<!-- OW:103; P48 section 1; P46:6 fixed profile cap for M3; GSM section 6 fixed cap for M3 --></td><td>Open.</td><td>Gateway (the daemon decides what is handed over)<!-- LD:69; OW:21 --></td></tr>
+<tr><td>The gateway</td><td>One connection to one machine; interest and a grant.<!-- MS:67 --></td><td>One budget across machines.<!-- MS:67 --></td><td>Gateway</td></tr>
+<tr><td>The session's copy</td><td>Ranges, holes, one cut, in memory.<!-- MS:66 --></td><td>Kept across a restart of the device.<!-- MS:66 --></td><td>Gateway</td></tr>
+<tr><td>The adapter and our plugin</td><td>Stage 1: enough to replay recorded turns. Stage 2: start-up, the event feed, page reads, labels; refuses driving commands; drafts stay local.<!-- MS:65; GW:22; P48 section 5 and GM3 section 5.1: the copy and adapter needed for replay belong in stage 1 --></td><td>The named requests, each with its exact target: M4.<!-- MS:65 --></td><td>Gateway</td></tr>
+<tr><td>OpenCode's TUI</td><td>Nothing. It stays unchanged.<!-- OW:84; OW:35 --></td><td>Not ours.</td><td>None</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="blockers">4 · What M3 needs decided or measured first</h2>
+<p>Stage 2 is accepted on two choices of yours, D22 and the bar, and on three things proven on your home network. Round 20 has finished and been checked; it screens candidates. The Lead will propose the cap policy separately; it is not a gate.</p>
+<!-- P49 milestone section 4: "Round 20 is complete and screens candidates. D22, the bar and proof of stream placement, foreground scheduling and bounded credit on the home path govern Stage 2 acceptance."; R20F:8 72 of 72 recorded; LEAD-CHECK and P50 round 20 checked; RV:28-32 two decisions block M3 stage 2 -->
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="block-d22" title="The large item (D22)" tone="question" icon="package" tag="Yours">
+<p><strong>What:</strong> a 384 KiB item cannot pass a 64 KiB credit if credit comes back only for whole items.</p>
+<p><strong>Who settles it:</strong> you, since D22 is yours. Four ways are drawn; the partner's short test P1 runs first.</p>
+<p><a href="review-2026-12-06.html#dec-big-item">Drawn in the review</a> · <a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html#d22">The hard cases, in the link draft</a></p>
+</ex-card>
+<ex-card id="block-bar" title="The bar for Mac to Mac" tone="question" icon="clock" tag="Yours">
+<p><strong>What:</strong> how long live text, a switch, a page you scroll to and catch-up may take on the Mac-to-Mac path. No delay is set today, and this page proposes no numbers.</p>
+<p><strong>Who settles it:</strong> you. Results can be reported before it is set, but not judged.</p>
+<p><a href="review-2026-12-06.html#dec-bar">Drawn in the review</a></p>
+</ex-card>
+<ex-card id="block-streams" title="Proof on the home network" tone="planned" icon="test-tube" tag="Experiments, then Stage 2">
+<p><strong>What:</strong> three things shown on the Mac-to-Mac path:</p>
+<ul>
+<li>where each kind of traffic goes: which streams carry live text, history pages and control;</li>
+<li>that foreground is served first: live text and a page you scroll to;</li>
+<li>that the credit stays bounded.</li>
+</ul>
+<p><strong>What helps choose:</strong> round 20 (finished and checked), then G1, P2 to P5, G4 and PV. They screen candidates; they are not acceptance gates.</p>
+<p><a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html#carry">The choices</a> · <a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html#exp-m3">The experiments for M3</a></p>
+</ex-card>
+<ex-card id="block-cap-machine" title="How the in-flight cap is set" tone="question" icon="gear" tag="The Lead proposes">
+<p><strong>What:</strong> your direction: a small state machine that updates every so often from what quiche and BBR v2 report. It starts from a default chosen by a profile (connection or device type) and stays inside fixed boundaries.</p>
+<p><strong>Where it stands:</strong> researched, then attacked by both checkers. Both would start M3 with a fixed cap. Whether M3 uses a fixed cap or ships the adaptive one is the Lead's to propose and yours to decide.</p>
+<p><a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html#cap-policy">Drawn in the link draft, 3.9</a></p>
+</ex-card>
+</ex-grid>
+<!-- D22: SP:96; GW:230; RV:593-594; LD:403-406; LD:419-440 four options; LD:531 P1 run first; RV:635 yours. Bar: RV:561-570; RV:573 partner: bar needed before judging; LD:577; GM3 section 5.4 no candidate numbers proposed. Home network: P48 section 4. Cap: OW:102 profile, heuristics, boundaries; OW:103 state machine, research, tests, design; P46:6 and GSM section 6 fixed cap for M3; P48 section 1 the Lead proposes -->
+<ex-callout title="Where the two checkers differ on M3's gates" tone="question" icon="users">
+<ul>
+<li><strong>Both:</strong> the full list of experiments and the adaptive cap are not gates for M3.</li>
+<li><strong>The partner:</strong> settle the bar before Stage 2 is accepted, and prove placement, foreground first and bounded credit on the home network.</li>
+<li><strong>Gemini:</strong> on a home network M3 needs only P1 (for D22), a check of the stream layout and scrolling, and a fixed cap with foreground served at once. The adaptive cap and the bar for thin links move to M4b. Gemini also asks this page to propose candidate home-network numbers, or to say plainly that numbers wait.</li>
+</ul>
+</ex-callout>
+<!-- P48 section 4; GM3 section 1 "On Mac to Mac LAN, M3 only needs P1 (D22), stream layout/scroll check, and a fixed 256 KiB cap + sync foreground gate; move the adaptive state machine and thin-link bar to M4b"; GM3 section 5.4 -->
+<p>Which of these have evidence today, and what would close each gap: <a href="evidence-coverage-draft.html">Draft: do we have data for everything we need to finish?</a></p>
+<p>The Lead's reply to you on the profile: connection type is a better signal than device type, and 16 KiB is not yet shown to be right for phones.</p>
+<!-- OW:102 -->
+
+<h2 id="deliverables">5 · The two projects and what each delivers, milestone by milestone</h2>
+<p>Rows with an id exist on today's map. Rows without one are new and proposed.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Deliverable</th><th>Project</th><th>Milestone</th><th>Depends on</th></tr></thead>
+<tbody>
+<tr><td>The typed item<br/><code>session-stream/DEL-11</code></td><td>Session</td><td>M3, stage 1</td><td>Nothing<!-- MH:339-343; SDD:22 --></td></tr>
+<tr><td>Each ACP agent fills the item; memory keeps each item at its place<br/><code>session-stream/DEL-12</code></td><td>Session</td><td>M3, stage 1</td><td>The typed item<!-- MH:353-357; SDD:23 --></td></tr>
+<tr><td>The read slice's types<br/><code>mac-cutover/DEL-11</code></td><td>Mac cutover today; open</td><td>M3, stage 1</td><td><code>mac-foundation/DEL-08</code>, accepted<!-- MH:345-350; OW:21 --></td></tr>
+<tr><td>The TUI reads recorded turns through its local gateway and a QUIC test peer, with the copy and adapter needed for that replay<br/><code>daemon-gateway-tui/DEL-01</code></td><td>Gateway</td><td>M3, stage 1</td><td>The typed item; the agents' fill; the read slice's types<!-- MH:359-365; GDD:9; P48 section 5 "Stage 1 DEL-01 includes the copy and adapter needed to replay recorded turns in OpenCode"; GM3 section 5.1 --></td></tr>
+<tr><td>The Router serves a live watch from memory, and page reads of the current run through the admitted read slice<br/><code>session-stream/DEL-14</code>, id kept</td><td>Session</td><td>M3, stage 2</td><td>The agents' fill; the read slice's types; M2's <code>sessions/DEL-03</code> and <code>approvals/DEL-08</code><!-- MH:366-372; SDD:25; FIL:26 keep the id; P48 section 5 "DEL-14 provides the live memory watch. This draft also assigns current-run page reads to Session and serves them through the admitted read slice."; GM3 section 3 --></td></tr>
+<tr><td>The read slice served on <code>/mcp/session</code><br/><code>mac-cutover/DEL-15</code></td><td>Mac cutover today; open</td><td>M3, stage 2</td><td>The read slice's types; the live watch; M2's admission<!-- MH:373-379; FIL:26 --></td></tr>
+<tr><td>The daemon carries the watch to the TUI, live: proves the copy, the adapter, the new link and scrolling together<br/><code>daemon-gateway-tui/DEL-02</code>, id kept</td><td>Gateway</td><td>M3, stage 2</td><td>The recorded-turn TUI; the live watch; serving; M2's admission; the link, only if it becomes a deliverable of its own<!-- MH:380-386; GDD:10; FIL:27 keep the id; P48 section 5 "Stage 2 DEL-02 proves their live integration, including the new link and scrolling"; P48 section 8 "Add a DEL-02 blocker only if the link gets its own deliverable"; GM3 section 5.1 --></td></tr>
+<tr><td>The link on stock tokio-quiche, Mac to Mac: streams, ranks, caps, credit, the large item<br/>no id; inside <code>DEL-02</code> or its own: open, the Initiative Lead</td><td>Gateway</td><td>M3, stage 2</td><td>Your D22 and the bar; P1 first. Round 20, G1, P2 to P5 and G4 help choose; they are not gates<!-- LD:575-580; RV:28-32; P48 section 4 --></td></tr>
+<tr><td>The session's copy and the adapter: one cut, page reads, labels, refusals<br/>no id of its own: the replay part sits in <code>DEL-01</code>, the live part is proven by <code>DEL-02</code></td><td>Gateway</td><td>M3, stage 1 (replay), stage 2 (live)</td><td>The typed item; the read slice's types<!-- P48 section 5; GM3 section 5.1 the earlier draft put this in stage 2 although stage 1 already needs it;  GW:163-178; MS:65-66; today's DEL-01 and DEL-02 name only the local gateway and the daemon, MH:362 and MH:383 --></td></tr>
+<tr><td>Scroll back while live: a page scrolled to is foreground<br/>no id</td><td>Gateway; the page reads come from Session's <code>DEL-14</code></td><td>M3, stage 2</td><td>Proof on the home network; round 20's third test, P5 and PV help choose<!-- OW:101; LD:579; P42:51-52; GN:73-74 --></td></tr>
+<tr><td>How the in-flight cap is set: a fixed cap, or the adaptive one<br/>no id</td><td>Gateway</td><td>Open: both checkers would start M3 with a fixed cap</td><td>The Lead's proposal, then tests; your choice<!-- OW:103; P48 section 1; P46:6; GSM section 6 --></td></tr>
+<tr><td>The kept history: saved log, interval saves, restart repair, lasting positions, paging<br/><code>session-stream/DEL-13</code></td><td>Session</td><td>M4, first part</td><td>The typed item; your D28 and the other saving choices<!-- MH:407-413; SDD:24; RV:34; P42:30; FIL:37 --></td></tr>
+<tr><td>Requests: prompt, steer, queue, interrupt, answers, with keys and receipts<br/><code>session-stream/DEL-15</code>, later today</td><td>Session</td><td>M4</td><td>M3's ids; where the receipt is kept<!-- MH:414-420; SP:232-258; RV:34 --></td></tr>
+<tr><td>The adapter sends named requests, each with its exact target<br/>no id</td><td>Gateway</td><td>M4</td><td>Requests<!-- MS:65; MS:84 A3 in full --></td></tr>
+<tr><td>The real journey: drive from the TUI, restart, page back<br/><code>session-stream/DEL-16</code>, later today</td><td>Session, where it stays registered; it needs the full Gateway journey</td><td>M4</td><td>The kept history; requests; the live watch<!-- MH:421-427; P48 section 5 "DEL-16 stays registered in Session and requires the full Gateway journey" --></td></tr>
+<tr><td>Bad links and network change<br/>no id</td><td>Gateway (<code>daemon-gateway-tui</code>)</td><td>M4b, proposed</td><td>M4; your bar for a bad day<!-- MS:51; GN:66; GN:80; FIL:38 --></td></tr>
+<tr><td>The daemon on Linux (Fly)<br/>no id</td><td>Gateway (<code>daemon-gateway-tui</code>)</td><td>M4b, proposed</td><td>M4<!-- MS:53; GN:81; FIL:38 --></td></tr>
+<tr><td>More devices and machines<br/>no id</td><td>Gateway (<code>daemon-gateway-tui</code>), with Session for two senders</td><td>M4b, proposed</td><td>M4<!-- MS:52; MS:86 S10 with two senders; GN:81; FIL:38 --></td></tr>
+<tr><td>A native iPhone client<br/>no id</td><td>A new future project</td><td>Its own future milestone</td><td>Open<!-- FIL:39; MS:53 --></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="after-m3">6 · After M3: the proposed milestones</h2>
+<ex-mermaid id="d-after-m3" label="The proposed sequence, with the map's other milestones so the dependencies show. Amber: M3 and M4, reshaped. Teal: new milestones the Initiative Lead recommends. Violet: on the map, unchanged. Dotted: order or dependency open. Click a box to open its card"><script type="text/plain">
+flowchart TB
+  aM2["M2 · ADMISSION"]
+  aM2b["M2b · WORKSPACES"]
+  aM3["M3 · WATCH, MAC TO MAC<br/>publishes the rich item"]
+  stepM4["M4 · KEPT HISTORY,<br/>THEN DRIVING<br/>locks the rich item"]
+  aM5a["M5a · HARNESS TRAIT"]
+  aM5b["M5b · CLAUDE SDK"]
+  aM5c["M5c · CODEX"]
+  stepM4b["M4b · GATEWAY HARDENING<br/>bad links, Fly,<br/>more devices"]
+  stepIphone["IPHONE CLIENT<br/>future project"]
+  aM6["M6 · INTEGRATION"]
+  aM2 --> aM2b
+  aM2 -->|"admission gate"| aM3
+  aM3 --> stepM4
+  stepM4 -->|"rich item locked"| aM5a
+  aM2 --> aM5a
+  aM5a --> aM5b
+  aM5a --> aM5c
+  stepM4 --> stepM4b
+  stepM4 -.-> stepIphone
+  aM2b --> aM6
+  stepM4 --> aM6
+  aM5a --> aM6
+  aM5b --> aM6
+  aM5c --> aM6
+  stepM4b -.->|"open"| aM6
+  class aM3,stepM4 slot2
+  class stepM4b,stepIphone slot3
+  class aM2,aM2b,aM5a,aM5b,aM5c,aM6 slot4
+</script></ex-mermaid>
+<!-- map edges MH:31-44; FIL:30 M2 and M2b independent apart from the admission gate; FIL:31 M5a waits on the rich item locked; FIL:32 M6 integrates M2b, M4, M5a/b/c; FIL:37 kept history in M4 locks the item and history model; FIL:38 M4b parallel to M5a/b/c, not blocking M5a; FIL:39 iPhone a separate future project and milestone; P42:53 M4 kept history then driving; whether M6 waits on M4b and when the iPhone milestone comes: no source says, open -->
+<ex-callout title="Which milestone locks the rich item: M4" tone="decision" icon="lock">
+<p>Proposed: M3 publishes the rich item (<code>session-stream/DEL-11</code>), and M4's acceptance locks it, as the map's edge from M4 to M5a says. M4b and the iPhone client sit beside M5a, never in front of it.</p>
+<p><strong>Open, raised by Gemini:</strong> today's map makes M5a wait for all of M4, driving and receipts included. Its harness needs only the rich item and kept history. Letting M5a start once the rich item is locked is a proposed change, and needs approval. M5b and M5c also wait for M5a's trait (<code>DEL-07</code>) to be accepted.</p>
+</ex-callout>
+<!-- GM3 section 2: M5a/b/c wait on TUI driving and receipts even though harnesses depend only on the rich item and kept history (MH:501, MH:527); state whether M5a unlocks after M4 part 1 or after all of M4 -->
+<!-- MH:36 "rich item locked"; MH:339-343 DEL-11 in M3; FIL:31 say explicitly which milestone locks it; FIL:37 "the natural boundary that locks the item/history model for M5a"; FIL:38 "NOT blocking M5a" -->
+
+<h3 id="kept-history">M4: kept history, cut the ways the advisers cut it</h3>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="kept-in-m4" title="Inside M4, as its first part" tone="planned" icon="database" tag="The partner · the Initiative Lead recommends">
+<p><strong>A person can:</strong> restart the Router mid-turn and come back to the same history, with the interrupted item marked. Page back without starting the agent.</p>
+<p><strong>Proven by:</strong> crash repair to the last saved text, positions that stay stable, and paging without starting the agent. Duplicate and late requests are tested in the driving part.</p>
+<p><strong>Depends on:</strong> M3; your choices on saving first (D28), a store that cannot be written, extra text after a crash, and where kept history starts.</p>
+<p><strong>Proposed by:</strong> already on the map as M4 (<code>DEL-13</code>). The partner splits M4 into kept history, then driving. The Initiative Lead recommends keeping it in M4, because that locks the item and history model for M5a.</p>
+</ex-card>
+<ex-card id="kept-as-m3b" title="Its own step, M3b" tone="planned" icon="database" tag="Gemini">
+<p><strong>A person can:</strong> the same, before any driving exists.</p>
+<p><strong>Proven by:</strong> saved before confirmed, interval saves, crash repair to the last saved text, lasting ids and positions, and cold paging without starting the agent.</p>
+<p><strong>Depends on:</strong> M3, which Gemini labels M3a; the same saving choices.</p>
+<p><strong>Proposed by:</strong> Gemini. It gives history that survives a restart its own checkpoint, M3b, before driving.</p>
+<p><strong>Gemini's reasons:</strong> the risk of saving and crash repair is tested apart from driving and receipts. The item and history model can lock one milestone earlier for M5a, without waiting for driving.</p>
+</ex-card>
+</ex-grid>
+<!-- P48 section 6 "Kept history is proved by crash repair to the last saved text, stable positions and paging without starting the agent. Test duplicate and late requests in the driving increment." Partner card: MS:50 restart and page back; P42:30 crash/duplicate/late-target, owner decisions D28, failed-store, receipt home, extra crash text, import from M3; P42:53 split M4 into two increments; MH:407-413 DEL-13 in M4; FIL:37 keep inside M4, locks the model for M5a. Gemini card: GN:78; P48 section 6 "Gemini labels live watch M3a and gives restart-safe history its own M3b checkpoint before driving"; GM3 section 4: the earlier card left out the main reason and faulted M3b for renaming M3, while M4b beside M4 was not faulted; the reasons are from GM3 section 4, written after GN; LD:605-609 gain and cost; RV:34 the saving choices wait for M4 or later -->
+
+<ex-grid cols="1" data-width="canvas">
+<ex-card id="step-driving" title="M4 · Driving from the TUI" tone="planned" icon="chat-circle" tag="On the map">
+<p><strong>A person can:</strong> send a prompt as a steer or a queued prompt, edit or cancel a queued prompt, interrupt, and answer approvals and questions. After a lost reply, learn what became of a request, or be told honestly it is unknown.</p>
+<p><strong>Proven by:</strong> one real journey per request and per agent, with kills at the named points, and a refusal where an agent cannot do it.</p>
+<p><strong>Depends on:</strong> kept history; where a request's receipt is kept (yours).</p>
+<p><strong>Proposed by:</strong> already on the map (M4, <code>DEL-15</code>, <code>DEL-16</code>). Both advisers and the Initiative Lead keep it in M4.</p>
+</ex-card>
+</ex-grid>
+<!-- MS:50; GN:79; MH:394; MH:414-427; RV:34 receipt home waits for M4; P42:53 keep sending and approval for M4; FIL:37 kept history and TUI driving in M4 -->
+
+<h3 id="stepM4b">M4b: gateway hardening, beside M5a to M5c</h3>
+<p>The Initiative Lead recommends one milestone for these three, with deliverables in <code>daemon-gateway-tui</code>, after M4 and parallel to M5a, M5b and M5c. Gemini groups bad links in H1, and Fly with more devices in H2. The partner puts Fly and bad links in separate later milestones.</p>
+<!-- P48 section 6 "Gemini groups bad links in H1 and Fly with scale in H2. The partner separates Fly and bad links."; FIL:38 "M4b, Gateway Deployment and Scale Hardening", inside daemon-gateway-tui, parallel to M5a/b/c; MS:51-53 and MS:138 the Lead's separate steps; GN:80-81 H1, H2; P42:53 -->
+<ex-grid cols="3" data-width="canvas">
+<ex-card id="step-bad-links" title="Bad links and network change" tone="planned" icon="globe" tag="M4b (the Initiative Lead)">
+<p><strong>A person can:</strong> do all of M4 on a phone-quality network within stated delays, and change network without losing the session.</p>
+<p><strong>Proven by:</strong> the two test links with delays agreed beforehand, then a real phone network. Gemini adds: a page asked again on a new stream, a replacement connection, and a question to Cloudflare about BBR v2's loss reaction.</p>
+<p><strong>Depends on:</strong> M4; your bar for a bad day.</p>
+<p><strong>Proposed by:</strong> the Lead; Gemini (H1); the partner (a later milestone of its own). You put bad links after M3.</p>
+</ex-card>
+<ex-card id="step-fly" title="Linux on Fly" tone="planned" icon="cloud" tag="M4b (the Initiative Lead)">
+<p><strong>A person can:</strong> reach a daemon running on a Fly Linux microVM, with the same journeys as on a Mac.</p>
+<p><strong>Proven by:</strong> the same journeys on a real Mac to Fly path, and Linux checks of the round 20 tests and G5.</p>
+<p><strong>Depends on:</strong> M4. Before the first VM, access to deploy on Fly is confirmed. Whether M4b also needs the map's deferred work on cloud machines (their sign-in, and where Linux keeps its keys) is open.</p>
+<p><strong>Proposed by:</strong> the Lead (with the iPhone, as "the other platforms"); Gemini (inside H2); the partner (its own later milestone).</p>
+</ex-card>
+<ex-card id="step-more-devices" title="More devices and machines" tone="planned" icon="users" tag="M4b (the Initiative Lead)">
+<p><strong>A person can:</strong> use two devices on one session, and one device on several machines, within stated bounds on what each costs the other.</p>
+<p><strong>Proven by:</strong> real devices and machines, with the Session design's orderings forced; G6 checks per-session and machine-wide caps on tokio-quiche.</p>
+<p><strong>Depends on:</strong> M4, since two senders need M4's requests.</p>
+<p><strong>Proposed by:</strong> the Lead; Gemini (inside H2); the partner (multi-party work on the hardening path).</p>
+</ex-card>
+</ex-grid>
+<!-- bad links: MS:51; GN:80; P42:53 "Qualify Fly and bad links in separate later milestones"; OW:27 hardening later; GN:66 bad-day bar; LD:550 P6; FIL:38. Fly: MS:53; GM3 section 5.3 MH:610 Cloud/OIDC machines (D63 workload grant and Linux key custody) is a real M4b prerequisite; LD:582; GN:45; GN:81; OW:79 Fly microVMs, ask for app or org and sign-in first; P42:53; FIL:38. more devices: MS:52; MS:86 S10 with two senders; LD:552 G6; GN:81; P42:30 multiparty on the hardening path; FIL:38 -->
+
+<h3 id="iphone">The iPhone: a future project of its own</h3>
+<ex-grid cols="1" data-width="canvas">
+<ex-card id="stepIphone" title="A native iPhone client" tone="planned" icon="user" tag="Its own project (the Initiative Lead)">
+<p><strong>A person can:</strong> use an iPhone as the device.</p>
+<p><strong>Proven by:</strong> the same journeys; an iPhone build, background suspension, and Wi-Fi to cellular hand-off. Gemini marks its build concern as unchecked.</p>
+<p><strong>Depends on:</strong> M4 in the Lead's and Gemini's cuts. The Initiative Lead adds a security design of its own: the client, tokens, push notices and revoking a device, across Sign-in, Central and Gateway.</p>
+<p><strong>Proposed by:</strong> the Lead (with Fly); Gemini (inside H2); the partner's cut does not place it. The Initiative Lead recommends a separate future project and milestone, outside M4 and outside <code>daemon-gateway-tui</code>.</p>
+</ex-card>
+</ex-grid>
+<!-- MS:53; GN:51 build marked general knowledge, not checked; GN:81; P42:53 names no iPhone step; FIL:39 separate future project and milestone, own client/token/APNs/device-revocation security design across Sign-in, Central and Gateway (it cites approvals/program-design.html:113, not read for this page) -->
+<ex-callout title="A tension to settle" tone="question" icon="user">
+<p>You named the iPhone as one of the devices, and the Gateway design counts it as a device beside the Mac. A separate iPhone project would own the native client and its security. Who owns the link code it shares with Gateway is not settled. Which way it goes is yours and the Initiative Lead's.</p>
+</ex-callout>
+<!-- P48 section 6 "The iPhone project would own native integration and security. Ownership of shared Gateway link code remains to be settled."; OW:11 "Our devices are Macs, iPhones and Linux VMs"; GW:19 "ON THE DEVICE · a Mac or an iPhone"; GW:76 N9; FIL:39 -->
+
+<h3 id="advisers-differ">Where the advisers and the Initiative Lead differ</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Step</th><th>The Lead</th><th>The partner</th><th>Gemini</th><th>The Initiative Lead recommends</th></tr></thead>
+<tbody>
+<tr><td>Kept history</td><td>In M4, as the map has it<!-- MS:50 --></td><td>M4's first part<!-- P42:53 --></td><td>Its own step, M3b<!-- GN:78 --></td><td>Inside M4<!-- FIL:37 --></td></tr>
+<tr><td>Bad links</td><td>A step of its own<!-- MS:51 --></td><td>A later milestone of its own<!-- P42:53 --></td><td>H1, with network hand-off<!-- GN:80 --></td><td>M4b<!-- FIL:38 --></td></tr>
+<tr><td>Linux on Fly</td><td>With the iPhone<!-- MS:53 --></td><td>A later milestone of its own<!-- P42:53 --></td><td>H2<!-- GN:81 --></td><td>M4b<!-- FIL:38 --></td></tr>
+<tr><td>More devices and machines</td><td>A step of its own<!-- MS:52 --></td><td>On the hardening path<!-- P42:30 --></td><td>H2<!-- GN:81 --></td><td>M4b<!-- FIL:38 --></td></tr>
+<tr><td>iPhone</td><td>With Fly<!-- MS:53 --></td><td>Not placed<!-- P42:53 --></td><td>H2<!-- GN:81 --></td><td>A future project and milestone of its own<!-- FIL:39 --></td></tr>
+<tr><td>Against M5a</td><td>Not stated</td><td>Not stated</td><td>H1 and H2 after M4, never in front of M5a; keeps M5a to M6 as numbered<!-- GN:76; GN:80-81 post-M4; GM3 section 4 minor nit --></td><td>Hardening parallel to M5a, never in front<!-- FIL:31; FIL:38 --></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="new-project">7 · Does this need a new project?</h2>
+<p>The Initiative Lead recommends one: a native iPhone client. Neither adviser proposes a new project. What else the sources say:</p>
+<ul>
+<li>You settled two projects, Session and Gateway, and said the projects can be reorganised.<!-- OW:21; OW:101 --></li>
+<li>Gemini proposes hardening as milestones H1 and H2. The partner keeps it on the hardening path.<!-- GN:80-81; P42:30 --></li>
+<li>The link's contract is the same on a Mac and a Linux daemon, and names no library.<!-- GW:51; GW:537 --></li>
+<li>Today's map has a deferred follow-up for cloud machines on Linux (sign-in and key custody), outside M0 to M6. Gemini says the Fly work needs it first; no other check has looked.<!-- MH:610; GM3 section 5.3 --></li>
+</ul>
+<!-- FIL:38-39 the Initiative Lead's recommendation -->
+<ex-grid cols="3" data-width="canvas">
+<ex-card id="proj-inside" title="Inside Session and Gateway" tone="planned" icon="folder" tag="The Initiative Lead: for bad links, Fly, more devices">
+<p>Hardening is a milestone, M4b, made of Gateway deliverables in <code>daemon-gateway-tui</code>.</p>
+<p><strong>Gain:</strong> keeps your two-project cut. The work lands where the link's contract lives.</p>
+<p><strong>Cost:</strong> Gateway grows to hold Linux builds and runs beside the Mac's.</p>
+</ex-card>
+<ex-card id="proj-iphone" title="A native iPhone client project" tone="planned" icon="user" tag="The Initiative Lead: for the iPhone">
+<p>The iPhone gets a future project and milestone of its own.</p>
+<p><strong>Gain:</strong> its own security design (client, tokens, push notices, revoking a device) gets one home across Sign-in, Central and Gateway.</p>
+<p><strong>Cost:</strong> a third project beside your cut. It adds a seam between projects, with Gateway. Moving the shared link code into it would need a decision of its own.</p>
+</ex-card>
+<ex-card id="proj-hardening" title="One hardening project for all of it" tone="planned" icon="shield-check" tag="Nobody recommends">
+<p>Bad links, more devices and both platforms get one project.</p>
+<p><strong>Gain:</strong> one home for the runs on harder paths and their bars.</p>
+<p><strong>Cost:</strong> its fixes land in parts Gateway owns, and it reaches into Session for two senders.</p>
+</ex-card>
+</ex-grid>
+<!-- P48 section 7 "A separate native project adds a cross-project integration seam with Gateway. Moving shared link code would require its own decision."; inside: FIL:38; OW:21 the cut; GW:51 one contract for both platforms; GW:163-178 Gateway's parts. iPhone: FIL:39; GW:19 and GW:76 the device half covers an iPhone. hardening project: GW:163-178; MS:86 S10 is a Session rule -->
+<ex-callout title="No pick here" tone="decision" icon="users">
+<p>This is the Initiative Lead's map to change. The Lead proposes; you and the Initiative Lead decide.</p>
+</ex-callout>
+<!-- OW:21 initiative.ts is the Initiative Lead's file; MS:138; OW:101 the Lead proposes; FIL:46 the Initiative Lead applies after the owner approves -->
+
+<h2 id="initiative-lead">8 · For the Initiative Lead</h2>
+<h3 id="il-answers">The Initiative Lead's answers</h3>
+<ul>
+<li><strong>Do not disturb:</strong> keep the ids <code>session-stream/DEL-14</code> and <code>daemon-gateway-tui/DEL-02</code>, which Mac cutover cites, and never renumber <code>session-stream/DEL-01</code> to <code>DEL-10</code>. M2 and M2b are independent of M3 and M4 apart from the admission gate. Say which milestone locks the rich item for M5a.</li>
+<li><strong>Hardening:</strong> kept history stays in M4. Bad links, Linux on Fly and more devices form a follow-up milestone, M4b, in <code>daemon-gateway-tui</code>, parallel to M5a to M5c. A native iPhone client is a separate future project and milestone.</li>
+<li><strong>Hand-over:</strong> this page, plus a manifest of record changes in the handoff folder. The Initiative Lead applies it in one pass after you approve.</li>
+</ul>
+<!-- FIL:25-32 answer (a); FIL:35-39 answer (b); FIL:42-46 answer (c) -->
+
+<h3 id="il-changes">Record changes this draft would need: proposed, not applied</h3>
+<p><strong>Milestones</strong> (<code>milestones.html</code>):</p>
+<ul>
+<li>M3: name the path (Mac to Mac on the owner's network, watch only); add scroll back while live text runs; mark stage 1 as an internal checkpoint.<!-- OW:101; P42:53; GN:77 --></li>
+<li>M3: record the two scopes. Stage 1 replays recorded turns, with the copy and adapter that needs. Stage 2 proves the live path, with the new link and scrolling.<!-- P48 section 8; GM3 section 5.1 --></li>
+<li>M3 and the project list: the map and <code>initiative.ts</code> still say <code>agentswitchboard-tui</code>. Reconcile that with the unchanged OpenCode TUI plus our adapter and plugin.<!-- P48 section 8; GM3 section 5.2; IN:86; MH:362 --></li>
+<li>M3: add the Gateway work the map does not name: the link on tokio-quiche.<!-- LD:575-580; GW:163-178 --></li>
+<li>M4: keep kept history and driving, kept history first; say that M4's acceptance locks the rich item for M5a.<!-- P42:53; FIL:31; FIL:37; MH:36 --></li>
+<li>M4: promote <code>session-stream/DEL-15</code> and <code>DEL-16</code> from later to core, as the map already plans after design review.<!-- MH:393; MH:417-418 --></li>
+<li>Add M4b, gateway hardening: bad links and network change, Linux on Fly, more devices and machines.<!-- FIL:38 --></li>
+<li>Add a future milestone for a native iPhone client.<!-- FIL:39 --></li>
+</ul>
+<p><strong>Projects</strong> (<code>initiative.ts</code>):</p>
+<ul>
+<li>Record the two-project cut: Session (the Lead's reading: today's <code>session-stream</code>) and Gateway (today's <code>daemon-gateway-tui</code>), with the link, the device's copy, and the adapter and plugin inside Gateway.<!-- OW:21; MS:144; IN:77-88 --></li>
+<li>Add a future project for a native iPhone client.<!-- FIL:39 --></li>
+<li>Decide whether <code>mac-cutover/DEL-11</code> and <code>DEL-15</code> stay in Mac cutover or move.<!-- OW:21; MH:345-379 --></li>
+</ul>
+<p><strong>Deliverables:</strong></p>
+<ul>
+<li>New in <code>daemon-gateway-tui</code>, ids to be given: the link on tokio-quiche (or inside <code>DEL-02</code>); one per M4b step. Whether the in-flight cap needs one waits on the cap policy.<!-- LD:575-580; OW:103; FIL:38 --></li>
+<li><code>session-stream/DEL-14</code>: record that Session owns page reads of the current run, and the seam where the read slice serves them.<!-- P48 section 8 "Record current-run pagination in Session and the read-slice serving seam."; GM3 section 3 --></li>
+<li><code>session-stream/DEL-14</code> has an issue "streaming text sent as additions, batched, never saved". Its text changes once you decide how live text is sent; its id does not.<!-- D14:13; SP:295; SP:303; FIL:26 --></li>
+<li><code>session-stream/DEL-13</code> cites D24 for when a kept view is in doubt and how a restart repairs it. D29 covers how live additions are sent. Update the kept-history and live-text contracts after the saving and wire-format choices.<!-- P49 milestone section 8; D24 at design-decisions.ts:336; D29 at design-decisions.ts:425. Earlier: P48 section 8 "Update DEL-13's kept-history contract and DEL-14's live-text description after those choices."; GM3 section 5.2; MH:410; OW:31,37,68 per GM3, not re-read for this page --></li>
+</ul>
+<p><strong>Milestone edges and dependencies:</strong></p>
+<ul>
+<li>M4 to M4b. M4 to the iPhone milestone, dotted until its order is set. Whether M6 waits on M4b is open.<!-- FIL:38-39; FIL:32 lists M6's inputs without M4b --></li>
+<li>A blocker on <code>daemon-gateway-tui/DEL-02</code> only if the link gets a deliverable of its own.<!-- LD:580; P48 section 8 --></li>
+<li>Nothing from M4b or the iPhone milestone into M5a.<!-- FIL:31; FIL:38 --></li>
+</ul>
+<p><strong>Unchanged on purpose:</strong></p>
+<ul>
+<li>The ids <code>session-stream/DEL-11</code>, <code>DEL-14</code> and <code>daemon-gateway-tui/DEL-02</code>. So no edit is needed to Mac cutover's citations of them.<!-- MH:501; MH:527; FIL:26-27; OW:27 design whole so later milestones do not redo ids --></li>
+<li><code>session-stream/DEL-01</code> to <code>DEL-10</code> stay later, never renumbered or reused.<!-- FIL:28; MH:628 --></li>
+<li>M3's gate on M2's admission; M2 and M2b otherwise apart; the edge from M4 to M5a.<!-- MH:34; FIL:30; MH:36 --></li>
+</ul>
+<p>The manifest file the Initiative Lead asked for in the handoff folder is not written yet.</p>
+<!-- FIL:44 the manifest in handoffs/m3-m4-lead-notes/ -->
+
+<h2 id="yours">9 · Yours to decide</h2>
+<ul>
+<li><strong>D22:</strong> how an item bigger than the credit gets through. <a href="review-2026-12-06.html#dec-big-item">Drawn here</a>.</li>
+<li><strong>The bar:</strong> the delays the Mac-to-Mac path must meet. This page proposes no numbers; Gemini asks for candidate numbers, or a plain note that they wait. <a href="review-2026-12-06.html#dec-bar">Drawn here</a>.</li>
+<li><strong>How the in-flight cap is set:</strong> a fixed cap in M3, or the adaptive one. The Lead proposes; you decide after the tests. <a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html#cap-policy">Drawn here</a>.</li>
+<li><strong>Watch only in M3:</strong> the proposed M3 cut for your approval, consistent with today's map. <a href="review-2026-12-06.html#dec-typing">Drawn here</a>.</li>
+<li><strong>Kept history:</strong> inside M4, as the partner and the Initiative Lead recommend, or its own step. <a href="#kept-history">Drawn here</a>.</li>
+<li><strong>M4b and the iPhone project,</strong> with the Initiative Lead. <a href="#stepM4b">M4b</a> · <a href="#iphone">the iPhone</a> · <a href="#new-project">projects</a>.</li>
+<li><strong>For M4, later:</strong> the receipt's home, saved first (D28), a store that cannot be written, extra text after a crash, where kept history starts, and D31: which text can be searched. <a href="review-2026-12-06.html#asks">Listed here</a>.</li>
+<li><strong>Before the Fly work:</strong> which Fly app or org, and how to sign in. <a href="#step-fly">Drawn here</a>.</li>
+</ul>
+<!-- P48 section 9 "Watch-only is the proposed M3 cut for approval, consistent with today's map." and "For M4, also carry forward D31"; MH:410 D31; GM3 section 5.4 bar; RV:30 D22; RV:31 bar; RV:793-818 typing, GN:82 confirming watch-only is an owner decision; P42:53, GN:78 and FIL:37 kept history; FIL:38-39 M4b and iPhone; OW:21 and OW:101 projects; RV:34 M4 decisions; OW:79 Fly account -->
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,3 @@
+engine,cc,link,case,stratum,seed,rule,limit_ms,signal_at,quiet_ms,rtt_ms,gap90_ms,launch_ms,expire_ms,winner,fresh_ms,control_receipt_ms,candidate_udp_bytes,data_udp_bytes,after_p99_ms,after_count,occupied_ms,peak_candidates,duplicate_signal,old_ack_without_apply,late_rejected,old_progress_at_1000,kind,outcome,action_effects,old_acked_urgent,exit_elapsed_ms
+quinn,bbr,worse,benign,queue,40,wait,3000,3600,,448,430,,,old,1903,1903,0,76773,1634,77,0,0,0,0,0,0,End,fresh,0,17784,3903
+quinn,bbr,worse,benign,queue,40,1000,3000,3600,1000,448,430,1000,,old,1925,1925,7853,84852,1656,77,925,1,0,0,0,0,End,fresh,0,17784,3925

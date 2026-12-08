@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivery 5 · A person connects</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="map.html">The map</a></p>
+<h1>Delivery 5 · A person connects</h1>
+<p>Written by the Lead, Tuesday 24 November 2026, 05:00 Eastern. The details for agents are in <code>respec/for-agents/the-connection-to-central.md</code> and <code>respec/for-agents/deliverables/05-a-person-connects/</code>, which holds the independent security review.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p>You asked: "why cannot a browser authenticate and have a websocket connect to central?" Both server halves are now built. Central's half is on main. Sign-in's half is a finished pull request that I have not merged. <strong>Nothing is deployed, and you cannot watch it yet:</strong> there is no client that opens the connection, and no test has put a token from sign-in's real signer in front of central's real verifier. The first real proof is staging.</p>
+</ex-callout>
+
+<h2 id="shape">The shape</h2>
+<ex-mermaid id="shape-pic" label="A person reaches central the way a Mac does; sign-in authenticates and passes the connection on, and knows no operation"><script type="text/plain">
+sequenceDiagram
+  participant P as A person: browser or command line
+  participant S as Sign-in
+  participant C as Central
+  P->>S: open a websocket for this organization
+  Note over S: check who this is and that they are a live member
+  S->>C: the same connection, with a 60-second token sign-in minted
+  Note over C: check the token, then keep who this is for the connection
+  C-->>P: connected
+  P->>C: call: list this organization's workspaces
+  C-->>P: the workspaces
+  Note over C: before every call: is this person still allowed?
+  C-->>P: after five minutes at most: closed, reconnect
+</script></ex-mermaid>
+<ex-markdown id="each-table" label="What each side does, and what it does not know"><script type="text/markdown">
+| Side | Does | Does not |
+| --- | --- | --- |
+| Sign-in | checks the login (a browser by its session and exact origin; the command line by its token and a proof), checks the person is a live member of the organization, mints a 60-second token, passes the connection to central | know any operation; forward the person's own credential; keep anything new in storage |
+| Central | checks the token, keeps who the person is and what they may do for the life of the connection, re-checks that standing before every call, answers the call | keep the token; store anything in a table; run a timer |
+</script></ex-markdown>
+<p>It is Rust on central, with no generated TypeScript, schema or vector files for the call.</p>
+
+<h2 id="stands">Where it stands</h2>
+<ex-markdown id="stands-table" label="State at 05:00 on 24 November"><script type="text/markdown">
+| Piece | State | How it is known |
+| --- | --- | --- |
+| Central admits a person on the link; one call, "list the workspaces" | **merged** (415) | the builder's runs on both hosts, with real sockets; the checker read it against the code |
+| Sign-in's one forward route | built; pull request 25 in sign-in's repository, **not merged** | the helper's runs on both hosts; the checker compared its token with central's verifier claim by claim; one independent security review |
+| The self-hosted pair | **not built**: sign-in there answers "not available" | named limit; a six-file follow-up |
+| A client that connects and reconnects | **not built** | |
+| Deployed | **no**, neither half | |
+</script></ex-markdown>
+
+<h2 id="review">The independent security review</h2>
+<p>One review, by a different model family from the one that wrote the route, reading the code of the route and of central's receiving side. It ran nothing.</p>
+<ex-markdown id="review-table" label="What it looked for and what it found"><script type="text/markdown">
+| It looked for | Found |
+| --- | --- |
+| a token minted for another person, or for an organization the person is not a live member of | no way |
+| the person's own credential, or any header they control, reaching central | no way; the forwarded request is rebuilt from a short fixed list |
+| another website using the person's browser session to open a connection | no way found; the origin must equal sign-in's own exactly |
+| one kind of token used as another | no way |
+| a change in what a Mac's existing connection sends | none |
+| a proof used twice | **one low finding**, below |
+</script></ex-markdown>
+<h3>The one finding, and what was done</h3>
+<ul>
+<li><strong>What:</strong> the command line proves each request with a one-time proof, checked by the login library. The library accepts a proof through its last second but lets its "already used" marker expire at the start of that second. In that one second a used proof could be accepted again.</li>
+<li><strong>Who could use it:</strong> only someone who already holds that person's valid token and its used proof.</li>
+<li><strong>For this route: fixed in our code</strong>, without touching the library: the marker is kept one second longer than the proof is accepted, with a test on a controlled clock. It is recorded as a workaround we carry, with the check that says when it can be removed.</li>
+<li><strong>Named limit we cannot fix:</strong> the login library's own token endpoint has the same one-second window. A replayed token request there is further limited, because authorization codes are single-use and refresh tokens rotate. A defect report for the library is written and <strong>not filed</strong>: filing is public, so it waits for you.</li>
+</ul>
+
+<h2 id="before">Before you watch a person do anything on staging</h2>
+<ex-markdown id="before-table" label="Four things, in order"><script type="text/markdown">
+| What | Why |
+| --- | --- |
+| A token from sign-in's real signer in front of central's real verifier | each side's tests use a stand-in for the other. The claim lists match on paper. Paper cannot show whether the login library adds a claim of its own (central refuses unknown claims), the exact header, or the second the token is stamped (decision M3) |
+| Both sides get the new setting, together | central treats it as off when absent; so does sign-in now. Set on one side only is half a system. Once you have watched it work, both sides make the setting required and the off state is deleted |
+| A client that reconnects silently | a person's connection lasts five minutes at most, then closes. Without a client that reconnects, whatever you watch looks broken at minute five |
+| The self-hosted pair | not built; it is a follow-up |
+</script></ex-markdown>
+
+<h2 id="you">For you</h2>
+<ul>
+<li>Whether sign-in's pull request merges before you have looked. It is dark until both settings exist and both sides are deployed. I have not merged it.</li>
+<li>Whether the defect report to the login library's project is filed publicly.</li>
+<li>What you want to watch first: the plan says "from the command line, list and create a workspace over a websocket". Create is not built; list is.</li>
+</ul>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,10 @@
+OK  remote -10 min, revert to P : kept [U1,A1] pending []  oracle [U1,A1] pending []   id text order U1<A1<A2<U2<A3<P<Q
+BAD remote -10 min, revert to U2: kept [U1,A1] pending []  oracle [U1,A1,P,A2] pending []   id text order U1<A1<A2<U2<A3<P<Q
+OK  remote -10 min, revert to U1: kept [] pending []  oracle [] pending []   id text order U1<A1<A2<U2<A3<P<Q
+OK  remote   0 min, revert to P : kept [U1,A1] pending []  oracle [U1,A1] pending []   id text order U1<A1<P<A2<U2<A3<Q
+OK  remote   0 min, revert to U2: kept [U1,A1,P,A2] pending []  oracle [U1,A1,P,A2] pending []   id text order U1<A1<P<A2<U2<A3<Q
+OK  remote   0 min, revert to U1: kept [] pending []  oracle [] pending []   id text order U1<A1<P<A2<U2<A3<Q
+BAD remote  10 min, revert to P : kept [] pending []  oracle [U1,A1] pending []   id text order P<Q<U1<A1<A2<U2<A3
+BAD remote  10 min, revert to U2: kept [U1,A1,P,A2] pending [Q]  oracle [U1,A1,P,A2] pending []   id text order P<Q<U1<A1<A2<U2<A3
+BAD remote  10 min, revert to U1: kept [] pending [Q]  oracle [] pending []   id text order P<Q<U1<A1<A2<U2<A3
+id time field is 48 bits of ms*4096: wraps every 795.4 days; now is 682.9 days before the next wrap

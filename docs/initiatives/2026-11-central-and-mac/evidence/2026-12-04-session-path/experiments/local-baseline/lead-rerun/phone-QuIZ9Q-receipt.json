@@ -1,0 +1,139 @@
+{
+  "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round5/native/runs/phone-QuIZ9Q",
+  "profile": "phone",
+  "theme": "known",
+  "loadStart": [
+    36.634765625,
+    25.1689453125,
+    29.87744140625
+  ],
+  "steps": [
+    {
+      "step": "start/open",
+      "first": 581,
+      "settled": 1436,
+      "readToUseful": 945
+    },
+    {
+      "step": "type",
+      "first": 23,
+      "settled": 23
+    },
+    {
+      "step": "prompt",
+      "first": 30,
+      "settled": 379
+    },
+    {
+      "step": "interrupt-arm",
+      "first": 37,
+      "settled": 37
+    },
+    {
+      "step": "interrupt",
+      "first": 472,
+      "settled": 472
+    },
+    {
+      "step": "scroll-1",
+      "first": 23,
+      "settled": 23
+    },
+    {
+      "step": "scroll-2",
+      "first": 22,
+      "settled": 22
+    },
+    {
+      "step": "scroll-3",
+      "first": 23,
+      "settled": 23
+    },
+    {
+      "step": "scroll missing page",
+      "first": null,
+      "settled": null,
+      "readRoundTrip": 459,
+      "requestToFirst": null
+    },
+    {
+      "step": "Home",
+      "first": 102,
+      "settled": 34756
+    },
+    {
+      "step": "End",
+      "first": 53,
+      "settled": 91
+    },
+    {
+      "step": "switch cold B",
+      "first": 55,
+      "settled": 2554
+    },
+    {
+      "step": "switch held A",
+      "first": 73,
+      "settled": 73
+    },
+    {
+      "step": "permission",
+      "first": 382,
+      "settled": 382
+    },
+    {
+      "step": "reopen",
+      "first": 570,
+      "settled": 651,
+      "readToUseful": 67
+    }
+  ],
+  "live": [
+    254,
+    219,
+    205,
+    200,
+    199,
+    215,
+    199,
+    211,
+    213,
+    198,
+    198,
+    199,
+    198,
+    198,
+    212,
+    198,
+    212,
+    200,
+    198,
+    198,
+    199,
+    207,
+    252,
+    217,
+    272,
+    207,
+    232,
+    204,
+    212,
+    202,
+    211,
+    210,
+    216,
+    199,
+    196,
+    197,
+    198,
+    196,
+    224,
+    198
+  ],
+  "completed": true,
+  "loadEnd": [
+    51.0859375,
+    32.08447265625,
+    32.15576171875
+  ]
+}

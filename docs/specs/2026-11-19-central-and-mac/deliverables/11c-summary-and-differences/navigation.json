@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "Home", "href": "index.html", "icon": "folder" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Where the answer is designed", "description": "Links to the parts of 11a that cover the answer shape.", "icon": "book-open", "target": { "page": "home", "fragment": "documents" } }
+  ]
+}

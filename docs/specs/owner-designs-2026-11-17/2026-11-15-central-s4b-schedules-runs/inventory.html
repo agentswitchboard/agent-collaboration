@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S4b · Schedules and runs · Inventory</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="inventory">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">S4b home</a>
+    <a href="audit.html">1 · Audit</a>
+    <a href="requirements.html">2 · Requirements</a>
+    <a href="plan.html">6 · Plan</a>
+    <a href="decisions.html">7 · Decisions</a>
+    <a href="inventory.html">8 · Inventory</a>
+  </nav>
+</ex-nav>
+<ex-document id="inventory">
+<h1>S4b · Schedules and runs: inventory</h1>
+<p>What was built, what went wrong, and what replaces it.</p>
+<section id="built"><h2>What was built</h2>
+<table><thead><tr><th>PR (commit)</th><th>Merged</th><th>What it did</th></tr></thead><tbody>
+<tr><td>#39 (f3887076e)</td><td>2026-09-10</td><td>Your scheduled workflows on each Mac: instructions, schedules, runs, summaries, thread ownership, import and export</td></tr>
+<tr><td>#43 (2f01ccb08)</td><td>2026-09-11</td><td>SQLx migrations for that schema</td></tr>
+<tr><td>#60 (788be5241), #79 (335cfc5f1)</td><td>2026-09-17, 2026-09-25</td><td>Session delivery for runs</td></tr>
+<tr><td>#267 (f74315fef)</td><td>2026-11-14</td><td>Central: a fresh <code>automations</code> table (timing only) firing into queued messages</td></tr>
+<tr><td>#269 (72c1361cb)</td><td>2026-11-15</td><td>Central: the 5-minute grid, and a mandatory 7-day automation expiry</td></tr>
+</tbody></table></section>
+<section id="wrong"><h2>What went wrong</h2><ul><li>The 2026-11-12 design made automations timing-only and dropped runs, run logs, instructions, thread ownership, summaries and import/export without your word.</li><li>#269 made every automation expire after 7 days, and a test enforces it. You've now said schedules never expire (reviews A-X4, P-X2).</li></ul></section>
+<section id="replace"><h2>What replaces it</h2><p>This deliverable (S4b) replaces central's <code>automations</code> table with your September schedule, run, summary and instruction code, moved, with its tests pointed at central.</p></section>
+</ex-document>
+</body>
+</html>

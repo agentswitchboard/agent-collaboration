@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control and delegates: your open decisions</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Decisions</h1>
+<p>What's open is asked first. Everything you've decided is recorded below it, in your exact words, and my own calls are listed separately. Updated 21 November 2026.</p>
+
+<ex-callout title="Two decisions are open, and they are on their own page" tone="tldr">
+<p><strong><a href="request-ownership.html#open">Who owns a request</a></strong> has the current state as an inventory, the break, the target, and your two questions with their choice boxes: whether anything about one request should block a different session, and which process you want gone. The section below was my first attempt, an hour earlier. I have withdrawn its proposal (a controller per harness): stepping back, that would have built a home for a rule nobody wrote a reason for.</p>
+</ex-callout>
+<ex-callout title="Withdrawn: who owns a harness's requests" tone="changed">
+<p>On 21 November I first put a different question here: when pull request 291 should merge. You answered: "you can sequence the work you like its setup. but you keep finding gaps theres a mental model breaks you need to check work and rewrite the design and plan or explain to me the issue and how we fix it. you coming to me with pedantic sequencing". The merge order is mine and is no longer asked. What is asked is the design question underneath it.</p>
+</ex-callout>
+
+<section id="open-request-owner">
+<h2>Open · Who owns a harness's requests?</h2>
+<p><strong>The break.</strong> One truth has two writers and three copies. The truth is: for one harness, which requests are in flight, which block others, and what each one's stored record says. Today the stored records are written by the Host's supervisor and by every session controller's write lane; the "in flight" index and the "outcome unknown" blockers are two more copies in the Host's memory. Nothing owns all three. Several pieces of code keep them in step by taking locks in the right order, and every finding since the fourth review round is two of them disagreeing for a moment.</p>
+<ex-mermaid id="owner-now" label="Today: one truth, two writers, three copies" data-width="canvas"><script type="text/plain">
+flowchart LR
+  sup["Host supervisor<br/>(admission, marks for create/load/close,<br/>terminal writes, reconcile)"]
+  lane["Each session controller's write lane<br/>(marks, undos, terminal writes<br/>for prompts, steers, queued inputs)"]
+  rows["Stored records<br/>(database)"]
+  idx["'In flight' index<br/>(memory)"]
+  blk["'Outcome unknown' blockers<br/>(memory)"]
+  sup --> rows
+  lane --> rows
+  sup --> idx
+  sup --> blk
+  lane -.->|"since round 7"| blk
+  rec["reconcile"] --> rows
+  rec --> blk
+  class rows,idx,blk slot2
+</script></ex-mermaid>
+<ex-mermaid id="owner-target" label="Proposed: one controller per harness owns its requests" data-width="canvas"><script type="text/plain">
+flowchart LR
+  entry["Entry points<br/>(MCP, CLI, ACP socket, mail)"] -->|"admit this request"| hc
+  sc["Session controllers"] -->|"may this input send?<br/>here is what happened"| hc
+  rec["reconcile, shutdown, clean-up"] -->|"events"| hc
+  subgraph hc["Harness request controller: one task, one mailbox, one declared state machine"]
+    st["Its state IS the in-flight view<br/>and the blockers"]
+  end
+  hc -->|"the only writer"| rows["Stored records<br/>(database)"]
+  class hc slot1
+</script></ex-mermaid>
+<p><strong>The proposal.</strong> Give that truth one owner, the same way each session got one. One controller per harness for its requests: one task, one mailbox, one declared state machine. It owns reservations, the conflict rule, custody, the unknown-outcome blockers and the stored records, and it is the only writer of those records. Admission, a mark, an undo, an answer, a write landing, reconcile, shutdown and clean-up all become events to it. A session controller stops writing request records; it asks "may this input send?" and reports what happened.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col"></th><th scope="col">One controller per harness owns its requests (proposed)</th><th scope="col">Session controllers are the only writers; nothing harness-wide</th><th scope="col">Keep today's structure and keep fixing orderings</th></tr></thead>
+<tbody>
+<tr><th scope="row">Gain</th><td>The three copies become one state. Check and reserve are one step because one thing does both. One generated test covers the whole machine with random events. Matches the design's own rule: one owner per truth.</td><td>No new controller.</td><td>No new design.</td></tr>
+<tr><th scope="row">Cost</th><td>A real piece of work, with its own design set and review. The four machines it is composed of already exist in the Host and are tested; the work is the task around them and moving the session lane's writes behind it. A "may I send" question now crosses from a session controller to it, so that hop needs a time limit and an answer when it is slow.</td><td>A "new session" request belongs to no session, and one session's request must be able to block another's (a load against a queued input). So something harness-wide has to exist anyway; this option hides it again.</td><td>Seven rounds show it does not converge.</td></tr>
+<tr><th scope="row">Who pays</th><td>Me and the builder, in days. Nothing in use: production stays on 0.1.125.</td><td>Whoever finds the next ordering.</td><td>Whoever finds the next ordering.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>I recommend the first.</strong> It is your decision because it is an ownership boundary: what is the owner of "this harness's requests", and what does a session controller no longer own.</p>
+<p><strong>What would change my mind:</strong> if the design work shows the "may I send" hop can't be given a clean answer under a stalled store without bringing back a second copy of the state.</p>
+<p><strong>If you don't decide:</strong> I write the design set for the first option and put it through design review; nothing is built on it until you've seen it.</p>
+<p><strong>Withdrawn on 21 November.</strong> The choice that stood here is replaced by the two questions on <a href="request-ownership.html#open">the request-ownership page</a>. My claim above that "a new-session request belongs to no session" was wrong: it already has a provisional session controller of its own, filed under the request id.</p>
+<h3 id="merge-order-mine">Not asked: when pull request 291 merges (mine)</h3>
+<p>It merges at the head the reviewer last checked, with its open findings written into it as known defects, so the session controller lands and the Schema Lead's work can start. No release until the request controller is in. The record of the seven checks is kept below because it is the evidence for the break.</p>
+<p><strong>The situation.</strong> Pull request 291 gives every Claude and Cursor session one controller (the piece you named HarnessSessionController today). An independent reviewer has checked the corrections seven times since last night. Every blocking problem it raised has been fixed, and every check has found new ones: the last three found two blocking problems each. They are real, and each round they are narrower: the last two need an unlucky order of two requests, or a database fault at one exact moment. Round 8 is being built now.</p>
+<ex-mermaid id="merge-rounds" label="Seven checks so far" data-width="canvas"><script type="text/plain">
+flowchart LR
+  r1["Full review<br/>1 blocking, 11 other"] --> r2["Check 1<br/>2 blocking, 3 other"] --> r3["Check 2<br/>1 blocking, 1 major"] --> r4["Check 3<br/>3 major"] --> r5["Check 4<br/>1 blocking, 1 major"] --> r6["Check 5<br/>2 blocking, 1 major"] --> r7["Check 6<br/>2 blocking, 2 major"] --> r8["Check 7<br/>2 blocking, 2 major"] --> now["Round 8<br/>being built"]
+  class r1,r2,r3,r4,r5,r6,r7,r8 slot1
+  class now slot2
+</script></ex-mermaid>
+<p><strong>Why it keeps happening.</strong> Two causes, each found late and each now handled by a different method, not by more patches: time limits that reached well past this pull request (now split off as a follow-up), and a state machine in the Host that the design never wrote down (now written, checked by the reviewer before code, and declared on the state machine crate). The findings since then sit at one seam, between the Host's admission and the controller's write lane.</p>
+<p><strong>What is true of the last reviewed head</strong> (<code>6c524f98a</code>): CI is green; the whole workspace passes; eleven live runs against real Claude and real Cursor pass, including queueing, steering, reopening and the in-folder allowance. The reviewer's verdict on it is still "not ready", for these four:</p>
+<ul>
+<li>Two "start now or refuse" prompts for one session can both be admitted; only one reaches the harness, the other is refused late. (Main refuses the second at once.)</li>
+<li>After a database fault at one exact moment, a session can stay blocked until the Host restarts, though nothing is wrong.</li>
+<li>A clean-up read that shutdown can't cancel.</li>
+<li>A change to where an automatic send goes while a session is reopening, which nobody decided. Already undone in round 8.</li>
+</ul>
+</section>
+
+<h2 id="open">Decided on 20 November 2026</h2>
+
+<h3 id="open-reopen-difference">1 · What a reopen tells the caller when the mode came back different</h3>
+<p><strong>The situation.</strong> A session is started in a mode, for example "plan". The Router restarts, and the session is reopened. The harness may not offer that mode any more, may refuse it, may not answer, or may report another one.</p>
+<p><strong>What the specification says (R31).</strong> The session still runs, and the answer carries a difference: the saved mode, the actual mode, and the cause.</p>
+<p><strong>What pull request 291 does today,</strong> read from its code at <code>e8370eda3</code>:</p>
+<ul>
+<li>It asks the harness for the saved mode when the harness offers it.</li>
+<li>It never blocks the session, and it never rewrites the saved setup.</li>
+<li>The answer shows the mode the session ended in, when the harness confirmed one.</li>
+<li><strong>The answer doesn't say that this differs from the saved mode, or why.</strong> The session's owner knows the cause (not offered, refused, no answer, unconfirmed, reported another, fell back). The cause is dropped where the answer is built.</li>
+</ul>
+<p>So an earlier version of the plan page was wrong to say "the answer says what's different". It's corrected.</p>
+<ex-mermaid id="reopen-difference-pic" label="Where the cause is known and where it's lost today" data-width="canvas"><script type="text/plain">
+flowchart LR
+  H["Harness:<br/>mode came back different"] --> O["Session owner:<br/>knows the saved mode,<br/>the actual mode and the cause"]
+  O --> A["Answer to the caller:<br/>the actual mode only"]
+  O -. "dropped today" .-> X["saved mode and cause"]
+  class O slot2
+  class A slot3
+  class X slot4
+</script></ex-mermaid>
+<p><strong>Decided, 20 November 2026:</strong> you chose "A · Merge as built; report the difference in the next deliverable". Pull request 291 merges doing what it does today. Summary and differences (11c) adds the difference to every answer, with one agreed shape. Until then a reopen that ends in a different mode shows the mode and nothing else.</p>
+
+<h3 id="open-steer-busy">2 · Steering a busy session on a harness that can't take input mid-turn</h3>
+<p><strong>Steer</strong> means: give a session new text while it's working, so it changes course.</p>
+<p><strong>Your rule of 14 November (R2).</strong> A steer either joins the running turn, or stops the turn and starts again with the new text. If the stop isn't confirmed, nothing new is sent.</p>
+<p><strong>What pull request 291 does today,</strong> with tests for each:</p>
+<ul>
+<li>A harness that offers steering: the steer joins the turn.</li>
+<li>A harness that doesn't, when the caller asked for a steer: refused, "steer unsupported by provider". Nothing is sent and nothing is stopped.</li>
+<li>A harness that doesn't, when the Router chose how to deliver: the answer is "can't steer", with a hint to queue or cancel.</li>
+</ul>
+<p>The stop-and-start-again path isn't built. Whether Claude's and Cursor's harnesses offer steering hasn't been captured from a running harness.</p>
+<ex-mermaid id="steer-busy-pic" label="The two rules for a busy harness that can't steer" data-width="canvas"><script type="text/plain">
+flowchart LR
+  S["Steer arrives,<br/>session is busy,<br/>harness can't steer"] --> K["14 November rule:<br/>stop the turn,<br/>start again with the new text"]
+  S --> R["Today's code:<br/>refuse, and say<br/>queue or cancel"]
+  K --> KU["If the stop isn't confirmed:<br/>nothing sent, input held<br/>until the session is closed"]
+  class K slot1
+  class R slot2
+  class KU slot4
+</script></ex-mermaid>
+<p><strong>Decided, 20 November 2026:</strong> you chose "A · Refuse plainly; the caller chooses queue or cancel". The 14 November rule changes: nothing is stopped unless the caller asks. Your comment on it:</p>
+<blockquote>we ahve state resposne for this with diffrence on retukrn on w2hat hapepnd so models can figure out or psosible transisiotns. d you dnteand check code or ask me</blockquote>
+<p><strong>What the code has. I got this wrong earlier today, and it's corrected here.</strong></p>
+<ul>
+<li>The code that builds a refusal's answer from the session's state and the state machine's own list of transitions exists and is tested. It produces, for example, "a turn is running; queue the message or cancel the turn".</li>
+<li><strong>At <code>cfb421047</code> nothing calls it.</strong> The switch to one owner per session deleted the callers. A caller gets fixed sentences instead, for example "steer unsupported by provider", with no state and no next step. Before the switch (<code>b3cbfd931</code>) the answers did come from that code.</li>
+<li>I told you this morning that the code does it. I had read the builders and not who calls them.</li>
+<li>Fixed inside pull request 291 at <code>f93beab71</code>, before review: every refusal for a busy turn, a held setting, or a session that isn't loaded, is loading or is closing goes back through that code, with tests that fail on the fixed sentences. A caller that asks to steer a harness that can't now gets: "this harness can't take a steer mid-turn; a turn is running; queue the message or cancel the turn".</li>
+<li>The answer is still one sentence. It isn't yet a typed list of next steps a model can read as data. Making it one is part of summary and differences (11c).</li>
+</ul>
+
+<h2 id="decided">Decided</h2>
+
+<h3 id="d8">D8 · Delegates are stored in central</h3>
+<p><strong>Decided:</strong> central stores the delegate record (parent, creator, approver, kind, state) as part of its session record. The Mac keeps no delegate table. The CLI+MCP lane owns what a delegate does: who may start one, the one-layer rule, create and close, and the parent nudge. That code goes behind a small port, with an in-memory stand-in until central's record exists.</p>
+<aside class="design-item" id="D8" data-design-item="decision" data-authority="owner-words" data-source="Owner comment on review 0467d5d3, relayed by the Station Chief, 2026-11-19 evening">
+<blockquote>we probably want delegate system stored on central</blockquote>
+</aside>
+<ex-mermaid id="d8-pic" label="Who owns what"><script type="text/plain">
+flowchart LR
+  C[("Central: session record<br/>incl. delegate parent, kind, state")]
+  L["CLI+MCP lane: delegate behaviour<br/>(start rules, one layer, nudge)"] -->|"register / read via port"| C
+  M["Mac"] -.->|"no delegate table"| X["✗"]
+</script></ex-mermaid>
+<p>The earlier choice, a local <code>delegates</code> table, was withdrawn when you made this comment. The schema comes to you with the Central Lead's session design.</p>
+<h3 id="d16">D16 · What "d2 is blocked" covers</h3>
+<p><strong>Decided:</strong> only the approval part of D2 is blocked. This lane keeps the session path, steering, CLI/MCP parity and client work.</p>
+<aside class="design-item" id="D16" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19">
+<blockquote>approval part.</blockquote>
+</aside>
+
+<h2 id="yours">Decided by you</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Your words</th><th scope="col">What it settles</th></tr></thead>
+<tbody>
+<tr><td>"ok you have your fockus session control and delgates.  make new design son wahts elft.  othe ragen twill work on aproval system and d2 is blcoekc."</td><td>The lane's scope (<a href="requirements.html#D1">D1</a>)</td></tr>
+<tr><td>"the board mcp is gonna ony bes tarted after cetnral is done consier it blcoked.  clean kup anything new nocnes eyou aded. maek it aprt of the desing"</td><td>The board MCP is blocked; cleanup is in the design (<a href="requirements.html#D2">D2</a>, <a href="requirements.html#D7">D7</a>)</td></tr>
+<tr><td>"i dont want mode hold i just want the session to start again with fault taulrrence no tmysterious faiures."</td><td>No mode hold (<a href="requirements.html#D3">D3</a>)</td></tr>
+<tr><td>"i want fault tolerence not to block people and agents while teh router is workign with mysteriosu agents."</td><td>Never block (<a href="requirements.html#D4">D4</a>)</td></tr>
+<tr><td>"if somethign oes wrong with harnes kudnerneath we need to propagate summary and differences  9so we dont fool agent context for any mcp contorl)"</td><td>Summary and differences (<a href="requirements.html#D6">D6</a>)</td></tr>
+<tr><td>"htis is good keep it succint for returns and strucutre schema to be efficient with transforms from acp schema ok?"</td><td>Succinct, built from ACP's own ids (<a href="program-design.html#D12">D12</a>)</td></tr>
+<tr><td>"this is good its a schema and shokuld be succint like a pipeline transform"</td><td>One pure transform (<a href="program-design.html#D13">D13</a>)</td></tr>
+<tr><td>"yes to a3, mesage recommends agent to start new one"</td><td>A lost session isn't replaced; the message recommends starting a new one (<a href="requirements.html#A3">A3</a>)</td></tr>
+<tr><td>"no need for magic behhavour thesea re itnelligent agents they need nudges"</td><td>Report and nudge, never act for the agent (<a href="requirements.html#D14">D14</a>)</td></tr>
+<tr><td>"you cant work on autoamtin its not your conern"</td><td>No wakes or wake delivery in this lane (<a href="specification.html#D15">D15</a>)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="mine">My calls, not yours</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Lead call</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><td>Keep PR 291's session layer and change it, rather than start again (<a href="program-design.html#D10">D10</a>)</td><td>Its run ownership, fences and ordering fix real races; only the hold is wrong.</td></tr>
+<tr><td>Build the report where the harness answered and carry it up unchanged (<a href="program-design.html#D11">D11</a>)</td><td>Rebuilding it from the catalog is today's stale-answer bug.</td></tr>
+<tr><td>"d2 is blocked" means only the delegate-approval part (<a href="requirements.html#A1">A1</a>)</td><td>You named session control as the lane's focus.</td></tr>
+<tr><td>OpenCode is out (<a href="requirements.html#A2">A2</a>)</td><td>You said "maybe", and there's no adapter.</td></tr>
+<tr><td>A load that's never answered gets a bounded wait (<a href="program-design.html#A5">A5</a>)</td><td>Today it waits only on shutdown, which blocks.</td></tr>
+<tr><td>The observed values come from the schema Lead's package (<a href="program-design.html#A6">A6</a>)</td><td>Vendor schemas have one owner; this lane only diffs them.</td></tr>
+<tr><td>D9, where an owed wake is kept, is withdrawn</td><td>Wakes are automation (D15).</td></tr>
+</tbody>
+</table>
+</div>
+</ex-document>
+</body>
+</html>

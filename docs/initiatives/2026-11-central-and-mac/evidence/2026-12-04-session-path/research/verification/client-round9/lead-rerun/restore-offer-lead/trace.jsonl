@@ -1,0 +1,74 @@
+{"t":3,"at":1796450587847.9,"kind":"launch","scenario":"restore-offer","pid":40561}
+{"t":84,"at":1796450587928.5,"kind":"request","method":"GET","path":"/api/fs/list","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1108,"at":1796450588952.7,"kind":"tui-log","level":"info","message":"event stream connecting"}
+{"t":1109,"at":1796450588953.4,"kind":"request","method":"GET","path":"/api/event","query":""}
+{"t":1115,"at":1796450588959.9,"kind":"sse-open","ordinal":1}
+{"t":1116,"at":1796450588960.2,"kind":"tui-log","level":"info","message":"event stream connected"}
+{"t":1124,"at":1796450588968.2,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1128,"at":1796450588973,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1135,"at":1796450588979.5,"kind":"request","method":"GET","path":"/api/session/active","query":""}
+{"t":1135,"at":1796450588979.5,"kind":"request","method":"GET","path":"/api/location","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1135,"at":1796450588979.6,"kind":"request","method":"GET","path":"/api/vcs","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1135,"at":1796450588979.7,"kind":"request","method":"GET","path":"/api/project","query":""}
+{"t":1135,"at":1796450588979.7,"kind":"request","method":"GET","path":"/api/info","query":""}
+{"t":1135,"at":1796450588979.7,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1148,"at":1796450588992.3,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001","query":""}
+{"t":1148,"at":1796450588992.4,"kind":"request","method":"GET","path":"/api/session","query":"?limit=200&order=desc&parentID=ses_probeA0001"}
+{"t":1151,"at":1796450588995.1,"kind":"request","method":"GET","path":"/api/location","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1155,"at":1796450589000,"kind":"request","method":"POST","path":"/api/rpc/fixture9.status/snapshot","query":"","body":"{\"input\":{\"sessionID\":\"ses_probeA0001\",\"generation\":\"01a244cc-94c6-749c-9bd2-6430401c4166\"}}"}
+{"t":1155,"at":1796450589000,"kind":"snapshot-request","wanted":{"sessionID":"ses_probeA0001","generation":"01a244cc-94c6-749c-9bd2-6430401c4166"},"current":"01a244cc-94c6-749c-9bd2-6430401c4166","revision":0}
+{"t":1155,"at":1796450589000,"kind":"response","path":"/api/rpc/fixture9.status/snapshot","status":200,"intercepted":true}
+{"t":1156,"at":1796450589000.1,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1156,"at":1796450589000.3,"kind":"status-snapshot-applied","generation":"01a244cc-94c6-749c-9bd2-6430401c4166","snapshotRevision":0,"applied":0}
+{"t":1180,"at":1796450589024.9,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/inbox","query":""}
+{"t":1181,"at":1796450589025.1,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/message","query":"?limit=20&order=desc"}
+{"t":1181,"at":1796450589025.3,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/permission","query":""}
+{"t":1181,"at":1796450589025.4,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/form","query":""}
+{"t":1190,"at":1796450589034.1,"kind":"request","method":"GET","path":"/api/config","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.1,"kind":"request","method":"POST","path":"/api/rpc/opencode.goal/get","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd","body":"{\"input\":{\"sessionID\":\"ses_probeA0001\"}}"}
+{"t":1190,"at":1796450589034.1,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1190,"at":1796450589034.2,"kind":"request","method":"GET","path":"/api/agent","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.2,"kind":"request","method":"GET","path":"/api/command","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.2,"kind":"request","method":"GET","path":"/api/integration","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.2,"kind":"request","method":"GET","path":"/api/mcp","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.3,"kind":"request","method":"GET","path":"/api/mcp/resource","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.3,"kind":"request","method":"GET","path":"/api/model","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.3,"kind":"request","method":"GET","path":"/api/provider","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.3,"kind":"request","method":"GET","path":"/api/reference","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.3,"kind":"request","method":"GET","path":"/api/skill","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.4,"kind":"request","method":"GET","path":"/api/shell","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.4,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1190,"at":1796450589034.8,"kind":"page","session":"ses_probeA0001","count":2,"newest":"msg_a_0002"}
+{"t":1208,"at":1796450589052.7,"kind":"mark","name":"script-start"}
+{"t":1216,"at":1796450589060.5,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1216,"at":1796450589060.5,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1220,"at":1796450589064.4,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1403,"at":1796450589247.6,"kind":"typed","text":"FIRST-REFUSED-DRAFT"}
+{"t":1424,"at":1796450589268.6,"kind":"authority-signal","sessionID":"ses_probeA0001","generation":"01a244cc-94c6-749c-9bd2-6430401c4166","revision":1,"link":"stale","outcome":"clear"}
+{"t":1425,"at":1796450589269.3,"kind":"sse-send","listeners":1,"event":{"id":"evt_exp_00000001","created":1796450589268,"type":"rpc.fixture9.status.changed","data":{"sessionID":"ses_probeA0001","generation":"01a244cc-94c6-749c-9bd2-6430401c4166","revision":1,"link":"stale","outcome":"clear"}}}
+{"t":1510,"at":1796450589354.4,"kind":"capture","label":"01-before-submit"}
+{"t":1510,"at":1796450589354.6,"kind":"round9-frame","label":"01-before-submit","literal":"FIRST-REFUSED-DRAFT","link":"stale","outcome":"clear","generation":"01a244cc-94c6-749c-9bd2-6430401c4166","signals":1,"snapshotCount":1,"localStreams":1,"promptPosts":0,"rows":["STALE VIEW"]}
+{"t":1520,"at":1796450589364.8,"kind":"request","method":"POST","path":"/api/session/ses_probeA0001/model","query":"","body":"{\"model\":{\"providerID\":\"fixture\",\"id\":\"fixture\"}}"}
+{"t":1521,"at":1796450589365.2,"kind":"request","method":"POST","path":"/api/session/ses_probeA0001/prompt","query":"","body":"{\"id\":\"msg_244cc9ab100127LSVq4geOLLrl\",\"text\":\"FIRST-REFUSED-DRAFT\",\"files\":[],\"agents\":[],\"delivery\":\"steer\"}"}
+{"t":1521,"at":1796450589365.2,"kind":"prompt-refusal","refused":{"sessionID":"ses_probeA0001","attemptID":"msg_244cc9ab100127LSVq4geOLLrl","text":"FIRST-REFUSED-DRAFT"},"observed":"","delivery":"steer"}
+{"t":1541,"at":1796450589385.4,"kind":"typed","text":"SECOND-NEW-DRAFT"}
+{"t":1568,"at":1796450589412.6,"kind":"capture","label":"02-second-draft"}
+{"t":1568,"at":1796450589412.7,"kind":"round9-frame","label":"02-second-draft","literal":"SECOND-NEW-DRAFT","link":"stale","outcome":"clear","generation":"01a244cc-94c6-749c-9bd2-6430401c4166","signals":1,"snapshotCount":1,"localStreams":1,"promptPosts":1,"rows":["STALE VIEW"]}
+{"t":1574,"at":1796450589418.2,"kind":"sse-send","listeners":1,"event":{"id":"evt_exp_00000002","created":1796450589418,"type":"rpc.fixture9.status.refused","data":{"sessionID":"ses_probeA0001","attemptID":"msg_244cc9ab100127LSVq4geOLLrl","text":"FIRST-REFUSED-DRAFT"}}}
+{"t":1574,"at":1796450589418.3,"kind":"response","path":"/api/session/ses_probeA0001/prompt","status":400,"intercepted":true}
+{"t":1585,"at":1796450589429.9,"kind":"recall-received","attemptID":"msg_244cc9ab100127LSVq4geOLLrl","text":"FIRST-REFUSED-DRAFT"}
+{"t":1682,"at":1796450589526.1,"kind":"capture","label":"03-offer-with-second"}
+{"t":1682,"at":1796450589526.2,"kind":"round9-frame","label":"03-offer-with-second","literal":"SECOND-NEW-DRAFT","link":"stale","outcome":"clear","generation":"01a244cc-94c6-749c-9bd2-6430401c4166","signals":1,"snapshotCount":1,"localStreams":1,"promptPosts":1,"rows":["STALE VIEW","REJECTED DRAFT"]}
+{"t":1687,"at":1796450589531.3,"kind":"keys-sent","keys":["F6"]}
+{"t":1708,"at":1796450589552.9,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":1771,"at":1796450589616,"kind":"capture","label":"04-first-in-viewer"}
+{"t":1772,"at":1796450589616.1,"kind":"round9-frame","label":"04-first-in-viewer","literal":"","link":"stale","outcome":"clear","generation":"01a244cc-94c6-749c-9bd2-6430401c4166","signals":1,"snapshotCount":1,"localStreams":1,"promptPosts":1,"rows":["STALE VIEW","REJECTED DRAFT"]}
+{"t":1777,"at":1796450589621.5,"kind":"keys-sent","keys":["Escape"]}
+{"t":1889,"at":1796450589734,"kind":"capture","label":"05-second-after-close"}
+{"t":1890,"at":1796450589734,"kind":"round9-frame","label":"05-second-after-close","literal":"SECOND-NEW-DRAFT","link":"stale","outcome":"clear","generation":"01a244cc-94c6-749c-9bd2-6430401c4166","signals":1,"snapshotCount":1,"localStreams":1,"promptPosts":1,"rows":["STALE VIEW","REJECTED DRAFT"]}
+{"t":1890,"at":1796450589734.1,"kind":"round9-confirmed","scenario":"restore-offer","promptPosts":1,"snapshots":1,"signals":1,"finalDraft":"SECOND-NEW-DRAFT","refusedRoute":"prompt","refused":{"sessionID":"ses_probeA0001","attemptID":"msg_244cc9ab100127LSVq4geOLLrl","text":"FIRST-REFUSED-DRAFT"},"admitted":0,"actionChecks":0,"interruptPosts":0,"streamsOpened":1}
+{"t":1890,"at":1796450589734.1,"kind":"mark","name":"script-done","requests":33}
+{"t":2129,"at":1796450589973.8,"kind":"request","method":"GET","path":"/api/experimental/migration/v1","query":""}
+{"t":2709,"at":1796450590553.4,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround9%2Fnative%2Fruns%2Frestore-offer-lead%2Ftmp%2Fagentswitchboard-tui-12VsN2%2Fcwd"}
+{"t":4471,"at":1796450592315.7,"kind":"sse-client-abort","ordinal":1}
+{"t":4480,"at":1796450592324.6,"kind":"tui-exit"}

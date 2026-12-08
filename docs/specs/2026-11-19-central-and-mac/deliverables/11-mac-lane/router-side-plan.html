@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Router side plan: processes, services, crates and the seams between them</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Router side plan: processes, services, crates and the seams between them</h1>
+<p><strong>In one sentence:</strong> this page names every process on the Mac side, every service inside each, the crate each service lives in, and every seam between them: what crosses it, in what form, and who owns each side.</p>
+<ex-callout title="Sixth version: your six comments of 21 November applied" tone="changed">
+<ex-markdown id="changes" label="What you said, and what changed"><script type="text/markdown">
+| You said | Changed on this page |
+| --- | --- |
+| The daemon "talks to session process and other process for git and other systems so it's out of scope"; "it might use the MCP endpoints too via the socket like CLI"; "the jsonrpc or comm protocol is shared right for CLI/MCP systems and daemon?" | Yes, it is shared, and already is today: see "One front door" below. The separate "Authorized ingress" service, its crate and its own wire contract are removed. The daemon is one more caller of the same door |
+| "call this harness provider proxy" | The model-traffic router is renamed everywhere |
+| Tailscale Serve: "we don't need this anymore with central" | Removed from the proposed picture; about 960 lines leave the Host |
+| The CLI is "a thin shim within the same computer"; "the name should be switchboard-router-cli and switchboard-router-host" | Both renamed. The CLI is drawn as a caller of the front door, not as the program that contains everything |
+| Harness: "switchboard-harness-controller?"; "we are not using the appserver -> acp shim for client"; "our harness service talks to all harness -> claudesdk, codex appserver, acp" | One harness controller service, with providers behind its trait. The Router's own ACP and app-server-shaped sockets are removed as doors for clients. My reading of the name is stated under "My readings" for you to correct |
+| "runtime cannot be a good crate" | `collaboration-runtime` is taken apart by job: see "What is inside collaboration-runtime" |
+| Earlier today: the Host does not "launch subprocess" | Kept from the fifth version: the Host is the parent of nothing |
+</script></ex-markdown>
+<p>"Today" is read from main at <code>c172f363b</code>: the Cargo manifests, the source files named in each row, and the Host inventory (<code>codex-router.feat-acp-cli-actions/tmp/2026-11-21-host-inventory/inventory.md</code>). "Proposed" is mine, for you to correct.</p>
+</ex-callout>
+
+<section id="levels">
+<h2>Four words, with one meaning each</h2>
+<ex-markdown id="levels-table" label="Every box on this page is one of these"><script type="text/markdown">
+| Word | Means | How you can tell |
+| --- | --- | --- |
+| **Process** | A running program with its own lifetime | It can stop without the others stopping. It reaches other processes only over a socket or a pipe |
+| **Service** | One job inside a process, with one owner of its state | Other code reaches it only through its one named interface. The process's entry builds it once at start-up and hands it to whoever needs it |
+| **Crate** | Where a service's code lives | Cargo decides what it may import. Its name says its job |
+| **Seam** | The place two of these meet | It has a name, one contract with one home, a list of what may cross, and an owner on each side. A **wire seam** (S) is between processes. A **trait seam** (T) is between services in one process |
+</script></ex-markdown>
+</section>
+
+<section id="spine">
+<h2>The whole picture</h2>
+<p><strong>You confirmed this picture on 21 November</strong> ("The whole picture looks good"). The words and labels on it, in plain terms, first:</p>
+<ex-markdown id="spine-legend" label="What the words and the labels on the picture mean"><script type="text/markdown">
+| On the picture | Means |
+| --- | --- |
+| **Harness** | A program that runs an agent: Codex, Claude, Cursor, Antigravity |
+| **MCP** | The protocol agents use to call tools. Our front door speaks it |
+| **ACP** | A protocol some harnesses speak to whatever drives them. Cursor and Antigravity use it |
+| **QUIC** | The network protocol AgentStudio's two parts use between themselves. Not ours |
+| **Interface** (a Rust "trait") | A fixed list of things one part may ask of another, so the asker never sees how it is done |
+| **S0** | AgentStudio's gateway to its daemon. Theirs |
+| **S1** | Any caller to our front door |
+| **S2** | The system's service manager starting and restarting our programs |
+| **S3** | Our harness providers to the harness programs |
+| **S4** | The harness programs to the harness provider proxy, for model traffic |
+| **S5** | This Mac to central (not drawn; it carries mail, wakes, boards and approvals) |
+| **T1** | Commands to a session: start, prompt, cancel, close |
+| **T2** | Reading a session's history and live events |
+| **T3** | Approvals and questions |
+| **T4** | Which models a session offers |
+| **T5** | What the harness controller may ask of a harness |
+| **T6** | The harness controller publishing what is now true |
+| **T7** | The harness controller saving its records |
+</script></ex-markdown>
+<ex-mermaid id="spine-pic" label="Proposed: processes (the outlined group and the capitalised boxes), services (the boxes inside), seams (the labelled arrows)" data-width="canvas"><script type="text/plain">
+flowchart TB
+  host["SYSTEM SERVICE MANAGER<br/>systemd on Linux · launchd on a Mac<br/>starts our programs at boot, restarts them"]
+  gw["AgentStudio gateway<br/>(client machine, their project)"]
+  gw -->|"S0 · QUIC"| asd["AgentStudio daemon<br/>(this Mac, their project)"]
+  agents["Agents"]
+  cli["CLI<br/>(a thin shim)"]
+
+  subgraph SP["SESSION PROCESS (ours, new)"]
+    entry["Entry: builds every service once"]
+    door["FRONT DOOR<br/>MCP endpoints: session, coordination, workspace"]
+    views["Session views and events"]
+    inter["Interaction service"]
+    hc["HARNESS CONTROLLER<br/>one controller per session"]
+    cat["Model catalog"]
+    store["Session store"]
+    hp["HARNESS PROVIDERS<br/>Codex app-server · Claude SDK · ACP"]
+  end
+
+  asd -->|"S1"| door
+  agents -->|"S1"| door
+  cli -->|"S1"| door
+  host -->|"S2 · starts, restarts"| entry
+
+  door -->|"T2"| views
+  door -->|"T3"| inter
+  door -->|"T1"| hc
+  door -->|"T4"| cat
+  hc -->|"T6"| views
+  hc -->|"T7"| store
+  hc -->|"T5 · provider trait"| hp
+
+  hp -->|"S3 · parent and child"| prog["HARNESS PROGRAMS<br/>Codex app-server, Claude SDK program,<br/>Cursor, Antigravity"]
+  prog -->|"S4 · HTTP"| proxy["HARNESS PROVIDER PROXY PROCESS<br/>(codex-router serve, unchanged)"]
+  host -->|"S2"| proxy
+  class host slot3
+  class hc slot1
+  class hp slot2
+</script></ex-mermaid>
+<p>Read it from the top: three kinds of caller, one door, four interfaces behind the door, one harness controller, providers behind its trait, harness programs below. Read it from the bottom: a harness program reports to its provider, the provider turns that into the Router's own facts, the harness controller decides and publishes, and the front door carries the event to whoever is watching.</p>
+</section>
+
+<section id="front-door">
+<h2>One front door: the protocol is already shared</h2>
+<p>You asked whether the protocol is shared between the CLI, the MCP callers and the daemon. It is, today, and the page before this one missed it.</p>
+<ex-markdown id="door-facts" label="What the code at main shows"><script type="text/markdown">
+| Fact | Where |
+| --- | --- |
+| The CLI's API is the MCP server. "One stateless tool call per HTTP request over the owner-only API socket": each CLI call is one MCP `tools/call`, as JSON-RPC over HTTP, on its own Unix-socket connection | `collaboration-client/src/api_connection.rs:1` |
+| One server answers both the owner-only Unix socket (`control.sock`) and a loopback TCP port | `codex-router-host/src/collaboration_runtime/collaboration_api_serving.rs:21`, `startup_composition.rs:324` |
+| Live events already travel on it: the `events_observe` tool attaches to one conversation and sends each event as a notification on the same connection | `collaboration-mcp/src/mcp_server/carrier_tools.rs:205` |
+| There is one MCP server implementation, not three | `collaboration-mcp/src/mcp_server.rs:107` |
+</script></ex-markdown>
+<p><strong>So the daemon needs nothing new.</strong> It connects to the same socket as the CLI, speaks the same protocol, and watches a session with the same tool. Seam S1 is one contract for all three callers. What is still to do at the door is yours from the Phase 1 design: three endpoints (session, coordination, workspace) in place of one combined one.</p>
+<p>The CLI also has two other routes today, straight to <code>codex-acp.sock</code> and <code>codex-native.sock</code> (<code>collaboration-client/src/acp_transport_connection.rs:64</code>, <code>native_transport_connection.rs:132</code>). Those are the shim you said we are not using for clients. They are not doors in this plan.</p>
+<ex-callout title="One thing the shared door hides today: for Codex, it goes through the old sockets inside" tone="risk">
+<p>The door is shared, but what is behind it is not yet. When a tool call at the front door targets a Codex session, the MCP server itself connects to <code>codex-acp.sock</code> to do it (<code>collaboration-mcp/src/mcp_server/carrier_tools.rs:40</code>, <code>collaboration-client/src/conversation_client.rs:705</code>); for a Claude or Cursor session it takes the direct path. Watching a Codex session goes through the pass-through socket (the Phase 1 Lead's reading of the code; I checked the first claim, not this one). So two of the old sockets cannot simply be closed: they go when Codex is behind the provider trait.</p>
+</ex-callout>
+</section>
+
+<section id="processes">
+<h2>1 · Processes</h2>
+<h3 id="proc-today">Today</h3>
+<ex-mermaid id="proc-today-pic" label="Today: one process holds everything about sessions and is the parent of every harness" data-width="canvas"><script type="text/plain">
+flowchart TB
+  host["HOST PROCESS<br/>control socket · MCP listener · every other listener<br/>every session controller · every database write<br/>supervises every child below"]
+  you["You: codex-router host"] --> host
+  host --> proxy["Harness provider proxy<br/>(codex-router serve)"]
+  host --> app["Codex app-server"]
+  host --> claude["Claude ACP program"]
+  host --> cursor["Cursor ACP program"]
+  host --> ts["Tailscale Serve (optional)"]
+  class host slot2
+</script></ex-mermaid>
+<h3 id="proc-target">Proposed</h3>
+<p>You chose the system's own service manager to start our programs (<a href="router-side-decisions.html#d7">decisions page, choice 7</a>, with what happens in each situation and the stages). A solid arrow means "is the parent of". A dashed arrow means "asks" or "checks".</p>
+<ex-mermaid id="proc-target-pic" label="Proposed: the system's service manager starts and restarts our programs; the Host is commands, not a running program" data-width="canvas"><script type="text/plain">
+flowchart TB
+  boot["The machine or VM boots"]
+  starter["SYSTEM SERVICE MANAGER<br/>systemd on Linux · launchd on a Mac"]
+  host["HOST COMMANDS<br/>install · status · upgrade"]
+  proxy["HARNESS PROVIDER PROXY PROCESS<br/>own lock, own socket"]
+  sess["SESSION PROCESS<br/>own lock, own socket"]
+  boot --> starter
+  host -.->|"registers the programs once;<br/>asks for a restart on upgrade"| starter
+  starter --> proxy
+  starter --> sess
+  host -.->|"asks health and version<br/>over its socket"| proxy
+  host -.->|"asks health and version<br/>over its socket"| sess
+  sess --> app["Codex app-server"]
+  sess --> csdk["Claude SDK program"]
+  sess --> cursor["Cursor ACP program"]
+  sess --> agy["Antigravity ACP program"]
+  class host slot3
+  class sess slot1
+</script></ex-mermaid>
+<ex-markdown id="proc-table" label="Each process"><script type="text/markdown">
+| Process | Owns | Does not |
+| --- | --- | --- |
+| **System service manager** (not ours) | Starting our programs at boot, restarting one that crashes, collecting its output | Know anything about sessions |
+| **Host commands** (decided by you, 21 November: no Host runs; it is a set of commands) | Install: register the programs with the service manager. Status: ask each program its health and version. Upgrade: replace the files, then ask the service manager to restart, only when told to | Run all the time. Parent any program. Start a harness. Hold a session, a request, a message, or a listener. Expose anything over Tailscale |
+| **Harness provider proxy** | Accounts, quota, forwarding the harnesses' model traffic. Its own lock and socket | Need anything of ours to be running first. Change in this work |
+| **Session process** | Everything about sessions and collaboration on this Mac: its services are in section 2. Its own lock and socket. It is the parent of the harness programs | Need anything of ours to be running first |
+| **Harness programs** | Running the agent. Started by the harness providers when a session needs one | |
+| **AgentStudio daemon and gateway** | Theirs. The daemon is a caller of the front door, like the CLI | Belong to this plan |
+</script></ex-markdown>
+<ex-markdown id="stand-alone" label="What 'stands alone' requires of each of our programs"><script type="text/markdown">
+| Each program must | Because | Today |
+| --- | --- | --- |
+| Take its settings from files, not from a parent's command line or environment | Anything can start it: the Host, the system, a developer, a test | The Host builds the proxy's command line (`codex-router-cli/src/host_command/foreground_launch/router_child_command.rs:13`) |
+| Hold its own single-instance lock | Two starters must not produce two copies | Only the Host has one (`host_singleton_authority.rs:21`) |
+| Answer "are you healthy, and which version are you" on its own socket | That is the only way the Host knows it | The Host already probes the proxy this way and accepts one it did not start (`lifecycle_owner/startup_convergence.rs:19`) |
+| Stop when asked over its socket | The Host has no handle to signal | Children are stopped through their process handle |
+| Keep running when the Host stops or is replaced | That is the decoupling | The Host "stops its children and re-execs itself" on update (README) |
+</script></ex-markdown>
+<p>Harness programs stay children of the harness providers. For the Claude SDK program, Cursor and Antigravity the connection is the child's own input and output pipes, so there is no way to talk to one that something else started. The Codex app-server listens on a socket, so it could stand alone too; that is open.</p>
+</section>
+
+<section id="services">
+<h2>2 · Services inside each process</h2>
+<p>In short: the Host has no services, only three commands. The session program has eight services, each with one job and one owner of its state. They are the boxes inside the outlined group on the whole picture.</p>
+<ex-markdown id="svc-host" label="Host commands (short-lived; no services of its own)"><script type="text/markdown">
+| Command | Its one job | State it owns | Crate |
+| --- | --- | --- | --- |
+| Install | Register each program with the system's service manager, through one registration interface: launchd first, systemd later, nothing about start-up hardcoded (decisions page, choice 7) | The registration files | `switchboard-router-host` |
+| Status | Ask each program its health and version over its socket | None | `switchboard-router-host` |
+| Upgrade | Replace the files, then ask the service manager to restart each program. Only when told to | None | `switchboard-router-host` |
+</script></ex-markdown>
+<div class="ex-table-scroll">
+<table>
+<caption>Session process</caption>
+<thead><tr><th scope="col">Service</th><th scope="col">Its one job</th><th scope="col">State it owns</th><th scope="col">Reached through</th><th scope="col">Crate</th></tr></thead>
+<tbody>
+<tr><td><strong>Front door</strong></td><td>The one door for agents, the CLI and the AgentStudio daemon: three MCP endpoints (session, coordination, workspace). Turns each tool call into a call on an interface behind it</td><td>None</td><td>S1</td><td><code>collaboration-mcp</code></td></tr>
+<tr><td><strong>Harness controller</strong></td><td>One controller per session. It decides everything about its session and its requests, is the only writer of their records, and drives the harness through the provider trait</td><td>Each session's live state, inside its controller</td><td>T1 <code>SessionCommandPort</code></td><td><code>switchboard-harness-controller</code>, with its pure rules in a crate of their own</td></tr>
+<tr><td><strong>Harness providers</strong></td><td>One implementation of the provider trait each for the Codex app-server, the Claude SDK and ACP. Start, talk to and stop harness programs; translate vendor formats to the Router's own types and back</td><td>The child processes and their connections</td><td>T5 the provider trait</td><td>a providers crate (name to choose), using <code>vendor-protocol</code></td></tr>
+<tr><td><strong>Session views and events</strong></td><td>History so far and each new event, in order, to callers allowed to see that session</td><td>Subscriptions and the cut between history and live</td><td>T2 to read; T6 to publish</td><td>a session-events crate, out of <code>collaboration-runtime</code></td></tr>
+<tr><td><strong>Interaction service</strong></td><td>When an agent stops to ask permission or a question: hold the waiting request, send it to central at once, and hand central's answer back to the waiting turn</td><td>Only the waiting request, in memory. The record, the list and the decision of which answer counts live in central (your decisions of 19 November)</td><td>T3</td><td><code>collaboration-service</code></td></tr>
+<tr><td><strong>Model catalog</strong></td><td>Which models and effort levels a session offers</td><td>None; it reads what the session's provider reported</td><td>T4</td><td><code>switchboard-harness-controller</code></td></tr>
+<tr><td><strong>Session store</strong></td><td>Save and read session records and requests</td><td>The SQLite rows</td><td>T7</td><td>a session-store crate, out of <code>collaboration-runtime</code></td></tr>
+<tr><td><strong>Collaboration</strong> (mail, boards, wakes, delivery, the link to central)</td><td>As today</td><td>Their own records</td><td>Tools at the front door. They reach a session only through T1</td><td><code>collaboration-service</code></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="seams">
+<h2>3 · The seams</h2>
+<p>In short: six places where two programs talk, and eight places where two services inside the session program talk. Each row says what may cross and what never does. The arrows on the whole picture are these rows.</p>
+<h3 id="wire-seams">Wire seams: between processes</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Seam</th><th scope="col">Between</th><th scope="col">Transport and contract</th><th scope="col">May cross</th><th scope="col">Never crosses</th><th scope="col">Owner of each side</th><th scope="col">Today</th></tr></thead>
+<tbody>
+<tr><td><strong>S0</strong></td><td>AgentStudio gateway → AgentStudio daemon</td><td>QUIC. Theirs</td><td colspan="2">Not ours to say</td><td>AgentStudio, both sides</td><td>Not in this repository</td></tr>
+<tr><td><strong>S1</strong></td><td>Agents, the CLI, the AgentStudio daemon → Front door</td><td>MCP tool calls, as JSON-RPC over HTTP, on the owner-only Unix socket; the same server on a loopback port. One contract for all three callers</td><td>Tool calls and results in the Router's own types; a session's events as notifications on the same connection</td><td>A vendor format. A database row. Anything that names a harness process</td><td>Mac Lead inside the socket. Each caller outside it</td><td>Exists, as one combined endpoint served from inside the Host. The CLI also reaches <code>codex-acp.sock</code> and <code>codex-native.sock</code> directly</td></tr>
+<tr><td><strong>S2</strong></td><td>System service manager → each of our programs; Host commands → each program</td><td>The service manager starts and restarts the program from its registration. Host commands use each program's own socket</td><td>From the service manager: start, stop. From Host commands: "Are you healthy." "Which version are you"</td><td>Anything about a session, a request or a harness. A process handle, a pipe, an inherited socket, settings passed by a parent</td><td>Mac Lead</td><td>The Host spawns both kinds of work as children or holds them inside itself. It can already accept a proxy it did not start</td></tr>
+<tr><td><strong>S3</strong></td><td>Harness providers → harness programs</td><td>Parent and child. The child's standard input and output for the Claude SDK program, Cursor and Antigravity; a Unix socket for the Codex app-server. Each vendor's own protocol</td><td>Vendor messages</td><td>The Router's own types. They are translated in <code>vendor-protocol</code> on the way out and on the way in</td><td>Phase 1 Lead builds; Mac Lead approves</td><td>The Host is the parent of every harness. Claude runs over ACP, not the SDK. Antigravity is absent. Codex is reached from four crates directly</td></tr>
+<tr><td><strong>S4</strong></td><td>Harness programs → harness provider proxy</td><td>HTTP</td><td>Model requests</td><td></td><td>Unchanged</td><td>Same</td></tr>
+<tr><td><strong>S5</strong></td><td>Collaboration → central</td><td>The central link, outbound from this Mac</td><td>Mail, wakes, boards</td><td></td><td>Central Lead on the far side</td><td>From the Host process</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="trait-seams">Trait seams: between services in the session process</h3>
+<p>"Declared in" is the one crate that defines the trait. "Implemented in" is the one crate that does the work. Each is built and handed over in one place, the session process's entry. The caller never knows which crate implements it.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Seam</th><th scope="col">Interface</th><th scope="col">Who calls → who answers</th><th scope="col">What crosses</th><th scope="col">Declared in</th><th scope="col">Implemented in</th><th scope="col">Today</th></tr></thead>
+<tbody>
+<tr><td><strong>T1</strong></td><td><code>SessionCommandPort</code></td><td>Front door, mail delivery → Harness controller</td><td>Start, reopen, prompt, steer, queue, cancel, close, change a setting; a typed outcome back</td><td><code>collaboration-contracts</code></td><td><code>switchboard-harness-controller</code></td><td>Exists (<code>collaboration-contracts/src/session_command_port.rs:196</code>). Implemented in the Host</td></tr>
+<tr><td><strong>T2</strong></td><td><code>AuthorizedSessionViews</code></td><td>Front door → Session views and events</td><td>A session's history so far, then each new event in order, after checking the caller may see it</td><td><code>collaboration-contracts</code></td><td>the session-events crate</td><td>Proposed in your Phase 1 design. The hub under it exists (<code>SessionEventHub</code>, <code>collaboration-contracts/src/session_event_hub.rs:54</code>)</td></tr>
+<tr><td><strong>T3</strong></td><td><code>SessionInteractions</code></td><td>Harness controller raises one → Interaction service, which sends it to central and brings the answer back</td><td>A waiting approval or question; its answer. The list and the record are central's (see "Where the board is, and the path of an approval")</td><td><code>collaboration-contracts</code></td><td><code>collaboration-service</code></td><td>Proposed in Phase 1. Today's trait is <code>InteractionPort</code>, declared in the ACP crate (<code>acp-client-runtime/src/interaction_port.rs:34</code>) and implemented in the Host</td></tr>
+<tr><td><strong>T4</strong></td><td><code>SessionModelCatalog</code></td><td>Front door → Model catalog</td><td>A session reference in; its models and effort levels out</td><td><code>collaboration-contracts</code></td><td><code>switchboard-harness-controller</code></td><td>Exists, but declared in <code>collaboration-runtime</code> (<code>app_server_model_catalog.rs:5</code>) and implemented in the Host (<code>provider_model_catalog.rs:7</code>)</td></tr>
+<tr><td><strong>T5</strong></td><td>The provider trait</td><td>Harness controller → Harness providers</td><td>Down: open, send, cancel, apply a setting, close. Up: a stream of facts, in order, in the Router's own types. Plus what this harness can do</td><td><code>switchboard-harness-controller</code></td><td>the providers crate: one implementation each for the Codex app-server, the Claude SDK, ACP</td><td>Split across three traits in two crates: <code>ProviderBehavior</code> and <code>SessionOwnerPorts</code> in <code>acp-client-runtime</code> (<code>provider_behavior.rs:38</code>, <code>session_owner_task.rs:164</code>), <code>ProviderConversationBackend</code> in <code>collaboration-contracts</code>. Codex is not behind any of them</td></tr>
+<tr><td><strong>T6</strong></td><td><code>SessionEventSink</code></td><td>Harness controller → Session views and events</td><td>"This is now true about this session"</td><td><code>collaboration-contracts</code></td><td>the session-events crate</td><td>Exists, declared in the ACP crate (<code>acp-client-runtime/src/session_event_sink.rs:29</code>)</td></tr>
+<tr><td><strong>T7</strong></td><td><code>SessionStore</code></td><td>Harness controller → Session store</td><td>A session's records and its requests, as the Router's own types. No SQL</td><td><code>collaboration-contracts</code></td><td>the session-store crate</td><td>Proposed in Phase 1. Today the Host's database lane and the request layer both write these rows</td></tr>
+<tr><td><strong>T8</strong></td><td>Clock</td><td>Harness controller, Harness providers → the clock</td><td>Now; deadlines</td><td><code>router-clock</code></td><td><code>router-clock</code></td><td>Exists</td></tr>
+</tbody>
+</table>
+</div>
+<ex-code id="harness-trait" label="Seam T5 as a sketch (names not final)" lang="rust"><script type="text/plain">
+/// Declared in the harness controller's crate. Implemented once per provider type
+/// in the providers crate. The controller never names a provider.
+trait HarnessProvider {
+    /// What this provider can do: steer a running turn? queue input itself? resume?
+    fn capabilities(&self) -> Capabilities;
+    /// Start the program if it isn't running, and open or reopen one session on it.
+    async fn open(&self, session: OpenSession) -> Result<Box<dyn HarnessSessionHandle>, HarnessFailure>;
+}
+
+/// What a session's controller may ask of its harness, and nothing else.
+trait HarnessSessionHandle {
+    async fn send(&self, input: Input)      -> SendOutcome;    // taken, refused, or unknown
+    async fn cancel(&self, turn: TurnId)    -> CancelOutcome;
+    async fn apply(&self, setting: Setting) -> SettingOutcome;
+    async fn close(&self)                   -> CloseOutcome;
+    /// Everything the harness reports, in order, as the Router's own types.
+    fn facts(&self) -> FactStream;
+}
+</script></ex-code>
+</section>
+
+<section id="walks">
+<h2>Two walks across the seams, one from each end</h2>
+<p>If a real request needs a step that is not a numbered seam, the picture is wrong.</p>
+<ex-mermaid id="walk-down" label="From the top: a prompt typed in AgentStudio" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant D as AgentStudio daemon
+  participant F as Front door
+  participant C as Harness controller
+  participant S as Session store
+  participant H as Harness provider
+  participant P as Harness program
+  D->>F: S1 tool call, prompt this session
+  F->>C: T1 prompt
+  C->>S: T7 record the request
+  C->>H: T5 send
+  H->>P: S3 vendor message
+  P-->>H: accepted
+  H-->>C: taken
+  C->>S: T7 record the outcome
+  C-->>F: typed outcome
+  F-->>D: S1 tool result
+</script></ex-mermaid>
+<ex-mermaid id="walk-up" label="From the bottom: the harness asks for approval, then finishes the turn" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant P as Harness program
+  participant H as Harness provider
+  participant C as Harness controller
+  participant N as Interaction service
+  participant X as Central
+  participant F as Front door, on any Mac
+  participant Y as You
+  P->>H: S3 vendor message, may I run this
+  H->>C: T5 fact, approval needed
+  C->>N: T3 raise the approval, the turn waits
+  N->>X: S5 new request, sent at once
+  X->>X: saves the one record
+  Y->>F: S1 list approvals
+  F->>X: S5 read the list
+  Y->>F: S1 allow
+  F->>X: S5 the answer
+  X->>X: first answer wins
+  X->>N: S5 the answer, allow
+  N-->>C: answered
+  C->>H: T5 reply
+  H->>P: S3 vendor message, carry on
+  P->>H: S3 turn finished
+  H->>C: T5 fact, turn finished
+</script></ex-mermaid>
+</section>
+
+<section id="board-approvals">
+<h2>Where the board is, and the path of an approval</h2>
+<p>You asked where the board's service and crate are, and how approvals work. Neither is a service on the Mac side in this plan. Both live in central, and the Mac side only carries calls to it.</p>
+<h3 id="board">The board</h3>
+<ex-mermaid id="board-pic" label="A board tool call: the Mac carries it, central does it" data-width="canvas"><script type="text/plain">
+flowchart LR
+  agent["An agent or the CLI"]
+  door["FRONT DOOR<br/>(this Mac)"]
+  link["The link to central<br/>(seam S5)"]
+  central["CENTRAL<br/>the workspace that holds the board:<br/>projects, tasks, threads, posts"]
+  agent -->|"S1 · a board tool call"| door
+  door --> link
+  link --> central
+</script></ex-mermaid>
+<ex-markdown id="board-table" label="The board, by crate"><script type="text/markdown">
+| What | Crate | State |
+| --- | --- | --- |
+| The board's own types: projects, tasks, threads, posts and their rules of validity | `message-board` (8,295 lines), shared by the Mac and central | On main |
+| The board's rules and storage | In central: `workspace-rules`, `workspace-model`, and the workspace SQL in `collaboration-central-core` | "Board rules are designed and on main" (overview, deliverable 9a) |
+| The Mac's own board | Deleted (overview, deliverable 3b, done). There is no board service on the Mac | Done |
+| Board tools at the Mac's front door, which carry a call to central | `collaboration-mcp`, over the link to central | Not built: at main the front door has no board tools. "The tools that reach central have an approved earlier baseline and no current set" (9a). The Router you are running, version 0.1.125, still has the old Mac board, which is why the tools work today |
+</script></ex-markdown>
+<p>Links: <a href="../09a-board-tools/index.html">9a · Board tools on central</a>; <a href="../03-mac-deletions/index.html">3b · Mac: boards and replication deleted</a>; <a href="../../overview.html">the overview</a>. The board is the Central Lead's; the tools at the Mac's front door are mine.</p>
+<h3 id="approvals">Approvals</h3>
+<p>The path is the second walk above. In words: the agent's turn waits; the Mac sends the request to central at once; central keeps the one record and shows it where it should be seen; you answer from the CLI on any Mac; central decides which answer was first; the answer comes back to the Mac holding the waiting turn. These are your decisions of 19 November, on <a href="../08c-approvals/approvals.html">8c · Approvals and questions</a>, which is the governing page.</p>
+<ex-markdown id="approvals-table" label="Approvals: who holds what"><script type="text/markdown">
+| What | Where | Your words or the approved page |
+| --- | --- | --- |
+| The approval list and the record of each request | Central | "the reason approval list is purely central is because approval can be in any client" |
+| Which answer counts | Central | "It shows at every place at once; the first answer wins" |
+| The waiting turn | The Mac that asked, in memory only | "The Mac's broker keeps only the agent's waiting request in memory" |
+| A delegate's approval | Goes to its parent first; the parent can pass it on to central | "delegates will send approvals to parent" |
+| Timing | Sent to central at once | "approvals immediate" |
+</script></ex-markdown>
+<ex-markdown id="approvals-state" label="What exists today"><script type="text/markdown">
+| Part | State at main |
+| --- | --- |
+| Central's side | Nothing built. One page with your decisions and a draft lifecycle; not a design set (overview, 8c) |
+| The Mac's side | A managed session refuses the harness's permission request and cancels the turn (`codex-router-host/src/acp_interaction_port.rs`: "Managed ACP callback policy"). The front door has no approval tools at main |
+| The Router you are running, 0.1.125 | Still has the old one-Mac approvals: recorded locally, listed and answered on that Mac only |
+| Owed by me | The Mac side's two contracts for the 8c design set: what the Mac sends central, and what central sends back |
+</script></ex-markdown>
+</section>
+
+<section id="not-decoupled">
+<h2>How far today's system is from decoupled</h2>
+<p>You asked whether this is "not the decoupled system we wanted". It isn't, in three ways of different weight.</p>
+<ex-markdown id="not-decoupled-table" label="Where today's system is coupled, worst first"><script type="text/markdown">
+| Where | What is wrong | Evidence | How hard to undo |
+| --- | --- | --- | --- |
+| **Codex, downward** | Codex is not behind any seam. A Codex client is passed straight through to the real app-server; the Router watches rather than owns | `native_request_dispatch.rs` and `native_channel_relay.rs` use none of the shared session interfaces. Four crates import the Codex crates directly | Hard. It needs design: the app-server keeps its own threads and queue. With the Phase 1 Lead |
+| **Doors, upward** | Four or five doors where there should be one, most of them in a vendor's protocol: MCP, the app-server face, the ACP face, the native front end, and `codex-acp-adapter` ("ACP-agent connection routing and Codex Session translation", 5,700 lines). Each keeps its own translation of the same session events | The table below, and each crate's own description | Cheap for one: the app-server face has only verification journeys as clients in this repository (installed use not known). Not cheap for the other two: the front door itself reaches Codex through the ACP socket and the pass-through, and the Codex picker, the SSH launcher and two command-line bridges use them too. Those go when Codex is behind the provider trait and their users have another route |
+| **Crates, sideways** | One crate named for a layer holds doors, harness code, stores and the event hub together, so Cargo separates none of them | The table below | Mechanical |
+</script></ex-markdown>
+<p><strong>Why the doors exist.</strong> They let clients that already existed, the Codex CLI and ACP clients, drive Claude and Cursor sessions without anyone building a client. Your Phase 1 design of 18 November is the replacement: our own client through four interfaces. Until that client exists, or nobody uses the old doors, they are still in use.</p>
+<p><strong>What is already right.</strong> The command interface exists and is in the contracts crate. The event hub exists. One MCP server is already the door for both agents and the CLI. Two of the vendor-shaped doors already sit on those interfaces.</p>
+</section>
+
+<section id="runtime">
+<h2>What is inside collaboration-runtime, and where each job goes</h2>
+<p>You said "runtime cannot be a good crate". The contents agree. The crate was defined in October as a layer, "EXECUTION: resource-backed capabilities and the workers that own them" (<code>docs/specs/2026-10-26-rust-crate-dag/program-design.md:55</code>), so its name says how code runs, not what job it does, and anything that runs landed in it.</p>
+<ex-callout title="Corrected: I first called most of this 'code for one harness'. That was wrong" tone="changed">
+<p>I had sorted the files by the prefix of their names. Reading each file's own description shows something different. About half the crate is <strong>three doors for clients</strong>: the Router speaking a vendor's protocol <em>upward</em>, to that vendor's client, so the client can drive sessions the Router owns. That is the opposite direction from a harness connection. Only about 1,800 lines talk <em>downward</em> to a harness, and all of that is Codex.</p>
+</ex-callout>
+<ex-markdown id="runtime-table" label="collaboration-runtime at main: 11,601 production lines, by what each file says it does"><script type="text/markdown">
+| What it is | Files | Lines | Came in | Goes to |
+| --- | --- | ---: | --- | --- |
+| **A door for clients**: the Router acting as a Codex app-server, so a Codex client can drive a Claude or Cursor session, with the Router's own settings, skills and thread list shown in Codex's picker ("Codex app-server protocol transport for Router-owned provider sessions"). Clients found in this repository: verification journeys only | `router_session_app_server*`, `app_server_*`, and the `native_*` helpers it uses | 3,665 | PR 87, 27 Sep; PR 199, 3 Nov | You said we are not using this for clients. Its settings, skills and trust rules move to the front door; the Codex-shaped rendering is removed |
+| **A door for clients**: the Router acting as an ACP agent ("ACP route for Router-owned provider Sessions"). Clients: for Codex sessions, the CLI's and the MCP server's own conversation calls; the documented `agent-collaboration acp` bridge; verifiers | `provider_acp_*`, `acp_channel_listener` | 2,019 | PR 87, 27 Sep | Removed after Codex calls go through the harness controller. Its client command is retired, by your decision |
+| **A door for clients**: a pass-through that forwards a Codex client, untouched, to the real app-server. Clients: the hosted Codex picker, the SSH launcher, the `agent-collaboration native` bridge, and watching a Codex session from the CLI or the front door | `native_channel_relay`, `native_relay_listener` | 142 | PR 38, 7 Sep | Retired, by your decision of 21 November (old client doors page), together with the launches through it and the `agent-collaboration native` command. Its replacement is the Phase 2 terminal client, outside this plan |
+| **Router to Codex**: delivering messages into Codex sessions and settling what happened ("Codex app-server delivery owns native admission and its recorded effects") | `codex_*`, `native_message_dispatch`, `native_control_backend`, `native_generation_gate`, `unmaterialized_thread_holder` | 1,872 at most | PR 38, PR 79 | The Codex provider behind T5 for the wire mapping; the deciding and recording parts go to the harness controller |
+| The event hub | `provider_session_event_hub*` | 1,040 | PR 86, 27 Sep | A session-events crate |
+| Stores | `provider_operation_store`, `provider_session_record`, `provider_uncertain_operations`, `service_identity_storage`, `message_effect_state` | 1,707 | PR 72, 23 Sep | A session-store crate |
+| Delivery routing, the endpoint directory, publication, socket listener, scratch scopes, worker loop | the remaining files | 1,156 | PR 38, PR 79 | `collaboration-service` for delivery; the front door for the directory and publication |
+</script></ex-markdown>
+<p>How this was sorted: I sorted by each file's own description; the Phase 1 Lead then sorted the same files by following their call sites, and the counts and client lists above are his (<code>codex-router.feat-codex-app-server-contract/tmp/2026-11-21-codex-harness-boundary.html</code>, sections "client-cutover" and "collaboration-runtime-split"). They count whole files; mixed files still need splitting function by function. I checked one of his client claims in the code (the MCP server reaching Codex through the ACP socket) and it holds.</p>
+<p><strong>What this changes.</strong> When the three client doors go, 5,826 lines are removed, not moved. At most 1,872 lines go behind the provider trait. After this there is no crate called runtime, and every crate that replaces it is named for the one job it does.</p>
+</section>
+
+<section id="crates">
+<h2>4 · Crates: what each owns and what it must not contain</h2>
+<p>In short: one crate per job. The crate that decides, the crate that talks to harness programs, the crate that stores, the crate that publishes events, the front door, and the Host's commands are all separate, and the last column is what Cargo or a check keeps out of each.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Crate</th><th scope="col">Process</th><th scope="col">Owns</th><th scope="col">Receives from today's code</th><th scope="col">Must not contain</th></tr></thead>
+<tbody>
+<tr><td><code>switchboard-router-host</code> (your name; today <code>codex-router-host</code>)</td><td>short-lived commands</td><td>Install, status, upgrade</td><td>Loses every session module, the Tailscale exposure (about 960 lines) and its child supervision. How much of its 29,418 lines remains is not measured yet</td><td>A state machine. A session task. A listener for agents. Anything about a harness. A child process handle. A long-running loop</td></tr>
+<tr><td><code>switchboard-router-cli</code> (your name; today <code>codex-router-cli</code>)</td><td>its own, short-lived</td><td>Parsing a command and calling the front door or the Host's control socket</td><td>Today it links the Host, the proxy and the collaboration service into itself</td><td>Behaviour of any service</td></tr>
+<tr><td>the session process's entry (new, small)</td><td>Session</td><td>Builds each service once and hands each its dependencies</td><td>The start-up composition now in the Host</td><td>Behaviour</td></tr>
+<tr><td><code>switchboard-harness-controller</code> (your name, as I read it)</td><td>Session</td><td>The harness controller; the model catalog; the declaration of T5</td><td>From the Host: the controller's entry, registry, execution, database lane, and what survives of the request layer. From <code>acp-client-runtime</code>: the controller's task</td><td>Any provider's name. Any vendor format. SQL. Starting a program</td></tr>
+<tr><td>its pure rules (today <code>provider-session-machines</code>)</td><td>Session</td><td>Every session state machine and the controller's reducer</td><td><code>provider-session-machines</code>, plus the machines I put in the Host</td><td>Input or output of any kind</td></tr>
+<tr><td>the providers crate (name to choose)</td><td>Session</td><td>The three implementations of T5; starting and stopping harness programs</td><td><code>acp-client-runtime</code> without the controller's task; <code>acp-provider-adapters</code>; the Router-to-Codex code now in <code>collaboration-runtime</code> (about 1,770 lines) and whatever of <code>codex-acp-adapter</code> and <code>codex-native-integration</code> is not a door for clients; the launch code and app-server lifecycle now in the Host. Claude SDK: new</td><td>Session decisions. Storage</td></tr>
+<tr><td><code>vendor-protocol</code></td><td>Session</td><td>Every vendor wire format, generated from the vendors' schemas, and its translation</td><td>The Phase 1 Lead's work</td><td>Behaviour</td></tr>
+<tr><td>a session-events crate; a session-store crate</td><td>Session</td><td>The event hub; the SQLite stores</td><td>From <code>collaboration-runtime</code>: 1,040 and 1,707 lines</td><td>Any provider's name</td></tr>
+<tr><td><code>collaboration-contracts</code></td><td>Session</td><td>The declarations of T1, T2, T3, T4, T6, T7</td><td>Already holds T1. Gains the traits now declared in the ACP crate and in <code>collaboration-runtime</code></td><td>Behaviour</td></tr>
+<tr><td><code>collaboration-service</code>, <code>collaboration-mcp</code></td><td>Session</td><td>Use cases, interactions and delivery; the front door</td><td>Delivery routes from the Host and from <code>collaboration-runtime</code></td><td>How a session works inside. Any Codex or provider crate</td></tr>
+<tr><td><code>collaboration-runtime</code></td><td></td><td>Nothing: it is taken apart</td><td></td><td></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="dag">
+<h2>5 · The dependency graph</h2>
+<p>An arrow means "depends on" (may import).</p>
+<h3 id="dag-today">Today</h3>
+<ex-mermaid id="dag-today-pic" label="Today, from the Cargo manifests at main. Arrows to the Router's vocabulary crates are left out" data-width="canvas"><script type="text/plain">
+flowchart TB
+  cli["codex-router-cli"] --> host["codex-router-host"]
+  host --> mcp["collaboration-mcp"]
+  host --> svc["collaboration-service"]
+  host --> rt["collaboration-runtime"]
+  host --> cc["collaboration-contracts"]
+  host --> apa["acp-provider-adapters"]
+  host --> acr["acp-client-runtime"]
+  host --> psm["provider-session-machines"]
+  host --> codex["Codex crates (ours):<br/>codex-acp-adapter,<br/>codex-native-integration"]
+  cli --> svc
+  cli --> codex
+  mcp --> svc
+  mcp --> rt
+  mcp -->|"past the harness seam"| codex
+  svc --> rt
+  svc -->|"past the harness seam"| codex
+  rt --> cc
+  rt -->|"past the harness seam"| codex
+  apa --> acr
+  apa --> psm
+  acr --> psm
+  acr --> vp["vendor-protocol"]
+  apa --> vp
+  class host slot2
+</script></ex-mermaid>
+<h3 id="dag-target">Proposed</h3>
+<ex-mermaid id="dag-target-pic" label="Proposed: the Host imports no session crate; only the providers crate imports a vendor's format" data-width="canvas"><script type="text/plain">
+flowchart TB
+  cli["switchboard-router-cli<br/>(thin shim)"] --> client["collaboration-client<br/>(calls the front door)"]
+  host["switchboard-router-host"]
+  entry["session process entry"]
+  entry --> mcp["collaboration-mcp"]
+  entry --> hc["switchboard-harness-controller"]
+  entry --> prov["providers crate"]
+  entry --> ev["session-events"]
+  entry --> st["session-store"]
+  mcp --> svc["collaboration-service"]
+  svc --> cc["collaboration-contracts"]
+  ev --> cc
+  st --> cc
+  hc --> cc
+  hc --> rules["pure rules"]
+  prov -->|"implements T5"| hc
+  prov --> proto["vendor-protocol"]
+  cc --> vocab["Router vocabulary:<br/>collaboration-protocol,<br/>session-event-model"]
+  rules --> vocab
+  class host slot3
+  class hc,rules slot1
+  class prov,proto slot2
+</script></ex-mermaid>
+<ex-markdown id="dag-rules" label="What the graph forbids, and what enforces each rule"><script type="text/markdown">
+| Rule | Protects seam | Enforced by |
+| --- | --- | --- |
+| The Host's crate imports no session, collaboration, harness or provider crate | S2 | Cargo: they are not in its manifest. Plus a check that it declares no state machine and stays under a size ceiling |
+| The CLI's crate imports no service's crate; it calls the front door | S1 | Cargo |
+| The harness controller does not import the providers crate | T5 | Cargo. The providers crate imports the controller's trait, never the reverse |
+| Only the providers crate imports `vendor-protocol` | S3 | Cargo |
+| No crate above the providers crate imports a Codex crate. Codex's wire shapes come from the generated schema; its behaviour is one provider (your direction, 21 November) | T5, S3 | Cargo: `codex-acp-adapter` and `codex-native-integration` leave every other manifest. Both are our own crates, 5,700 and 4,855 lines; no upstream Codex crate is imported today |
+| The harness controller, session-events and session-store do not import each other | T2, T6, T7 | Cargo. They meet only through traits in `collaboration-contracts` |
+| The pure rules import nothing that does input or output | The rules stay testable alone | Cargo |
+| One provider does not import another | T5 | The module-cycle check that already runs |
+</script></ex-markdown>
+</section>
+
+<section id="readings">
+<h2>My readings of your comments, and how each was settled</h2>
+<p>Three of the four readings below were settled by your answers on 21 November: the harness controller is the deciding crate and owns the interface; the daemon has the CLI's permission; the installed names change in a later release. The fourth, Tailscale, is mine to confirm against the central pages. The table is kept as the record of what I had read.</p>
+<ex-markdown id="readings-table" label="What I had read, before your answers"><script type="text/markdown">
+| Your words | How I read them | The other reading |
+| --- | --- | --- |
+| "switchboard-harness-controller?" on the harness box, and earlier "ok controller is good" for the session's owner | One service, the harness controller, holds the per-session controllers; the provider-specific code is behind its trait in a second crate. Your Phase 1 design's "session control" is this service | The name is for the crate that talks to harness programs, and session control stays a separate crate above it |
+| "it might use the mcp endpoints too via the socket like cli" | The daemon needs no door of its own, and no more permission than the CLI has: the socket is owner-only | The daemon needs the per-caller, per-session permission your Phase 1 design described for a separate Gateway |
+| "the name should be switchboard-router-cli and switchboard-router-host" | The two crates are renamed. The installed command, the Homebrew formula and the signing identifiers still say `codex-router`; I have not assumed they change | Everything is renamed, installed names included |
+| "we don't need this anymore with central" | The Tailscale exposure leaves the Host. The verification driver `tailnet-verification-host` exists for it and goes too, once the central pages confirm central is the only thing exposed; I have not re-read them today | |
+</script></ex-markdown>
+</section>
+
+<section id="sync">
+<h2>How we stay in sync on this</h2>
+<ol>
+<li><strong>One picture, three levels.</strong> Every box is a process, a service or a crate, and says which.</li>
+<li><strong>Every seam has a number, one contract in one home, and an owner on each side.</strong> A change to a seam is a design change that comes to you. A change behind a seam does not.</li>
+<li><strong>Walk real requests across it from both ends.</strong> Before design I add walks for a message delivered to a session and for a harness that dies mid-turn.</li>
+<li><strong>Then the four design documents and a design review</strong> on this structure, before any code moves.</li>
+<li><strong>The graph is enforced by Cargo and the architecture check</strong>, so the code cannot quietly leave the picture again.</li>
+</ol>
+</section>
+
+<section id="open">
+<h2>Open</h2>
+<ul>
+<li>Decided by you, 21 November: the system's own service manager starts our programs (<a href="router-side-decisions.html#d7">decisions page, choice 7</a>).</li>
+<li>Decided by you, 21 November, on <a href="old-client-doors.html">the old client doors page</a>: all three old doors are retired: the pass-through to the Codex app-server with the launches through it, and the commands <code>agent-collaboration native</code> and <code>agent-collaboration acp</code>.</li>
+<li>Decided by you, 21 November (<a href="router-side-open-questions.html#decided">your answers</a>): one session program with separate crates and clear boundaries; Claude over its SDK and Antigravity after the structure is in place; the daemon has the CLI's permission; crates renamed now and installed names in a later release; "queue" on a Codex with no queue is refused with the options explained, and the Router may offer a queue of its own later; the Router decides what "close" is.</li>
+<li>Also decided by you, 21 November: the deciding crate owns the provider interface and cannot import the providers crate; Codex Remote Control stays on for now, so the Codex provider tolerates a second client until it is switched off.</li>
+<li>Decided by you, 21 November: launchd starts each program, and the Host is a set of commands, not a running program ("your launchd is good for now"). Nothing of yours is open on this page.</li>
+<li>Ruled by me, 21 November, on the Phase 1 Lead's Codex proposal (<code>codex-router.feat-codex-app-server-contract/tmp/2026-11-21-codex-harness-boundary.html</code>): no new kinds of Codex approval in this cut; no rule that blocks one session because of another; his additions to the provider interface accepted on conditions. The rulings and what would reopen each are on <a href="router-side-open-questions.html#mine">the questions page</a>.</li>
+<li>Mine to test: registering programs with launchd over SSH on a Mac with nobody logged in, and the Keychain at boot (decisions page, choice 7).</li>
+<li>Mine: which installed executable carries the session process's entry; how much of a session's controller applies to Codex, whose app-server keeps its own threads and queue (<a href="router-side-decisions.html#d2">decisions page, choice 2</a>).</li>
+</ul>
+</section>
+</ex-document>
+</body>
+</html>

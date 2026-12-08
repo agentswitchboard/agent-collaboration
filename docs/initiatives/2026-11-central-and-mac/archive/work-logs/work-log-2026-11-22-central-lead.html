@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central Lead: the night of 21 to 22 November, shown</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-document id="content">
+    <p><strong>Historical snapshot.</strong> <a href="../../archive/index.html">Archive index</a> · <a href="../../work-log-directory.html">Current reader</a></p>
+    <p><a href="../../index.html">Back to the project</a></p>
+    <h1>Central Lead: the night of 21 to 22 November, shown</h1>
+    <p>You asked for the work shown, with the decisions, the mistakes and the redundant work. This covers from when you went to bed on Saturday 21 November (about 20:35 EST) to 06:30 EST on Sunday 22 November. It is built from my running log (<code>LEAD-SPACE.md</code> in the private memory repository), the pull requests, and the typed project records. Written by the central Lead, and rewritten the same morning on your story, decision and delivery components in place of plain tables. Where I quote you, the spelling is corrected and the words are yours.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>What got done:</strong> central's logic was built and merged. Between the main of Saturday evening and the main of Sunday morning, central's crates changed by 191 source files, 9,219 lines added and 3,753 removed, not counting tests (with tests: 374 files, 20,297 added), with three new central crates and 39 statements moved into checked SQL files (counted from the two commits with git). That is eight units of mine plus the Mac Lead's lockfile repair, each of mine accepted against its typed rules; main is green. The first-message proof was redesigned from what the product can really show. Three real defects in central were found, two fixed.</p>
+      <p><strong>What went wrong, most serious first:</strong> I designed for carrying old state across the production change-over when you had said cutover, repeatedly. Then, corrected on that, I proposed to design the change-over at once, when it is not close. I told you a run on main had passed when it had failed. I merged a pull request that left main unable to build. I ran design reviews in rounds over wording.</p>
+      <p><strong>How we move forward:</strong> build. Machine login, the Mac's half, sign-in's device login, staging, then one message between two Macs. The change-over comes after that; when it comes, the new system starts empty and the backup is just moving the old data somewhere safe. Nothing about it is designed now.</p>
+    </ex-callout>
+
+    <h2 id="decide">For you to decide: all answered</h2>
+    <p>You answered all of these on the morning of 22 November, as a review of this page. The choices are replaced by your answers. <strong>Nothing is waiting on you.</strong> Your review reached me through the Mac Lead's session, where it was pasted; if a card below is not what you chose, say so.</p>
+
+    <h3 id="dec-q4">Sessions Q4 · a call with no proof, on your own Mac</h3>
+    <p>The Router has a socket only your user account can open. A shell started inside an agent session runs as you and can open it too, and today the caller says who it is and is believed. Once every session has a secret, the question is what a call without one may do. Fixed in every option: turning on full access needs your sign-in. <strong>What waits:</strong> the interfaces in the Mac's half of sessions. <strong>If you defer:</strong> your socket keeps working as today. Full passage: <a href="../../projects/2026-11-sessions/index.html#Q4">sessions Q4</a>.</p>
+    <ex-card id="q4-decided" title="Decided by you: B, nothing without proof, through the approval system" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>B · Nothing without proof</strong>, and wrote: "either i approve things in the client.  it goes thorugh approval system aprpoval system is what i wanted i menteiond many times". <strong>My reading, not your words:</strong> a call with no proof does nothing on its own; it becomes a request you approve in the client, through the approval system. The Mac Lead designs that interface.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h3 id="dec-q5">Sessions Q5 · which crate owns the record of who acted</h3>
+    <p>It changes one line of your crate design of 17 November, which gives the record of who acted to <code>fleet-workspace-access</code>. Sessions add a lifecycle, a secret to check and delegates to that record. <strong>What waits:</strong> the first pull request of central's half of sessions, which is not next in line. <strong>If you defer:</strong> nothing of it is built until you answer. Full passage: <a href="../../projects/2026-11-sessions/index.html#Q5">sessions Q5</a>.</p>
+    <ex-card id="q5-decided" title="Decided by you: B, a crate of its own, <code>fleet-actor-identity</code>" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>B · A crate of its own</strong>, and wrote: "dont do circular dependenciesf". The new crate takes nothing from <code>fleet-workspace-access</code>; that is checked before it is built.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h3 id="dec-q7">Sessions Q7 · the key of a session's row</h3>
+    <p>What is stored and under which key is yours; I had recorded this as my own call and the review showed it was not. It goes with Q5: the same tables. <strong>What waits:</strong> the schema in the first pull request of central's half of sessions. <strong>If you defer:</strong> nothing of it is built until you answer. Full passage: <a href="../../projects/2026-11-sessions/index.html#Q7">sessions Q7</a>.</p>
+    <ex-card id="q7-decided" title="Decided by you: A, one id" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>A · One id: the session's row is keyed by its actor's id</strong>.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h3 id="dec-d10">Central's path D10 · finding what is due</h3>
+    <p>Measured on 22 November: to find what is due, central reads every pending item, 20,001 rows for the list and 10,013 for the next alarm with 10,000 pending. Correct, and free at today's volume. The repair adds stored data, which is why it is yours. <strong>What waits:</strong> nothing today. <strong>If you defer:</strong> nothing breaks; the cost stays in proportion to what is pending. Full passage: <a href="../../projects/2026-11-central-foundation/index.html#D10">central's path D10</a>.</p>
+    <ex-card id="d10-decided" title="Decided by you: C, one table of due times owned by the engine" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>C · One table of due times, owned by the engine</strong>. It becomes a build unit, with the raw time kept in the table and the check that compares the table with the computed view as part of it.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h3 id="dec-agents">A proposal · one line in the repository's AGENTS.md</h3>
+    <p>Every builder and reviewer reads that file, which is why a line there would stop carry-over from recurring (<a href="#mistake-cutover">the first mistake</a>). Your rule for that file is that I write a rule there only when you ask for it. <strong>What waits:</strong> nothing.</p>
+    <ex-card id="agents-line-decided" title="Decided by you: yes, a paragraph in AGENTS.md" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>Yes</strong>, and wrote: "you ckan add a paragraph and be sepcific abou tth elesson of where we are going and what we are chagne.  we can remvoe it after.  do it for any repo we need add todo to remove".</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h3 id="dec-console">Done by you · two console steps for the second Mac's staging pair</h3>
+    <p>Google and GitHub each needed that pair's return address. Your comment on this passage: "donef". Not checked by me: whether Google accepted the private network's host name shows only when someone signs in on that pair.</p>
+
+    <h2 id="done">What's done / what's next </h2>
+    <p>First the pull requests in the order they reached main, then the typed delivery record for central's path as your component shows it, then a story for each unit.</p>
+    <ex-mermaid id="merged-picture" data-width="canvas" label="OBSERVED. Pull requests merged to main overnight, in order, and the units still open. Green: main's own run passed after it. Red: explained under mistakes. Orange: the Mac Lead's repair"><script type="text/plain">
+flowchart TB
+  subgraph first[Merged first]
+    direction LR
+    p335[335 Sign-in trust<br/>and the stamp] --> p338[338 Paged<br/>workspace list] --> p339[339 Central's half<br/>of direct messages] --> p340[340 Lockfile repair<br/>Mac Lead's] --> p341[341 Wire types<br/>for TypeScript]
+  end
+  subgraph then[Merged after]
+    direction LR
+    p342[342 Allowance record<br/>on the wire] --> p344[344 No-test-code<br/>check] --> p346[346 Tests off<br/>the clock] --> p348[348 Engine statements<br/>checked, pager fixed]
+  end
+  subgraph open[Still open]
+    direction LR
+    ml[Machine login<br/>building]
+    d13[Wake, schedule, expiry<br/>statements: in correction]
+    mg[Mark re-check fix<br/>building]
+  end
+  first --> then --> open
+  class p338,p341,p342,p344,p346,p348 slot3
+  class p335,p339 slot5
+  class p340 slot2
+  class ml,d13,mg slot1
+</script></ex-mermaid>
+    <ex-deliverables src="../../projects/2026-11-central-path/deliverables.generated.json" label="Central's path: delivery progress, from the typed records"></ex-deliverables>
+    <p>Machine login reads "blocked" in that record because sign-in's own record still says "planned" for the reader it depends on; the Sign-in Lead reports the reader is on sign-in's main. The record is behind the work there, and it is the Sign-in Lead's to update.</p>
+
+    <ex-section id="on-main" title="Built and on main" tone="done"></ex-section><ex-section-item section="on-main">
+
+        <details id="u-trust" open>
+          <summary>Sign-in trust and the organization stamp <small>· DEL-01 · pull request 335 · 21 Nov</small></summary>
+          <p>Central checks sign-in's signatures and keeps the organization's stamp in a crate of its own.</p>
+          <p><strong>Happened</strong> A new crate with checked SQL and explicit state machines. On main as <code>19d097732</code>.</p>
+          <p><strong>For you</strong> Central can now tell that a request really came from sign-in, which everything a person approves depends on.</p>
+          <p><strong>Next</strong> Nothing owed. Main's own run after this merge failed on a test that is not central's; see <a href="#mistake-exit">the second mistake</a>.</p>
+          <details>
+            <summary>The record: 3 entries</summary>
+            <details id="u-trust-review"><summary>Review</summary><p>Several rounds, before your review rule, ending mergeable.</p></details>
+            <details id="u-trust-verify"><summary>Verification</summary><p>The Verifier over several rounds on both hosts.</p></details>
+            <details id="u-trust-accept"><summary>My acceptance</summary><p>I read the late commits, the crate and the migration. Recorded as <a href="../../projects/2026-11-central-foundation/index.html#DEL-01">central's path DEL-01</a>.</p></details>
+          </details>
+        </details>
+
+
+        <details id="u-mail" open>
+          <summary>Central's half of direct messages <small>· Messages DEL-01 · pull request 339 · 21 Nov</small></summary>
+          <p>Central offers a message with the time left, takes the receiving Mac's receipts, and tells the sender seen or not seen.</p>
+          <p><strong>Happened</strong> The message lifecycle as an explicit state machine with its migration. On main as <code>0169c3d73</code>.</p>
+          <p><strong>For you</strong> This is the central half of the first message. The Mac's half is not designed yet.</p>
+          <p><strong>Next</strong> Its re-check of one message's due mark reads every mark; <a href="#n-guard">the fix is building</a>. Merging it broke main's locked build; see <a href="#mistake-lock">the third mistake</a>.</p>
+          <details>
+            <summary>The record: 4 entries</summary>
+            <details id="u-mail-review"><summary>Review</summary><p>Two reviews before the rule: 5 points, then mergeable, then mergeable after integration.</p></details>
+            <details id="u-mail-verify"><summary>Verification</summary><p>Two Verifiers: the lifecycle on both hosts; six removals each failing its test; the schema; tests of invalid stored rows restored.</p></details>
+            <details id="u-mail-accept"><summary>My acceptance</summary><p>I read the migration, the state machine and the last merge. Recorded as <a href="../../projects/2026-11-central-foundation/index.html#DEL-18">messages DEL-01</a>.</p></details>
+            <details id="u-mail-gap"><summary>What nobody independent checked</summary><p>The totals at the final commit, after its last merge of main.</p></details>
+          </details>
+        </details>
+
+
+        <details id="u-wire" open>
+          <summary>Central's wire types for TypeScript <small>· DEL-07 · pull request 341 · 22 Nov</small></summary>
+          <p>Sign-in's TypeScript for central's wire is generated from the Rust types by Specta, as you decided.</p>
+          <p><strong>Happened</strong> One generated file with a drift test, behind its own feature. On main as <code>ac2e62323</code>.</p>
+          <p><strong>For you</strong> The two repositories cannot disagree about a wire shape without a test failing.</p>
+          <p><strong>Next</strong> Sign-in swaps in the regenerated file after machine login lands.</p>
+          <details>
+            <summary>The record: 4 entries</summary>
+            <details id="u-wire-review"><summary>Review</summary><p>One review, six real defects corrected in one pass: the signed payloads were not exported; unbounded numbers; overrides that could drift; fixture gaps; a missing feature forward; a gate that passed with tests removed.</p></details>
+            <details id="u-wire-verify"><summary>Verification</summary><p>Byte-for-byte regeneration; five ways of drifting each failing a check; nothing of the export in a production build.</p></details>
+            <details id="u-wire-accept"><summary>My acceptance</summary><p>Recorded as <a href="../../projects/2026-11-central-foundation/index.html#DEL-07">central's path DEL-07</a>.</p></details>
+            <details id="u-wire-gap"><summary>What nobody independent checked</summary><p>The totals at the final commit, after its last merges of main.</p></details>
+          </details>
+        </details>
+
+
+        <details id="u-engine" open>
+          <summary>Engine statements checked, pager fixed <small>· DEL-09 · pull request 348 · 22 Nov</small></summary>
+          <p>Eight engine statements are compile-time checked, and the list of retired attempts no longer loses rows or reads without bound.</p>
+          <p><strong>Happened</strong> One declaration per statement now produces both the compile-time check and what ships. On main as <code>6d48d0dd4</code>.</p>
+          <p><strong>For you</strong> This is the first piece of your rule that central's SQL is checked at compile time; the inventory lists what is left.</p>
+          <p><strong>Next</strong> The next piece (wake, schedule and expiry statements) is <a href="#n-d13">in correction</a>.</p>
+          <details>
+            <summary>The record: 3 entries</summary>
+            <details id="u-engine-review"><summary>Review</summary><p>One review, three real defects corrected in one pass: unbounded reads; an unusual stored id could make the walk skip or repeat; checks and shipped code were separate declarations.</p></details>
+            <details id="u-engine-verify"><summary>Verification</summary><p>400 rows read per page of 100 under 10,000 hidden rows; each visible id once; the eight statements matching main. On both hosts.</p></details>
+            <details id="u-engine-accept"><summary>My acceptance</summary><p>I read the pager. The merged commit adds only main on top of the observed one. Recorded as <a href="../../projects/2026-11-central-foundation/index.html#DEL-09">central's path DEL-09</a>.</p></details>
+          </details>
+        </details>
+
+      <details slot="smaller">
+        <summary>4 smaller stories</summary>
+
+          <details id="u-list" open>
+            <summary>The paged workspace list <small>· DEL-08 · pull request 338 · 21 Nov</small></summary>
+            <p>Sign-in's approval picker can list an organization's workspaces, 100 at a time.</p>
+            <p><strong>Happened</strong> On main as <code>b0e33b15e</code>.</p>
+            <p><strong>For you</strong> The picker you will use to approve a Mac has its data.</p>
+            <p><strong>Next</strong> Nothing owed.</p>
+            <details>
+              <summary>The record: 3 entries</summary>
+              <details id="u-list-review"><summary>Review</summary><p>One review, three real defects corrected in one pass: a test that metered the wrong statement; a reply type that admitted invalid pages; a second-factor table that was not exhaustive.</p></details>
+              <details id="u-list-verify"><summary>Verification</summary><p>Every case on both hosts; 101 and 2 rows read; each guard failing its test when removed.</p></details>
+              <details id="u-list-gap"><summary>What nobody independent checked</summary><p>The compile-time check of the new statement was run by the builder only.</p></details>
+            </details>
+          </details>
+
+
+          <details id="u-kind" open>
+            <summary>The allowance record on the wire <small>· DEL-10 · pull request 342 · 22 Nov</small></summary>
+            <p>The new record kind as a type only, so sign-in's reader could land before central writes it.</p>
+            <p><strong>Happened</strong> On main as <code>c58d1b222</code>. Carved out of machine login after I had made the two wait on each other.</p>
+            <p><strong>For you</strong> Nothing visible.</p>
+            <p><strong>Next</strong> Machine login writes it.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="u-kind-verify"><summary>Verification</summary><p>The Verifier; I read it against the agreed record.</p></details>
+            </details>
+          </details>
+
+
+          <details id="u-guard" open>
+            <summary>The no-test-code check <small>· DEL-11 · pull request 344 · 22 Nov</small></summary>
+            <p>The check that central's native build holds no test code covers every central crate and the program that runs.</p>
+            <p><strong>Happened</strong> On main as <code>03f35b4d9</code>.</p>
+            <p><strong>For you</strong> Your rule of no separate test-exclusion builds is now checked for all of central, not part of it.</p>
+            <p><strong>Next</strong> Nothing owed.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="u-guard-verify"><summary>Verification</summary><p>The Verifier turned it red four ways; I read the hosted Linux step.</p></details>
+            </details>
+          </details>
+
+
+          <details id="u-clock" open>
+            <summary>Tests off the clock <small>· DEL-12 · pull request 346 · 22 Nov</small></summary>
+            <p>Verification tests wait for the event they need, not for a time limit.</p>
+            <p><strong>Happened</strong> On main as <code>e6a52c4d2</code>.</p>
+            <p><strong>For you</strong> Fewer runs on main that fail for no reason.</p>
+            <p><strong>Next</strong> Nothing owed.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="u-clock-verify"><summary>Verification</summary><p>No review and no Verifier, by my call. All of it is the builder's runs, which I read: main 433 of 440 under load, the change 440 of 440.</p></details>
+            </details>
+          </details>
+
+      </details>
+    </ex-section-item>
+
+    <ex-section id="moving" title="In build, and next" tone="planned"></ex-section><ex-section-item section="moving">
+      <p>The plan as one picture, with owners and what each step waits on, is on the project page: <a href="../../index.html#plan">The plan from here</a>.</p>
+
+        <details id="n-login" open>
+          <summary>Machine login <small>· DEL-03 · building</small></summary>
+          <p>The last unit central needs for the first message.</p>
+          <p><strong>Happened</strong> Building. Sign-in's reader, which it needed first, is on sign-in's main (the Sign-in Lead's report).</p>
+          <p><strong>For you</strong> When it lands, a Mac can be approved and hold a link to central.</p>
+          <p><strong>Next</strong> Its build, then one full review and one observation, then my acceptance.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="n-login-typed"><summary>Typed record</summary><p><a href="../../projects/2026-11-central-foundation/index.html#DEL-03">Central's path DEL-03</a>.</p></details>
+          </details>
+        </details>
+
+
+        <details id="n-mac" open>
+          <summary>The Mac's half of the first message <small>· The Mac Lead's · not designed</small></summary>
+          <p>A Router that keeps the link open, saves what it sends and receives, writes the notice into a session and reports back.</p>
+          <p><strong>Happened</strong> Nobody owned it until last night; the Mac Lead took it. Your answers this morning opened its gate.</p>
+          <p><strong>For you</strong> This is the largest piece between here and the first message. It is built for empty state.</p>
+          <p><strong>Next</strong> The Mac Lead's design, types first, then its build.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="n-mac-found"><summary>How the gap was found</summary><p>See <a href="#f-mac">the finding</a>.</p></details>
+          </details>
+        </details>
+
+
+        <details id="n-first" open>
+          <summary>The first message between two Macs <small>· Central Lead · designed</small></summary>
+          <p>Once on Cloudflare, once on the second Mac, every claim read through the product.</p>
+          <p><strong>Happened</strong> Designed and reviewed. It cannot run yet.</p>
+          <p><strong>For you</strong> This is the proof the whole project is aimed at.</p>
+          <p><strong>Next</strong> Machine login, the Mac's half, sign-in's device login, and staging.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="n-first-page"><summary>The design</summary><p><a href="../../projects/2026-11-first-message/index.html">The first-message page</a>.</p></details>
+          </details>
+        </details>
+
+      <details slot="smaller">
+        <summary>3 smaller stories</summary>
+
+          <details id="n-d13" open>
+            <summary>The engine's wake, schedule and mail-expiry statements <small>· DEL-13 · in correction</small></summary>
+            <p>The next piece of checked SQL.</p>
+            <p><strong>Happened</strong> Built; its one review found two real defects: a guard could be sent the wrong value and still compile; two race tests passed with their comparison removed.</p>
+            <p><strong>For you</strong> Nothing visible.</p>
+            <p><strong>Next</strong> The correction, then the Verifier, then my acceptance.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="n-d13-typed"><summary>Typed record</summary><p><a href="../../projects/2026-11-central-foundation/index.html#DEL-13">Central's path DEL-13</a>.</p></details>
+            </details>
+          </details>
+
+
+          <details id="n-guard" open>
+            <summary>The re-check of one direct message's due mark <small>· Messages · building</small></summary>
+            <p>It reads every mark where it should look one message up.</p>
+            <p><strong>Happened</strong> Found by the same measurements as D10. It is in the message unit I merged last night.</p>
+            <p><strong>For you</strong> Nothing visible at today's volume.</p>
+            <p><strong>Next</strong> Its build and one observation. It has no typed deliverable yet; that is a gap in my records I close next.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="n-guard-found"><summary>How it was found</summary><p>See <a href="#f-mark">the finding</a>.</p></details>
+            </details>
+          </details>
+
+
+          <details id="n-staging" open>
+            <summary>Staging, both pairs <small>· Staging · deferred</small></summary>
+            <p>Central and sign-in running as two pairs from the final commits, each on storage nothing has used.</p>
+            <p><strong>Happened</strong> Decisions and rules are written. The design page failed review twice; I set the step-by-step procedure aside until stand-up is close.</p>
+            <p><strong>For you</strong> Your <a href="#dec-console">two console steps</a>.</p>
+            <p><strong>Next</strong> Machine login and sign-in's device login; then the runbook, with one full review before it runs.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="n-staging-page"><summary>The design</summary><p><a href="../../projects/2026-11-staging/index.html">The staging page</a>.</p></details>
+            </details>
+          </details>
+
+      </details>
+    </ex-section-item>
+
+    <h2 id="changed">What changed and why</h2>
+
+    <ex-section id="yours" title="Decided by you" tone="decision"></ex-section><ex-section-item section="yours">
+      <p>Your decision system exists so that a decision of yours is a record with an id that rules point at, and cannot be quietly dropped. The first mistake below happened to a decision that had no such record.</p>
+      <ex-card id="od-cutover" title="The production change-over is a clean start" tone="decision" tag="Owner selected · 22 Nov · project D6" pick>
+        <p>"When we finish we're moving to the new system. I'm fine with not migrating history." "Yes, we copy and back up my current Mac and Sunclaw, that's good enough." "I kept saying cut over, what did you carry over?"</p>
+        <footer><a href="../../decisions.html#D6">Project decision D6</a>. Staging's rule that each pair starts on unused storage is governed by it; <a href="../../projects/2026-11-sessions/index.html#Q6">sessions Q6</a> is closed by it.</footer>
+      </ex-card>
+      <ex-card id="od-later" title="The change-over is not now, and the backup is only moving data safely" tone="decision" tag="Owner selected · 22 Nov · project D6" pick>
+        <p>"Are we clear how to move forward and cut over? And backup is just moving the data safely when we do the production cutover, not now. We are not even close. We have a lot to do before then."</p>
+        <footer>Added to <a href="../../decisions.html#D6">D6</a>. The change-over row is off <a href="../../index.html#plan">the plan</a> as owed work.</footer>
+      </ex-card>
+      <ex-card id="od-central" title="Nothing works without central" tone="decision" tag="Owner selected · 21 Nov · sessions Q3" pick>
+        <p>"We have tied everything to central. So isn't that a moot point? Yes, decoupling is good but infeasible because we want the central." Then "Yes" to my reading: the Mac's interface has one mode.</p>
+        <footer><a href="../../projects/2026-11-sessions/index.html#Q3">Sessions Q3</a></footer>
+      </ex-card>
+      <ex-card id="od-review" title="One full review, substance only" tone="decision" tag="Owner selected · 21 Nov" pick>
+        <p>"Why would you not get a full report of everything wrong from the reviewer?" and "tell the reviews to look for substance, not pedantic wording."</p>
+        <footer>In force in every review brief since. Not yet a typed project decision; it becomes project D7 in my next edit of the records.</footer>
+      </ex-card>
+      <ex-card id="od-system" title="Decisions are typed records, and pages use the decision components" tone="decision" tag="Owner selected · 22 Nov" pick>
+        <p>"I even designed a TS decision system to help. Get those things right." and "Use the decision components. I designed this for this reason."</p>
+        <footer>This page is rebuilt on them. What is still not proper in my typed records is listed under <a href="#missed">what is not verified</a>.</footer>
+      </ex-card>
+    </ex-section-item>
+
+    <ex-section id="mine" title="Decided by me, for you to overturn" tone="note"></ex-section><ex-section-item section="mine">
+      <p>Calls I made on my own authority. Each can be reversed.</p>
+      <ex-card id="c-paged" title="The workspace list is paged, 100 at a time" tone="decision" tag="Lead decided · 21 Nov">
+        <p>The builder stopped and showed nothing limits how many workspaces an organization has. <strong>Cost:</strong> sign-in walks pages.</p>
+      </ex-card>
+      <ex-card id="c-safe" title="Times between sign-in and central must fit a JavaScript number" tone="decision" tag="Lead decided · 22 Nov">
+        <p>Central refuses a larger one when it reads it. The review wanted lossless 64-bit handling on both sides; that is machinery for values nobody sends. <strong>Cost:</strong> central's answer for an absurd value changes from a later refusal to a refusal at reading. The Sign-in Lead confirmed sign-in never sends one.</p>
+      </ex-card>
+      <ex-card id="c-0008" title="One added migration in machine login: two columns on the change-record table" tone="decision" tag="Lead decided · 22 Nov · stored data">
+        <p>The agreed allowance record has a workspace and a state, and the table had nowhere to keep them. <strong>Cost:</strong> stored data I added without asking you. No database constraint; the rule is enforced in code.</p>
+      </ex-card>
+      <ex-card id="c-pager" title="The list of retired attempts continues from the last row central looked at" tone="decision" tag="Lead decided · 22 Nov">
+        <p>To bound what one request reads without a new index. A page may be short or empty while there is more. <strong>Cost:</strong> a walk also steps over attempts that are still retrying. Nothing reads this list yet.</p>
+      </ex-card>
+      <ex-card id="c-link" title="Two fields added to the machine link" tone="decision" tag="Lead decided · 22 Nov">
+        <p>When its authority ends, and central's time at a renewal, so the first-message proof can show a renewal took effect. <strong>Cost:</strong> a change to frames no released Router reads yet.</p>
+      </ex-card>
+      <ex-card id="c-proof" title="The first-message proof claims only what the product can show" tone="decision" tag="Lead decided · 21 Nov">
+        <p>No reader is added to central for the proof; adding readers to make a proof look complete is machinery for the proof. <strong>Cost:</strong> row counts stay with the tests that read the store, not with the run.</p>
+      </ex-card>
+      <ex-card id="c-merge" title="I merge only when checks are green on a main that has not moved" tone="decision" tag="Lead decided · 22 Nov">
+        <p>And the Mac Lead and I tell each other before merging. I broke main by not doing this. <strong>Cost:</strong> pull request 348 was checked three times.</p>
+      </ex-card>
+      <ex-card id="c-staging" title="The staging design is not rewritten until stand-up is close" tone="decision" tag="Lead decided · 21 Nov">
+        <p>Its second review's points are about a procedure that cannot run yet. <strong>Cost:</strong> the design page stands with a failed review until then.</p>
+      </ex-card>
+      <ex-card id="c-noverifier" title="The tests-off-the-clock unit was accepted without a Verifier" tone="decision" tag="Lead decided · 22 Nov">
+        <p>It changes only tests and their driver, and the builder's runs under load are the proof. <strong>Cost:</strong> nobody independent reran them.</p>
+      </ex-card>
+      <ex-card id="c-due-out" title="The three &quot;which are due&quot; lists were left out of the engine conversion" tone="decision" tag="Lead decided · 22 Nov">
+        <p>Fixing their cost changes which work goes first; that is a design, not a conversion. <strong>Cost:</strong> the cost stays until you decide <a href="#dec-d10">D10</a>.</p>
+      </ex-card>
+      <ex-card id="c-carve" title="The allowance record type carved into its own small pull request" tone="decision" tag="Lead decided · 22 Nov">
+        <p>I had created a wait in both directions between sign-in and machine login. <strong>Cost:</strong> one extra pull request.</p>
+      </ex-card>
+    </ex-section-item>
+
+    <ex-section id="mistakes" title="Mistakes" tone="risk"></ex-section><ex-section-item section="mistakes">
+      <p>In order of what they cost.</p>
+
+        <details id="mistake-cutover" open>
+          <summary>I designed for carrying old state forward when you had said cutover <small>· Mistake 1 · caught 22 Nov, by you</small></summary>
+          <p>New code was being designed to read, migrate and remember the old system's stored state.</p>
+          <div><strong>Happened</strong>
+            <p>Your standing rule is "hard cutover, no backward compatibility". On 20 November you said organizations are silos and "remove the machine, then register again". On 21 November you said staging starts empty. I applied all of that to wire formats and interfaces, and not to stored state. I supplied the facts for a decision page whose recommendations were to keep an old id and migrate a table; I kept "what happens to sessions that exist before the change-over?" open for you through five review rounds; and I wrote "a store made by the previous main upgrades" into the briefs of three central units as a required proof.</p>
+          </div>
+          <p><strong>For you</strong> You had to say it again, several times, and read a page that asked you questions your word had already answered. The waste in central's code is small and it is tests; the central logic written overnight is real and none of it was thrown away because of this.</p>
+          <p><strong>Next</strong> It is a typed project decision, <a href="../../decisions.html#D6">D6</a>, in your words. The sessions question is closed. Builders were told to add no more such proofs. I have not audited merged Mac-side code for carry-over; the Mac Lead told you its own list.</p>
+          <div>
+            <ex-mermaid id="cutover-picture" label="What you said on the left; what both Leads designed for on the right"><script type="text/plain">
+flowchart LR
+  subgraph said[What you said: cutover]
+    direction TB
+    s1[Old data is moved<br/>somewhere safe]
+    s2[The new system starts<br/>on empty state]
+    s3[Each Mac enrolls fresh]
+    s4[New code never reads<br/>old state]
+    s1 --> s2 --> s3 --> s4
+  end
+  subgraph built[What we designed for]
+    direction TB
+    b1[A Mac remembers its old id]
+    b2[Re-key the Mac's session table<br/>with a migration]
+    b3[A reader that knows<br/>the old stored form]
+    b4[An open question about sessions<br/>that exist before the change]
+    b5[Proofs that an old store upgrades]
+  end
+  class s1,s2,s3,s4 slot3
+  class b1,b2,b3,b4,b5 slot5
+</script></ex-mermaid>
+          </div>
+          <details><summary>Why it happened</summary><p>When I meet stored data, my default is to preserve it and to ask you about the edge cases. "Cutover" did not override that default, because I never wrote down the sentence that follows from it: <em>new code never reads old state</em>. Without that sentence, each piece of carry-over looked like care.</p></details>
+          <details>
+            <summary>The record: 2 entries</summary>
+            <details id="m1-cost"><summary>What it cost, as far as I can count</summary><p>The upgrade proofs in the message unit, in machine login's new migration, and asked for in the next engine unit. On the Mac side the migration and the two-form reader were recommended and not built. Part of five sessions review rounds, and the session-name page's second and third rows. I cannot give a true number of hours and will not invent one.</p></details>
+            <details id="m1-decision"><summary>The decision it broke</summary><p><a href="#od-cutover">Your decision</a>, which had no typed record until this morning.</p></details>
+          </details>
+        </details>
+
+
+        <details id="mistake-overcorrect" open>
+          <summary>Corrected on cutover, I proposed designing the change-over at once <small>· Mistake 2 · caught 22 Nov, by you</small></summary>
+          <p>I wrote on the plan that the change-over design was "missing" and that I would write it that day.</p>
+          <p><strong>Happened</strong> I read your correction as "the change-over needs a design now", and added a milestone to the plan for backing up, installing and enrolling.</p>
+          <p><strong>For you</strong> You had to correct the correction: the backup is only moving the data safely when the cutover happens, and that is not close.</p>
+          <p><strong>Next</strong> The row is off the plan. D6 carries your sentence. Nothing about the change-over is designed or built until you say so.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="m2-decision"><summary>Your words</summary><p><a href="#od-later">The decision card</a>.</p></details>
+          </details>
+        </details>
+
+
+        <details id="mistake-exit" open>
+          <summary>I told you a run on main had passed when it had failed <small>· Mistake 3 · caught 22 Nov, by me</small></summary>
+          <p>You were told something false.</p>
+          <p><strong>Happened</strong> After merging the sign-in trust unit I watched main's run with a command that piped its output through <code>tail</code>, and read <code>tail</code>'s exit code as the run's. The run had failed, on a test of the Router's Host that sometimes fails. I found it about three hours later, when a watch returned in under a minute and I read the runs' real conclusions.</p>
+          <p><strong>For you</strong> The failing tests turned out not to be central's, so nothing was built on it, but that was luck.</p>
+          <p><strong>Next</strong> I read a run's conclusion from the run, never from a pipe. Every "passed" on this page after that point was read that way.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="m3-unit"><summary>The unit</summary><p><a href="#u-trust">Sign-in trust</a>, pull request 335.</p></details>
+          </details>
+        </details>
+
+
+        <details id="mistake-lock" open>
+          <summary>I merged a pull request that left main unable to build <small>· Mistake 4 · caught 22 Nov, by the Mac Lead's builder</small></summary>
+          <p>Main could not be built with a locked dependency file for about 45 minutes.</p>
+          <p><strong>Happened</strong> The Mac Lead told me its change was landing with a version bump. My message unit's checks had run on the main before it. I tested only that the two merged as text, and merged. Each was green alone; together, one new crate's entry in the locked dependency file carried the old version.</p>
+          <p><strong>For you</strong> Production was untouched; nothing is released from main. The Mac Lead fixed it with a one-line change.</p>
+          <p><strong>Next</strong> <a href="#c-merge">The merge rule</a>. It cost three check runs on pull request 348, which is the rule working.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="m4-unit"><summary>The unit</summary><p><a href="#u-mail">Central's half of direct messages</a>, pull request 339; repaired by pull request 340.</p></details>
+          </details>
+        </details>
+
+
+        <details id="mistake-rounds" open>
+          <summary>I ran design reviews in rounds, the last ones over wording <small>· Mistake 5 · caught 21 Nov, by you</small></summary>
+          <p>Five review rounds on the sessions design and three on the first-message design, in one night.</p>
+          <p><strong>Happened</strong> Each round after the first was a narrow re-check of my own corrections, and my corrections, written in my own words, left the gaps the next round found.</p>
+          <p><strong>For you</strong> Time and tokens spent polishing designs that cannot be built yet. Two rounds bought something real: the executable model that replaced prose after round two, and the "store before you answer" rule from round four.</p>
+          <p><strong>Next</strong> One full review per unit, substance only, with the reviewer's own replacement wording, one correction pass. Four units since went through exactly one review each; those reviews found fourteen real defects and no wording.</p>
+          <details>
+            <summary>The record: 2 entries</summary>
+            <details id="m5-decision"><summary>Your words</summary><p><a href="#od-review">The decision card</a>.</p></details>
+            <details id="m5-cost"><summary>What it cost</summary><p>See <a href="#redundant">redundant work</a>.</p></details>
+          </details>
+        </details>
+
+      <h3 id="mistake-smaller">Smaller ones, each real</h3>
+      <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">What I did</th><th scope="col">How it was caught</th><th scope="col">What it cost</th></tr></thead>
+        <tbody>
+          <tr id="m-components"><td>Built the first version of this page on plain tables when you had designed story and decision components for exactly this</td><td>By you</td><td>The page rewritten</td></tr>
+          <tr id="m-numbers"><td>Wrote "no product code exists only for carry-over" in a way that read as "no central logic was written"</td><td>By you</td><td>You had to ask whether anything was accomplished; answered with the measured numbers at the top</td></tr>
+          <tr id="m-ci"><td>Opened the trust unit's pull request without anyone having run the repository's own build commands</td><td>Its first run was red</td><td>One correction and a re-check; now every builder hands back the full command table</td></tr>
+          <tr id="m-machalf"><td>Wrote that the Mac's half of messages was "built by the Mac Lead's milestone" without checking that milestone</td><td>A helper's read of main, then the Mac Lead</td><td>The path to the first message had a missing piece on every diagram I drew, for days</td></tr>
+          <tr id="m-cycle"><td>Put the new allowance record inside machine login, so sign-in and machine login each waited on the other</td><td>The Sign-in Lead</td><td>An extra pull request to carve it out</td></tr>
+          <tr id="m-d7"><td>Told a builder and the Sign-in Lead that the old allowance kind "stays readable", against our own recorded decision</td><td>By me, on re-reading the decision</td><td>Two corrections sent within minutes</td></tr>
+          <tr id="m-key"><td>Recorded the stored key of a session's row as my own call when the earlier decisions page kept it as yours</td><td>The reviewer</td><td>It became question Q7 for you</td></tr>
+          <tr id="m-early"><td>Started the Verifier's observation of two engine units at the same moment as their review</td><td>Both reviews found defects</td><td>Two observations stopped part-way and restarted on the corrected commit</td></tr>
+          <tr id="m-staging"><td>Drew the staging topology wrong twice the previous evening, once against your requirement that central sits behind sign-in</td><td>The Sign-in Lead, then my own read of the source</td><td>Two failed reviews of the staging page</td></tr>
+          <tr id="m-labels"><td>Wrote time labels on pages a minute or two ahead of the clock</td><td>By me</td><td>Corrected; labels now come from the clock</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </ex-section-item>
+
+    <ex-section id="redundant" title="Redundant work" tone="removed"></ex-section><ex-section-item section="redundant">
+      <p>What was done more than needed. The same questions for each item, so this is a table.</p>
+      <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">What was done more than needed</th><th scope="col">How much</th><th scope="col">What it should have been</th></tr></thead>
+        <tbody>
+          <tr id="r-sessions"><td>Review rounds on the sessions design</td><td>Five rounds, two reviewers each: 12 and 7 blocking points, then 10 and 9, 5 and 6, 3 and 4, then a pass with conditions and a late fifth read</td><td>One round, then the executable model, then one confirmation. Three rounds of prose bought nothing the model did not</td></tr>
+          <tr id="r-first"><td>Review rounds on the first-message design</td><td>Three rounds: 5 points, then 3, then one sentence</td><td>One round and one confirmation. The third was wording for a run that cannot happen yet</td></tr>
+          <tr id="r-upgrade"><td>Proofs that a store made by the previous main upgrades correctly</td><td>Built and observed in the message unit and in machine login's migration; asked for in the next engine unit's brief</td><td>None. A migration only has to apply on an empty store</td></tr>
+          <tr id="r-q6"><td>The question about sessions that exist before the change-over</td><td>Carried as an open question for you through every sessions round</td><td>Never asked. The answer was in your word "cutover"</td></tr>
+          <tr id="r-cutplan"><td>A change-over milestone put on the plan as owed work</td><td>One plan row and one diagram box, for about twenty minutes</td><td>Not written. It is not close</td></tr>
+          <tr id="r-348"><td>Checks on pull request 348</td><td>Run three times, about fifteen minutes each, because main moved under it twice</td><td>Once, had the Mac Lead and I agreed to tell each other before merging at the start of the night</td></tr>
+          <tr id="r-335"><td>Checks on the trust unit's pull request</td><td>Red twice before green</td><td>Green the first time, had the repository's own commands been run before opening it</td></tr>
+          <tr id="r-obs"><td>Observations started before their review finished</td><td>Two, each stopped part-way</td><td>Review first, then one observation of the corrected commit</td></tr>
+          <tr id="r-merge"><td>Merges of main into branches before a pull request could land</td><td>The message unit twice, wire types twice, the engine unit three times</td><td>Fewer, with merges coordinated between the two Leads</td></tr>
+          <tr id="r-staging"><td>The staging design</td><td>Written, failed review twice, then set aside</td><td>Decisions and rules only, until the code it stands up exists</td></tr>
+          <tr id="r-scope"><td>Re-recording acceptances that the typed-project tool marked stale</td><td>Three times, by hand, after checking the rules had not changed</td><td>Not needed; the tool's defect is reported to its owner with three reproductions</td></tr>
+          <tr id="r-page"><td>The first version of this page</td><td>Plain tables in place of your components</td><td>Built on them the first time</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </ex-section-item>
+
+    <h2 id="verified">What was verified, and what was missed</h2>
+    <p>Every product-code unit after your review rule followed the same path. Only what the Verifier ran itself counts as observed; a builder's own numbers are labelled as the builder's. What each unit's review found and what its Verifier observed is in that unit's record under <a href="#on-main">Built and on main</a>.</p>
+    <ex-mermaid id="path-picture" label="OBSERVED. The path each product-code unit took after 22:55 on 21 November"><script type="text/plain">
+flowchart TB
+  b[Builder hands back<br/>with the repository's<br/>own commands run]
+  r[One full review:<br/>substance only,<br/>exact changes named]
+  c[One correction pass]
+  v[Verifier observes the<br/>corrected commit on both hosts;<br/>this also confirms the corrections]
+  a[I read the decisive code<br/>and record the acceptance<br/>against the typed rules]
+  m[Merge only if green on<br/>a main that has not moved]
+  b --> r --> c --> v --> a --> m
+  class b slot2
+  class r,v slot1
+  class c slot2
+  class a,m slot3
+</script></ex-mermaid>
+
+    <ex-section id="found" title="Found without looking for it" tone="note"></ex-section><ex-section-item section="found">
+
+        <details id="f-due" open>
+          <summary>Finding what is due reads everything pending <small>· Central's engine · 22 Nov</small></summary>
+          <p>20,001 rows read by the due lists and 10,013 by the next-alarm statement, with 10,000 pending.</p>
+          <p><strong>Happened</strong> A builder stopped before converting those statements and measured them; the Verifier read the Workers runtime's own count. The next-alarm statement runs at the end of every request.</p>
+          <p><strong>For you</strong> Nothing breaks at today's volume. The cost grows with what is pending.</p>
+          <p><strong>Next</strong> Not fixed. It is <a href="#dec-d10">decision D10</a> for you.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="f-due-scope"><summary>What the measurement is</summary><p>Scratch databases built from main's migrations, not a store with real traffic.</p></details>
+          </details>
+        </details>
+
+
+        <details id="f-router" open>
+          <summary>Two real defects in the Router make a few tests fail now and then <small>· The Router · 22 Nov</small></summary>
+          <p>A store owner left behind at Host shutdown; a client refused as "session is busy" straight after its turn is announced complete.</p>
+          <p><strong>Happened</strong> Found by the Mac Lead's investigation of tests that sometimes fail on main. The first repairs were found unsafe in review.</p>
+          <p><strong>For you</strong> Main's run can go red on these without any change being wrong.</p>
+          <p><strong>Next</strong> Not fixed. Each needs its lifecycle designed. The Mac Lead's.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="f-router-source"><summary>Source</summary><p>The Mac Lead's messages; I did not read that investigation's code.</p></details>
+          </details>
+        </details>
+
+      <details slot="smaller">
+        <summary>5 smaller stories</summary>
+
+          <details id="f-pager" open>
+            <summary>The list of retired attempts could lose a row, and read thousands of rows for one request <small>· Central's engine · 22 Nov</small></summary>
+            <p>Fixed, on main.</p>
+            <p><strong>Happened</strong> Found by the inventory of unchecked SQL, then by its review.</p>
+            <p><strong>For you</strong> Nothing read this list yet, so nothing was lost.</p>
+            <p><strong>Next</strong> Nothing owed.</p>
+            <details><summary>The record: 1 entry</summary><details id="f-pager-unit"><summary>The unit</summary><p><a href="#u-engine">Engine statements checked</a>.</p></details></details>
+          </details>
+
+
+          <details id="f-mark" open>
+            <summary>The re-check of one direct message's due mark reads every mark <small>· Messages · 22 Nov</small></summary>
+            <p>In the message unit I merged last night.</p>
+            <p><strong>Happened</strong> Found by the same measurements as the due lists.</p>
+            <p><strong>For you</strong> Nothing visible at today's volume.</p>
+            <p><strong>Next</strong> <a href="#n-guard">Being fixed</a>.</p>
+            <details><summary>The record: 1 entry</summary><details id="f-mark-unit"><summary>The unit</summary><p><a href="#u-mail">Central's half of direct messages</a>.</p></details></details>
+          </details>
+
+
+          <details id="f-mac" open>
+            <summary>Nobody owned the Mac's half of the first message <small>· The first message · 21 Nov</small></summary>
+            <p>A missing piece on every diagram I had drawn.</p>
+            <p><strong>Happened</strong> Found by a helper's read of main; the Mac Lead confirmed it.</p>
+            <p><strong>For you</strong> The path to the first message is longer than my pages said.</p>
+            <p><strong>Next</strong> The Mac Lead took it; see <a href="#n-mac">its story</a>.</p>
+            <details><summary>The record: 1 entry</summary><details id="f-mac-mistake"><summary>My part in it</summary><p>See <a href="#m-machalf">the smaller mistake</a>.</p></details></details>
+          </details>
+
+
+          <details id="f-dup" open>
+            <summary>A duplicate workspace in an approval's list survives into the stored approval <small>· Sign-in trust · 22 Nov</small></summary>
+            <p>Recorded, not fixed.</p>
+            <p><strong>Happened</strong> Found by the inventory.</p>
+            <p><strong>For you</strong> Nothing visible.</p>
+            <p><strong>Next</strong> Waits for machine login, which touches the same code.</p>
+            <details><summary>The record: 1 entry</summary><details id="f-dup-source"><summary>Source</summary><p>The inventory of central's unchecked SQL, in my working folder.</p></details></details>
+          </details>
+
+
+          <details id="f-tool" open>
+            <summary>The tool marks an acceptance stale when a heading is inserted next to a passage it cites <small>· The typed-project tool · 22 Nov</small></summary>
+            <p>Three times in my own records.</p>
+            <p><strong>Happened</strong> Each time I checked the rules had not changed and re-recorded the acceptance by hand.</p>
+            <p><strong>For you</strong> A defect in your tool, with three reproductions.</p>
+            <p><strong>Next</strong> Reported to the tool's owner.</p>
+            <details><summary>The record: 1 entry</summary><details id="f-tool-cost"><summary>What it cost</summary><p>See <a href="#r-scope">redundant work</a>.</p></details></details>
+          </details>
+
+      </details>
+    </ex-section-item>
+
+    <h3 id="missed">What is not verified, and where I looked</h3>
+    <ul>
+      <li><strong>No deployed behaviour of anything.</strong> Every observation is on local Tokio and local Workers-runtime storage. Nothing of the new central is on staging.</li>
+      <li><strong>The first message cannot run.</strong> The Mac's half is not designed. The first-message design is a design.</li>
+      <li><strong>Sign-in's repository.</strong> That its reader is on its main, and what its tests show, is the Sign-in Lead's report. I did not read that repository.</li>
+      <li><strong>The Mac side's merged code.</strong> I have not audited it for carry-over, nor read its pull requests. What I know of it is the Mac Lead's messages.</li>
+      <li><strong>The cost in hours</strong> of the carry-over and of the review rounds. I have the counts above and no honest way to turn them into time.</li>
+      <li><strong>The one repair of a test that failed about three runs in ten on Linux</strong> has passed on the hosted runner each time since; that is a handful of runs, not a rate.</li>
+      <li><strong>My typed records are not yet proper in four places:</strong> the plan picture on the project page is drawn by hand and not from the typed deliverables; the Mac's half of the first message has no deliverable (the Mac Lead's to add); the mark re-check fix and the review rule have no record; the staging milestone's deliveries depend on each other in a circle.</li>
+    </ul>
+
+    <ex-map for="content">
+      <ex-tree id="work-log-map" label="The work log"><script type="text/markdown">
+- For you to decide
+  - [A call with no proof, Q4](#dec-q4)
+  - [Who acted, Q5](#dec-q5)
+  - [The session row's key, Q7](#dec-q7)
+  - [What is due, D10](#dec-d10)
+  - [AGENTS.md line](#dec-agents)
+- [Built and on main](#on-main)
+  - [Sign-in trust](#u-trust)
+  - [Direct messages](#u-mail)
+  - [Wire types](#u-wire)
+  - [Engine statements](#u-engine)
+- [In build, and next](#moving)
+  - [Machine login](#n-login)
+  - [The Mac's half](#n-mac)
+  - [The first message](#n-first)
+- [Decided by you](#yours)
+  - [Clean start](#od-cutover)
+  - [Not now](#od-later)
+- [Decided by me](#mine)
+- [Mistakes](#mistakes)
+  - [Carried old state forward](#mistake-cutover)
+  - [Proposed the change-over at once](#mistake-overcorrect)
+  - [Said a failed run passed](#mistake-exit)
+  - [Broke main's build](#mistake-lock)
+  - [Review rounds over wording](#mistake-rounds)
+- [Redundant work](#redundant)
+- [Found without looking](#found)
+  - [What is due reads everything](#f-due)
+  - [Two Router defects](#f-router)
+</script></ex-tree>
+    </ex-map>
+  </ex-document>
+</body>
+</html>

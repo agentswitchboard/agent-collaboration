@@ -1,0 +1,7 @@
+load before: 5.92 12.15 14.74
+| frame bytes (actual) | µs per update (med / worst) | updates/s one core (med / worst-run) | of which JSON.parse µs (med) |
+|---|---|---|---|
+| 153 | 0.32 / 0.37 | 3159348 / 2731621 | 0.15 |
+| 4096 | 0.57 / 0.74 | 1745010 / 1346763 | 0.63 |
+| 51200 | 3.74 / 4.42 | 267167 / 226039 | 3.14 |
+load after: 5.92 12.15 14.74

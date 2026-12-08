@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session project · Step A · The typed item</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="where-we-are-going.html">Where we are going</a> · <a href="step-a-the-typed-item.html">Step A</a></p>
+<h1>The session project · Step A · The typed item</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<p>Written by the Lead on 26 November 2026, 18:56 EST. <strong>A proposal, reviewed by the TUI's agent the same evening</strong> (<a href="evidence/2026-11-26-phase-2-consumer-review-of-step-a.md">its review</a>); its three additions and its safeguards are in this page. Not yet seen by you. Nothing here is built. The names are proposals. It designs the one part of the reading contract that does not exist: what an item carries. The rest of the reading contract is <a href="../2026-11-mac-side/del-11-read-slice.html">the read slice</a>, and this page changes nothing there except the item inside a watch's record.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>Today</strong> an item is an id, a kind and one text. A tool call is a title and a status.</li>
+<li><strong>Proposed:</strong> an item has an id, a place that never moves, the assistant group it is drawn under, and a body by kind. A tool call says what it was asked to do and how it ended, each "when the agent reports it".</li>
+<li><strong>One shape for every agent kind.</strong> ACP sends a generic tool call with opaque input; Codex sends typed items. Both fill the same item. Where an agent's input is not understood, it is kept as it came, up to a size, so nothing is hidden.</li>
+<li><strong>Four choices are yours</strong>, each with my recommendation: how a tool's action is typed; what a client gets for a kind it does not know; where an item sits; who names an item.</li>
+<li><strong>Left out on purpose:</strong> a live terminal, images, opening a child session, the agent's raw frames. Each has a named place to be added.</li>
+</ul>
+</ex-callout>
+
+<h2 id="today">The item today, and what it cannot say</h2>
+<ex-code id="today-types" title="session-event-model · today (session_event.rs:137-175)" lang="rust"><script type="text/plain">
+pub struct SessionItem {
+    pub item_id: String,
+    pub kind: SessionItemKind,
+    pub text: Option<String>,
+}
+
+pub enum SessionItemKind {
+    UserMessage, AgentMessage, AgentThought,
+    ToolCall { tool_kind: String, status: ToolCallStatus },
+    Plan, Usage, ModeChange, ConfigChange, SessionInfo, Notice,
+    Unknown { source_kind: String },
+}
+</script>
+  <ex-note line="4" tone="risk">One text for everything. A tool call's title goes here; a plan is rendered into it; usage is JSON written into it.</ex-note>
+  <ex-note line="9" tone="risk">No input, no result, no error, no file, and not the tool's own name, which is what a client picks a view by.</ex-note>
+  <ex-note line="11" tone="note">A named kind. A kind the client has never seen cannot be read at all.</ex-note>
+</ex-code>
+<ex-markdown id="cannot-say" label="What a client cannot draw from it (the reader's table, kept under evidence; the Router's side read by me)"><script type="text/markdown">
+| The client wants to draw | Why it cannot |
+| --- | --- |
+| A shell command and its output | The command, the folder, the output and the exit code are not in the item |
+| A file edit | No path, no diff |
+| A failed tool's reason | The status says failed; there is no message |
+| A to-do list with states | The entries are rendered into one text |
+| Usage | Written as JSON inside the text |
+| The same row in the same place after an update | Memory hands items out sorted by when each last changed (`provider_session_event_hub.rs:92-98`) |
+| Which turn an item belongs to, when read alone | The item does not carry its turn |
+</script></ex-markdown>
+
+<h2 id="proposed">The item, proposed</h2>
+<ex-code id="proposed-item" title="The item: identity, place, body" lang="rust"><script type="text/plain">
+pub struct Item {
+    pub id: ItemId,
+    pub turn: Option<TurnId>,     // absent for items outside any turn
+    pub order: ItemOrder,         // fixed at first sight; rises through a session's history; exact decimal text
+    pub body: ItemBody,
+}
+
+/// Who an item is drawn under decides what it can be.
+pub enum ItemBody {
+    User(UserBody),
+    Assistant { group: GroupPlace, body: AssistantBody },
+    Session(SessionBody),
+}
+
+/// The assistant group an item is drawn under, and where that group sits.
+pub struct GroupPlace { pub id: GroupId, pub order: ItemOrder }
+
+pub enum UserBody {
+    Message { text: String },
+}
+
+pub enum AssistantBody {
+    Message { text: String },
+    Thinking { text: String },                  // only what the agent chose to show
+    ToolCall(ToolCall),
+    Plan { entries: Vec<PlanEntry> },           // the whole list each time: text and state per entry, in order
+    Other { source_kind: String, text: Option<String> },
+}
+
+pub enum SessionBody {
+    Notice { text: String },
+    SettingChange { text: String },             // today's mode, config and session-info items
+    Usage(UsageReading),                        // metric, value, unit, scope, and the capacity when reported
+    Other { source_kind: String, text: Option<String> },
+}
+</script>
+  <ex-note line="2" tone="note">One id per item, unique in the session across every kind and the same after a load. The agent's id is used only where that holds. See the fourth choice.</ex-note>
+  <ex-note line="4" tone="changed">Fixed when the Router first sees the item. An update never changes it. This is what lets a record rebuild its item alone, and keeps a row where it was.</ex-note>
+  <ex-note line="11" tone="changed">Added after the TUI agent's reviews. A tool call or a thinking block can only be written as an assistant's item, and an assistant's item cannot be written without its group. The group carries its own place, so a client given one kept item, with no parent text and no start, can still make the parent and put it in the right spot. OpenCode throws away a tool or thinking update whose parent message does not exist. Where an agent reports steps, the group follows them; where it does not, the Router makes one group per turn. A group is for drawing; it claims nothing about the agent's own steps.</ex-note>
+  <ex-note line="27" tone="note">What a client is sent for a kind newer than the version it asked for. It keeps the item's id, place and group. See the second choice.</ex-note>
+</ex-code>
+<ex-code id="proposed-tool" title="A tool call: what it was asked to do, and how it ended" lang="rust"><script type="text/plain">
+pub struct ToolCall {
+    pub source_name: Option<String>,  // the agent's own name for the tool, when reported
+    pub kind: ToolKind,               // read, edit, delete, move, search, execute, think, fetch, other
+    pub title: Option<String>,
+    pub action: ToolAction,
+    pub state: ToolState,             // the one place that says where the call stands
+    pub locations: Vec<FileLocation>, // a path and, when given, a line
+}
+
+pub enum ToolAction {
+    NotReported,
+    Shell { command: String, folder: Option<String> },
+    FileChange { changes: Vec<FileChange> },
+    FileRead { path: String, lines: Option<LineRange> },   // first line, counted from 1, and how many
+    Search { query: String, over: SearchOver },            // file names, file contents, the web
+    Fetch { url: String },
+    SubAgent { description: Option<String>, child: Option<SessionRef> },
+    Other { input: RawInput },
+}
+
+pub struct FileChange {
+    pub path: String,
+    pub change: FileChangeKind,       // added, changed, removed, moved (with the path it moved from)
+    pub diff: Option<FileDiff>,       // absent: the path is known and the content was not reported
+}
+pub enum FileDiff { Texts { old: Option<String>, new: String }, UnifiedPatch(String) }
+
+pub enum RawInput {
+    NotReported,
+    Value(serde_json::Value),         // as the agent sent it
+    TooLarge { bytes: u64 },          // never a JSON document cut in the middle
+}
+
+pub enum ToolState {
+    Pending,
+    Running { output_so_far: Option<BoundedText> },
+    Completed { output: Option<BoundedText>, exit_code: Option<i32> },
+    Failed { output: Option<BoundedText>, exit_code: Option<i32>, message: Option<BoundedText> },
+    Declined { message: Option<BoundedText> },        // it was not run, because it was refused
+}
+
+/// Absent: not reported. Present with empty text: reported, and empty. `cut`: reported, and longer than is sent.
+pub struct BoundedText { pub text: String, pub cut: bool }
+</script>
+  <ex-note line="2" tone="changed">Dropped today. Named "source name" at the TUI agent's request: it is the agent's name for the tool, not the client's choice of view.</ex-note>
+  <ex-note line="11" tone="note">"Not reported" is a state a view can show. An ACP update may carry only some fields; the Router's item is always the whole latest state, so an input reported once stays.</ex-note>
+  <ex-note line="24" tone="changed">A path alone is useful. A client shows the path and no invented patch.</ex-note>
+  <ex-note line="29" tone="risk">Whatever the Router does not recognise is kept, not hidden. A client can still draw a generic tool row.</ex-note>
+  <ex-note line="34" tone="changed">One field, not a status and a result that could disagree. A failed command keeps its output and exit code. Codex tells "declined" from "failed", and so does this. A call that completed with nothing reported is "completed" with no output: a view says "not available".</ex-note>
+</ex-code>
+
+<h2 id="fill">How each agent kind fills it</h2>
+<ex-markdown id="fill-table" label="From the reader's table: ACP's pinned schema, and Codex's app-server schema as the Router pins it"><script type="text/markdown">
+| In the item | From ACP (Claude Code, Cursor) | From Codex |
+| --- | --- | --- |
+| `source_name` | The tool call's optional name | The tool's name, or the item's type |
+| `kind`, `title` | As sent, as today | From the item's type |
+| `state` | From the status the agent sends: pending, in progress, completed, failed. The agent's status decides the state; whatever detail came with it is attached to that state | From the item's status, which also has "declined" |
+| `Shell` | Kind "execute", with the command found in the agent's raw input by that agent's own adapter. If it is not found: `Other` | A command execution: command, folder |
+| `FileChange` | Content of kind "diff": a path, the old text when given, the new text | A file change: its list of changes |
+| `FileRead`, `Search`, `Fetch` | Kind "read", "search", "fetch", with the path, query or address found in the raw input by the agent's adapter. Otherwise `Other` | From a command's actions, a web search item, or a tool's arguments |
+| `SubAgent` | No typed child in ACP. Description only, when the adapter knows the tool | A collaboration tool call: the child thread's id |
+| `Other { input }` | The raw input, as it came | An MCP or dynamic tool call's arguments |
+| The output in a state | Content of kind "content" as text, or the raw output; a terminal is only a reference in ACP, so its output is absent until a live terminal is designed | The aggregated output and exit code; a tool's result |
+| `Failed` | Status "failed", with the output it gave and, when it is text, the raw output as the message | The tool's error, with the output and exit code a command gave |
+| `Declined` | Not told apart by ACP's status; left as "failed" unless the agent's adapter can tell | A command or file change the agent reports as declined |
+| The group | The agent message's id when the chunks carry one; otherwise one group per turn | The item's own turn and, where reported, its message |
+| `locations` | As sent | From a file change's paths |
+| `Plan` entries | The plan's entries; Cursor's to-do payload | The plan's steps |
+| `Usage` | Used and size, as "context used" with its capacity; cost when sent | The token breakdown, one reading per metric |
+</script></ex-markdown>
+<p>The "found in the raw input by that agent's own adapter" rows are the honest cost: ACP does not say what a command is; each agent kind puts it in its own raw input. That knowledge belongs in the adapter for that agent kind, which exists already for other such differences. What each agent really sends is proven in step B, on real turns.</p>
+
+<h2 id="choices">Four choices, with my recommendation for each</h2>
+<p><strong>Decided by me on 26 November, and yours to overturn.</strong> I first put all four to you. You asked which were hard to undo and said persistence is yours and the rest I may work on. Nothing stores this shape yet, one consumer reads it and has reviewed it three times, and the export is versioned, so each of these can be changed in days. The third was not a new question at all: the read slice already requires it, by a rule I set there on 22 November. Each is a typed record (D13 to D16); choose another option in its box and I change the build.</p>
+<p><strong>Changed by you on 2 December:</strong> D16 now gives every item our own ordered id, with the agent's kept beside it (<a href="storage-options.html#ids">why</a>).</p>
+<ex-section id="choices-open" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="choices-agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="choices-settled" title="You decided" holds="settled"></ex-section>
+
+<ex-section-item record="D13">
+  <ex-choice>
+    <template data-record-body>
+<ex-markdown id="c1-table" label="Three ways to carry what a tool was asked to do"><script type="text/markdown">
+| | A closed set of actions, and "other" with the raw input (recommended) | Only the raw input, as the agent sent it | Only the typed actions; drop what is not recognised |
+| --- | --- | --- | --- |
+| What a client does | Draws a shell, an edit, a read, a search, a fetch from one shape for every agent; draws "other" as a generic row | Parses each agent's input itself | Draws the typed ones; shows nothing for the rest |
+| Gains | No client reads an agent's format. Nothing is hidden | Nothing to design in the Router | The smallest type |
+| Costs | An adapter per agent kind must find the command, path or query; a wrong guess shows the wrong thing | Every client carries every agent's quirks. This is what you said you do not want | Unrecognised tools vanish from the detail |
+| Who pays | The Router's adapters, once per agent kind | Every client, for ever | The person looking at the screen |
+</script></ex-markdown>
+    </template>
+    <ex-option data-option="closed-set-and-other">
+      <template slot="summary">
+- **Gain:** every client draws a shell, an edit, a read, a search or a fetch from one shape, for every agent. Nothing is hidden.
+- **Cost:** the Router's adapter for each agent kind must find the command, path or query.
+      </template>
+    </ex-option>
+    <ex-option data-option="raw-only">
+      <template slot="summary">
+- **Gain:** nothing to design in the Router.
+- **Cost:** every client carries every agent's format, for ever.
+      </template>
+    </ex-option>
+    <ex-option data-option="typed-only">
+      <template slot="summary">
+- **Gain:** the smallest type.
+- **Cost:** a tool the Router does not recognise shows no detail.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D14">
+  <ex-choice>
+    <template data-record-body>
+<ex-markdown id="c2-table" label="A new kind of item, or a new action, arrives later"><script type="text/markdown">
+| | The Router falls back, by the version the client asked for (recommended) | The client's reader accepts what it does not know | The version is refused |
+| --- | --- | --- | --- |
+| How | Every reading request already carries its version in its name. For a client on an older version the Router sends a new kind as `Other`, with its name and any text | Readers are loose: an unknown tag becomes "unknown" on the client | A client must upgrade before it can read sessions that use the new kind |
+| Gains | Readers stay strict, as the read slice requires. Old clients keep working and show an honest generic row | Nothing for the Router to do | No fallback code |
+| Costs | The Router keeps a small "how to send this to version N" rule per new kind | Strictness is lost on every client, and each client decides alone what "unknown" means | One new kind breaks every older client |
+</script></ex-markdown>
+<p><strong>Two safeguards from the TUI's agent, which I take:</strong> a fallback keeps the item's id, place, group and any safe summary; and an action a client does not know falls back on its own to "other", so it never hides a tool's known result. A request whose version the Router does not serve is still refused outright; the fallback is only for what is inside a record.</p>
+    </template>
+    <ex-option data-option="router-falls-back">
+      <template slot="summary">
+- **Gain:** readers stay strict; an older client shows an honest generic row and keeps the item's id, place and group.
+- **Cost:** the Router keeps one small rule for each new kind.
+      </template>
+    </ex-option>
+    <ex-option data-option="client-accepts-unknown">
+      <template slot="summary">
+- **Gain:** nothing for the Router to do.
+- **Cost:** strictness is lost on every client, and each decides alone what "unknown" means.
+      </template>
+    </ex-option>
+    <ex-option data-option="version-refused">
+      <template slot="summary">
+- **Gain:** no fallback code.
+- **Cost:** one new kind breaks every older client until it upgrades.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D15">
+  <ex-choice>
+    <template data-record-body>
+<ex-markdown id="c3-table" label="An item is updated after later items exist"><script type="text/markdown">
+| | Its place is fixed when it is first seen (recommended) | Its place is where it last changed (today) | No place; the client sorts |
+| --- | --- | --- | --- |
+| What you see | A tool call that finishes late stays where it started | The row jumps to the end when it finishes | Depends on each client |
+| Gains | The read slice's rule is met: a record rebuilds its item alone, at a place that does not move | Nothing to build | Nothing to store |
+| Costs | The Router remembers each item's first place, in memory and in what it keeps | The transcript reorders itself while you read | A record cannot be placed without others |
+</script></ex-markdown>
+    </template>
+    <ex-option data-option="fixed-at-first-sight">
+      <template slot="summary">
+- **Gain:** a tool call that finishes late stays where it started; a record places its item alone.
+- **Cost:** the Router remembers each item's first place, in memory and in what it keeps.
+      </template>
+    </ex-option>
+    <ex-option data-option="where-it-last-changed">
+      <template slot="summary">
+- **Gain:** nothing to build. This is today.
+- **Cost:** the transcript reorders itself while you read.
+      </template>
+    </ex-option>
+    <ex-option data-option="client-sorts">
+      <template slot="summary">
+- **Gain:** nothing to store.
+- **Cost:** clients disagree, and a record cannot be placed without the others.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D16">
+  <ex-choice>
+    <template data-record-body>
+<ex-markdown id="c4-table" label="The read slice held this until it was decided who makes each id"><script type="text/markdown">
+| | The agent's id where it has one; otherwise the Router's, kept (recommended) | Always the Router's | Always the agent's |
+| --- | --- | --- | --- |
+| Gains | A tool call keeps the id the agent uses for it, so an approval can point at it | One rule | Nothing to make |
+| Costs | The Router must keep the ids it made, or a session loaded again gets new ids for the same items. Today those ids are random each time (`provider_item_projection.rs:425`) | The link to the agent's own id is lost unless carried beside it | Agents do not give every item an id |
+| What decides it | Whether a session read after a load must show the same ids as before. I think it must, for a client that kept its place |  |  |
+</script></ex-markdown>
+<p><strong>The safeguard here:</strong> the agent's id is used as the item's id only where it stays unique in the session across every kind of item and the same after a load. ACP promises a tool call's id within its session and nothing more. Where the Router has to make its own, the agent's id is kept beside it for matching.</p>
+    </template>
+    <ex-option data-option="agent-id-where-safe">
+      <template slot="summary">
+- **Gain:** a tool call keeps the id the agent uses for it, so an approval can point at it.
+- **Cost:** the Router must keep the ids it makes, so a session loaded again shows the same ids.
+      </template>
+    </ex-option>
+    <ex-option data-option="always-router">
+      <template slot="summary">
+- **Gain:** one rule.
+- **Cost:** the link to the agent's own id is lost unless carried beside it.
+      </template>
+    </ex-option>
+    <ex-option data-option="always-agent">
+      <template slot="summary">
+- **Gain:** nothing to make.
+- **Cost:** agents do not give every item an id.
+      </template>
+    </ex-option>
+    <ex-option data-option="router-id-agent-id-kept">
+      <template slot="summary">
+- **Gain:** one id form for every item, made by the Router and never changing; no two kinds of item can collide; a refill matches replayed items by the agent id kept beside it. An approval still reaches the agent by its own tool-call id.
+- **Cost:** the Router keeps a second id per item, and matches items the agent sends no id for by position. Your choice on 2 December; see [ids on the storage options page](storage-options.html#ids).
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="rules">The rules of step A, as records</h2>
+<p>What the item must do, each with its cases. Step A builds the types and the examples for all of them. Two of them, an item's fixed place (R24) and its id (R25), only become true of a running Router in step B, which is where their checks are.</p>
+<p>Rule <a href="specification.html#R21">R21</a> is on the specification page.</p>
+<p>Rule <a href="specification.html#R22">R22</a> is on the specification page.</p>
+<p>Rule <a href="specification.html#R23">R23</a> is on the specification page.</p>
+<p>Rule <a href="specification.html#R24">R24</a> is on the specification page.</p>
+<p>Rule <a href="specification.html#R25">R25</a> is on the specification page.</p>
+<p>Rule <a href="specification.html#R26">R26</a> is on the specification page.</p>
+<p>Rule <a href="specification.html#R27">R27</a> is on the specification page.</p>
+<h3 id="rules-checks">How it will be shown to hold</h3>
+<p>Planned, not run.</p>
+<p>Planned check <a href="verification.html#V11">V11</a> is on the verification page.</p>
+<p>Planned check <a href="verification.html#V12">V12</a> is on the verification page.</p>
+
+<h2 id="left-out">Left out, and where each would go</h2>
+<ex-markdown id="left-out-table" label="Not in step A"><script type="text/markdown">
+| Left out | Why | Its place when it comes |
+| --- | --- | --- |
+| A live terminal's output as it runs | ACP gives a reference to a terminal, not its text; it is another service | A reference in the tool's state, and a separate way to read a terminal |
+| Images and other attachments | No view chosen needs them first | A further variant of a message's content |
+| Opening a child session | A child needs its own name, its parent and to be admitted | `SubAgent.child` is already there to hold the name |
+| The agent's own steps and their timings | The group is enough to draw with; a group claims nothing about steps or billing | A step field beside the group, when an agent reports one |
+| The agent's raw frames | The client must not need them | Not planned |
+| A question's answer, an approval's choice, in the record | The read view needs to know what is pending, who is asked, and that it was settled. It does not need what the answer was | The pending view of the read slice already carries the first three |
+</script></ex-markdown>
+
+<h2 id="examples">What step A publishes</h2>
+<p>The whole reading contract with this item inside it, and examples written by the Router's side, from one fixed revision: the cases listed on <a href="where-we-are-going.html#order">the order of work</a>, with the three the TUI's agent asked to see in full (a load and the question about it; a reply for another session refused; repeated records, frame numbers starting again, and positions above JavaScript's safe range).</p>
+<p><strong>From its second and third looks:</strong> one tool call that was declined; and one where an agent sends a status and detail that do not fit. The example fixes the outcome exactly: an agent that says "completed" and sends an error text gives a state of "completed" whose output is that text. "Completed" has no error field, so nothing is invented, and the status the agent gave is what the client is told.</p>
+<p><strong>Two more examples from its review of this page:</strong> one turn with two assistant groups, where tool A starts in the first group, text and tool B follow in the second, and A finishes afterwards: read fresh without A's start, read after a resume, and watched live, A is one row in the first group at the same place. And a turn with tools and no assistant text, whose group is empty of text.</p>
+
+<h2 id="unsure">Not checked, or not settled</h2>
+<ex-markdown id="unsure-list" label="For the TUI's agent and for you"><script type="text/markdown">
+- **Not read by me:** OpenCode's renderer and Codex's schema. I have them from the reader's table and the TUI agent's crosswalk, both with file and line.
+- **Not proven:** that Claude Code and Cursor put a command, a path or a query where an adapter can find it. That is step B's first proof, on real turns.
+- **Sizes:** "up to a size" for raw input and output has no number yet.
+- **Which statuses may carry output before the end:** to check per agent kind in step B.
+- **Thinking:** only what an agent shows. Whether a summary and the full text are two things is not designed.
+- **Where the types live:** the read slice puts the events a watch carries in its payloads crate, which may depend only on the identifier crate. Today's event type lives in `session-event-model`. Moving or re-declaring it is a decision about crates that I will draw separately.
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

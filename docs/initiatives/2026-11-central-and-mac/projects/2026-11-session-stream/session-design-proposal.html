@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session: the design proposal</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">The session stream</a> · <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html">Gateway: the design proposal</a> · <a href="milestone-design-proposal.html">The milestones</a> · <a href="event-log.html">The event log</a></p>
+<h1>Session: the design proposal</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<p>A proposal by the M3 and M4 design Lead for the owner's review, 5 December 2026, second draft. The first draft was attacked by the design partner (a Sol at its highest effort) and did not survive; this one is rebuilt from that attack. It covers the Session project: what a session is made of, what the Router saves and when, and what happens to a request from a device. It changes no typed record. Everything about how the system should work is <strong>proposed</strong>; every result says where it was measured.</p>
+
+<ex-mermaid id="d-whole" label="Where Session sits. It is the Router's side of the system: one writer, three paths for data, and one place a request is answered. Amber: this project. Rose: home not decided. Blue: the Gateway project. Violet: outside the Router"><script type="text/plain">
+flowchart TB
+  dev["DEVICES · Gateway project<br/>each holds a copy and sends requests"]
+  dmn["DAEMON · Gateway project<br/>one attachment per device"]
+  subgraph sess["SESSION · on the machine, inside the Router"]
+    direction TB
+    adm["REQUESTS IN<br/>who sent it, what exactly it is aimed at,<br/>has it been seen before"]
+    rc["THE REQUEST'S RECEIPT<br/>home not decided"]
+    wr["THE ONE WRITER<br/>OF A SESSION"]
+    cm["COMMITTED PATH<br/>a lasting fact is<br/>saved, numbered,<br/>then sent"]
+    ht["HOT PATH<br/>live text goes<br/>straight out,<br/>no number"]
+    sd["INTERVAL SAVES<br/>the text so far of<br/>each open item,<br/>every X"]
+    adm --> wr
+    adm -.-> rc
+    wr --> cm
+    wr --> ht
+    wr --> sd
+  end
+  ag["AGENTS · outside the Router, over ACP<br/>Claude, Cursor, Antigravity<br/>what they do cannot be saved in the Router's step"]
+  dev -- "requests" --> dmn --> adm
+  wr --- ag
+  class dev,dmn slot1
+  class adm,wr,cm,ht,sd slot2
+  class rc slot5
+  class ag slot4
+</script></ex-mermaid>
+
+<ex-callout title="What this proposes" tone="tldr">
+<p>A session has one writer, the Router, and one numbered history. A device never writes: it sends a request that says who it is from and exactly what it is aimed at, under a key so a repeat is recognised.</p>
+</ex-callout>
+<ul>
+<li>For a history that is kept (M4 onward), lasting facts are saved and then sent.</li>
+<li>Live text needs no save of its own and is never the record.</li>
+<li>The text so far of each open item is saved on an interval, so after a crash an open item comes back with its last saved text, marked incomplete.</li>
+<li>The Router's number orders what it committed; it does not order what people meant or what an agent did, so each kind of request names its own target, and the target is checked where the effect is decided: when the agent is asked, or when the Router or Central commits it.</li>
+<li>Where the Router keeps a request's receipt is the one large choice still open; the partner and I both lean to private rows in the session's own database.</li>
+</ul>
+
+<ex-markdown id="t-legend" label="How each result on this page is marked"><script type="text/markdown">
+| Mark | Means |
+|---|---|
+| **Real client** | The pinned OpenCode client ran, against a scratch adapter and a scratch store |
+| **Test store** | A store built for the test, with real kills; not the real Router, and a fake agent unless said |
+| **Source** | Read in the Router's or the client's source, or in the typed records; not run |
+| **Not shown** | Not demonstrated at the layer the sentence talks about |
+| **Yours** | A decision for the owner |
+</script></ex-markdown>
+
+<h2 id="made-of">1 · What a session is made of</h2>
+<ex-mermaid id="d-structure" label="The session's structure as the typed records have it (rules R21 to R45). Violet: who it is and where it runs. Amber: the history. Blue: what an item's body can be. Rose: things that are not items"><script type="text/plain">
+flowchart TB
+  reg["REGISTERED SESSION<br/>portable; named by the registry"]
+  att["WHERE IT RUNS NOW<br/>which machine and agent;<br/>can change"]
+  hist["A HISTORY<br/>one ordered list of events: 1, 2, 3 …<br/>named, so a replaced history<br/>is told apart"]
+  item["AN ITEM<br/>id and fixed place given by the Router;<br/>may belong to a turn, or to none;<br/>the agent's own id kept beside it"]
+  user["BODY: A USER'S INPUT"]
+  asst["BODY: THE ASSISTANT'S<br/>in a group with its own id and place:<br/>text parts, tool calls"]
+  sesn["BODY: THE SESSION'S<br/>a notice, settings, usage"]
+  req["A QUESTION OR PERMISSION<br/>a request with its own id,<br/>not a child of an item"]
+  que["A QUEUED PROMPT<br/>accepted; no item<br/>and no place yet"]
+  reg --- att
+  reg --- hist
+  hist --> item
+  item --> user
+  item --> asst
+  item --> sesn
+  hist -.- req
+  reg -.- que
+  class reg,att slot4
+  class hist,item slot2
+  class user,asst,sesn slot1
+  class req,que slot5
+</script></ex-mermaid>
+<ex-markdown id="t-structure" label="What the picture has to keep apart"><script type="text/markdown">
+| Keep apart | Why | How it is known |
+|---|---|---|
+| An item's **id**, its **place**, and **which history** it is in | The id says which item; the place says where it sits. Neither proves the history is still the same one | **Real client**: after a history was replaced, an unchecked two-step revert against the same id and place cut 5 of 20 rows |
+| An **event's number** and an item's place | The number orders the changes the Router committed. A place belongs to an item the Router has seen, and a queued prompt is not yet one | **Source**, R24, R34; **real client**, scratch store, for the queued prompt |
+| What a tool was **asked** and how far it **got** | The action (shell, edit, read, search, fetch, subagent, other) and the state (pending, running, completed, failed, declined) are separate | **Source**, R22, R23 |
+| Output that was "not reported", "empty", or "cut to size" | Three different truths. Sizes are yours already: 64 KiB of finished output, 16 KiB of running output, an item up to 384 KiB | **Source**, R23, R32, your decision D22 |
+| The **Router's** id and the **agent's** id | Ours is the item's identity; the agent's is kept beside it, scoped to its family within the session. A history rebuilt before anything was kept may get new ids, and then it is a new history | **Source**, R25, your decision D16 |
+| A **question or permission** and the item that raised it | A request with its own id. An approval's answer is Central's; other questions an agent asks are not all Central's | **Source**, read by the design partner |
+| The **typed design** and **today's code** | Today the Router's older event path has typed events for turns, input, items and interactions, and a compact item: an id, a kind and optional text. The rich item's types and examples exist in part; filling, exporting and serving it end to end is not accepted yet | **Source**, `crates/session-event-model/src/session_event.rs:164-242`, opened by me |
+</script></ex-markdown>
+
+<h2 id="paths">2 · Three paths for data, on one item</h2>
+<ex-mermaid id="d-item" label="Your working model of 5 December: what is saved, when, and what is sent"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant S as The session's store
+  participant D as Devices
+  A->>R: an item starts
+  R->>S: COMMITTED: item opened, number 5, view updated in the same save
+  R->>D: 5 · item opened
+  A->>R: text, in many pieces
+  R-->>D: HOT: live text, with a version, no number
+  R->>S: INTERVAL: the text so far, one row, rewritten every X
+  A->>R: the item ends
+  R->>S: COMMITTED, one save: item finished whole, number 6 · view and search updated · interval row removed
+  R->>D: 6 · item finished, whole
+  Note over D: the finished item replaces the live text
+</script></ex-mermaid>
+<ex-markdown id="t-paths" label="What each path promises, and what was found"><script type="text/markdown">
+| Path | Promise | Found | Where measured |
+|---|---|---|---|
+| Committed | A lasting fact and its place in the view, and its search entry where one applies, are saved in one step, with the next number, before any reader is sent it | Readers that continue "from the last number I saw" got no gap and no repeat | **Test store** |
+| Hot | A live piece needs no save of its own. It does need its item to be open and known, and it carries a version so an old or misplaced piece can be dropped | Nine kinds of fault were tried in two ways of sending live text. Sending the whole text so far: 9 of 9 exact at the last live checkpoint. Sending only additions: 7 of 9 until a repair. No promise about delay or bytes on the link follows from this | **Real client**, scratch adapter |
+| Interval | An unfinished item survives a crash with its last saved text, marked incomplete | Text came back after a kill only when something had been saved in between. The timer does not bound the loss: 9 of 720 interval saves took over 100 ms to land | **Test store**, real kills. The byte counts I quoted earlier came from an earlier, simpler test and are dropped here |
+| Interval and committed together | A late interval save can never change a finished item | Refused when the save itself checks the item is still open; without the check a stale row appeared | **Test store** |
+| Saves under each other | An interval save must be small by construction | A lasting save waited 171 to 176 ms behind an interval save that was held on purpose for 170 ms; 0.6 to 7.4 ms otherwise | **Test store**. The real save path under load is **not shown** |
+</script></ex-markdown>
+<ex-callout title="This model conflicts with five records, and one question is new" tone="risk">
+<p>R37 and decision D29 say streaming text is sent as additions and never saved; the interval path saves it, and the tests favour sending the text so far. D12 says "shown, then saved" and D7 says "nothing waits for the log"; the committed path saves and then sends. R40 says a restart closes what was open; this proposal closes it with the last saved text. Those were agents' decisions from before your model of 5 December. D28, whether a lasting event is saved before readers see it, is recorded as yours and open. And D7 has a second half this proposal does not yet answer: when the store cannot be written, does the session carry on and record a gap, or stop taking requests? That is section 8.</p>
+</ex-callout>
+
+<h2 id="kill">3 · The Router is killed in the middle of an item</h2>
+<ex-mermaid id="d-kill" label="A device may have shown more than the Router saved. The tested rule: the saved text wins, marked incomplete"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant S as The session's store
+  participant D as Device
+  R->>S: item opened, number 5
+  R-->>D: live text, up to version 12
+  R->>S: interval: text so far, version 9
+  Note over R: the Router is killed, then starts again
+  R->>S: before serving anyone: turn and item closed as interrupted, number 6, with the text of version 9
+  D->>R: I have number 5 of this history, and live text version 12
+  R->>D: 6 · interrupted, with the last saved text, marked incomplete
+  Note over D: the device drops back to the saved text
+</script></ex-mermaid>
+<ex-markdown id="t-kill" label="What is known, and what is yours"><script type="text/markdown">
+| Claim | Result | Where measured |
+|---|---|---|
+| Two devices end on the same text | One that had shown 621 bytes and one that had shown 300 both ended on the same 460 saved bytes | **Test store**, real kills, modelled devices; not a real screen |
+| Letting a device keep its newer text | Left two devices showing different text at the same place | same |
+| So one device visibly loses its last text (161 bytes here) | Whether that is acceptable | **Yours** |
+| A device's number from before the restart | Honoured only inside the same kept history. A history served from memory only is gone after a restart, and the device starts again | **Source**, R38, R40. **Not shown** on the real Router |
+| What a real agent has after a kill | Claude over ACP, one run: with the Router's side killed, the agent had kept its 1,431 bytes of reply and replayed them on a load. With the agent itself killed: nothing | One probe of mine this morning, no Router in it (`tmp/2026-12-04-experiments/acp-kill/RESULT.md`). Cursor and Antigravity: **not shown** |
+| Matching a replay to the right interrupted item | | **Not shown** |
+</script></ex-markdown>
+
+<h2 id="requests">4 · Several devices send requests to one session</h2>
+<p>Your question of this morning: if several writers ask to change a shared store, why would ordering and idempotency not matter? They do. Devices are not writers of the store, but they are separate senders, and two of them can act on the same view at the same moment. Even one device can be overtaken: a turn can end by itself between a key press and its arrival.</p>
+<ex-mermaid id="d-orders" label="Four different orders that must not be confused. The Router's number is one of them, and only that one"><script type="text/plain">
+flowchart LR
+  o2["WHAT THE ROUTER COMMITTED<br/>one writer, one number:<br/>a total order inside one history.<br/>This is the session's clock"]
+  o1["WHAT EACH PERSON HAD ON SCREEN<br/>two devices can both be looking at event 40;<br/>neither's screen is known to the Router"]
+  o3["WHAT THE AGENT WAS ASKED, AND DID<br/>happens outside the Router; a reply can be lost"]
+  o4["WHERE A PROMPT LANDS IN THE TRANSCRIPT<br/>decided when it is delivered, not when it is queued"]
+  o2 --- o1
+  o2 --- o3
+  o2 --- o4
+  class o1 slot1
+  class o2 slot6
+  class o3 slot4
+  class o4 slot2
+</script></ex-mermaid>
+<p>With one writer, no merging of per-device counters is needed: the Router's number is the clock for committed facts. It does not say what a person meant, and it does not order what an agent did. So "this request had seen event 40" is useful evidence and not enough. Each kind of request has to name the exact thing it is aimed at, and the check has to happen at the point where the effect is decided (where the agent is asked, or where the Router or Central commits it), not only when the request arrives.</p>
+<ex-markdown id="t-targets" label="What each request must name, what the pinned client sends, and what the Router does today"><script type="text/markdown">
+| Request | Must name | OpenCode's client sends | The Router today |
+|---|---|---|---|
+| A prompt | The session, and whether it starts a turn, is queued, or steers. A steer names the exact live turn | Session, text and an id of its own; Enter means steer by default; no turn | Checks the expected turn when a steer arrives; the layer below can still start a new turn (`provider_session_command_port.rs:216-245`, opened by me) |
+| An interrupt | The exact turn, captured at the key press | The session, and optionally a request to resume; it cannot name a turn | Cancels whatever turn is active (`:301-317`, opened by me) |
+| An answer to a question or permission | The exact request, still open; an approval goes through Central | The request's id | |
+| A revert | The item, its place and the history when it was staged; checked again at the commit | A message id to stage; a commit with no body | |
+| Every request | Who sent it, a key of ours, and the exact content the key stands for | A prompt carries its own id; other requests carry the ids of their targets, and none carries a common key for a repeat | On the ACP prompt path, makes its own id per call (`provider_content_commands.rs:155`, opened by me) |
+</script></ex-markdown>
+<p>So the adapter has to capture the target at the key press and make the key, and the Router has to check both at the point where the effect is decided. Where an agent cannot act on a named turn, the request is refused as unsupported.</p>
+<ex-markdown id="t-races" label="Six orderings the design must answer. Reasoned from source and from scratch tests in the real client; none has run on a real Router with a real agent"><script type="text/markdown">
+| What happens | Rule that follows |
+|---|---|
+| A request is sent, the reply is lost, and the Router restarts | The device asks for the request's status by its key. Asking never sends. A copy that arrives late for the first time still needs its original authorisation and has an expiry |
+| A phone is offline with a new draft while an earlier request is unknown | The draft is only text on the device. Nothing is sent by itself on reconnect. The earlier request is recovered by status, or stays unknown until there is evidence |
+| While turn 7 runs, one device queues a prompt and another steers | Admission is one at a time; delivery and placement need not be. The steer goes to turn 7 or is refused. The queued prompt is placed when it is delivered |
+| Escape is pressed for turn 7; turn 7 ends and turn 8 starts before it is acted on | The interrupt carries turn 7 and does nothing to turn 8 |
+| One device answers a permission after another already did; or a revert is staged in one history and committed after it was replaced | The answer is bound to a request that is still open. The revert is checked against the history at the commit |
+| A key is reused with different content, by another sender, or after its record expired | An authorised, exact repeat returns the surviving receipt and asks the agent nothing. Same key and different content is refused and sends nothing. An expired key is never treated as new |
+</script></ex-markdown>
+
+<h2 id="receipt">5 · What a device can be told about its request</h2>
+<ex-mermaid id="d-receipt" label="What the Router can truthfully answer about one request"><script type="text/plain">
+flowchart TB
+  subgraph life["A REQUEST'S LIFE"]
+    direction TB
+    r1["RECEIVED, WAITING<br/>saved; may be queued with no place yet"]
+    r2["MAY HAVE HAPPENED<br/>whenever it cannot be ruled out<br/>that the agent was asked.<br/>Stays unknown until there is evidence"]
+    r3["KNOWN OUTCOME<br/>done, refused or failed;<br/>and its place, if it has one"]
+    r1 --> r2 --> r3
+    r1 --> r3
+  end
+  subgraph none["ANSWERS THAT SAY NOTHING ABOUT WHAT HAPPENED"]
+    direction TB
+    r0["NO RECORD FOUND<br/>a late first copy, an expired record and<br/>a restored store all look like this.<br/>Never a reason, by itself, to send again"]
+    rx["CANNOT ANSWER<br/>not allowed, expired,<br/>or the store is unavailable"]
+    r0 ~~~ rx
+  end
+  life ~~~ none
+  class r0,rx slot1
+  class r1 slot2
+  class r2 slot5
+  class r3 slot6
+</script></ex-mermaid>
+<ex-markdown id="t-receipt-evidence" label="What is known"><script type="text/markdown">
+| Claim | Result | Where measured |
+|---|---|---|
+| Asking by key never causes a second effect | Sending again blindly ran the fake agent twice; asking for status never did | **Test store**, real kills, a fake agent |
+| Killed before the Router took it | Nothing was admitted. What is left is the draft on the device, if the client is still running | same |
+| Killed while the agent was being asked | The honest answer was "unknown"; one effect once the held call was released | same |
+| A lost key | A scoped lookup found a candidate; it cannot recover text that was never sent | same |
+| What the Router has today | The prompt path to ACP agents already saves an internal operation before the agent is asked, under an id the Router makes itself; a device's key does not name it. The queue keeps its entries in memory | **Source**, read by the design partner (`provider_prompt_contents.rs:104-129`, `provider_content_commands.rs:154-164` and `:283-314`) |
+| Any of this with a real agent | | **Not shown** |
+</script></ex-markdown>
+<p>A repeat is accepted as the same request only where the Router still holds its record in the original scope, or the agent's side guarantees one effect per key. No design can remove "may have happened". The Router can save its own facts in one step. It cannot save the agent's action in that step, because the agent is another program and its reply can be lost.</p>
+
+<h2 id="decision">6 · What is yours to decide: where the receipt is kept</h2>
+<ex-mermaid id="d-homes" label="Three homes for the receipt. Keeping nothing lasting is not one of them: it is only an honest stand-in for a build that offers no requests"><script type="text/plain">
+flowchart LR
+  q["A REQUEST'S RECEIPT<br/>key, sender, the content<br/>it stands for, its state,<br/>its place if it has one"]
+  a["A · EVENTS IN THE SESSION'S HISTORY<br/>numbered, replayed to every reader of the session"]
+  d["D · PRIVATE ROWS IN THE SESSION'S OWN DATABASE<br/>same file and writer as the history;<br/>not numbered, not replayed"]
+  b["B · A SEPARATE OPERATIONS STORE<br/>its own file; readable when the session's file is not"]
+  q --> a
+  q --> d
+  q --> b
+  class q slot4
+  class a,d,b slot2
+</script></ex-mermaid>
+<ex-markdown id="t-homes" label="What each gains and costs. All three leave 'may have happened' in place"><script type="text/markdown">
+| | A · events in the history | D · private rows, same database | B · a separate store |
+|---|---|---|---|
+| **Gains** | One save for a receipt and a Router-made fact that follows from it. A device catching up gets receipts with the events it already reads | The same one save. A receipt with no public change uses no event number. Readers and search do not see who asked or what was refused. A queued request can outlive a turn without touching what is sealed | Status can be read while the session's file is damaged or being restored, if this store and its own authorisation survive. |
+| **Costs** | Everyone who can read the session can read its receipts unless they are filtered, and filtering a numbered list leaves gaps to explain. Sealing, retention and restore can hide or erase a receipt. A full or blocked history refuses new requests | A second lifecycle (expiry, recovery) inside the session's file, and its own status query. Privacy still depends on access rules, backups and indexes, not on which table it is. A full or blocked file still refuses new requests | Two files can disagree after a crash or a restore, so a rule is needed to reconcile them. It needs its own authorisation, and must not bring back a history that was deleted |
+| **Changes to earlier records** | D7 and D9 (agents'), and what your D32 says the session's file holds | D9, and what D32 says the session's file holds | Keeps D32. It rebuilds, in a new form, the table your decision of 27 November said to drop |
+| **Right when** | Receipts are meant to be part of the session's content, visible to its readers | A receipt is the sender's private business and should commit with the session's own facts | Status must survive the loss of the session's file |
+</script></ex-markdown>
+<ex-markdown id="t-positions" label="Where the two of us stand"><script type="text/markdown">
+| | Position | Why | What would change it |
+|---|---|---|---|
+| **The design partner** | D, provisionally, for requests about a session's content | Same writer, one save with the Router's own facts, no leak into the numbered history or search | Consider B if status must survive the loss of the session's file on its own, or A for receipts that are deliberately public facts; neither follows automatically |
+| **Me** | D, provisionally. This morning I recommended A; the partner broke that | My drawing of A showed three saves while claiming one, and I had called the existing store empty when the ACP prompt path writes to it today | The same |
+| **Both** | D leads for requests about a session's content. B is a candidate where status must be recovered independently of the session's file; A where receipts are deliberately public facts. Neither is an automatic choice, and none is one authority for every kind of request. None has been tested against the same failures; before one is adopted, the same kills, late copies, restores and refusals run on all three | | |
+</script></ex-markdown>
+
+<h2 id="agents">7 · The agents for the first milestone</h2>
+<ex-markdown id="t-agents" label="The first milestone runs on agents the Router reaches over ACP: Claude, Cursor, Antigravity. What the design needs from each, and what is known"><script type="text/markdown">
+| The design needs | Known | How |
+|---|---|---|
+| Each agent kind fills every tool field the item can hold with what the agent reported, and names what it omitted | Rule R28. Today ACP drops tool input, output and file changes; fixing that is on the map for the first milestone | **Source** |
+| A steer or an interrupt that names a turn | Section 4: the Router checks a steer on arrival only, and cancels whatever is active | **Source**, opened by me |
+| What survives a kill | Section 3: one probe with Claude | One run |
+| A permission asked by the agent | The approvals project owns an approval's request and answer; the agent's side of it is not Central's | **Source**, read by the design partner |
+| Which requests each agent can honour exactly | | **Not shown** for any of the three |
+</script></ex-markdown>
+
+<h2 id="rules">8 · The rules, and what is yours beyond the receipt</h2>
+<ex-markdown id="t-rules" label="Proposed rules. Each has a check that fails when the rule is deliberately broken. Existing rules R21 to R45 stay unless named in section 9"><script type="text/markdown">
+| # | Rule | A check that can fail | Shown so far |
+|---|---|---|---|
+| S1 | Only the Router changes a session's history; a device's action is a request | A retired machine, or a reader, tries to write; nothing changes | Your decision D30. **Source** |
+| S2 | In a kept history, a lasting fact and its place in the view are saved in one step, with any search update that applies, before any reader is sent it as confirmed | Kill between save and send, and with a reader mid-page. Publishing before saving must leave a reader holding a fact the store lacks | Test store. **Your open decision D28** |
+| S3 | A live piece needs no save of its own, is sent only for an item that is open and known, and is never the record | Hold the store busy; a valid live piece still goes out. A piece for the wrong part or an old attempt must be dropped | Real client and test store, separately; not together under load |
+| S4 | An open item's text so far is saved at a bounded age, and a late interval save can never alter a finished item | Reverse two saves; finish and then deliver an old save; many items at once. Measure the age of the saved text, not the timer | The late-save guard: test store. A bound on age: **not shown** |
+| S5 | After a restart, before serving a kept history, every open turn and item in it is closed as interrupted with its last saved text; every device ends on that text | Kill during the repair itself and restart again; two devices that had shown different amounts end the same | Test store, modelled devices |
+| S6 | A device continues within the same live run from a valid run position, or within the same kept history from a valid lasting position. A position from an earlier run, or a replaced history, answers "start again". A position ahead of the Router's is refused | Same run, same kept history after a restart, wrong session, ahead, replaced with the same ids. A check on the number alone must fail | Some cases in the real client; the Router's own continue rule (R38) is a typed design |
+| S7 | A request carries who sent it, a key of ours and the exact content the key stands for. The same key with different content is refused | Reuse a key across content, senders and expiry | Test store, some cases |
+| S8 | Asking for a request's status never causes it to be sent | Count calls to the agent under repeated status calls and kills | Test store, a fake agent |
+| S9 | The Router answers "may have happened" whenever it cannot prove otherwise, and "no record" is never reported as "did not happen" | Kill on each side of the point of asking the agent; a late first copy; a restore | Test store, a fake agent |
+| S10 | Each kind of request names its exact target and is checked at the point where the effect is decided; if the target is no longer current, or the agent cannot act on a named target, it is refused | Section 4's orderings, including on one device with a turn that ends by itself. Unrelated new text must not cause a refusal | Parts, on scratch stores. Not on the real Router, which today checks a steer on arrival only |
+| S11 | A queued prompt is a received request with no place; it gets a place when it is delivered | Queue behind a running turn, then steer; the order on both devices matches delivery | Real client, scratch store, with a correction to the sender's row |
+| S12 | Inside a kept history an item's id and place never change, and the agent's id is never used as ours | Tool updates, a reload of a kept history, two agent kinds with the same agent id | Rules R24, R25. **Source** |
+</script></ex-markdown>
+<ex-markdown id="t-yours" label="Yours, beyond the receipt's home"><script type="text/markdown">
+| Decision | Options, with what each gains and costs | What waits on it |
+|---|---|---|
+| **D28: is a lasting fact saved before readers see it** | Saved first, as this proposes: no fact is confirmed and then lost; confirmation waits for the save, and a failed save has to be shown. Or shown first: quicker, and a crash can take back something a person saw as final | Everything in section 2 |
+| **When the store cannot be written** (full, busy, broken) | Two separate questions. May a running agent's work continue to be shown: proposed yes, marked unsaved. May the Router accept a new request, or confirm a lasting fact, without saving it: proposed no, and it says so. D7 today has it carry on and record a gap | S2, and what a person sees on a bad disk |
+| **After a crash, a device had shown more than was saved** | Every device shows the saved text as the record. A device may also keep its extra text visibly marked as unconfirmed, or drop it. What must not happen is two devices holding different records | Section 3 |
+| **How live text is sent** | The whole text so far of the open part: exact at the last live checkpoint in all nine fault cases, with a coherent repair where one was needed; more bytes. Or additions only, as R37 and D29 have it: fewer bytes, needs resending and rebasing after a fault. The cost on the link was not measured | The hot path's format |
+| **Revert** | Offer it with the binding in section 4, or do not offer it in the TUI | The adapter's scope in M4 |
+</script></ex-markdown>
+
+<h2 id="records">9 · What this would change in the typed records, after your review</h2>
+<ex-markdown id="t-records" label="Nothing is changed now. Each row is a change this proposal would need"><script type="text/markdown">
+| Record | Today | Would become |
+|---|---|---|
+| R37, D29 (an agent's) | Streaming text is sent as additions and never saved | Live text is never the record; an open item's text so far is saved on an interval and removed when the item finishes; the live format is decided in section 8 |
+| R40, D24 | A restart closes what was open | It closes it with the last saved text, marked incomplete, before serving anyone |
+| D28 (yours, open) | Whether a lasting event is saved before readers see it | Saved first |
+| D12 (an agent's) | Shown, then saved | Replaced by D28 for lasting facts |
+| D7 (an agent's) | Nothing waits for the log; a log that cannot be written stops nothing; the log settles no request | Decided by the two choices in section 8 and the receipt's home |
+| D9 (an agent's) | A session's operations are designed in the sessions project | Requests about a session's content are designed here; starting, loading and moving a session stay there |
+| D32 (yours) | The session log has its own database | Unchanged under B. Under A or D it also holds receipts, which is a change to what you decided |
+| Kept as they are | R21 to R28, R32, R34 to R36, R38, R39, R41 to R45, D16, D22, D27, D30 | No change. D31, which text can be searched, stays open and is not touched here |
+| New rules | | S2 to S11, each with its check |
+</script></ex-markdown>
+
+<h2 id="untested">10 · What has not been shown</h2>
+<ex-markdown id="t-untested" label="Named so it is not mistaken for done"><script type="text/markdown">
+| Not shown | Why it matters |
+|---|---|
+| Any of this on the real Router | Every store result is from a store built for the test |
+| Cursor or Antigravity under a kill; matching any agent's replay to an interrupted item | It decides what a person sees after a crash |
+| How long a save takes, and how old saved text gets, under real load | The measured waits are behind a save held on purpose |
+| The orderings of section 4 on a real Router with a real agent | They are reasoned from source and scratch tests |
+| Receipt homes A, D and B against the same failures | Only "a receipt beside the history" was run, on a test store |
+| Two devices sending to one session through the real path | The whole of section 4 is about this |
+| Which requests each of the three agents can honour exactly | S10 refuses what an agent cannot do; nobody has listed what that is |
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

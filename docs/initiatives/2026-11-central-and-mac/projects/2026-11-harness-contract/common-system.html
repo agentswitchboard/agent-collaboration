@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harness features through the common system: the account</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>Harness features through the common system: the account</h1>
+<p>Written by the Lead, 25 November 2026, for your decision <a href="index.html#initiative%2FD51">D51</a>: every harness feature is offered through one common system that the Agent Studio terminal client calls, and the shapes exist and are accounted for even where they answer "not implemented". This page is the account as it stands today. It is a first version: the facts come from the schema lead's reading of main at <code>97b37e636</code> and of the Agent Studio code on this Mac, kept as <a href="../../evidence/2026-11-25-reading-and-checks/harness-common-door.md">evidence</a>. I have not yet opened every line it cites, and nothing here was run.</p>
+
+<ex-callout title="Not validated by me yet: do not spend time here" tone="risk">
+<p>This page is built from another agent's reading of the code. I have opened only a few of the lines it cites. Until I have checked each row myself and marked it here, treat nothing on this page as established.</p>
+</ex-callout>
+
+<ex-callout title="The short answer" tone="decision">
+<p><strong>The common system exists as an interface, and the interface is not yet common.</strong> The terminal client's daemon is designed to call the Router's one interface: the same tool calls the command line uses, over the Router's owner-only socket. That interface is on main. But today the same call takes a different road depending on the harness: Claude and Cursor go through the session controller; Codex goes through its own carrier and its own native paths. And of the twenty things a terminal client needs, <strong>four have no shape at the interface at all</strong>, and <strong>eleven are not carried by the harness contract</strong>, mostly because they are the Router's own work and never reach a harness.</p>
+<p><strong>What I propose</strong> is under <a href="#propose">What I propose</a>. Nothing is built from this page yet. Piece 1, in progress, is unaffected.</p>
+</ex-callout>
+
+<h2 id="path">The path, and where we are</h2>
+<ex-mermaid id="path-pic" label="From the terminal client to a harness, and what exists today"><script type="text/plain">
+flowchart TB
+  t["terminal client<br/>exists"] --> g["gateway<br/>exists, reads<br/>a fixture only"]
+  g -->|"QUIC:<br/>not built"| d["daemon<br/>designed,<br/>not built"]
+  d -->|"tool calls on<br/>the owner-only socket"| r["the Router's interface<br/>on main<br/>(we are here)"]
+  r --> c["session controller"]
+  c -->|"the harness<br/>contract"| h["Claude, Cursor today.<br/>Codex, Antigravity:<br/>not yet"]
+</script></ex-mermaid>
+<p>Not drawn: today the interface also has side roads to Codex, its own carrier and its native paths, which bypass the session controller.</p>
+<p>Two layers carry a feature, and both need a shape. <strong>The interface</strong> is what the daemon calls: one call or one stream of facts per feature, the same for every harness. <strong>The contract</strong> is what the session controller asks of a harness. Some features are the Router's own (listing sessions, the queue, following an operation) and stop at the interface; they need no contract call. The account below has a column for each.</p>
+
+<h2 id="account">The account: twenty needs</h2>
+<p>How to read it. <strong>Works</strong>: built, through the session controller. <strong>Side road</strong>: built, but by a route that bypasses the controller, so it is not the common system. <strong>Not built</strong>: a shape exists and this harness has no implementation behind it. <strong>No shape</strong>: nothing typed exists for it. Claude through its SDK and Antigravity are "not built" on every row: neither is connected yet. (Claude works today through its ACP adapter, which is the road being replaced.)</p>
+<ex-markdown id="account-table" label="Each need, its shape at the interface, its call in the contract, and each harness"><script type="text/markdown">
+| # | What the terminal client needs | At the interface today | In the contract's nineteen calls | Codex | Cursor |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Find machines and sessions, pick one | Two separate lists, one for Codex and one for the others | Not a harness call: the Router's own | Side road | Works |
+| 2 | Read one session: its state, folder, what it can do | Two different shapes | Not a harness call | Side road | Works |
+| 3 | Create a session, optionally with a first prompt | One call | open; configure | Side road | Works |
+| 4 | Load a session with its history, or resume without | Two calls | open; put a setting back; accept settings; activate | Load by a side road; resume not offered | Works where the harness offers it |
+| 5 | Attach, detach, reconnect, and know when history is complete | One stream, with a position and an "end of history" mark | The harness's half only (it reports facts). The reader's position is the Router's own | Side road, with no replay and no mark | Works |
+| 6 | Send a prompt, and follow it even if the caller leaves | One call, and a look-up by operation | send. The look-up is the Router's own | Side road; cannot be looked up | Works |
+| 7 | Steer the running turn | A choice on the prompt call | send | The interface refuses it; a native side road exists | Works when offered |
+| 8 | Queue an input, see the queue, remove one | Queue on the prompt call. **No way to list** | The Router's own line. Depends on your choice D47 | The interface refuses it | Queue and cancel work; the list is internal |
+| 9 | Cancel work or interrupt the exact turn | One call for most; a second, different call for Codex | begin cancel; send cancel | Only its own call; the common one refuses | Works |
+| 10 | End a session; stop watching without ending it | One call | close; admit again; retire | No common close | Works |
+| 11 | List models and their effort choices | **No call of its own**; partly inside "read one session" | model catalogue | Its own list, a side road | Partial |
+| 12 | Change a setting and learn what actually took effect | Two calls | send a setting; configure; accept; use settings | Its own path; no common call | Works |
+| 13 | See a turn's progress and how it really ended | Facts on the stream | Facts the harness reports | Side road, different facts | Works |
+| 14 | The output, in order: reply, reasoning, tool output | Facts on the stream | The event port; the trial left its event type empty | Side road, different payloads | Works for what is projected |
+| 15 | See approvals and questions raised; fetch the pending ones after reconnecting | **No shape** | Request policy, for the harness's half. No list | No shape | No shape |
+| 16 | Answer an approval or a question; a late or expired answer | **No shape** | The policy answers a harness. Nothing lets a person answer through the interface | No shape | No shape |
+| 17 | Commands and skills: list them, invoke one | **No shape** | Not in the nineteen | Its own, a side road | Partial |
+| 18 | Be told of a lost connection, a stale session, a gap, "start again" | Endings and "resync" on the stream | retire, and facts. Nothing for the outer hops | Side road | Works |
+| 19 | Rename, fork, compact | Rename and fork for Codex only; compact internal | Not in the nineteen | Side road | Compact only, internal |
+| 20 | Say who is calling and for what, and release it on leaving | **No shape** | Not a harness call | No shape | No shape |
+</script></ex-markdown>
+
+<h2 id="shows">What the account shows</h2>
+<ex-markdown id="shows-list" label="Four findings"><script type="text/markdown">
+1. **One name, several roads.** A call such as "create" or "prompt" reaches the session controller for Claude and Cursor, and Codex's own carrier for Codex. Inspect, interrupt, rename and the session list for Codex take a third, native road. So the interface is one in name. This is the same gap the harness project already names: Codex is not behind the contract (pieces 3 and 7).
+2. **Four needs have no shape at all** (15, 16, 17, 20): seeing and answering approvals and questions, commands and skills, and saying who is calling. The first two are the approvals project's; the fourth belongs to sessions and to Agent Studio's own side.
+3. **Eleven needs are not in the contract, and most should not be.** Listing sessions, reading one, the reader's position on the stream, following an operation, the queue's list, the caller's scope: these are the Router's own and stop at the interface. They need an interface shape and no harness call. Two rows are different: commands and skills (17), and rename, fork and compact (19), are things a harness does, and the contract has no call for them.
+4. **Three needs are half-shaped at the interface** (8, 11, and 1 with 2): no list of the queue, no call for the model catalogue, and two shapes where there should be one.
+</script></ex-markdown>
+
+<h2 id="propose">What I propose</h2>
+<p>Mine to decide unless marked; all of it is yours to overturn. None of it is built.</p>
+<ex-markdown id="propose-table" label="Proposals, with what each costs"><script type="text/markdown">
+| # | Proposal | Why | Cost |
+| --- | --- | --- | --- |
+| 1 | **The common system is the Router's interface**: its tool calls on the owner-only socket, which the daemon calls. No second system is built for the terminal client | Your Phase 2 design and the Mac cutover project already say this, and the interface exists | The interface's calls must be made the same for every harness, which they are not today |
+| 2 | **Every row of the account gets one shape at the interface**, the same for every harness: one call or one fact, with typed request and result | "The shapes exist and are accounted for" | Rows 15, 16, 17 and 20 must be designed from nothing; rows 1, 2, 8 and 11 must be completed |
+| 3 | **"Not implemented" is a typed answer, at both layers.** A harness that lacks a feature returns a closed reason and what is valid instead, under your no-magic rule (D43). It is never a missing call, an empty success or a text error | A caller can then show "this harness cannot do that" and offer what it can | Each harness answers every call, including the ones it refuses. The contract is a trait, so a harness cannot leave one out |
+| 4 | **The contract gains the calls a harness really does and the nineteen lack**: commands and skills (a fact and an invoke), rename, fork, compact. They are added to piece 2, where the rest of the contract is built, and answer "not implemented" where a harness lacks them | Row 17 and row 19 are harness work, and Codex already does them by side roads | The contract grows from nineteen calls to about twenty-four before any second harness exists |
+| 5 | **Codex's side roads close when Codex goes behind the contract** (pieces 3 and 7, as already planned). Until then the account marks them as side roads | A feature offered outside the common system is not accounted for | Until piece 3, Codex's features stay outside |
+| 6 | **The account is kept as a checked table**, one row per need: its interface shape, its contract call or "the Router's own", and each harness's answer. A row with no shape fails the check | "Accounted for" has to be something a check can refuse | A table to keep true as the interface changes |
+</script></ex-markdown>
+
+<h2 id="phase2">Against the terminal client's own requirements</h2>
+<p>The twenty rows above were written by the schema lead from the terminal client's journeys. They were <strong>not</strong> taken from the Phase 2 design, and I had not read that design when I wrote this page. I have now read its Requirements and Specification (<code>agentswitchboard-tui/docs/wip/2026-11-20-phase-2-tui/</code>), which carry your words. This table starts from them.</p>
+<ex-markdown id="phase2-table" label="Each Phase 2 need, and whether the account covers it"><script type="text/markdown">
+| The Phase 2 need | Rows of the account that cover it | What the account misses |
+| --- | --- | --- |
+| Control real harnesses: start or resume, prompt, interrupt; an automation works with no terminal client attached | 3, 4, 6, 9 | Nothing |
+| Claude skills and effort: skills told apart from commands; the effort choices of the selected model; the chosen setting takes effect | 17, 11, 12 | **The shape of the model list.** An effort choice belongs to the model that offered it; a choice made stale by a model change is reported, not applied; the list has four states (current, empty, stale, unavailable) and is refreshed on attach and re-attach. The contract's model call today asks about a whole harness, not a session, and carries none of this |
+| Keep compatible operations usable: a vendor release may add fields; a capability that has become unavailable is shown truthfully while the session keeps working | none | **"Unavailable just now" is a different answer from "not implemented".** The account has only the second |
+| One protocol definition, the Router's vocabulary a separate contract | none (the schema lead's work) | Nothing for this page |
+| The OpenCode-based client: start or attach, history and live updates, answer approvals, see settings and skills, reconnect | 3, 4, 5, 12, 15, 16, 17 | That an approval seen in the command line and in the terminal client is the same one; that a refused view reveals nothing |
+| Controls consistent across clients; hosted Codex moved onto the shared semantics | proposal 5 (Codex's side roads close) | Nothing |
+| Where the client and its backend run; access scoped to the selected session and ended when the app exits | 20, and the path | An attach-only grant must refuse creating a session |
+| Our own client, built against a narrow, versioned Router contract; an incompatible pair refuses | none | **The interface has no version of its own.** Nothing today lets a client and a Router refuse each other as incompatible |
+| A Router-owned profile, and the harness's own model choices | 11 | As the second row |
+</script></ex-markdown>
+<p><strong>Where the models come from.</strong> Each harness says what can be chosen in its own way, and the Router does not keep a list of its own. Through ACP (Claude and Cursor today) a session advertises its choices when it is created or loaded, and the Router holds them as that session's settings catalogue, with the effort choices per model; that catalogue is the one piece 1 carries across the contract as data. Codex has a call that lists its models. Claude's SDK has a call for its supported models. Inside the Router one small port already gathers this for a session (<code>collaboration-contracts/src/session_model_catalog.rs</code>, filled by <code>codex-router-host/src/provider_model_catalog.rs</code>), but nothing outside the Router can call it: there is no "list the models" call at the interface.</p>
+<p><strong>What this changes in my proposals:</strong> the model call in the contract is asked per session and returns the four states and the effort choices per model (added to proposal 4); "unavailable just now" becomes a second typed answer beside "not implemented" (proposal 3); and the interface gets a version that both sides check (new, a seventh proposal). The account should be rebuilt with the Phase 2 needs as its rows and the twenty as their detail; I have not done that yet.</p>
+
+<h2 id="owners">Who designs which gap</h2>
+<ex-markdown id="owners-table" label="The gaps and their homes"><script type="text/markdown">
+| Gap | Rows | Home | Waits on |
+| --- | --- | --- | --- |
+| Approvals and questions: see the pending ones, answer one | 15, 16 | The approvals project, with the contract's request types (piece 2) | Nothing from you today |
+| Commands and skills; rename, fork, compact | 17, 19 | The harness contract, piece 2 | Nothing from you today |
+| The queue's list and removal | 8 | The interface | Your choice [D47](../../index.html#D47) |
+| The model catalogue as its own call | 11 | The interface; the contract call exists | Nothing |
+| One session list and one "read a session" for every harness | 1, 2 | The interface, with Codex behind the contract | Piece 3 |
+| Who is calling, and release on leaving | 20 | Sessions, and Agent Studio's own side | The terminal client's lead and you |
+| The daemon, the QUIC connection, the gateway reaching a Router | the path | Agent Studio's side, not this project | The terminal client's lead |
+</script></ex-markdown>
+
+<h2 id="unknown">What I do not know yet</h2>
+<ex-markdown id="unknown-list" label="Open, and not guessed"><script type="text/markdown">
+- Whether the twenty rows, checked against the nine Phase 2 needs above, are the whole list. The Phase 2 design is dated 20 November; I do not know what the terminal client's lead has changed since.
+- Whether the daemon will call the interface's present tool calls or the newer typed read calls (inspect, load, watch) that the Mac cutover project designed and main does not serve yet.
+- What each row's typed request and result should be. This page counts shapes; it does not design them.
+- Claude through its SDK and Antigravity: every row is "not built", so their true answers ("works" or "not implemented") are known only when each is connected.
+</script></ex-markdown>
+
+</ex-document>
+</body>
+</html>

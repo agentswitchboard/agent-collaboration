@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project · The session stream</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>Project · The session stream</h1>
+<ex-callout title="For your review on 1 December: M3 Stage 1 design" tone="decision">
+<p>The current design for this project is <a href="m3-stage-1-design.html"><strong>M3 Stage 1: real session data for the TUI</strong></a>. Read that page first. This page is the earlier 26 November design and is kept for its history.</p>
+</ex-callout>
+<p>Written by the Lead on 26 November 2026, after you said: "I think we need a full design for the 4. I think I understand what you are doing now; we need to design everything." It gathers the three pages we worked through that day (<a href="../2026-11-sessions/session-storage-layouts.html">why three stores</a>, <a href="../2026-11-sessions/session-log-record.html">the log record</a>, <a href="../2026-11-sessions/session-data-forms.html">one turn through the stores</a>) into one design. Nothing here is built.</p>
+<p><strong>What it achieves:</strong> every session the Router runs is one numbered stream, saved as it is shown, and its past is read from that log exactly as it was shown, without the agent. <strong>What you check:</strong> watch a turn live; restart the Router; with the agent not running, print the session from its file and see the same turn, word for word, with the same ids.</p>
+
+<p><strong>Start here instead:</strong> <a href="where-we-are-going.html">Where we are going, the core, and the order of work</a>, written after our conversation on the evening of 26 November. The rest of this page is the earlier design and is partly withdrawn there.</p>
+
+<ex-callout title="After your review on 26 November: please hold D2 and D4" tone="risk">
+<ul>
+<li><strong>Two words are fixed.</strong> "The Router's interface" now says what it is: how a client reaches the Router (its MCP tools, its CLI, its ACP face). "Inbox task" is now "event worker": the one worker per session that puts events into memory in order. It was a code name and has nothing to do with message inboxes.</li>
+<li><strong>Tool calls: we do not yet know properly what a client needs.</strong> Today the Router's own item for a tool call is an id, a kind, a status and a title, and an ACP client of the Router receives the same. The agent sends more (ACP gives content, diffs, terminal output, file locations, the raw input and the raw output), and the Router drops it before its events are made. You said clients usually need to show tool calls. So my recommendations on D2 and D4 below are not safe to answer yet: both assumed today's events were enough for a first build.</li>
+<li><strong>Two mistakes of mine, found with the phase 2 agent's help</strong> (<a href="evidence/2026-11-26-phase-2-client-needs-from-the-tui-agent.md">its answer</a>, checked by me against your records):
+  <ul>
+  <li><strong>A session's name.</strong> The specification says a session is named by three parts and cites your decision D28. D28 says the opposite: a session is named everywhere by machine id and session id, and the interface refuses the three-part form. The record, the log's folder and the print command on these pages all use the three-part name. They are wrong and will be changed.</li>
+  <li><strong>What a client reads.</strong> This initiative already has the client's reading contract: the read slice in the Mac cut-over project (its DEL-11: inspect, load and watch a session through types-only crates, one task built). That is what the TUI builds against. I designed D4 and this project's second deliverable, "read by number", beside it instead of on it. They will be redone as part of that contract.</li>
+  </ul></li>
+<li><strong>What the TUI says it needs</strong> (its own words, not yet checked against its code): for a tool call, a stable id and place, a label and state, the action or input, and the result or error; a shell call needs its command and output; a file action needs its paths; diffs and timings add detail. To page back: bounded older pages (not whole turns), items that keep their place, an exact cut into live updates, and a clear outcome after a restart. It has no other path for tool detail: it must arrive in the Router's typed events.</li>
+<li><strong>What still stands:</strong> D1, that the Router keeps its own log; D3, where the data lives, which you can still answer; and the way the log is written, after what memory gives to clients. <strong>What I am doing:</strong> reading the read slice and its built crate, waiting for my reader's table of what each agent kind sends, then redrawing the tool-call item and rewriting D2, D4 and the session's name on these pages.</li>
+</ul>
+</ex-callout>
+
+<ex-callout title="Where this stands, and what I need from you" tone="decision">
+<ul>
+<li><strong>Fourth version.</strong> Three independent reviews found the first three not ready (<a href="evidence/2026-11-26-design-review-1.md">18 findings</a>, <a href="evidence/2026-11-26-design-review-2.md">12</a>, <a href="evidence/2026-11-26-design-review-3.md">11</a>), <a href="evidence/2026-11-26-design-review-4.md">a fourth</a> confirmed the write path and found five exact gaps; <a href="evidence/2026-11-26-design-review-5.md">a fifth</a> and <a href="evidence/2026-11-26-design-review-6.md">a sixth</a> narrowed them to three corners of the file's reader and writer. The reviews were right each time. Nearly everything the first three found came from four things I had added to the picture we agreed, and I took them out one after another. <strong>No review has said "ready" for the first deliverable:</strong> the last three corners are my own rulings, not yet checked by anyone else. <a href="program-design.html">The program design</a> lists them.</li>
+<li><strong>What is left is small.</strong> The Router already keeps one ordered stream per session in memory. The log is the journal of that memory. Nothing changes in any harness, in the harness contract or in the session's state machine.</li>
+<li><strong>Only the first deliverable is ready to build:</strong> write the log, and read it back from the file. Reading by number through the interface is specified as rules; its path through the interface is not designed yet and waits for the terminal client's Lead.</li>
+<li><strong>What the smaller design gives up, and you should weigh:</strong>
+  <ul>
+  <li>The agent's own messages are not kept, so a recorded session has no tool inputs or diffs beyond what today's events carry (D2, your choice (withdrawn on 1 December, see <a href="specification.html#D21">D21</a>)).</li>
+  <li>A record is saved right after it is shown, not before. After a kill the log lacks whatever was still waiting to be written: usually the last moment, more if the disk was stalled (<a href="#D12">D12, my call, reversible</a>).</li>
+  <li>Who sent a prompt is not recorded (<a href="#assumptions">A11</a>).</li>
+  <li>After a restart, today's attach still shows nothing until a session is loaded. The past is read by number, not through attach (<a href="#D11">D11, my call, reversible</a>).</li>
+  <li>Codex is not included until it is behind the harness contract.</li>
+  </ul>
+</li>
+<li><strong>Three choices are yours</strong>, in this order: what a record holds (withdrawn on 1 December, see <a href="specification.html#D21">D21</a>), where the three kinds of data live at first (withdrawn on 1 December, see <a href="specification.html#D21">D21</a>), what a client receives (withdrawn on 1 December, see <a href="specification.html#D21">D21</a>). The first two hold the first deliverable. The third holds only the second.</li>
+<li><strong>Not in this project:</strong> the session's own row and its saved states. Your decisions on those live in the sessions project, and <a href="../2026-11-sessions/session-persistence-step-2.html#yours">its two open choices</a> are there, with the row as agreed on 27 November.</li>
+</ul>
+</ex-callout>
+
+<h2 id="one-picture">The whole thing in one picture</h2>
+<ex-mermaid id="whole-pic" label="One session's stream: shown, then saved, then read back as shown"><script type="text/plain">
+flowchart TB
+  sender["Whoever sends to the session<br/>you at a screen, or another agent"]
+  controller(["Session controller, one per session<br/>unchanged: puts both sides in one order"])
+  harness(["Harness<br/>unchanged: speaks the agent&apos;s own protocol"])
+  agent["Agent program<br/>Claude Code, Cursor, Codex"]
+  inbox(["Event worker, one per session<br/>puts each batch into memory, as today"])
+  memory["Memory<br/>live state and history"]
+  writer(["Log writer<br/>new: numbers and appends"])
+  log[("Log file<br/>one line per record")]
+  iface(["How a client reaches the Router<br/>its MCP tools, its CLI, its ACP face"])
+  local["Clients on this Mac<br/>terminal client, TUI, agents"]
+  far["Daemon, then the gateway,<br/>then clients anywhere"]
+  sender -- "a prompt, a steer, an answer" --> controller
+  controller <-- "work goes down, what the agent says comes up" --> harness
+  harness <-- "the agent&apos;s protocol" --> agent
+  controller -- "batches, in order" --> inbox
+  inbox -- "1 · apply" --> memory
+  inbox -- "2 · hand over what was accepted" --> writer
+  writer -- "append" --> log
+  memory -- "attach, as today" --> iface
+  log -- "the past: a page or a follow by number" --> iface
+  iface --> local
+  iface --> far
+  class agent,sender,local,far slot1
+  class harness slot4
+  class controller,inbox,iface slot2
+  class writer,log slot3
+  class memory slot6
+</script></ex-mermaid>
+<p>Blue is outside the Router. Purple, amber and green exist today and do not change. Teal is new.</p>
+<p><strong>The top of the picture, in words.</strong> Two sides meet in a session. On one side is whoever sends to it: you, or another agent, with a prompt, a steer or an answer to a request. On the other is the agent program itself, such as Claude Code. The harness is the Router&apos;s part that speaks that program&apos;s own protocol. The session controller sits between the two: everything sent to the session and everything the agent says passes through it, and it puts them in one order. That one order is the stream. Nothing in this design changes the controller or the harness.</p>
+
+<h2 id="decisions">Decisions</h2>
+<ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled" title="You decided" holds="settled"></ex-section>
+
+<ex-section-item record="D1">
+  <p>You chose this on the requirements page of 26 November, after asking whether the Router should copy what the agents already keep. It is the ground this project stands on.</p>
+</ex-section-item>
+
+
+
+
+<ex-section-item record="D5">
+  <p>Two things change in the Host, both glue: its adapter, which today turns a load's replayed events and live events into the same hub fact, keeps them apart; and start-up passes the log's folder and the run's id to the hub. Where it shows: <a href="program-design.html">what is added</a>.</p>
+</ex-section-item>
+<ex-section-item record="D6">
+  <p>An item the agent gives no id gets a random one from the Router when it is first shown. Stored, it is the same at every later read and after every load. Made again, it would differ each time.</p>
+</ex-section-item>
+<ex-section-item record="D7">
+  <p><strong>This withdraws two lines of the storage page you read:</strong> "log, then tell", and "an operation is settled from the log at the next start". The session database stays the one place that says whether an operation finished.</p>
+  <p>It touches your open question on <a href="../2026-11-harness-contract/index.html">what "done" promises</a> (harness-contract D60): this design promises nothing about the log there.</p>
+</ex-section-item>
+<ex-section-item record="D12">
+  <p><strong>This is the largest change from what you read on 26 November,</strong> and it is mine to make only because it can be undone: a later build can save first without changing a record already written.</p>
+  <ex-markdown id="d12-table" label="Saved first, or saved right after"><script type="text/markdown">
+| | Saved before it is shown | Shown, then saved (chosen) |
+| --- | --- | --- |
+| **The live view when the disk is slow** | Waits | Never waits |
+| **Can the file hold something that was never shown?** | Yes: a batch written for a controller that is then replaced, or that memory then refuses | No |
+| **Can a client have seen something the file lacks?** | No | Yes, after a kill: whatever was still waiting to be written. Usually the last moment; up to the whole waiting line if the disk was stalled. The next run's first line says the Router started and when the file stopped |
+| **What has to change in the task that applies batches** | A write between taking a batch and applying it, with a rule for every way that can go wrong | One hand-over after applying |
+</script></ex-markdown>
+</ex-section-item>
+<ex-section-item record="D8">
+  <p><strong>This differs from the data-flow page you read.</strong> There, small text pieces were joined once per tick before being written, and a log was a series of files with the closed ones compressed. Neither is needed to write a log and read it back. Both can be added later without rewriting a record or changing what a reader is promised.</p>
+  <p><strong>What it costs meanwhile:</strong> more and smaller lines. The one Cursor answer measured sent 187 pieces of under five bytes each at 363 a second, and every line carries its envelope, roughly 150 bytes, around a few bytes of added text. Whether that matters is not measured <span data-design-status="A1"></span>; measuring an hour is a task of the first deliverable, and joining is a later deliverable if the measurement asks for it.</p>
+</ex-section-item>
+<ex-section-item record="D9">
+  <p>The log's folder is named from the session's address, not from the row's id, so the log does not wait for the row's redesign.</p>
+</ex-section-item>
+<ex-section-item record="D10">
+  <p>The crates, their jobs and what each may depend on are in <a href="program-design.html">the program design</a>.</p>
+</ex-section-item>
+<ex-section-item record="D11">
+  <p>The readers of the in-memory history are in <a href="evidence/2026-11-26-design-review-1.md">the first review's inventory</a>. None of them changes. The third version tried to fill that memory from the log after a restart; <a href="evidence/2026-11-26-design-review-3.md">the third review</a> showed there is no clean way to join a saved past to a live stream inside it, and that readers of memory take an old "turn started" for a running turn. So the log is read on its own.</p>
+  <p><strong>What it costs you:</strong> a screen built on today's attach does not get the past for free. It gets it when it uses the calls that read by number.</p>
+</ex-section-item>
+
+<h2 id="assumptions">What this design assumes</h2>
+<ex-section id="assumed" title="Assumed, and what would settle each" holds="assumed"></ex-section>
+<ex-section-item record="A4"><p>You raised this on 26 November: an agent can read another session on the same Mac today, and there is no path for a parent to read a delegate on another Mac. The first deliverable adds no call to the interface. The second adds two that must use the same check as attach; where that check is has not been read.</p></ex-section-item>
+<ex-section-item record="A11"><p>You listed "who sent an input" among what only the Router knows. Neither the state machine nor memory holds it today, so the first build does not record it. Adding it means carrying one field from the request to the event; I have not read where.</p></ex-section-item>
+<ex-section-item record="A6"><p>T3 Code and Orca never remove items either. If you want a rule, it is a small addition: the log is plain files in a folder per session.</p></ex-section-item>
+<ex-section-item record="A8"><p>The same exposure as the agents' own conversation files on the same disk.</p></ex-section-item>
+<ex-section-item record="A1"><p>The numbers so far are one answer from each of Claude and Cursor on the debug Router.</p></ex-section-item>
+<ex-section-item record="A3"><p>So "every agent kind" is Claude Code and Cursor at first. Codex follows its own harness work.</p></ex-section-item>
+<ex-section-item record="A5"><p>The price of storing events: the event types refuse unknown fields today, so a field removed later would make an old log unreadable.</p></ex-section-item>
+<ex-section-item record="A7"><p>The terminal client's Lead has not been asked. Nothing it uses today is taken away.</p></ex-section-item>
+<ex-section-item record="A2"><p>Refuted by the first review. The design no longer rests on it: only what memory accepted is recorded.</p></ex-section-item>
+<ex-section-item record="A9"><p>Refuted by the first review. The design no longer rests on it: nothing waits for the log.</p></ex-section-item>
+
+<h2 id="deliverables">What gets built, in order</h2>
+<p>Each stage is a slice that runs, and is checked on the real app before the next starts (your rule of 14 October).</p>
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+<h3 id="DEL-01">DEL-01 · Write the log, and read it from the file</h3>
+<p>Every Claude and Cursor session the Router runs is written down as it is shown. The types come first, as their own commit, with hand-written lines that pin the format. The log's reader and a command that prints a session from its file (<code>codex-router session-log</code>) are part of it, so you can look at a session with the Router stopped. Nothing a client sees changes. Includes measuring an hour of real sessions. Waits on D2 (withdrawn on 1 December, see <a href="specification.html#D21">D21</a>) and D3 (withdrawn on 1 December, see <a href="specification.html#D21">D21</a>). It does not wait for the controller move.</p>
+<h3 id="DEL-02">DEL-02 · Read by number</h3>
+<p>A page and a follow through the Router's interface that keep a client's place across restarts, beside today's attach. This is what the gateway needs for a client on another machine. <strong>Not ready to build:</strong> its path through the interface is drawn with the terminal client's Lead first. Waits on D4 (withdrawn on 1 December, see <a href="specification.html#D21">D21</a>).</p>
+<h3 id="later">Later, each only when something asks for it</h3>
+<ul>
+<li id="DEL-03"><strong>DEL-03 · The past in today's attach after a restart,</strong> if a screen needs it once reading by number exists.</li>
+<li id="DEL-04"><strong>DEL-04 · Join text pieces once per tick,</strong> if the measurement shows the lines are too many.</li>
+<li id="DEL-05"><strong>DEL-05 · Split a log into parts and compress the closed ones.</strong> The Router already builds Zstandard.</li>
+<li id="DEL-06"><strong>DEL-06 · The projection as a database file, with a signpost per turn,</strong> if a first read or a jump is measured as slow.</li>
+<li id="DEL-07"><strong>DEL-07 · Tool detail in the events a screen receives.</strong> With "what was shown" in the log, this is how tool inputs and diffs reach both a screen and the log. The terminal client's and the daemon's design to ask for.</li>
+<li id="DEL-08"><strong>DEL-08 · Read sessions that were run in an agent's own terminal,</strong> one agent kind at a time.</li>
+<li id="DEL-09"><strong>DEL-09 · Codex sessions in the stream,</strong> once Codex is behind the harness contract.</li>
+<li id="DEL-10"><strong>DEL-10 · Keep the agent's own message beside what was shown,</strong> with a design for accepting a message and its events as one unit.</li>
+</ul>
+</ex-document>
+</body>
+</html>

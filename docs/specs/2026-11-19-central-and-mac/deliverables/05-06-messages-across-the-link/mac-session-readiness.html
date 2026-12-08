@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>What the Router knows about a session's state, and one way to ask</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1 id="session-readiness">What the Router knows about a session's state, and one way to ask</h1>
+    <p><strong>From:</strong> the Mac Lead, 20 Nov. <strong>For:</strong> the messages seam and the Mac's inbox. <strong>Status:</strong> a design input. The first half is evidence from the code. The second half is my proposal for the contract inside the Mac; it isn't decided or built.</p>
+    <p><strong>Source.</strong> Read from commit <code>9c6fb389c</code> (branch <code>feat/sessions</code>, PR 291 after its switch-over). A Sol helper walked the four paths with file and line: <code>/Users/shravansunder/code/projects/codex-router.feat-acp-cli-actions/tmp/2026-11-20-seam-inputs/evidence-session-state.md</code>. I opened the type definitions marked ✔ myself. Nothing here was observed on a running harness.</p>
+    <p>Companion: <a href="mac-shown-per-harness.html">what "shown" can mean, per harness</a>.</p>
+
+    <h2 id="inbox-question">The question this answers</h2>
+    <p>The inbox on a Mac holds a message for a session. Before handing it over it has to ask: <strong>can this session be shown something now, and if not, why not and when should I ask again?</strong> Today there are three different answers to that, one per kind of harness, and no shared one.</p>
+
+    <h2 id="current-state">What exists today</h2>
+    <p>A <strong>harness</strong> is the agent program a session runs in. Claude and Cursor are reached through ACP and share one design. Codex and the Claude peer channel each have their own.</p>
+    <ex-markdown id="current-state-table" label="Current state information by harness"><script type="text/markdown">
+| | Claude and Cursor through ACP | Codex app-server | Claude peer channel |
+| --- | --- | --- | --- |
+| **Who knows the state** | One session owner per session, inside the Router | Codex itself. The Router asks with `thread/read`, and a separate observer records status changes in a journal | The Claude terminal. It publishes a small record on disk that the Router scans |
+| **Name of a session** | Service id, endpoint, session id (`SessionRef`) | The same; the session id is Codex's thread id | The same; a scan then finds the process and socket |
+| **States the Router can tell apart** | Not loaded, loading, live, closing; and within live: idle, running, cancelling ✔ | Not loaded, idle, active, other ✔. A fuller status from the observer adds "waiting on approval" and "waiting on input" | Busy, idle, waiting, shell, unreported, other ✔; plus absent, ambiguous (two terminals claim it) and unsupported |
+| **Why it's blocked** | Known, in several places: a pending approval or question; a setting change in flight; a cancel the harness never confirmed; an earlier message whose outcome is unknown. The last three aren't in the published state, only in the refusal a caller gets | Partly: an "active flag" for waiting on approval or input; whether the Codex backend is up | Barely. "Waiting" isn't explained |
+| **What changes on reload** | A run counter per session, plus an id for the owner itself. Every hand-over is checked against it | One number for the whole Codex backend. Nothing per thread | Nothing. A later scan may find a different process |
+| **Asking** | The owner's latest snapshot; the `provider_session_inspect` tool | `thread/read`; the `session_inspect` tool, which has a different shape | A scan of the registry |
+| **Hearing about changes** | Yes: the owner publishes each new snapshot, and an event stream carries numbered events | Yes, two separate ways: a raw stream of Codex messages with no numbering, and the observer's journal | **No.** Only another scan |
+| **After a gap** | The stream says "resync" and the reader re-reads a snapshot. If the publisher falls behind, it marks itself degraded and rebases | The raw stream starts over. The observer records "coverage lost", reconnects, re-reads every thread and records "coverage restored" | A new scan shows the present. Nothing in between is recoverable |
+</script></ex-markdown>
+    <p>Type definitions:</p>
+    <ul>
+      <li><code>provider-session-machines/src/session_lifecycle_machine.rs:37–63</code> and <code>session_turn_machine.rs:10–18</code> ✔</li>
+      <li><code>collaboration-runtime/src/native_message_dispatch.rs:22–27</code> ✔</li>
+      <li><code>claude-code-peer-messaging/src/claude_code_session_registry.rs:17–24</code> ✔</li>
+    </ul>
+    <p>The one shared question today is a coarse "presence" probe (<code>collaboration-contracts/src/session_delivery_contract.rs:55–79</code>). It answers "running" for a session that's idle and for one that's busy, so the inbox can't use it.</p>
+
+    <h2 id="readiness-answer">Proposal: one readiness answer inside the Mac</h2>
+    <p>This is the seam between the inbox and session control. It's inside the Mac, so it's mine to design. I'm sending it because the messages seam leans on it.</p>
+    <p><strong>Principle.</strong> The inbox needs the <strong>latest</strong> state and a nudge when it changes. It doesn't need a history. A design built on "latest value plus a wake-up" works the same for all three kinds of harness, including the one that can only be scanned. After any gap the answer is simply to ask again.</p>
+    <p><strong>Identity.</strong> The session's name (<code>SessionRef</code>), plus an opaque <strong>lifetime token</strong> the answer carries and the hand-over presents back. If the session was reloaded in between, the hand-over is refused as stale and the inbox asks again. Each harness fills the token with what it has: ACP has a run, Codex has the backend number, and the peer channel has nothing, which it says.</p>
+    <p><strong>The answer</strong>, as a closed set, so every harness has to map onto it:</p>
+    <ex-markdown id="readiness-answer-table" label="Readiness answers and inbox actions"><script type="text/markdown">
+| Answer | Meaning | The inbox then |
+| --- | --- | --- |
+| **Can take it now** | Idle (it would start a turn), or busy and able to take input mid-turn (it would join the turn) | Hands over |
+| **Busy** | Working, and can't take input mid-turn | Waits for the next change |
+| **Not loaded** | Known, but not open in the harness. The answer says whether the Router could load it | For a message: waits. A message never opens a session (the owner's rule; see the end). Other callers, such as a schedule's run, may load |
+| **Blocked, with a reason** | One of: waiting on an approval or question; a setting change in flight; cancelling; closing; an earlier message's outcome unknown; the harness's backend down; two terminals claim this session | Waits. The reason is what the sender can be told |
+| **Gone** | Closed, or no such session, or the terminal has exited | Stops. The message can't be shown |
+| **Can't tell** | The harness gave no usable answer | Waits and asks again. Never guesses |
+</script></ex-markdown>
+    <p><strong>Changes.</strong> One subscription per session that says "ask again". ACP and Codex already have a source for it. For the peer channel the Router has to re-scan on a clock tick it controls; the minute flush is the natural one.</p>
+    <p><strong>Where it lives.</strong> It replaces the coarse presence probe on the existing delivery port, with the answer's types in the shared vocabulary crate. Each route implements it. It isn't a second port beside the first.</p>
+
+    <h2 id="mac-gaps">Gaps on the Mac side</h2>
+    <ol>
+      <li><strong>No shared answer exists.</strong> There are three shapes, and the shared probe is too coarse.</li>
+      <li><strong>ACP's published state hides three reasons</strong> a message can't go in: a setting in flight, an unconfirmed cancel, and an earlier unknown outcome. They exist only as refusals.</li>
+      <li><strong>Codex has no per-thread lifetime</strong>, no session owner and no waiting line in the Router. Its status changes come from the observer and journal, which the session registry deletion (3d) retires. So 3d has to keep the live observer and its reconnect, and only drop the stored journal.</li>
+      <li><strong>The peer channel can't notify.</strong> How fresh its published status is couldn't be determined from the code.</li>
+      <li><strong>The event stream's position resets when the Router restarts.</strong> A reader comparing positions across a restart could wrongly think nothing was missed.</li>
+    </ol>
+
+    <h2 id="central-input">For the Central Lead</h2>
+    <ol>
+      <li><strong>What goes up the link.</strong> I'd send central none of this live state as a running copy. Central's directory holds whether a session is registered and who may act as it. When a feature needs a fact from the Mac (shown; a turn ended, for a delegate's parent), the Mac sends that fact as evidence. A mirrored "busy / idle" in central would be a second copy that drifts.</li>
+      <li><strong>Settled by the owner's record (the Central Lead, 20 Nov): a message never opens a session that isn't loaded. It waits.</strong> His decisions of 19 Nov: the notice begins a turn in any idle session, and there's one limit of 15 minutes from sending to being shown. So for a message, "not loaded" always means wait. Two neighbours aren't settled by this and mustn't be read from it: a schedule's run may open a closed session (his decision of 19 Nov), and what a wake does to a closed session is open. The code that loads on a wake today isn't evidence of the rule for messages.</li>
+      <li><strong>What a sender is told.</strong> Five coarse reasons cross the link beside "delivered, not seen". They never expose another session's detail. The Mac keeps the full list and maps it down:</li>
+    </ol>
+    <ex-markdown id="sender-reasons-table" label="Reasons the sender is told"><script type="text/markdown">
+| Inside the Mac | What the sender is told |
+| --- | --- |
+| Not loaded; the harness's backend is down | **Not loaded** |
+| Busy and can't take input mid-turn; a setting change in flight; cancelling | **Busy for the whole time** |
+| Waiting on an approval, a question or a sign-in; an earlier message's outcome is unknown and someone has to check the session | **Waiting on a person** |
+| Closed; no such session; the terminal has exited; closing | **Gone** |
+| The harness gave no usable answer; two terminals claim the session | **Could not tell** |
+</script></ex-markdown>
+    <p>I don't need a sixth.</p>
+  </ex-document>
+</body>
+</html>

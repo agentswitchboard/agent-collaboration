@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>5–6 · Messages across the link</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>5–6 · Messages across the link</h1>
+    <p>State as on the overview on 20 November; the overview's row and this page are changed together</p>
+    <ex-markdown id="progress-table" label="Progress"><script type="text/markdown">
+| No. | Deliverable | Its design set | State of the design | Built | Proven | Next |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5 | Message Saved and Shown in central | [Message states](message-shown.html), [Messages](messages.html) | Two pages, not a set. An independent review blocked my state table: gaps, and one case where "expired" could be wrong | Not started | Nothing | Full set with 6, reviewed, then build in the fleet crates |
+| 6 | Mac's new side: core database, link, inbox, message tools | [My set](link-and-mac-core/index.html) of 19 Nov; [the seam](../../../owner-designs-2026-11-17/2026-11-17-link-and-router-retrofit/seam.html) | Failed review with 5 blockers; revision owed | Candidates on `feat/central-link-pr3` (pull request 300) and `feat/link-router-inbox` (pull request 307): driver, outbox, inbox. On top of 307, local only: `feat/b3-machine-token-source` (the Mac's real token source) and `feat/b3-credential-store`. Not on main | Their branch tests only, including simulated-network tests | Revised full set, reviewed, then bring the branches over |
+</script></ex-markdown>
+    <h2 id="documents">Documents</h2>
+    <ul>
+      <li><a href="message-model.html">A message at central: the model on one page</a> · 21 November. Replaces the state table on the page below. Reviewed; both choices on it, and how the expiry column is filled, are decided by you.</li>
+      <li><a href="message-contract.html">The contract between central and the two Macs</a> · 21 November. What crosses the link, what each side stores and must do. Proposed; reviewed over five passes, the last one sound; the Mac's half awaits the Mac Lead.</li>
+      <li><a href="message-shown.html">Message states</a> · The Lead's Saved and Shown page of 20 November. Its state table was blocked in review and is replaced by the model above.</li>
+      <li><a href="messages.html">Messages</a> · The Lead's messages page, still to reconcile with the seam and later decisions.</li>
+      <li><a href="link-and-mac-core/index.html">Link and Mac core</a> · The 19 November set, still to reconcile with the seam and later decisions.</li>
+      <li><a href="../../../owner-designs-2026-11-17/2026-11-17-link-and-router-retrofit/seam.html">The seam</a> · The governing section is draft 4 of 18 November.</li>
+      <li><a href="mac-shown-per-harness.html">Mac · Shown per harness</a> · The Mac Lead's page: what each kind of session can report about a message it was handed.</li>
+      <li><a href="mac-session-readiness.html">Mac · Session readiness</a> · The Mac Lead's page: how the Mac knows a session can take a message.</li>
+      <li><a href="decisions.html">Decisions</a> · The recorded and open decisions about messages.</li>
+    </ul>
+    <h2 id="owner-open">Open for the owner</h2>
+    <p><a href="../../map.html#t3-conflicts">Topic 3, item 3.2 · Silence at the deadline</a></p>
+    <h2 id="to-settle">To settle</h2>
+    <p><a href="../../map.html#t3-conflicts">Topic 3 · Messages and the link</a></p>
+    <h2 id="code">Where the code is</h2>
+    <p><code>feat/central-link-pr3</code> (pull request 300) and <code>feat/link-router-inbox</code> (pull request 307), with <code>feat/b3-machine-token-source</code> and <code>feat/b3-credential-store</code> local on top of 307.</p>
+  </ex-document>
+</body>
+</html>

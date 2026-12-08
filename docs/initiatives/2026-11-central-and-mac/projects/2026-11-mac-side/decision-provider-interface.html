@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: one decision, where the provider interface sits</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D26">Back to the records</a></p>
+<h1>One decision for you: where the line between the controller and a harness sits</h1>
+<p data-design-record="harness-contract/D26"></p>
+
+<p><strong>Decided by you on 21 November 2026: B.</strong> Your words, on being shown the two: "B · The line is a small interface, and each harness keeps its own mechanics behind it. Use traits, yes? So yes." And a few minutes later: "B is what I said, now with traits and good abstractions that work with ACP, the Codex Router app-server and the Claude Code SDK." The interface is a Rust trait declared by the controller's crate; each harness implements it in its own crate; and its abstractions must fit all three kinds of harness, not only ACP. The rest of this page is the brief as you saw it.</p>
+<p id="correction"><strong>Correction, written later on 21 November by the Mac Lead, after trying it.</strong> This brief drew B as "the steps that only exist because of how ACP works leave the shared deciding code". Two readings of source that night showed that picture was wrong. The restore steps and the route and callback steps are not ACP's mechanics: each carries a decision only the controller makes (when, for which attempt, in what order against a close, with a time limit and a failure a caller can see). So nothing leaves the deciding code, and the interface is not six calls: it is close to the list of steps the deciding code already gives out. What your choice of B still decides, and what the design delivers: every step gets a meaning each harness has and may answer "not offered"; no fact claims more than the harness knows; and the send rule is written once and shared. The claim below that B means a large rewrite of the deciding code is also wrong: it keeps its rules and changes its words at the line. The design is <a href="del-07-provider-interface.html">DEL-07</a>. The rest of this page is unchanged, as you saw it.</p>
+<p><strong>In one sentence:</strong> the Router has to put one interface between the code that decides what a session does and the code that talks to Claude, Cursor and Codex, and there are two places it can go.</p>
+<p>Written on 21 November 2026 by the Mac Lead. It rests on three readings of main at <code>c172f363b</code>: mine of the deciding code, a helper's map of what carries out each of its steps today, and the Schema Lead's row-by-row check against the Codex app-server contract (Codex 0.166.0). Nothing here has been built. It decides DEL-07 and, through it, how Codex gets behind the interface (DEL-02). It does not hold up the Phase 2 work (DEL-08, DEL-09) or the two moves (DEL-01, DEL-06).</p>
+
+<section id="today">
+<h2>How it is today</h2>
+<ex-mermaid id="today-pic" label="Today. Claude and Cursor go through the deciding code; Codex does not" data-width="canvas"><script type="text/plain">
+flowchart TB
+  interface["Interface"]
+  decide["Deciding code<br/>six session machines and a reducer<br/>no input or output"]
+  carry["Code that carries out each step"]
+  acp["ACP client"]
+  cc["Claude · Cursor"]
+  old["Old interfaces and the Codex adapter"]
+  codex["Codex"]
+  store["Store"]
+  hub["Event hub"]
+  interface --> decide
+  decide -- "about 27 kinds of step" --> carry
+  carry --> acp --> cc
+  carry --> store
+  carry --> hub
+  interface --> old --> codex
+</script></ex-mermaid>
+<p>The deciding code is pure: it takes in what happened and gives out steps to carry out. About eighteen of those steps are aimed at the harness. They are written without any ACP type, but they follow how ACP works, step for step:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Step the deciding code asks for</th><th scope="col">Where its shape comes from</th></tr></thead>
+<tbody>
+<tr><td>Offer one piece of work, then take it or revoke it, answered at once and locally</td><td>The Router's own rule: a prompt, steer, cancel or setting is either definitely not sent, or it is in the writer's hands. This is the guarantee behind "unknown stays unknown, never resent on a guess"</td></tr>
+<tr><td>Prepare a route, retire it, reopen it; say which turn a callback belongs to</td><td>How one ACP connection is shared between sessions</td></tr>
+<tr><td>After a restore: set the mode again, then restore the harness-defined <code>fast</code> text setting (<code>Option&lt;String&gt;</code> per <code>initiative/D113</code>; historically hardcoded as binary "fast off"), each as its own step with its own readback</td><td>How Claude and Cursor come back after a load</td></tr>
+<tr><td>A steer that answers "started a new turn" or "a prompt is required"</td><td>An ACP extension</td></tr>
+<tr><td>Close, which may be refused and leave the session live</td><td>ACP's close</td></tr>
+</tbody>
+</table>
+</div>
+<p>Codex today does not pass through the deciding code at all. Putting it there is the point of the interface.</p>
+</section>
+
+<section id="options">
+<h2>The two places the line can go</h2>
+
+<h3 id="A">A · The line is where the steps already are</h3>
+<ex-mermaid id="a-pic" label="A. Every harness carries out the deciding code's present steps" data-width="canvas"><script type="text/plain">
+flowchart TB
+  decide["Deciding code<br/>unchanged"]
+  line(["the interface: the 18 steps as they are"])
+  acp["ACP provider<br/>today's code, moved"]
+  cx["Codex provider<br/>carries out each step,<br/>or imitates it"]
+  decide --> line
+  line --> acp
+  line --> cx
+</script></ex-mermaid>
+<p>The interface is the list of steps the deciding code already gives out, and the list of things it already takes in. ACP's code moves behind it as it is. Codex has to carry out each step with the meaning the deciding code relies on.</p>
+
+<h3 id="B">B · The line is a small interface, and each harness keeps its own mechanics behind it</h3>
+<ex-mermaid id="b-pic" label="B. The deciding code keeps the send gate; each harness owns how it does things" data-width="canvas"><script type="text/plain">
+flowchart TB
+  decide["Deciding code<br/>admission · queue · turn · settings · unknown outcomes<br/>and the send gate: take or revoke, at once, locally"]
+  line(["the interface:<br/>open · send · cancel · apply a setting · answer a request · release<br/>and facts coming back"])
+  acp["ACP provider<br/>routes, callback ownership, restore steps,<br/>its steer and close answers"]
+  cx["Codex provider<br/>its own start, steer, interrupt,<br/>settings and detach"]
+  decide --> line
+  line --> acp
+  line --> cx
+</script></ex-mermaid>
+<p>The interface is the small one we ruled on earlier: open a session, send an input, cancel, apply a setting, answer a request, release, and report facts back. The steps that only exist because of how ACP works leave the shared deciding code and become the ACP provider's own business. One thing stays with the deciding code and is written into the interface as a rule: the take-or-revoke gate. A harness may not send anything that has not passed it.</p>
+</section>
+
+<section id="compare">
+<h2>What each gains and costs</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col"></th><th scope="col">A · the steps as they are</th><th scope="col">B · the small interface</th></tr></thead>
+<tbody>
+<tr><td><strong>Claude and Cursor</strong></td><td>Untouched. Their code moves and nothing in the deciding code changes</td><td>The harness-facing part of the deciding code is rewritten. It is the most heavily tested code in the Router, and earlier reviews found their hardest defects around it</td></tr>
+<tr><td><strong>Codex</strong></td><td>Of the 18 steps, the Schema Lead finds 4 that Codex can do as meant, 10 it can do only with a Router-made stand-in or extra evidence, and 4 that have no true Codex meaning (the harness-defined <code>fast</code> restore step — widened to <code>Option&lt;String&gt;</code> per <code>initiative/D113</code>, historically binary "fast off" — reopening after a refused close, close in ACP's sense, and tool forwarding). Codex would report results whose names claim evidence it does not have</td><td>Codex reports what its own contract can prove: accepted is not started, a setting is confirmed only on readback, detach is not close</td></tr>
+<tr><td><strong>Something A cannot say at all</strong></td><td>A turn started from a paired Codex client has no Router input. Today's "turn started" fact requires one, and counts it as proof that a waiting request began</td><td>"A turn is running" is its own fact, crediting no request</td></tr>
+<tr><td><strong>The next harness</strong> (Claude by its SDK, Antigravity)</td><td>Inherits ACP's shape, as Codex would</td><td>Implements six calls in its own way</td></tr>
+<tr><td><strong>Your rule, "one interface, so a harness changes no deciding code"</strong> (N4)</td><td>Holds in the build. In practice each new harness bends itself to steps made for ACP</td><td>Holds in the build and in meaning</td></tr>
+<tr><td><strong>Work and risk</strong></td><td>Small now. The cost comes later, inside each harness, and in results that say more than is known</td><td>Large now, in one place, with the generated tests and the existing Claude and Cursor journeys as the safety net</td></tr>
+<tr><td><strong>Who pays</strong></td><td>The Schema Lead, in the Codex provider, and whoever adds the next harness</td><td>The Mac line, once, in the deciding code</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="recommend">
+<h2>What I recommend</h2>
+<p><strong>B, reached in steps, with the send gate written into the interface.</strong> The Schema Lead, who owns the harness connections, recommends the same.</p>
+<ol>
+<li><strong>First the move, already designed (DEL-06):</strong> the controller becomes its own crate and still calls the ACP client as today. Nothing changes for a caller.</li>
+<li><strong>Then the interface (DEL-07), one ACP-only step at a time:</strong> each step that exists only because of ACP moves out of the shared deciding code into the ACP provider, with the Claude and Cursor tests green after each. The take-or-revoke gate, the queue, the turn and the unknown-outcome rules stay where they are.</li>
+<li><strong>Then Codex (DEL-02)</strong> implements the small interface natively.</li>
+</ol>
+<p><strong>Why not A.</strong> It is cheaper this month and it makes Codex say things that are not true. The Router's hardest-won property is that it never claims more than it knows about what a harness did. A would spend that to save a rewrite.</p>
+<p><strong>What would change my mind.</strong> If moving the ACP-only steps out cannot be done one at a time with the tests green, that is, if they turn out to be tangled with the gate itself, then B's cost is not "large in one place" but a rewrite of the whole deciding code, and A with a carefully limited Codex provider becomes the better trade. The cheapest way to find out is to try the first step, the restore steps for mode and "fast", on a branch before committing to the rest. I would do that as the first task of DEL-07.</p>
+<p><strong>Can it be undone.</strong> Yes. This interface is inside the Router; it is not a stored format or something a caller sees. Changing it later costs rework, not data or compatibility.</p>
+<p><strong>What waits if you leave it.</strong> DEL-07's design, and Codex behind the interface, which is also when Codex sessions get positions for Phase 2 to watch. Nothing else.</p>
+</section>
+</ex-document>
+</body>
+</html>

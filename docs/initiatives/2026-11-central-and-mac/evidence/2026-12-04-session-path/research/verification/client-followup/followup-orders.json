@@ -1,0 +1,1634 @@
+{
+  "orders": [
+    {
+      "example": "text append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-reduced",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-reduced",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-reduced",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-reduced",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-reduced",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-reduced",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "tool progress",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "tool progress",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "tool progress",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "tool progress",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "tool progress",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "tool progress",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "second-device committed revert",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "msg_0010",
+      "actual": "msg_0010",
+      "expected": "msg_0010",
+      "pass": true
+    },
+    {
+      "example": "second-device committed revert",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-reduced",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "msg_0010",
+      "actual": "msg_0010",
+      "expected": "msg_0010",
+      "pass": true
+    },
+    {
+      "example": "second-device committed revert",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "msg_0010",
+      "actual": "msg_0010",
+      "expected": "msg_0010",
+      "pass": true
+    },
+    {
+      "example": "second-device committed revert",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "msg_0010",
+      "actual": "msg_0010",
+      "expected": "msg_0010",
+      "pass": true
+    },
+    {
+      "example": "second-device committed revert",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "msg_0010,msg_0020",
+      "actual": "msg_0010",
+      "expected": "msg_0010",
+      "pass": true
+    },
+    {
+      "example": "second-device committed revert",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": 0,
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 22,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "msg_0010,msg_0020",
+      "actual": "msg_0010",
+      "expected": "msg_0010",
+      "pass": true
+    }
+  ],
+  "underLoad": [
+    {
+      "example": "text append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "A|",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "reasoning start",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "A|",
+      "expected": "A|",
+      "pass": true
+    },
+    {
+      "example": "tool progress",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "tool progress",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "second-device committed revert",
+      "previousOrder": "stale-after-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "msg_0010",
+      "actual": "msg_0010",
+      "expected": "msg_0010",
+      "pass": true
+    },
+    {
+      "example": "second-device committed revert",
+      "previousOrder": "stale-after-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "zero-buffer-timer",
+      "busyMilliseconds": 85,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "msg_0010,msg_0020",
+      "actual": "msg_0010",
+      "expected": "msg_0010",
+      "pass": true
+    }
+  ],
+  "streams": {
+    "events": 6,
+    "preCut": 4,
+    "postCut": 2,
+    "cut": "ABC|R",
+    "actual": "ABCD|RR",
+    "pass": true,
+    "trace": [
+      {
+        "kind": "read",
+        "resource": "messages",
+        "cursor": null,
+        "all": false
+      },
+      {
+        "kind": "drained",
+        "prefix": 0
+      },
+      {
+        "kind": "body-text",
+        "resource": "messages",
+        "cursor": null,
+        "prefix": 0
+      },
+      {
+        "kind": "release",
+        "buffered": 0
+      },
+      {
+        "kind": "handed-to-stream",
+        "prefix": 1,
+        "count": 2
+      },
+      {
+        "kind": "handed-to-stream",
+        "prefix": 2,
+        "count": 2
+      },
+      {
+        "kind": "read",
+        "resource": "messages",
+        "cursor": null,
+        "all": false
+      },
+      {
+        "kind": "drained",
+        "prefix": 2
+      },
+      {
+        "kind": "body-text",
+        "resource": "messages",
+        "cursor": null,
+        "prefix": 2
+      },
+      {
+        "kind": "release",
+        "buffered": 1
+      },
+      {
+        "kind": "handed-to-stream",
+        "prefix": 3,
+        "count": 2
+      }
+    ]
+  },
+  "older": [
+    {
+      "mode": "zero-buffer-timer",
+      "all": false,
+      "revertFirst": false,
+      "cancel": false,
+      "gapBeforeRegistration": false,
+      "actual": "msg_0001",
+      "expected": "msg_0001",
+      "pass": true,
+      "trace": [
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": null,
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": null,
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 1
+        },
+        {
+          "kind": "handed-to-stream",
+          "prefix": 1,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "mode": "zero-buffer-timer",
+      "all": false,
+      "revertFirst": true,
+      "cancel": false,
+      "gapBeforeRegistration": false,
+      "actual": "msg_0001",
+      "expected": "msg_0001",
+      "pass": true,
+      "trace": [
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": null,
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": null,
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        },
+        {
+          "kind": "handed-to-stream",
+          "prefix": 1,
+          "count": 1
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 1
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "prefix": 1
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        }
+      ]
+    },
+    {
+      "mode": "zero-buffer-timer",
+      "all": true,
+      "revertFirst": false,
+      "cancel": false,
+      "gapBeforeRegistration": false,
+      "actual": "msg_0001",
+      "expected": "msg_0001",
+      "pass": true,
+      "trace": [
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": null,
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": null,
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "prefix": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "prefix": 0
+        },
+        {
+          "kind": "continuation-reserved",
+          "cursor": "cursor-last"
+        },
+        {
+          "kind": "release",
+          "buffered": 1
+        },
+        {
+          "kind": "handed-to-stream",
+          "prefix": 1,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "mode": "zero-buffer-timer",
+      "all": true,
+      "revertFirst": true,
+      "cancel": false,
+      "gapBeforeRegistration": false,
+      "actual": "msg_0001",
+      "expected": "msg_0001",
+      "pass": true,
+      "trace": [
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": null,
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": null,
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        },
+        {
+          "kind": "handed-to-stream",
+          "prefix": 1,
+          "count": 1
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 1
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "prefix": 1
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        }
+      ]
+    },
+    {
+      "mode": "zero-buffer-timer",
+      "all": true,
+      "revertFirst": false,
+      "cancel": true,
+      "gapBeforeRegistration": false,
+      "actual": "",
+      "expected": "",
+      "pass": true,
+      "trace": [
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": null,
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": null,
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "prefix": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 1
+        },
+        {
+          "kind": "handed-to-stream",
+          "prefix": 1,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "mode": "cohort-only",
+      "all": true,
+      "revertFirst": false,
+      "cancel": false,
+      "gapBeforeRegistration": false,
+      "actual": "msg_0001",
+      "expected": "msg_0001",
+      "pass": true,
+      "trace": [
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": null,
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": null,
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "prefix": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 1
+        },
+        {
+          "kind": "handed-to-stream",
+          "prefix": 1,
+          "count": 1
+        }
+      ]
+    },
+    {
+      "mode": "cohort-only",
+      "all": true,
+      "revertFirst": false,
+      "cancel": false,
+      "gapBeforeRegistration": true,
+      "actual": "msg_0001,msg_0002,msg_0003",
+      "expected": "msg_0001",
+      "pass": false,
+      "trace": [
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": null,
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": null,
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 1
+        },
+        {
+          "kind": "handed-to-stream",
+          "prefix": 1,
+          "count": 1
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 1
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "prefix": 1
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        }
+      ]
+    },
+    {
+      "mode": "zero-buffer-timer",
+      "all": true,
+      "revertFirst": false,
+      "cancel": false,
+      "gapBeforeRegistration": true,
+      "actual": "msg_0001",
+      "expected": "msg_0001",
+      "pass": true,
+      "trace": [
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": null,
+          "all": false
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": null,
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 0
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-top",
+          "prefix": 0
+        },
+        {
+          "kind": "continuation-reserved",
+          "cursor": "cursor-last"
+        },
+        {
+          "kind": "read",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "all": true
+        },
+        {
+          "kind": "drained",
+          "prefix": 0
+        },
+        {
+          "kind": "body-text",
+          "resource": "messages",
+          "cursor": "cursor-last",
+          "prefix": 0
+        },
+        {
+          "kind": "release",
+          "buffered": 1
+        },
+        {
+          "kind": "handed-to-stream",
+          "prefix": 1,
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "lists": [
+    {
+      "change": "arrives",
+      "beforeRead": true,
+      "mode": "zero-buffer-timer",
+      "actual": [
+        1,
+        1,
+        1
+      ],
+      "expected": [
+        1,
+        1,
+        1
+      ],
+      "pass": true
+    },
+    {
+      "change": "arrives",
+      "beforeRead": false,
+      "mode": "zero-buffer-timer",
+      "actual": [
+        1,
+        1,
+        1
+      ],
+      "expected": [
+        1,
+        1,
+        1
+      ],
+      "pass": true
+    },
+    {
+      "change": "arrives",
+      "beforeRead": false,
+      "mode": "fetch-timer",
+      "actual": [
+        0,
+        0,
+        1
+      ],
+      "expected": [
+        1,
+        1,
+        1
+      ],
+      "pass": false
+    },
+    {
+      "change": "settles",
+      "beforeRead": true,
+      "mode": "zero-buffer-timer",
+      "actual": [
+        0,
+        0,
+        0
+      ],
+      "expected": [
+        0,
+        0,
+        0
+      ],
+      "pass": true
+    },
+    {
+      "change": "settles",
+      "beforeRead": false,
+      "mode": "zero-buffer-timer",
+      "actual": [
+        0,
+        0,
+        0
+      ],
+      "expected": [
+        0,
+        0,
+        0
+      ],
+      "pass": true
+    },
+    {
+      "change": "settles",
+      "beforeRead": false,
+      "mode": "fetch-timer",
+      "actual": [
+        1,
+        1,
+        0
+      ],
+      "expected": [
+        0,
+        0,
+        0
+      ],
+      "pass": false
+    }
+  ],
+  "shortTimer": {
+    "example": "text append",
+    "previousOrder": "fresh-before-event",
+    "ingress": "already-handed",
+    "flush": "default-10",
+    "mode": "short-timer",
+    "busyMilliseconds": 0,
+    "appliedBeforeBody": false,
+    "observedBeforeRead": "A",
+    "actual": "ABB",
+    "expected": "AB",
+    "pass": false
+  },
+  "body": [
+    {
+      "mode": "zero-buffer-timer",
+      "flush": "default-10",
+      "whileHeld": "A",
+      "final": "AB",
+      "pass": true
+    },
+    {
+      "mode": "fetch-timer",
+      "flush": "default-10",
+      "whileHeld": "AB",
+      "final": "A",
+      "pass": false
+    },
+    {
+      "mode": "fetch-timer",
+      "flush": 0,
+      "whileHeld": "AB",
+      "final": "A",
+      "pass": false
+    }
+  ],
+  "prefetch": {
+    "highWaterMark": 3,
+    "pulledAfter": 2,
+    "ticket": 2,
+    "appliedAtDrain": false,
+    "appliedAfterClientRead": true
+  },
+  "cancelledStream": {
+    "ticket": 2,
+    "pulledAfter": 0,
+    "rejected": true
+  },
+  "plugin": [
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "already-handed",
+      "flush": "default-10",
+      "mode": "post-reducer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": true,
+      "observedBeforeRead": "AB",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    },
+    {
+      "example": "text append",
+      "previousOrder": "fresh-before-event",
+      "ingress": "after-cut",
+      "flush": "default-10",
+      "mode": "post-reducer",
+      "busyMilliseconds": 0,
+      "appliedBeforeBody": false,
+      "observedBeforeRead": "A",
+      "actual": "AB",
+      "expected": "AB",
+      "pass": true
+    }
+  ],
+  "identical": {
+    "stockRead": true,
+    "ownRead": true,
+    "same": true,
+    "extraEvents": 0,
+    "extraReactiveChanges": 0
+  }
+}

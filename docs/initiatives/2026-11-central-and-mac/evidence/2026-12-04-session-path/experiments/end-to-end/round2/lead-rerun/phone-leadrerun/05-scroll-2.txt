@@ -1,0 +1,39 @@
+   QUIC session A                +
+  ┃
+  ┃  ROW-A-0087  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0088  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0089  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0090  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0091  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+                                                                                                Jump to latest ↓
+
+  INTERRUPT CONFIRMED
+  ┃
+  ┃
+  ┃
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/sol-cl…/round11/runs/phone-leadrerun/tmp/agentswitchboard-tui-kZc9pc/cwd  shift+tab agents  ctrl+p commands
+

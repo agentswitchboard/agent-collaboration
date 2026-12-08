@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>For you: Second-Mac Staging Sign-In Decision (2 Dec 2026)</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Initiative Overview</a> · <a href="milestones.html">Milestones</a> · <a href="verification-standard.html">Verification Standard</a> · <a href="decisions.html">All Decisions</a></p>
+    <h1>For you: Second-Mac Staging Sign-In Decision</h1>
+    <p>One open decision for staging sign-in on the second Mac. Select your option below and use <strong>Comments</strong> to hand back your pick or notes.</p>
+
+    <ex-section id="open-2026-12-02" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent-2026-12-02" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled-2026-12-02" title="You decided" holds="settled"></ex-section>
+
+    <ex-section-item record="staging/D17">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>Why this is genuinely open:</strong> Under <a href="projects/2026-11-staging/index.html#D16">staging/D16</a>, you ruled that you are never in the hot path of a staging sign-in or approval test, and authorized disabling Turnstile on staging hosts (loopback, <code>*.workers.dev</code>, and <code>*.ts.net</code>) while leaving the staging verification entry restricted to loopback and <code>*.workers.dev</code>. We merged and deployed Turnstile-off on the second Mac (<code>a02</code>) today—Turnstile disappeared cleanly, and Google itself then rejected automated Chrome after email entry with <em>"Couldn't sign you in. This browser or app may not be secure."</em> Agents stop at anti-bot gates, so widening the staging verification entry to <code>*.ts.net</code> requires your explicit ruling.</p>
+
+          <ex-mermaid id="staging-entry-today" data-width="canvas" label="Current staging and production sign-in boundaries"><script type="text/plain">
+flowchart LR
+  subgraph prod["Production · fails closed"]
+    p1["auth.getagentswitchboard.com<br/>Turnstile required · entry refused at parse"]
+  end
+  subgraph cf["Cloudflare staging (a03) · PROVED"]
+    c1["*.workers.dev<br/>Per-run secret → staging verification entry"] --> c2["Real agent session<br/>Two-Mac proof passed"]
+  end
+  subgraph mac["Second Mac staging (a02) · BLOCKED"]
+    m1["machine.tailnet.ts.net<br/>Turnstile off (PR #41)"] --> m2["Automated Chrome → Google<br/>Anti-bot refusal (stopped)"]
+  end
+  class p1 slot5
+  class c1,c2 slot6
+  class m1 slot2
+  class m2 slot4
+          </script></ex-mermaid>
+
+          <ex-mermaid id="staging-entry-options" data-width="canvas" label="How each option changes the second Mac sign-in path"><script type="text/plain">
+flowchart TB
+  subgraph optA["Option A · Allow entry on ts.net (Proposed / Recommended)"]
+    a1["Reuse DEL-09 2-label host lock<br/>https://machine.tailnet.ts.net"] --> a2["Per-run secret → real session<br/>No Google · no owner hot path"] --> a3["Unblocks a02 two-Mac proof,<br/>V8/V10, DEL-03 &amp; a03 V9 passkey"]
+  end
+  subgraph optB["Option B · Human Google sign-in once"]
+    b1["No code change"] --> b2["Owner signs in on a02 +<br/>registers passkey (~5 min)"] --> b3["Repeats on every pair rebuild;<br/>puts owner back in hot path"]
+  end
+  subgraph optC["Option C · Leave restricted"]
+    c1["No code change"] --> c2["a02 two-Mac proof, V8/V10<br/>and DEL-03 remain open"]
+  end
+  class a1,a2,a3 slot6
+  class b1,b2,b3 slot2
+  class c1,c2 slot4
+          </script></ex-mermaid>
+
+          <ex-compare label="Second-Mac staging sign-in options" data-width="canvas">
+            <section id="opt-tailnet-entry" label="A · Allow entry on ts.net (Recommended)" icon="shield-check">
+              <section data-compare-row="change"><p><strong>What changes</strong></p><p>Admit <code>https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net</code> in <code>isStagingVerificationIssuer</code>, reusing the exact 2-label host-class predicate already reviewed and merged in PR #41. Every production domain still fails closed at parse.</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Zero owner hot path (keeps D16). Unblocks the second Mac's two-Mac proof (<code>B2–B7</code>), <code>V8</code>/<code>V10</code>, <code>DEL-03</code>, and closes <code>V9</code>'s passkey case on <code>a03</code> without Google (register passkey via entry session, then sign in with it in a real browser).</p></section>
+              <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Widens a merged security boundary from <code>*.workers.dev</code> to private tailnet hosts.</p></section>
+              <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Staging security surface only (reachable exclusively inside your private tailnet and gated by a per-run secret); one small PR + review round by the Staging Lead.</p></section>
+              <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Yes — remove one predicate branch and drop the per-run secret.</p></section>
+            </section>
+            <section id="opt-human-google" label="B · Owner signs in once" icon="user">
+              <section data-compare-row="change"><p><strong>What changes</strong></p><p>Nothing in code. You sign in with Google once on the second Mac and register a passkey for the agents.</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Keeps <code>stagingVerificationEntry</code> strictly on loopback and <code>*.workers.dev</code>.</p></section>
+              <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Violates D16 by putting you back in the staging hot path (~5 minutes now, and again whenever the pair is rebuilt).</p></section>
+              <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>You (recurring manual sign-in interruptions).</p></section>
+              <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Yes — you can still adopt Option A later.</p></section>
+            </section>
+            <section id="opt-leave-open" label="C · Leave as-is" icon="clock">
+              <section data-compare-row="change"><p><strong>What changes</strong></p><p>Nothing in code or operations.</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Zero security boundary change and zero immediate effort.</p></section>
+              <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>The second-Mac pair's two-Mac proof, <code>V8</code>, <code>V10</code>, and <code>DEL-03</code> (both-hosts staging acceptance) stay open.</p></section>
+              <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Release confidence on self-hosted Tokio staging stays unproven end-to-end.</p></section>
+              <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Yes.</p></section>
+            </section>
+          </ex-compare>
+
+          <p><strong>Where the agents stand:</strong> Staging Lead (<code>c5abe652</code>) and Initiative Lead both recommend <strong>Option A</strong> — no disagreement. Your D16 ruling already recognized <code>*.ts.net</code> as a staging host class for Turnstile-off, and reusing that exact 2-label predicate keeps production strictly fail-closed.</p>
+          <p><strong>Load-bearing assumption &amp; revisit signal:</strong> Assumes private tailnet reachability plus a per-run secret is an acceptable staging-only boundary. <em>Cheapest falsifier:</em> negative parse tests confirming any non-2-label or public hostname (including <code>auth.getagentswitchboard.com</code>) is refused at startup. <em>Reopen if:</em> a <code>*.ts.net</code> host is ever exposed publicly via Tailscale Funnel.</p>
+          <p><strong>What waits if you defer:</strong> Second-Mac two-Mac proof (<code>B2–B7</code>), <code>V8</code>/<code>V10</code>, <code>DEL-03</code>, and <code>a03</code>'s <code>V9</code> passkey case stay paused. M2 delivery (including wakes and cache keep-warm), production auth, and the Cloudflare <code>a03</code> pair are unaffected.</p>
+        </template>
+        <ex-option data-option="allow-tailnet-entry">
+          <template slot="summary">**Recommended · Option A:** Allow `stagingVerificationEntry` on `https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net` using `DEL-09`'s exact 2-label lock and per-run secret. Keeps you out of the hot path and unblocks `a02` + `DEL-03`.</template>
+          <template slot="details">
+            <p><strong>Technical seam:</strong> Extends <code>isStagingVerificationIssuer</code> in <code>switchboard-public</code> to share the same 2-label <code>*.ts.net</code> host-class check merged in PR #41 (<code>0e15c3d8</code>). Production domains still fail closed at schema parse; requires fresh 4-Receipt review and CI green before redeploying <code>a02</code>.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="human-google-passkey">
+          <template slot="summary">**Option B:** Keep the entry restricted to loopback and `*.workers.dev`. You sign in once with Google on `a02` and add a passkey (~5 min now and after each rebuild).</template>
+          <template slot="details">
+            <p><strong>Tradeoff:</strong> Zero code change to <code>isStagingVerificationIssuer</code>, at the cost of putting you back in the hot path on every clean <code>a02</code> stand-up (relaxing <code>staging/D16</code>).</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="leave-a02-open">
+          <template slot="summary">**Option C:** Leave `stagingVerificationEntry` unchanged and keep `a02`'s two-Mac proof, `V8`/`V10`, and `DEL-03` open for now.</template>
+          <template slot="details">
+            <p><strong>Impact:</strong> Cloudflare staging (<code>a03</code>) remains proven two-Mac; self-hosted Tokio staging (<code>a02</code>) remains unaccepted for browser/passkey sign-in flows.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+  <p id="staging/D17-answer">Decision staging/D17. Your words, 2026-12-02, in review 693f692e-48de-4927-bd23-5ae9fcd11d7c: "what you nee dto do ? can yo unot do it?"</p>
+  </ex-document>
+</body>
+</html>

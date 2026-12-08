@@ -1,0 +1,15 @@
+{
+  "out": 400,
+  "incoming": 304,
+  "hostProduct": 9,
+  "mixed": 884,
+  "wouldMove": 442,
+  "held": 393,
+  "mixedUnindexed": 49,
+  "outAbsent": 389,
+  "inAbsent": 281,
+  "outBodyAbsent": 367,
+  "inBodyAbsent": 264,
+  "outAmbiguous": 0,
+  "inAmbiguous": 0
+}

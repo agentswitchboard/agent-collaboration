@@ -1,0 +1,45 @@
+   Experiment S7a                +
+
+  ┃                                                                                                 Experiment S7a
+  ┃  Run the example checks on src/example.ts
+  ┃                                                                                                 Context
+                                                                                                    4,100 tokens
+     Part one of the answer.                                                                        41% used
+
+     + 1 read
+
+     Part two after reconnect.
+
+     Fixture · Fixture model · 2m 4s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                      ⬖ Getting started                ✕
+
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+
+                                                                                                        Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/exp-screen/runs/S7a-070628/tmp/agentswitchboard-tui-X56mdw/cwd  4.1K (41%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-X56mdw/cwd
+

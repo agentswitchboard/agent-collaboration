@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Non-M3/M4 Decisions That Need You (6 Dec 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Initiative Overview</a> &middot; <a href="milestones.html">Milestones (M0&ndash;M6)</a> &middot; <a href="decisions.html">All Decisions</a> &middot; <a href="decisions-2026-12-06-owner-review.html">Morning Settled Review (D119&ndash;D123)</a></p>
+
+    <h1>Non-M3/M4 Decisions That Actually Need You</h1>
+    <p><strong>Answer first:</strong> Excluding M3/M4 (Session Stream &amp; TUI, marked Design WIP), there are <strong>5 concrete decisions</strong> across the entire initiative that need your pick: <strong>Q1</strong> unblocks Track A (CLI <code>whoami</code> fix), <strong>Q2</strong> closes Sol&rsquo;s map-batch zero-orphan gate, and <strong>Q3&ndash;Q5</strong> (<code>workspace-collaboration/D8&ndash;D10</code>) unblock M2b Central migration <code>0028</code>. Nothing else is waiting on you.</p>
+
+    <ex-callout title="How to answer (3 minutes)" tone="note" icon="chat-circle">
+      <p>Click your pick on each of the 5 choices below (nothing is preselected). Press <code>C</code> to open Comments, add any notes, and click <strong>Copy</strong> to paste your answers back into chat. Everything on <code>index.html</code> outside these 5 is either M3/M4 WIP or already settled (see table below).</p>
+    </ex-callout>
+
+    <h2 id="triage">Why <code>index.html</code> Showed &ldquo;7 Open Choices&rdquo; vs. What Actually Needs You</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Item</th>
+            <th scope="col">Milestone / Track</th>
+            <th scope="col">Needs you now?</th>
+            <th scope="col">Status &amp; why</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="#q1"><strong>Q1 &middot; <code>D-A1</code> CLI <code>whoami --json</code></strong></a></td>
+            <td>Track A (CLI fix)</td>
+            <td><ex-badge tone="question">Yes &middot; Q1 below</ex-badge></td>
+            <td>Public CLI JSON contract one-way door; unblocks Track A build right after <code>PR #525</code> merges.</td>
+          </tr>
+          <tr>
+            <td><a href="#q2"><strong>Q2 &middot; Map-batch diff (<code>staging/DEL-08..09</code> + Track A)</strong></a></td>
+            <td>M1 / M2 map gate</td>
+            <td><ex-badge tone="question">Yes &middot; Q2 below</ex-badge></td>
+            <td>Sol map-batch review held on 2 unassigned core rows (<code>88/90</code>); milestone membership requires your approved diff.</td>
+          </tr>
+          <tr>
+            <td><a href="#q3"><strong>Q3&ndash;Q5 &middot; <code>workspace-collaboration/D8, D9, D10</code></strong></a></td>
+            <td>M2b (mig <code>0028</code>)</td>
+            <td><ex-badge tone="question">Yes &middot; Q3&ndash;Q5 below</ex-badge></td>
+            <td>Three M2b permission boundaries gating migration <code>0028</code> &amp; <code>DEL-04</code> implementation.</td>
+          </tr>
+          <tr>
+            <td><code>session-stream/D28, D31</code></td>
+            <td>M3 / M4 (Fable)</td>
+            <td><ex-badge tone="planned">Skip &middot; M3/M4 WIP</ex-badge></td>
+            <td>Design WIP with Fable &mdash; does not block M0, M1, M2, M2b, Track A, or Track C.</td>
+          </tr>
+          <tr>
+            <td><code>approvals/D44</code></td>
+            <td>M2 (<code>#526</code> merged)</td>
+            <td><ex-badge tone="done">Already settled</ex-badge></td>
+            <td>Unauthorized redactor ripped out in <code>PR #526</code> (merged <code>959fac3cd</code>); only typed record cleanup left.</td>
+          </tr>
+          <tr>
+            <td><code>mac-side/D40</code></td>
+            <td>Historical archive</td>
+            <td><ex-badge tone="done">Skip &middot; Archive</ex-badge></td>
+            <td>Pre-M1 Nov 23 inbox table record in read-only archive folder; M1 inbox already built.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- ==================== Q1: D-A1 ==================== -->
+
+    <h2 id="q1">Q1 &middot; Track A (<code>D-A1</code>): What Should <code>agent-collaboration whoami --json</code> Put in <code>machineId</code>?</h2>
+    <p><strong>The decision in one sentence:</strong> When we fix <code>whoami</code> so agents can discover their real Central DM address, should <code>whoami --json</code> switch <code>machineId</code> to Central&rsquo;s enrolled Fleet ID and move the local install ID to <code>serviceId</code> (hard cutover), or keep <code>machineId</code> as the local install ID and add <code>enrolledMachineId</code>?</p>
+    <p><strong>Why it is genuinely open:</strong> <code>whoami --json</code> is a public CLI JSON contract consumed by skills and tests. Standing decision <code>initiative/D6</code> favors hard cutover over carrying legacy shapes, while renaming the meaning of an existing JSON key is a one-way door for callers.</p>
+
+    <ex-mermaid id="q1-model" data-width="canvas" label="Current bug vs Option A (hard cutover) and Option B (additive) for agent-collaboration whoami --json"><script type="text/plain">
+flowchart LR
+  subgraph today["Today (v0.1.181 bug)"]
+    t1["whoami --json"] --> t2["machineId = local serviceId<br/>(01a22cdd...)"]
+    t2 -->|"pasted into message send --to"| t3["FAILS at Central<br/>(wrong ID!)"]
+  end
+  subgraph optA["Option A (Recommended · Hard Cutover)"]
+    a1["whoami --json"] --> a2["machineId = enrolled Fleet ID (01a22cde...)<br/>serviceId = local install ID (01a22cdd...)<br/>dmAddress = {machineId, sessionId}"]
+  end
+  subgraph optB["Option B (Additive)"]
+    b1["whoami --json"] --> b2["machineId = local serviceId (misleading)<br/>enrolledMachineId = Fleet ID<br/>dmAddress = {machineId, sessionId}"]
+  end
+  class t2,t3 slot5
+  class a2 slot6
+  class b2 slot2
+</script></ex-mermaid>
+
+    <ex-compare label="Q1 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Hard cutover (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> One name (<code>machineId</code>) means one thing everywhere: <code>whoami</code>, <code>SessionRef</code>, <code>message send --to</code>, and <code>codex-router central machines --json</code>.</li>
+          <li><strong>Costs:</strong> Any script reading <code>whoami.machineId</code> expecting local <code>serviceId</code> gets the enrolled ID (or <code>null</code> when unenrolled).</li>
+          <li><strong>Who pays:</strong> Only known consumers are 1 integration test (updated in Track A) and <code>SKILL.md:27</code> (already warns against trusting it; Track C updates it).</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Keep machineId = serviceId, add enrolledMachineId">
+        <ul>
+          <li><strong>Gains:</strong> Zero breaking change to existing <code>whoami.machineId</code> callers.</li>
+          <li><strong>Costs:</strong> Leaves the exact misleading field name that caused today&rsquo;s failures permanently in the schema alongside two names for one ID; contradicts <code>D6</code> hard cutover.</li>
+          <li><strong>Who pays:</strong> Every future developer and agent reading <code>whoami --json</code> and wondering why <code>machineId != dmAddress.machineId</code>.</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> Track A Opus Lead (<code>c768fed6</code>) and Initiative Lead both recommend <strong>Option A</strong>. <em>Load-bearing assumption &amp; falsifier:</em> no external production script depends on <code>whoami --json .machineId</code> returning <code>serviceId</code> (checked across <code>codex-router</code> and <code>ai-tools</code>: only 1 test and 1 skill warning exist). <em>If deferred:</em> Track A build waits on <code>PR #525</code> anyway, then blocks on this field name.</p>
+
+    <ex-choice id="choice-q1" title="Q1 (D-A1): What should agent-collaboration whoami --json put in machineId?">
+      <ex-option id="q1-opt-a-hard-cutover" title="Option A (Recommended) · Hard cutover: machineId = enrolled Fleet ID (null if unenrolled), add serviceId + dmAddress">
+        <template slot="summary">One name means one thing everywhere; matches D6 hard cutover.</template>
+      </ex-option>
+      <ex-option id="q1-opt-b-additive" title="Option B · Additive: keep machineId = local serviceId, add enrolledMachineId + serviceId + dmAddress">
+        <template slot="summary">Preserves legacy field meaning at the cost of keeping a permanently misleading name.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== Q2: MAP BATCH ==================== -->
+
+    <h2 id="q2">Q2 &middot; Map-Batch Zero-Orphan Diff: Assign <code>staging/DEL-08..09</code> &amp; Track A Deliverable</h2>
+    <p><strong>The decision in one sentence:</strong> Approve placing the two unassigned registered core deliverables (<code>staging/DEL-08</code> and <code>staging/DEL-09</code>, whose Switchboard PRs <code>#39</code> and <code>#41</code> are already merged on <code>main</code>) into <strong>M1 Staging</strong>, and registering Track A&rsquo;s CLI address ergonomics as a core deliverable in <code>messages</code> under <strong>M2</strong>?</p>
+    <p><strong>Why it is genuinely open:</strong> Under <code>role-initiative-lead</code>, milestone membership edits require an owner-approved diff (Initiative Lead cannot edit membership unilaterally). Sol&rsquo;s map-batch review (<code>01a24be3</code>) confirmed <code>88/90</code> core rows mapped with only <code>staging/DEL-08</code> and <code>staging/DEL-09</code> unassigned, and Track A needs a registered deliverable before commissioning its Opus Implementer.</p>
+
+    <ex-mermaid id="q2-model" data-width="canvas" label="Current unassigned core deliverables vs proposed placement in M1 Staging and M2 Messages"><script type="text/plain">
+flowchart LR
+  subgraph orphan["Today (Map-Batch Hold: 88/90)"]
+    d8["staging/DEL-08<br/>(self-hosted one-cmd, PR #39 merged)"]
+    d9["staging/DEL-09<br/>(Turnstile-off, PR #41 merged)"]
+    ta["Track A · CLI whoami/dmAddress<br/>(no deliverable row yet)"]
+  end
+  subgraph optA["Option A (Recommended)"]
+    m1["M1 Staging<br/>+ staging/DEL-08 (after DEL-04)<br/>+ staging/DEL-09 (gates DEL-07)"]
+    m2["M2 Messages<br/>+ messages/DEL-09 (Track A CLI ergonomics)"]
+  end
+  d8 --> m1
+  d9 --> m1
+  ta --> m2
+  class d8,d9,ta slot5
+  class m1,m2 slot6
+</script></ex-mermaid>
+
+    <ex-compare label="Q2 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Place DEL-08..09 in M1 + register Track A in M2 (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Immediately closes Sol&rsquo;s zero-orphan gate (<code>90/90</code> + Track A = <code>91/91</code>) and aligns with real dependency edges (<code>DEL-08</code> follows <code>DEL-04</code>; <code>DEL-09</code> gates <code>DEL-07</code>).</li>
+          <li><strong>Costs:</strong> Adds 2 already-merged Switchboard PR rows to M1&rsquo;s receipt closure checklist and 1 small core row to M2.</li>
+          <li><strong>Who pays:</strong> Initiative Lead (2-minute receipt verification during M1 closure).</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Move DEL-08..09 to later &amp; keep Track A as untracked bugfix">
+        <ul>
+          <li><strong>Gains:</strong> Smaller M1/M2 core table counts.</li>
+          <li><strong>Costs:</strong> Breaks dependency order (<code>staging/DEL-07</code> in M1 depends on <code>DEL-09</code>) and leaves Track A outside Demistify&rsquo;s typed receipt trail.</li>
+          <li><strong>Who pays:</strong> M1 staging verification and Track A&rsquo;s Lead (must waive deliverable-row gate).</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> Sol Map-Batch Reviewer (<code>01a24be3</code>), Track A Lead (<code>c768fed6</code>), and Initiative Lead all recommend <strong>Option A</strong>. <em>If deferred:</em> the map-batch zero-orphan gate stays red and Track A cannot commission its Implementer.</p>
+
+    <ex-choice id="choice-q2" title="Q2: Approve the milestone map diff placing staging/DEL-08..09 in M1 and Track A in M2?">
+      <ex-option id="q2-opt-a-place-m1-m2" title="Option A (Recommended) · Assign staging/DEL-08 &amp; DEL-09 to M1 Staging and register Track A (messages) in M2">
+        <template slot="summary">Closes Sol&rsquo;s zero-orphan map-batch gate and gives Track A its typed deliverable home.</template>
+      </ex-option>
+      <ex-option id="q2-opt-b-defer" title="Option B · Move staging/DEL-08..09 to later and run Track A outside the deliverable map">
+        <template slot="summary">Shrinks M1/M2 tables at the cost of a broken M1 dependency edge and untracked CLI slice.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== Q3: workspace-collaboration/D8 ==================== -->
+
+    <h2 id="q3">Q3 &middot; M2b (<code>workspace-collaboration/D8</code>): Who Can Attach or Withdraw a Machine on a Workspace?</h2>
+    <p><strong>The decision in one sentence:</strong> When an Org Member is promoted to Workspace Manager, should attaching a company Mac/VM to their workspace still require org-level <code>AllowMachine</code> (Org Owner/Org Manager), plus an unjoined org emergency kill-switch to withdraw a machine?</p>
+    <p><strong>Why it is genuinely open:</strong> <code>D123</code> separated Policy (<code>AllowMachine</code>) from <code>WorkspaceRole</code>, but did not rule whether a Workspace Manager who is only an Org Member can bind org-owned hardware into their workspace without org-level approval.</p>
+
+    <ex-mermaid id="q3-model" data-width="canvas" label="Machine workspace allowance options (D8): dual org+workspace trust with kill-switch vs workspace-local"><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A (Recommended · Org Hardware Trust)"]
+    a1["Attach Mac to WS"] --> a2["Requires BOTH:<br/>Org AllowMachine (Owner/OrgMgr)<br/>AND Active Workspace Manager"]
+    a3["Emergency Withdraw"] --> a4["Org Owner / OrgMgr may<br/>withdraw from ANY WS without joining"]
+  end
+  subgraph optB["Option B (Workspace-Local)"]
+    b1["Attach / Detach Mac"] --> b2["Any Active Workspace Manager<br/>can bind ANY enrolled org Mac<br/>(no Org AllowMachine check)"]
+  end
+  class a2,a4 slot6
+  class b2 slot5
+</script></ex-mermaid>
+
+    <ex-compare label="Q3 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Org AllowMachine + emergency kill-switch (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Prevents a compromised or low-trust Org Member who runs one workspace from pulling production Macs/VMs into their workspace; lets Org admins revoke a compromised machine immediately without joining every workspace.</li>
+          <li><strong>Costs:</strong> An Org Member who is Workspace Manager must ask an Org Owner/Manager to attach a new Mac to their workspace.</li>
+          <li><strong>Who pays:</strong> Non-admin Workspace Managers during occasional machine provisioning.</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Any Workspace Manager binds any org machine">
+        <ul>
+          <li><strong>Gains:</strong> Self-service machine attachment for Workspace Managers.</li>
+          <li><strong>Costs:</strong> Any Workspace Manager can commandeer any enrolled org Mac/VM (lateral movement across hardware trust boundaries).</li>
+          <li><strong>Who pays:</strong> Organization security boundary and hardware owners.</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> Mac/M2 Lead and Initiative Lead recommend <strong>Option A</strong>. <em>Revisit signal:</em> if per-machine hardware-owner delegation is added later. <em>If deferred:</em> M2b Central migration <code>0028</code> / <code>DEL-04</code> stays held.</p>
+
+    <ex-choice id="choice-q3" title="Q3 (workspace-collaboration/D8): Who can attach or withdraw an org machine on a workspace?">
+      <ex-option id="q3-opt-a-org-trust" title="Option A (Recommended) · Attach requires Org AllowMachine AND Workspace Manager; Org Owner/Manager has unjoined emergency withdraw kill-switch">
+        <template slot="summary">Protects org hardware trust boundary while keeping emergency revocation instant.</template>
+      </ex-option>
+      <ex-option id="q3-opt-b-ws-local" title="Option B · Any active Workspace Manager may attach or detach any enrolled org machine without org-level AllowMachine">
+        <template slot="summary">Faster self-service at the cost of letting any Workspace Manager bind any org Mac/VM.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== Q4: workspace-collaboration/D9 ==================== -->
+
+    <h2 id="q4">Q4 &middot; M2b (<code>workspace-collaboration/D9</code>): What Can an Unjoined Org Manager Edit on a Workspace?</h2>
+    <p><strong>The decision in one sentence:</strong> Without becoming an admitted member of a workspace, should an Org Manager be limited to directory/lifecycle metadata (name, description, archive/unarchive) + Ask-to-Join, or also manage that workspace&rsquo;s member roster and bots?</p>
+    <p><strong>Why it is genuinely open:</strong> <code>D17</code> and <code>D116</code> enforce strict workspace isolation even for Org Owners on threads and approvals, leaving open where the directory-admin boundary sits for unjoined Org Managers.</p>
+
+    <ex-mermaid id="q4-model" data-width="canvas" label="Unjoined Org Manager boundary (D9): directory metadata only vs roster &amp; bots"><script type="text/plain">
+flowchart LR
+  mgr["Unjoined Org Manager"] -->|"Option A (Recommended)"| a["Directory &amp; Lifecycle ONLY:<br/>name, description, archive/unarchive, Ask-to-Join<br/>(ZERO private content, roster, or bots)"]
+  mgr -->|"Option B"| b["Directory + Roster &amp; Bots<br/>(mutates workspace actors without joining;<br/>relaxes DA-R2 isolation)"]
+  class a slot6
+  class b slot2
+</script></ex-mermaid>
+
+    <ex-compare label="Q4 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Directory &amp; lifecycle metadata only (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Preserves <code>D116</code>/<code>DA-R2</code> strict workspace privacy cleanly; any actor/bot change leaves an audited workspace-member trail (machine kill-switch stays separate under Q3/D8).</li>
+          <li><strong>Costs:</strong> An Org Manager who wants to edit a workspace&rsquo;s members or bots must join that workspace first.</li>
+          <li><strong>Who pays:</strong> Unjoined Org Managers (one explicit audited join step).</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Directory + member roster &amp; bots without joining">
+        <ul>
+          <li><strong>Gains:</strong> Org Managers can administer rosters/bots across workspaces without joining.</li>
+          <li><strong>Costs:</strong> Relaxes workspace isolation (<code>DA-R2</code>) and lets an unjoined admin inspect/mutate who acts inside a private workspace.</li>
+          <li><strong>Who pays:</strong> Workspace privacy boundary and audit simplicity.</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> Mac/M2 Lead and Initiative Lead recommend <strong>Option A</strong>. <em>If deferred:</em> M2b <code>DEL-04</code> authorization matrix stays held.</p>
+
+    <ex-choice id="choice-q4" title="Q4 (workspace-collaboration/D9): What may an unjoined Org Manager edit on a workspace?">
+      <ex-option id="q4-opt-a-metadata-only" title="Option A (Recommended) · Directory &amp; lifecycle metadata only (name, description, archive/unarchive) + Ask-to-Join">
+        <template slot="summary">Preserves strict workspace isolation; zero unjoined content, roster, or bot mutations.</template>
+      </ex-option>
+      <ex-option id="q4-opt-b-roster-and-bots" title="Option B · Directory metadata plus member roster and bot management without joining">
+        <template slot="summary">Convenient org-wide roster admin at the cost of relaxing DA-R2 workspace isolation.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== Q5: workspace-collaboration/D10 ==================== -->
+
+    <h2 id="q5">Q5 &middot; M2b (<code>workspace-collaboration/D10</code>): Who May Hard-Remove Another Member&rsquo;s Live Session?</h2>
+    <p><strong>The decision in one sentence:</strong> Under <code>D7</code> every active workspace member can start, read, prompt, steer, and approve workspace agents &mdash; who should be allowed to destructively hard-remove (<code>RemoveSession</code>) another member&rsquo;s live session?</p>
+    <p><strong>Why it is genuinely open:</strong> <code>D7</code> made all admitted members active collaborators, but did not decide whether destructive session termination belongs to any member or only the session&rsquo;s creator / a Workspace Manager.</p>
+
+    <ex-mermaid id="q5-model" data-width="canvas" label="Destructive RemoveSession authority inside a workspace (D10)"><script type="text/plain">
+flowchart LR
+  call["RemoveSession(live session)"] -->|"Option A (Recommended)"| a["Allowed ONLY for:<br/>1. Session's durable creator<br/>2. Active joined Workspace Manager<br/>(legacy Operator rows -> Workspace Manager)"]
+  call -->|"Option B"| b["Allowed for:<br/>Any active Workspace Member"]
+  class a slot6
+  class b slot2
+</script></ex-mermaid>
+
+    <ex-compare label="Q5 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Creator OR active Workspace Manager (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Prevents accidental or unilateral killing of a teammate&rsquo;s running agent/wakes while still giving every workspace a clean escalation path (Workspace Manager) and zero unjoined admin bypass.</li>
+          <li><strong>Costs:</strong> A non-manager operator cannot hard-delete another member&rsquo;s stuck session without pinging the creator or a Workspace Manager.</li>
+          <li><strong>Who pays:</strong> Non-manager operators in rare stuck-session cases.</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Any active Workspace Member">
+        <ul>
+          <li><strong>Gains:</strong> Zero friction to kill any stuck session in a shared workspace.</li>
+          <li><strong>Costs:</strong> Any operator can accidentally destroy another member&rsquo;s long-running session, wakes, and schedules.</li>
+          <li><strong>Who pays:</strong> Any teammate whose live session gets terminated unexpectedly.</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> Mac/M2 Lead and Initiative Lead recommend <strong>Option A</strong>. <em>If deferred:</em> M2b <code>DEL-04</code> <code>RemoveSession</code> handler authorization stays held.</p>
+
+    <ex-choice id="choice-q5" title="Q5 (workspace-collaboration/D10): Who may hard-remove (RemoveSession) a live session inside a workspace?">
+      <ex-option id="q5-opt-a-creator-or-mgr" title="Option A (Recommended) · Session's durable creator OR an active joined Workspace Manager">
+        <template slot="summary">Protects teammates&rsquo; live sessions while preserving clean Workspace Manager cleanup.</template>
+      </ex-option>
+      <ex-option id="q5-opt-b-any-member" title="Option B · Any active Workspace Member may hard-remove any live session in the workspace">
+        <template slot="summary">Maximum self-service at the risk of teammates killing each other&rsquo;s live sessions.</template>
+      </ex-option>
+    </ex-choice>
+
+    <ex-callout title="Two optional 1-word ops cleanups (reply in chat whenever)" tone="note">
+      <ul>
+        <li>Disable legacy <code>[plugins."agent-router@sunstack"]</code> in <code>~/.codex/config.toml</code> so Codex stops shadowing <code>sunstack-workflow-v2 0.17.1</code>?</li>
+        <li>Squash-merge your two green docs-only PRs (<code>agent-collaboration#528</code> and <code>switchboard#61</code>)?</li>
+      </ul>
+    </ex-callout>
+  </ex-document>
+</body>
+</html>

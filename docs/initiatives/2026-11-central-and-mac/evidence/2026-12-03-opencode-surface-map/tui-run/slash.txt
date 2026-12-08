@@ -1,0 +1,90 @@
+  ┃ /agents      Switch agent                                                                  ┃
+  ┃ /btw         One-shot answer from the session's context without adding to the conversation ┃
+  ┃ /cd          Change working directory                                                      ┃
+  ┃ /clear       Clear session                                                                 ┃      ⬖ Gettin
+  ┃ /compact     Compact session                                                               ┃
+  ┃ /connect     Connect an integration                                                        ┃        OpenCo
+  ┃ /continue    Switch session                                                                ┃        you ca
+  ┃ /copy        Copy last assistant message                                                   ┃
+  ┃ /debug       View debug info                                                               ┃        Connec
+  ┃ /diff        Open diff viewer                                                              ┃        use ot
+  ┃ /agents      Switch agent                                                                  ┃
+  ┃ /btw         One-shot answer from the session's context without adding to the conversation ┃
+  ┃ /cd          Change working directory                                                      ┃
+  ┃ /clear       Clear session                                                                 ┃      ⬖ Gettin
+  ┃ /compact     Compact session                                                               ┃
+  ┃ /connect     Connect an integration                                                        ┃        OpenCo
+  ┃ /continue    Switch session                                                                ┃        you ca
+  ┃ /copy        Copy last assistant message                                                   ┃
+  ┃ /debug       View debug info                                                               ┃        Connec
+  ┃ /diff        Open diff viewer                                                              ┃        use ot
+  ┃ /copy        Copy last assistant message                                                   ┃
+  ┃ /debug       View debug info                                                               ┃
+  ┃ /diff        Open diff viewer                                                              ┃
+  ┃ /editor      Open editor                                                                   ┃      ⬖ Gettin
+  ┃ /effort      Switch model variant                                                          ┃
+  ┃ /exit        Exit the app                                                                  ┃        OpenCo
+  ┃ /export      Export session transcript                                                     ┃        you ca
+  ┃ /fork        Fork session                                                                  ┃
+  ┃ /help        Help                                                                          ┃        Connec
+  ┃ /mcps        MCP servers                                                                   ┃        use ot
+  ┃ /help        Help                                                                          ┃
+  ┃ /mcps        MCP servers                                                                   ┃
+  ┃ /models      Switch model                                                                  ┃
+  ┃ /new         New session                                                                   ┃      ⬖ Gettin
+  ┃ /open        Open session or project                                                       ┃
+  ┃ /pair        Pair device                                                                   ┃        OpenCo
+  ┃ /plugins     Plugins                                                                       ┃        you ca
+  ┃ /project     Open session or project                                                       ┃
+  ┃ /projects    Open session or project                                                       ┃        Connec
+  ┃ /q           Exit the app                                                                  ┃        use ot
+  ┃ /projects    Open session or project                                                       ┃
+  ┃ /q           Exit the app                                                                  ┃
+  ┃ /quit        Exit the app                                                                  ┃
+  ┃ /reload      Reload configuration                                                          ┃      ⬖ Gettin
+  ┃ /rename      Rename session                                                                ┃
+  ┃ /resume      Switch session                                                                ┃        OpenCo
+  ┃ /sessions    Switch session                                                                ┃        you ca
+  ┃ /settings    Open settings                                                                 ┃
+  ┃ /skills      Skills                                                                        ┃        Connec
+  ┃ /stats       Usage statistics                                                              ┃        use ot
+  ┃ /skills      Skills                                                                        ┃
+  ┃ /stats       Usage statistics                                                              ┃
+  ┃ /status      View status                                                                   ┃
+  ┃ /themes      Switch theme                                                                  ┃      ⬖ Gettin
+  ┃ /thinking    Switch model variant                                                          ┃
+  ┃ /timeline    Jump to message                                                               ┃        OpenCo
+  ┃ /undo        Undo previous message                                                         ┃        you ca
+  ┃ /usage       View usage                                                                    ┃
+  ┃ /variants    Switch model variant                                                          ┃        Connec
+  ┃ /web         Pair device                                                                   ┃        use ot
+  ┃ /agents      Switch agent                                                                  ┃
+  ┃ /btw         One-shot answer from the session's context without adding to the conversation ┃
+  ┃ /cd          Change working directory                                                      ┃
+  ┃ /clear       Clear session                                                                 ┃      ⬖ Gettin
+  ┃ /compact     Compact session                                                               ┃
+  ┃ /connect     Connect an integration                                                        ┃        OpenCo
+  ┃ /continue    Switch session                                                                ┃        you ca
+  ┃ /copy        Copy last assistant message                                                   ┃
+  ┃ /debug       View debug info                                                               ┃        Connec
+  ┃ /diff        Open diff viewer                                                              ┃        use ot
+  ┃ /connect     Connect an integration                                                        ┃
+  ┃ /continue    Switch session                                                                ┃
+  ┃ /copy        Copy last assistant message                                                   ┃
+  ┃ /debug       View debug info                                                               ┃      ⬖ Gettin
+  ┃ /diff        Open diff viewer                                                              ┃
+  ┃ /editor      Open editor                                                                   ┃        OpenCo
+  ┃ /effort      Switch model variant                                                          ┃        you ca
+  ┃ /exit        Exit the app                                                                  ┃
+  ┃ /export      Export session transcript                                                     ┃        Connec
+  ┃ /fork        Fork session                                                                  ┃        use ot
+  ┃ /export      Export session transcript                                                     ┃
+  ┃ /fork        Fork session                                                                  ┃
+  ┃ /help        Help                                                                          ┃
+  ┃ /mcps        MCP servers                                                                   ┃      ⬖ Gettin
+  ┃ /models      Switch model                                                                  ┃
+  ┃ /new         New session                                                                   ┃        OpenCo
+  ┃ /open        Open session or project                                                       ┃        you ca
+  ┃ /pair        Pair device                                                                   ┃
+  ┃ /plugins     Plugins                                                                       ┃        Connec
+  ┃ /project     Open session or project                                                       ┃        use ot

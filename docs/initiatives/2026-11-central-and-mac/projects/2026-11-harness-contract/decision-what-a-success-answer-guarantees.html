@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For you: when the Router says "done", is it done?</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to the harness contract</a> · <a href="../../work-logs/worklog-2026-11-26.html">The work log this came from</a></p>
+<h1>For you: when the Router says "done", is it done?</h1>
+<p>Written by the Lead, 26 November 2026; rewritten 05:57 EST with pictures after your comment that the first version did not say what it meant. One decision. It is yours because it is a promise the Router makes to everything that calls it.</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p>The Router tells a caller "that is finished". The caller believes it and sends its next request straight away. Three times last night that next request went wrong, because the Router had said "finished" a moment before it really was. One of the three is repaired. I am asking whether you want one promise that covers all such cases, and I recommend yes.</p>
+</ex-callout>
+
+<h2 id="idea">The idea, in one picture</h2>
+<ex-mermaid id="idea-pic" label="What goes wrong, in general"><script type="text/plain">
+sequenceDiagram
+  participant C as Caller
+  participant R as Router
+  C->>R: do something
+  R-->>C: done
+  Note over R: still tidying up the thing it just said was done
+  C->>R: the next thing, straight away
+  R-->>C: goes wrong: refused, or sees old state
+</script></ex-mermaid>
+<p>A "caller" is whatever is talking to the Router: the terminal client, an agent using the prompt tool, a script. None of them waits after "done"; there is no reason to. So a gap of a few thousandths of a second between saying "done" and being done is enough to hit.</p>
+<ex-markdown id="words" label="The words used on this page"><script type="text/markdown">
+| Word | Meaning here |
+| --- | --- |
+| Turn | One go of an agent answering a prompt, from the prompt to its final answer |
+| Restore | Opening a saved session again so it can be used |
+| The Host | The background program on your Mac that runs the Router and its helpers |
+| Interrupt | Asking that program to stop: Ctrl-C, or the system telling it to quit |
+</script></ex-markdown>
+
+<h2 id="why">Why it happens: is it missing state machines?</h2>
+<p>You asked this on case 2. The answer is different for each case, and only one of the three has no state machine at all.</p>
+<ex-markdown id="why-table" label="The root cause of each, read by me on main"><script type="text/markdown">
+| Case | Is there a state machine? | The root cause |
+| --- | --- | --- |
+| 1 · next prompt refused | Yes, two. The session has one; each operation has its own record of whether it has finished | The two were never joined. The session said "turn finished" from its machine while the operation still counted as running in the other |
+| 2 · history arrives after "restored" | Yes. A restore is a declared machine with five waiting states | **A waiting state is missing.** The machine waits for set-up, for the agent, for the mode, for two settings steps, and then in one step it marks the session live, sends the history off and answers the caller. It has no state for "waiting for the history to be published" |
+| 3 · stop ignored during start-up | **No.** Start-up in the Host is a plain sequence of steps written one after another | With no machine there is no place where "a stop arrived" can be an event. The steps run to the end and only then look |
+</script></ex-markdown>
+<p>So the common cause is not "no state machines". It is that <strong>the answer is sent from a state where the thing it promises has only been started</strong>. In cases 1 and 2 the machines exist and are missing a join or a state. Case 3 is the one where your rule (lifecycles are declared state machines) was never applied.</p>
+
+<h2 id="three">Where it happened</h2>
+
+<h3 id="i1">1 · A turn finishes, and the next prompt is refused · repaired</h3>
+<p><strong>Before last night</strong></p>
+<ex-mermaid id="i1-pic-today" label="Before last night"><script type="text/plain">
+sequenceDiagram
+  participant C as Terminal client or agent
+  participant R as Router
+  R-->>C: turn completed
+  C->>R: next prompt
+  Note over R: the finished turn is still saving its last record
+  R-->>C: busy, try later
+</script></ex-mermaid>
+<p><strong>Now, version 0.1.165</strong></p>
+<ex-mermaid id="i1-pic-after" label="Now, version 0.1.165"><script type="text/plain">
+sequenceDiagram
+  participant C as Terminal client or agent
+  participant R as Router
+  R-->>C: turn completed
+  C->>R: next prompt
+  Note over R: waits for exactly that save to finish
+  R-->>C: accepted, the new turn starts
+</script></ex-mermaid>
+<p><strong>What you would have seen:</strong> you or an agent sends a prompt the instant the last answer ends, and gets "provider session is busy" from a session that is doing nothing. It happened about one time in a thousand on your Mac and one time in five on the test servers. <strong>State:</strong> repaired and merged (pull request 453).</p>
+
+<h3 id="i2">2 · A session is restored, and for a moment its history is not there · on main today</h3>
+<p><strong>Today</strong></p>
+<ex-mermaid id="i2-pic-today" label="Today"><script type="text/plain">
+sequenceDiagram
+  participant C as A client watching the session
+  participant R as Router
+  C->>R: restore this session
+  R-->>C: restored
+  Note over C: shows the history from before and skills as unknown
+  R-->>C: here is the history
+  R-->>C: here are the skills
+</script></ex-mermaid>
+<p><strong>With the promise</strong></p>
+<ex-mermaid id="i2-pic-after" label="With the promise"><script type="text/plain">
+sequenceDiagram
+  participant C as A client watching the session
+  participant R as Router
+  C->>R: restore this session
+  R-->>C: here is the history
+  R-->>C: here are the skills
+  R-->>C: restored
+</script></ex-mermaid>
+<p><strong>What you would see:</strong> a client that is already watching the session is told "restored" and, for a moment, still shows what it had before, with the skill list unknown; then the history and the skills arrive. A client that attaches afterwards is made to wait for the history, so it does not read an empty one. <strong>State:</strong> not changed. A builder showed it with a test that holds the history back; I opened both code sites on main.</p>
+
+<p><strong>Why, in the machine itself.</strong> These are the states a restore goes through today, and the one that is missing:</p>
+<ex-mermaid id="i2-state-today" label="A restore today: live, publish and answer happen in one step"><script type="text/plain">
+stateDiagram-v2
+  state "Set-up" as S
+  state "Waiting for the agent" as W
+  state "Mode and settings" as M
+  state "Live<br/>history sent off, not waited for<br/>caller told: restored" as L
+  [*] --> S
+  S --> W
+  W --> M
+  M --> L: all in one step
+  L --> [*]
+</script></ex-mermaid>
+<ex-mermaid id="i2-state-after" label="With the promise: one more waiting state"><script type="text/plain">
+stateDiagram-v2
+  state "Set-up" as S
+  state "Waiting for the agent" as W
+  state "Mode and settings" as M
+  state "Publishing history and skills" as P
+  state "Live<br/>caller told: restored" as L
+  state "Failed<br/>caller told why" as X
+  [*] --> S
+  S --> W
+  W --> M
+  M --> P: send them off
+  P --> L: both received
+  P --> X: refused or too slow
+  L --> [*]
+  X --> [*]
+</script></ex-mermaid>
+<p>Read by me on main: <code>commit_restore</code> in the session owner&apos;s reducer moves the session to live, releases the "publish" effect and calls <code>settle_restore</code> in the same step; the restore&apos;s waiting states are set-up, wire, mode, <code>fast</code> restore (widened to harness-defined <code>Option&lt;String&gt;</code> text per <code>initiative/D113</code>, historically binary <code>fast-off</code>), and preparing, with none for publication. The fix under option A is that one new state and its two exits.</p>
+
+<h3 id="i3">3 · You ask the Router to stop while it is starting, and it keeps starting · on main today</h3>
+<p><strong>Today</strong></p>
+<ex-mermaid id="i3-pic-today" label="Today"><script type="text/plain">
+sequenceDiagram
+  participant Y as You or the system
+  participant H as The Host
+  Y->>H: start
+  Y->>H: stop, Ctrl-C
+  Note over H: does not look at the stop yet
+  Note over H: finishes starting two helpers, up to 10 seconds each
+  Note over H: now sees the stop and shuts down, up to 15 seconds more
+  H-->>Y: stopped
+</script></ex-mermaid>
+<p><strong>With the promise</strong></p>
+<ex-mermaid id="i3-pic-after" label="With the promise"><script type="text/plain">
+sequenceDiagram
+  participant Y as You or the system
+  participant H as The Host
+  Y->>H: start
+  Y->>H: stop, Ctrl-C
+  Note over H: sees it at once, cancels start-up, tidies up
+  H-->>Y: stopped
+</script></ex-mermaid>
+<p><strong>What you would see:</strong> Ctrl-C during start-up appears to do nothing for a while. This one is the mirror image of the other two: nothing is said too early; a request is heard too late. I include it because the cure is the same kind of thing, and you may prefer to leave it out of the promise. <strong>State:</strong> not changed. It made one test fail on a test server and once under load here.</p>
+
+<p><strong>Why: you asked whether this is not already state transitions with async Tokio.</strong> It is async Tokio. It is not state transitions. Those are two different things, and "the engine" is a third:</p>
+<ex-markdown id="i3-words" label="Three things that are easy to mix up"><script type="text/markdown">
+| Thing | What it is | Does the Host&apos;s start-up use it? |
+| --- | --- | --- |
+| Tokio | The runner. It lets a piece of code say "wait here until this finishes" without blocking everything else | Yes |
+| A state machine | A table: "in state X, when event Y arrives, go to state Z and do this". In this code base it is the small crate `state-machine-core`, and it knows nothing about Tokio | **No** |
+| An engine | The loop that takes events as they arrive, hands each one to a machine, and carries out what the machine says. Central has one called the engine. On the Mac each session has one (the session owner&apos;s task) | **No** |
+</script></ex-markdown>
+<p>What the Host does at start-up is written as one long list of waits. Tokio runs it, but nothing can cut in between the waits:</p>
+<ex-mermaid id="i3-code-today" label="The Host&apos;s start-up today, as the code is written"><script type="text/plain">
+flowchart TB
+  h1["Set up the<br/>stop handlers"] --> h2["WAIT: start the Router<br/>and the app-server<br/>(both, up to 10 s each)"]
+  h2 --> h3["WAIT: start<br/>collaboration"]
+  h3 --> h4["LOOP: wait for whichever<br/>comes first: a stop,<br/>a child exiting, a request"]
+  stop["A stop arrives<br/>during a WAIT"] -. "sits unread" .-> h2
+  stop -. "first read here" .-> h4
+  class h2,h3 slot5
+  class h4 slot6
+  class stop slot2
+</script></ex-mermaid>
+<p>Read by me on main, <code>lifecycle_owner.rs</code>: the handlers are made at lines 311 to 318; line 333 waits for both start-ups together with nothing else to wake it; the loop that looks at the stop signals begins at line 418 and reads them at line 794. The file keeps a phase in a plain field (<code>state.phase = HostPhase::Stopping</code>) that the code sets by hand; there is no declared machine.</p>
+<ex-mermaid id="i3-code-after" label="With the promise: every wait is also a wait for a stop"><script type="text/plain">
+flowchart TB
+  g1["Set up the<br/>stop handlers"] --> g2["WAIT for whichever comes first:<br/>both started, or a stop"]
+  g2 -- "started" --> g3["WAIT for whichever comes first:<br/>collaboration started, or a stop"]
+  g3 -- "started" --> g4["LOOP, as today"]
+  g2 -- "stop" --> gs["Stop what has<br/>already started,<br/>then exit"]
+  g3 -- "stop" --> gs
+  class g2,g3,g4 slot6
+  class gs slot2
+</script></ex-mermaid>
+<p>That small change needs no state machine. Making start-up a declared machine (starting, running, stopping, with "stop asked" a valid event in each) is the fuller version, and it is what your rule about lifecycles asks for; it is also where "stop what has already started" gets a proper home. I would do the small change under this decision and the machine when the controller moves out of the Host, which rewrites that file anyway.</p>
+
+<h2 id="options">The three options, as pictures</h2>
+<ex-mermaid id="options-pic" label="What each option does to the two cases that are not repaired"><script type="text/plain">
+flowchart LR
+  oa["A · one promise<br/>when the Router says done,<br/>the next request works"]
+  oa2["Case 2: restored is said<br/>after history and skills<br/>BUILD NOW, small"]
+  oa3["Case 3: a stop is seen<br/>at any moment<br/>BUILD NOW, small"]
+  ob["B · fix each<br/>when it hurts"]
+  ob2["Cases 2 and 3 stay as they are<br/>until someone hits them"]
+  oc["C · the caller copes"]
+  oc1["Every caller waits and<br/>retries after every done"]
+  oc2["Cases 2 and 3<br/>stay for good"]
+  oa --> oa2
+  oa --> oa3
+  ob --> ob2
+  oc --> oc1 --> oc2
+  class oa,ob,oc slot4
+  class oa2,oa3 slot2
+  class ob2,oc2 slot1
+  class oc1 slot5
+</script></ex-mermaid>
+<p>Purple is the option, amber is work that would start now, blue is left as it is, red is a cost every caller carries.</p>
+
+<h2 id="the-choice">The choice</h2>
+<ex-section id="open-success-answer" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent-success-answer" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled-success-answer" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D60">
+  <ex-choice>
+    <template data-record-body>
+      <table>
+      <thead><tr><th></th><th>A · one promise</th><th>B · fix each when it hurts</th><th>C · the caller copes</th></tr></thead>
+      <tbody>
+      <tr><td><strong>In one sentence</strong></td><td>When the Router says something is done, the caller's next request works</td><td>No promise. A case is repaired when it makes something fail, as the first one was</td><td>"Done" may be a little early, and that is written down. Callers wait and retry</td></tr>
+      <tr><td><strong>What you gain</strong></td><td>One sentence the terminal client, the prompt tool and every later agent program can rely on, with a test behind each "done"</td><td>Nothing is built before it is needed</td><td>The Router does not change</td></tr>
+      <tr><td><strong>What it costs</strong></td><td>Two small pieces of work now (cases 2 and 3). "Restored" arrives later by the time it takes to publish the history. Each new kind of "done" has to be checked against the promise</td><td>The next case is found the way this one was: by a user, or by a test that fails one time in five and costs a night to name</td><td>Every caller has to carry the wait-and-retry, and each one finds out the hard way</td></tr>
+      <tr><td><strong>Who pays</strong></td><td>The Router's builders, once</td><td>Whoever meets the next one</td><td>Every caller, always</td></tr>
+      <tr><td><strong>Can it be undone</strong></td><td>Easily. It is the order in which things happen inside the Router; nothing saved and nothing callers send changes</td><td>Nothing to undo</td><td>Hard later, once callers are built around early answers</td></tr>
+      </tbody></table>
+      <p><strong>I recommend A.</strong> The first case cost a night of occasional failures before anyone could say what it was, and the repair was small once it had a name. Cases 2 and 3 are the same size. What would change my mind: if making "restored" wait can leave a caller hanging when the history is slow to publish. So that piece must say what the caller is told if publishing fails, and I would show you that before it is built. You can also choose A without case 3.</p>
+      <p><strong>If you leave this for now:</strong> nothing is blocked. Case 1 is repaired. Cases 2 and 3 stay as they are and are listed as known gaps.</p>
+    </template>
+    <ex-option data-option="one-rule">
+      <template slot="summary">One promise: when the Router says done, the next request works. Cases 2 and 3 are fixed under it now. Gain: every caller can rely on it. Cost: two small pieces of work; "restored" waits for the history.</template>
+    </ex-option>
+    <ex-option data-option="fix-each">
+      <template slot="summary">No promise; repair a case when it makes something fail. Gain: nothing built early. Cost: the next one is found by a user or a flaky test.</template>
+    </ex-option>
+    <ex-option data-option="callers-retry">
+      <template slot="summary">"Done" may be early; callers wait and retry. Gain: no change to the Router. Cost: every caller carries it, and it is hard to change later.</template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="evidence">Where this comes from</h2>
+<ex-markdown id="evidence-table" label="Who read what"><script type="text/markdown">
+| Case | Read by me | Shown by someone else |
+| --- | --- | --- |
+| 1 | The admission loop in `provider_operation_admission.rs`; the line the instrumented test printed on the test server | A Verifier's list of every place that can answer "busy"; the repair's four review rounds: [the plan](plans/2026-11-26-a-prompt-right-after-a-turn-completes.md) |
+| 2 | On main: `publish` in `session_owner_publication.rs` hands the history over and returns without waiting; `settle_restore` in `registry_effects.rs` wakes the caller separately | A builder's test that holds the history back and sees "restored" arrive first (ruling 35 in [part two's plan](plans/2026-11-25-part-two-the-rest-of-the-contract.md)) |
+| 3 | On main: `lifecycle_owner.rs` lines 311 to 342, signal handlers set up, then both start-ups awaited, then the signals looked at | A Verifier's investigation of the test that timed out, kept in the initiative's evidence folder |
+</script></ex-markdown>
+<p>Not checked by anyone: whether any caller today depends on being told "restored" before the history arrives.</p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For you: your answers of 23 November, and all answered</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../index.html">Back to the project</a></p>
+<h1>For you: your answers this morning, all answered</h1>
+
+<ex-callout id="answer" title="What this page is now" tone="note">
+  <p>You answered the six choices this morning (review 07eb71e4). <strong>All six are decided.</strong> What happens to delegates when their parent ends is parked, by you. One reading of mine is marked "correct me" under Choice 1a, and two new choices came out of your answers: 1b (which workspace an approval belongs to) and 5a (leftover work in a flood). Your two questions, on Choice 5 and Choice 6, are answered where you asked them.</p>
+  <p>The open choice boxes are S1 and S2, on removing the 30 seconds.</p>
+</ex-callout>
+
+<h2 id="state">Where the work stands, 09:43</h2>
+<ex-mermaid id="state-map" label="The five central units of this morning and how far each has got" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph merge["On main"]
+    p384["Approval calls on the link<br/>pull request 384<br/>merged 08:48"]
+  end
+  subgraph review["In review"]
+    p386["Messages, only what you ruled (D8)<br/>pull request 386<br/>reviewed, seven fixes in correction"]
+    d9["Alarm stays on the five-minute mark (D9)<br/>pull request 387<br/>reviewed, seven fixes in correction"]
+  end
+  subgraph build["In build"]
+    c3["A signed-in person answers<br/>pull request 389<br/>correction pass, factor step being removed"]
+    c2["A parent answers or passes on (D15)<br/>behaviour in build"]
+  end
+  p384 --> c2
+  p384 --> c3
+  class p384 slot3
+  class p386,d9 slot1
+  class c3,c2 slot2
+</script></ex-mermaid>
+
+<h2 id="person">Answering an approval as yourself</h2>
+<p>This is the signed-in way to list, read and answer approvals: central's routes, sign-in's permission, then the CLI.</p>
+
+<ex-mermaid id="person-path" label="One answer from you, as decided" data-width="canvas"><script type="text/plain">
+flowchart LR
+  you["A person, signed in<br/>CLI now, UI later"]
+  perm{"holds approval:decide?"}
+  saved["Central saves the one answer<br/>the first one wins"]
+  holder["The Mac holding the request<br/>is told the ending"]
+  you --> perm
+  perm -- yes --> saved --> holder
+  perm -- no --> refused["Refused, nothing written"]
+  class saved,holder slot3
+</script></ex-mermaid>
+
+<p><strong>Your words this is built from.</strong> 22 November 2026: "A delegate's approval is answered by parent. The lead, if the lead cannot answer or has to raise, it goes to owner/user." Same day: "Either I approve things in the client. It goes through the approval system." 31 October 2026, for administration changes: "I want step-up sign-in", a passkey or authenticator code within 15 minutes. You have not said who besides you may answer, or which answers need the factor.</p>
+
+<ex-card id="decided-1-who" title="Choice 1 · Decided: any human member of the workspace may answer, not only the owner" tone="decision" tag="You decided · 23 November" pick>
+  <p>You selected "The owner, and any member the owner grants it to", and wrote: "this doesn't have to be fully built, but any workspace member (human). We didn't set up roles yet. Org will have owner / manager / members. Workspace will have manager / members. Not everything needs to be built; let's be specific of what's in scope."</p>
+  <p>Central does not change: it checks one permission, <code>approval:decide</code>, and never looks at roles. Who holds that permission is sign-in's grant. So the scope question is only about sign-in, below.</p>
+</ex-card>
+
+<ex-mermaid id="roles-scope" label="The roles you named, what exists in sign-in today, and where the permission would sit" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph org["Organization"]
+    oo["owner<br/>EXISTS"]
+    om["manager<br/>NOT SET UP"]
+    omem["member<br/>EXISTS"]
+  end
+  subgraph ws["Workspace"]
+    wm["manager<br/>NOT SET UP"]
+    wmem["member<br/>NOT SET UP"]
+  end
+  perm["approval:decide<br/>the one thing central checks"]
+  oo --> perm
+  wmem -. "when workspace membership exists, for that workspace only" .-> perm
+  class oo,omem slot3
+  class om,wm,wmem slot2
+</script></ex-mermaid>
+
+<ex-card id="decided-1a-scope" title="Choice 1a · Decided: workspace isolation is required; nobody answers for a workspace they do not belong to" tone="decision" tag="You decided · 23 November" pick>
+  <p>On my proposal to grant the permission to every organization member until workspace roles exist, you wrote: "no. Workspace member isolation is absolutely required. If you do not belong to the workspace you cannot answer anything."</p>
+  <p><strong>The rule:</strong> a person can list, read or answer an approval only if they belong to the workspace it comes from. The permission is never granted organization-wide to members.</p>
+  <p><strong>What that means for scope, as I read it (correct me):</strong> sign-in has no workspace membership today, so until it does, only the organization's owner can answer, which is what is built. Members answer once two things exist: workspace membership in sign-in (your manager / member roles per workspace), and central checking the request's workspace against the person's membership when it applies the call. I am treating the organization's owner as belonging to every workspace in the organization; if the owner must also be added to a workspace to answer for it, say so, because then nobody can answer anything until membership is built.</p>
+</ex-card>
+
+<h3 id="approval-workspace">What your isolation rule needs first: an approval has no workspace today</h3>
+<p>I checked central's tables on main after your answer. <strong>An approval request does not carry a workspace, and neither does a session.</strong> A session belongs to a machine. A machine belongs to the organization and is <em>allowed into</em> one or more workspaces. So "the workspace this approval comes from" is not a fact central has; the nearest it can say is "the workspaces this session's machine is allowed in", which can be several.</p>
+<p><strong>Your words that bear on it.</strong> 12 November 2026, the storage design: "Org-level things (machines, messages, automations) belong to the org. Everything about the work belongs to one workspace." 23 November 2026: "Workspace member isolation is absolutely required. If you do not belong to the workspace you cannot answer anything." Nothing of yours says which workspace a session, or its approval, belongs to.</p>
+
+<p><strong>And on the Mac, read from source by the Mac Lead:</strong> the Mac does not know which workspace a session is working in, for any program. Per session it knows a working folder, who created it and who approves for it; none of that names a workspace, and nothing maps a folder to one. A workspace appears only <em>per action</em>: each post or board change names its workspace itself, and central checks the machine is allowed there. So today one session can act in several workspaces, action by action, and an approval (an agent asking to run a tool) is not an action in any workspace.</p>
+<ex-mermaid id="approval-workspace-model" label="What central records today, and the missing link your rule needs" data-width="canvas"><script type="text/plain">
+flowchart LR
+  org["Organization"]
+  wsA["Workspace A"]
+  wsB["Workspace B"]
+  m["Machine<br/>belongs to the organization"]
+  s["Session<br/>belongs to a machine"]
+  ap["Approval request<br/>belongs to a session"]
+  person["A person who is a member<br/>of Workspace A only"]
+  org --> wsA
+  org --> wsB
+  org --> m
+  m -- "allowed into" --> wsA
+  m -- "allowed into" --> wsB
+  m --> s --> ap
+  s -. "MISSING: which workspace<br/>is this session working in?" .-> wsA
+  person -. "may this person answer?" .-> ap
+  class s,ap slot2
+  class person slot3
+</script></ex-mermaid>
+
+<ex-card id="decided-1b-one-workspace" title="Choice 1b · Decided: a session belongs to exactly one workspace, and may be able to communicate with others" tone="decision" tag="You decided · 23 November" pick>
+  <p>You selected "A session works in exactly one workspace" and wrote "only one workspace a session". Then: "a bot or session belongs to a workspace or can communicate to it", and when I set the two relations side by side: "yes, these are the two options", and "make sure you're fully clear on this, else this is going to mess up so many things".</p>
+</ex-card>
+
+<ex-callout id="workspace-moved" title="Superseded: you had already designed this" tone="risk">
+  <p>Choice 1b and my assumptions under it were asked without your Fleet access design of 2 to 7 November, which already says a session is a member of exactly one workspace, the workspace of the project it was started for. The corrected account, with your rules and your words, is on one page: <a href="session-and-workspace.html">Sessions and workspaces: what you decided</a>.</p>
+</ex-callout>
+
+
+<p>Confirmed by the Sign-in Lead from its source this morning: sign-in has exactly two organization roles today, owner and member; no manager role; no workspace membership at all (workspaces are central's). "Human" already holds by the kind of token: the approval routes accept only a person's token, which sign-in issues only to someone who signed in with Google, GitHub or a passkey; a machine's token is a different kind and central refuses it there.</p>
+
+<ex-card id="decided-2-factor" title="Choice 2 · Decided: no second factor for answering an approval" tone="decision" tag="You decided · 23 November" pick>
+  <p>You selected "None beyond being signed in". The factor step is being removed from the approval routes in the correction pass that is running now: the type, the "factor required" reply, its tests. Sign-in's CLI needs no step-up for approvals. The step-up rule for administration changes (your 31 October decision) is not touched.</p>
+</ex-card>
+
+<h2 id="chain">An approval going up the chain of parents</h2>
+<p><strong>Your decision, 23 November 2026 (D15):</strong> "I'm not sure why it would not go up the chain? We limit delegates to one level, but why do we need the approval to know about that limit?" That is being built: the request goes to the asking session's parent; a parent that passes it on sends it to its own parent; a person is the top.</p>
+
+<ex-mermaid id="chain-path" label="A request climbing the chain, as decided" data-width="canvas"><script type="text/plain">
+flowchart BT
+  d["Delegate asks"]
+  p1["Its parent<br/>answers, or passes on"]
+  p2["The parent's parent<br/>answers, or passes on"]
+  you["A person, signed in"]
+  d --> p1
+  p1 -- passes on --> p2
+  p2 -- passes on --> you
+  class you slot3
+</script></ex-mermaid>
+
+<ex-callout id="choice-3-withdrawn" title="Choice 3 was the wrong question, and you said so" tone="risk">
+  <p>You selected "Leave it with the ended parent; it times out at the hour", and wrote: "this choice is totally not well thought through, ramifications", and on the other option: "I don't understand how a parent can be closed when children are open, so we need to talk about this state too, this is very weird".</p>
+  <p>You are right. I asked how to route around a state without asking whether the state should exist. <strong>Stepping over an ended parent is not being built.</strong> The chain moves only when a parent passes a request on. The question underneath is below.</p>
+</ex-callout>
+
+<h3 id="what-ends">What happens to delegates when their parent ends</h3>
+<p><strong>What is true on main today.</strong> Central records a delegate's parent when the delegate is created, and never changes it. When the parent session ends, nothing happens to its delegates: they stay live, with a parent that is ended. The sessions design wrote this down as not decided: under the session tree it lists "what ends with it" as a later deliverable. So the weird state you saw is real, and it exists because the rule was never set.</p>
+<p><strong>Your words that bear on it.</strong> 13 November 2026: "delegate can't start a plain session, they should ask a lead" and "if something is a delegate, their approvals are set to their parent". 19 November 2026: "we probably want delegate system stored on central". I found no sentence of yours on what happens to a delegate when its parent ends.</p>
+
+<p><strong>What the Mac does today, read from source by the Mac Lead this morning (main c1bac1c0e).</strong> On the Mac there is no parent and no child: the relationship lives only in central's record. A session's row saves who created it and who approves for it, and nothing follows that link. So when one session closes, unloads or is lost, nothing happens to the sessions it created; they outlive it, across a Router restart too. The Mac also tells central nothing when a session closes; the only end central hears of is the start machine cleaning up its own failed start.</p>
+<ex-markdown id="mac-can-end" label="Can the Mac end one named session when central says so?"><script type="text/markdown">
+| Program | Can the Router end that one session? |
+| --- | --- |
+| Managed Claude, managed Cursor | Yes. It cancels the turn and asks the program to close; the saved row stays |
+| Codex | No. Only one turn can be interrupted; there is no close |
+| Claude in a terminal | No. The Router does not own it |
+</script></ex-markdown>
+<p>So whichever option you pick, central has to tell the Mac, and today the Mac can act on it only for managed Claude and Cursor sessions.</p>
+
+<ex-mermaid id="parent-ends" label="A Lead with two delegates ends. Today, and the three things that could happen instead" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph today["Today on main"]
+    L0["Lead · ENDED"]
+    A0["Delegate A · live<br/>parent is an ended session"]
+    B0["Delegate B · live<br/>its approval has nowhere to go"]
+    L0 --- A0
+    L0 --- B0
+  end
+  subgraph optA["A · they end with it"]
+    L1["Lead · ended"] --> A1["Delegate A · ended"]
+    L1 --> B1["Delegate B · ended"]
+  end
+  subgraph optB["B · the Lead cannot end yet"]
+    L2["Lead · end refused<br/>while a delegate is live"]
+    A2["Delegate A · live"]
+    L2 --- A2
+  end
+  subgraph optC["C · they move up"]
+    P3["The Lead's parent, or you"]
+    A3["Delegate A · live<br/>now answers to the one above"]
+    P3 --- A3
+  end
+  class L0,A0,B0 slot2
+  class L1,A1,B1,L2,A2,P3,A3 slot1
+</script></ex-mermaid>
+
+<ex-card id="decided-3-parked" title="Choice 3 · Decided: approvals end nothing; the delegates question is parked" tone="decision" tag="You decided · 23 November" pick>
+  <p>You wrote: "I talk about delegates, it doesn't need to be solved right away. It's not approval's job to terminate anything though." And on the state itself: "you didn't design this well and it's slop".</p>
+  <p><strong>The rule:</strong> the approval system never ends, closes or moves a session. A request whose parent has ended stays with that parent and times out at the hour, as you selected. What happens to delegates when their parent ends is a question for the design of sessions, not of approvals, and it is not being solved now. It is on the backlog with the facts above, to be designed properly as one model before anything is built.</p>
+</ex-card>
+
+
+<ex-card id="decided-4-notice" title="Choice 4 · Decided: after a Router restart a parent may be told a second time" tone="decision" tag="You decided · 23 November" pick>
+  <p>You selected "Yes, a second notice is fine". Nothing new is stored on the Mac. Central keeps telling the parent's Mac until that session has read the request.</p>
+</ex-card>
+
+<h2 id="engine">The alarm on the five-minute mark</h2>
+<p><strong>Your decision, 23 November 2026 (D9):</strong> the alarm never leaves the five-minute mark; what is left over after one batch is the next batch at the next mark. Your comment with it: "overflow is just queuing another batch?" That is built. One gap is left, and closing it means storing something.</p>
+
+<ex-mermaid id="mark-timeline" label="A full batch at 10:05, central's object reopened at 10:06, a request at 10:07" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant A as Alarm
+  participant C as Central (in memory: "leftovers wait")
+  participant R as A request at 10:07
+  A->>C: 10:05 mark, take one batch of 250
+  Note over C: leftovers wait for 10:10
+  Note over C: 10:06 the object is evicted and reopened<br/>the "leftovers wait" note was only in memory
+  R->>C: any request arrives
+  Note over C: Choice 5: today the leftovers can be taken here, before 10:10
+  A->>C: 10:10 mark, next batch
+</script></ex-mermaid>
+
+<ex-card id="decided-5-reopen" title="Choice 5 · Decided: accept it, nothing new is stored" tone="decision" tag="You decided · 23 November" pick>
+  <p>You selected "Yes, accept it", and asked: "did we not discuss this and the variables allowed for early execution?"</p>
+  <p><strong>Yes, you did, on 15 November 2026, and I should have put it beside this choice.</strong> Your decisions then: "actually changed my mind, let's do 50s early" (timed work may run up to 50 seconds before its mark); the 30-second spacing between batches is kept; "ok do 250 then" (at most 250 due items per kind in one batch); "why would we not just keep the cadence?"; and the rule written from them: timed work fires at its mark or up to 50 seconds early, <strong>never late</strong>.</p>
+  <p>Against those, my word "early" in this choice was wrong. The leftover work in the picture above was due at 10:05. Running it at 10:07 is not early by your variables; it is overdue work running sooner than the 10:10 I had planned for it. Your 15 November rule says never late, so this limit runs in the direction you asked for. Nothing to change.</p>
+  <p>Your question exposes one thing that is yours to settle; it is drawn just below.</p>
+</ex-card>
+
+<h3 id="batch-system">What was off: main already does what you designed on 15 November</h3>
+<ex-callout id="engine-my-error" title="My error, found by reading your design and the code after you told me to" tone="risk">
+  <p>You asked: "what is off, check the code and designs, you are doing something weird in your understanding". I had been describing central as "the alarm fires at the mark and runs a batch". That is not your design. Your design of 15 November (requirement U4, rule R5) is on main, in the engine's alarm calculation, exactly as you approved it. Choice D9 this morning, pull request 387's main change, my three options and the "drain" I said back to you were all built on my wrong picture.</p>
+</ex-callout>
+<p><strong>Your design, in your words and as the code has it.</strong> Central is driven by events. Routers send on one-minute marks, so events arrive about every minute. Each event does its own work and then runs the <em>due batch</em>, at most once every 30 seconds ("ok yes 30s is fine"), taking what is due within the next 50 seconds ("let's do 50s early") and at most 250 items of one kind ("ok do 250 then"). The alarm is only the fallback for when no event comes. Its rule, in order: nothing pending, no alarm; items left over beyond the cap, the last batch's start plus 30 seconds; otherwise the earliest due time; never sooner than 30 seconds after the last batch ("if there was a batch we push out the alarm"); and a time already past becomes the next five-minute mark ("why would we not just keep the cadence?").</p>
+<ex-mermaid id="engine-as-designed" label="Your 15 November design, which is what main runs: events drive the due batch; the alarm is only the fallback" data-width="canvas"><script type="text/plain">
+flowchart LR
+  ev["An event arrives<br/>(Routers send every minute)"]
+  own["It does its own work"]
+  gate{"30 seconds since<br/>the last due batch?"}
+  batch["Due batch<br/>due within 50 s · at most 250 per kind"]
+  left{"Anything left over<br/>beyond the cap?"}
+  a30["Alarm = last batch + 30 s<br/>the next batch"]
+  adue["Alarm = earliest due time<br/>(timed work sits on five-minute marks)"]
+  none["Nothing pending: no alarm"]
+  alarm["Alarm fires only if<br/>no event came first"]
+  ev --> own --> gate
+  gate -- yes --> batch --> left
+  gate -- no --> adue
+  left -- yes --> a30
+  left -- no --> adue
+  adue -.-> none
+  a30 --> alarm
+  adue --> alarm
+  alarm --> batch
+  class batch,a30 slot3
+  class alarm slot2
+</script></ex-mermaid>
+<ex-markdown id="overflow-compare" label="600 wakes all due at 10:05: your design (on main) against what I had built in pull request 387"><script type="text/markdown">
+| | Your design, on main | What I had pull request 387 do |
+| --- | --- | --- |
+| Wakes 1 to 250 | 10:05:00 | 10:05:00 |
+| Wakes 251 to 500 | 10:05:30, the next batch | 10:10:00 |
+| Wakes 501 to 600 | 10:06:00, the batch after | 10:15:00 |
+| An event arriving in between | runs the due batch as usual | fenced off from the leftovers |
+</script></ex-markdown>
+<p><strong>What "overflow is just queuing another batch?" meant.</strong> Exactly that: the next batch, 30 seconds later. There was never a difference to decide. I took your phrase "keep the cadence", which is about never setting an alarm in the past, and used it as if it forbade the 30-second batch.</p>
+<ex-card id="decided-5a-as-designed" title="Choice 5a · Withdrawn: there was no choice. Your 15 November design stands, and it is what main runs" tone="decision" tag="Your decision of 15 November">
+  <p>Pull request 387 is stopped. Its builder is listing every change as "revert to your design" or "keep because it is right under your design" (the named unique indexes, a past wake refused when it is created, the Cloudflare host re-arming after a failed run are the likely keeps). I rule on that list before any more code. The reopen limit in Choice 5 disappears: it only existed because of my fence.</p>
+  <p><strong>One change you then made to it, 23 November.</strong> I asked whether leftovers should run 30 seconds later, as designed, or straight away. You asked "I don't understand why it's 30s away and what it gives us", then "why can't it not just do it when done?". It can: the 30 seconds for leftovers was only the general spacing rule reused, and its one real job in a flood, letting incoming requests in between batches, is done as well by a short pause. <strong>Decided:</strong> after a full batch, the next batch runs as soon as the previous one finishes, with requests let in between, until nothing is due. Everything else in your design stays: events run the due batch at most every 30 seconds, the 50-second look-ahead, the cap of 250, the alarm as the fallback only. It is built as its own small change after pull request 387, with a test on both hosts that a request arriving in a flood is answered before the flood finishes, and a safety limit on one wake-up.</p>
+</ex-card>
+
+
+<h3 id="spacing-ramifications">Removing the 30 seconds: the ramifications you asked for first</h3>
+<p>You said: "remove this 30s unnecessary thing. Check first ramifications, then remove." The engine builder read main and wrote the report; I read it. The 30 seconds was doing three jobs at once. Removing it means giving each job its own plain mechanism, or the cost shows up somewhere else.</p>
+<ex-markdown id="spacing-jobs" label="What the 30 seconds does today, and what takes its place"><script type="text/markdown">
+| What the 30 seconds does today | What happens if it is simply deleted | What takes its place |
+| --- | --- | --- |
+| Stops every event from checking for due work | Every event does the full check: 17 database reads on an empty check, against 2 today | One cheap read first: "is anything due in the next 50 seconds?" If not, stop. 3 reads on an empty event |
+| Keeps two due batches from starting close together | Two events at the same moment both scan the same due rows. No double effect (each item is guarded), but double the reads | One plain claim: "a batch is running". Another event does its own work and replies; it does not start a second batch |
+| Spaces out a flood: the next 250 wait 30 seconds | Nothing would run the leftovers | The same wake-up runs the next batch as soon as the last one is done, letting requests in between |
+</script></ex-markdown>
+<p><strong>What you would see change.</strong> Wakes, schedules and approval timeouts can only run sooner, never later: an event arriving less than 30 seconds after the last batch can now take due work. Nothing fires earlier than your 50-second look-ahead already allows. Message deadlines do not move. A flood finishes in one wake-up.</p>
+<p><strong>What is not known yet.</strong> The reads and CPU of a full check on Cloudflare have not been measured, and whether Cloudflare really serves a waiting request between two batches has to be shown by a test, not assumed. Both are in the build's required proof.</p>
+<ex-card id="decided-spacing-bound" title="S1 · Decided: one wake-up runs at most four batches in a row" tone="decision" tag="You decided · 23 November" pick>
+  <p>You selected "After a fixed number of batches (start at 4, so 1,000 items of one kind); the rest runs at the next five-minute mark".</p>
+  <p>With the 30-second spacing gone, one wake-up runs a full batch and then the next as soon as it is done, up to four in a row (1,000 items of one kind). What is still due after that is taken by the next event, which runs its own batches, or by the alarm at the next five-minute mark if no event comes; nothing is held back for the mark. The number is one constant beside the cap of 250. (Project decision <a href="../decisions.html#D24-source">D24</a>.)</p>
+</ex-card>
+<ex-card id="decided-spacing-reply" title="S2 · Decided: a request is answered first; due work runs after its reply" tone="decision" tag="You decided · 23 November" pick>
+  <p>You selected "It replies before any batch; all due work runs after the reply", and asked: "What does flood mean? Why can't requests be responded to?"</p>
+  <p><strong>What "flood" meant.</strong> More due items of one kind at one moment than one batch takes, which is 250: for example 600 wakes all set for 09:00. Nothing more than that; I should have said "more than 250 due at once".</p>
+  <p><strong>Why a request waited at all.</strong> In your 15 November design, central has no loop of its own: whatever request arrives is what runs the due work, and it ran one batch of it before its own reply left. So a request could be held for the time one batch takes. Requests were always answered; they were answered after that batch.</p>
+  <p><strong>What changes with your choice.</strong> A request is answered before any due batch runs. All due work an event finds runs after its reply has left, carried by the host. No request waits for due work, whatever amount is due. (Project decision <a href="../decisions.html#D25-source">D25</a>.) The cost is that due work now depends on the host finishing it after the reply; on Cloudflare that has to be shown by a test, and if the platform drops it the alarm at the next five-minute mark picks the work up.</p>
+</ex-card>
+<p><strong>One thing the report surfaced that I must not gloss over.</strong> Your 15 November rule says messages never arm the alarm. Since your 20 and 21 November message decisions, a message's 15-minute deadline (telling the sender "delivered, not seen" or "not confirmed") is a timed item that does arm it, and pull request 386 kept that. I read your later decisions as requiring it: something has to fire at the deadline when no event comes. Delivering a message still never waits on the alarm. Say if that reading is wrong.</p>
+
+<h2 id="repair">Engine repair by a person</h2>
+<p>Central has four administration routes for the engine: health, the list of retired work, retry and discard. The builder found that sign-in has no permission, relay or signed route for any of them, so no signed-in person can reach them today. Central was built knowing this: its code says the last two refuse until sign-in maps the permission. I found no sentence of yours saying a person should reach them through sign-in.</p>
+
+<ex-card id="decided-6-engine" title="Choice 6 · Decided: yes, you reach engine health, retired work, retry and discard through sign-in" tone="decision" tag="You decided · 23 November" pick>
+  <p>You selected "Yes, after the approval routes", and asked: "what does approvals have to do with this though? why are they blocked with approvals? explain more please".</p>
+  <p><strong>Nothing, and they are not blocked.</strong> I wrote "after" only because sign-in's one builder was on the approval routes. The two are independent. I have asked the Sign-in Lead to plan it in parallel.</p>
+  <p><strong>What these four are.</strong> Central's engine is the part that runs timed work: wakes, schedules, message deadlines, approval timeouts. When one item fails repeatedly the engine stops retrying it and sets it aside as "retired", so one bad item cannot block the rest. The four routes are how a person looks after that: <em>health</em> shows whether the engine is running and how much is waiting; <em>retired</em> lists the items set aside and why; <em>retry</em> puts one back; <em>discard</em> drops one for good. They exist at central and are tested. What is missing is sign-in's side: a permission for retry and discard, four signed routes, and CLI commands. They have nothing to do with approving an agent's request; "administration" here means looking after central, and retry and discard keep your step-up rule.</p>
+  <p><strong>Who holds them (a Lead call you can widen with one line):</strong> the owner only. Your "any member" answer was about approving requests, not about repairing central, so the Sign-in Lead and I kept repair with the owner.</p>
+</ex-card>
+
+<h2 id="know">Three things to know, with nothing to answer</h2>
+
+<ex-card id="know-time-floor" title="Central stores one new value for approvals: a time floor" tone="decision" tag="Lead decided">
+  <p>Pull request 384 adds one row per organization holding the latest time central has applied an approval at. Without it, a server clock that moved backwards could turn a timed-out request back into a waiting one. The review required it. It is an ordinary table with a key and a foreign key; no check constraint, no trigger. It is the same kind of thing as Choice 5, and I allowed this one because it guards a wrong answer, not a timing. Say so if you want it out.</p>
+</ex-card>
+
+<ex-card id="know-adopted" title="Stepping over an adopted session is not built yet" tone="decision" tag="Lead decided">
+  <p>Your rule (D12): a session outside the Router is allowed for messaging and can never act as you. Central has no record of such sessions yet, because adopting them is not built. So the chain has nothing to step over today. It reads one closed fact per session, live or ended, and the code will not compile when adoption adds a third kind until someone decides it there.</p>
+</ex-card>
+
+<ex-card id="know-list" title="The approval list does not show which session asked" tone="decision" tag="Lead decided">
+  <p>The stored view of a request has no field for the asking session, and I ruled against adding storage for it inside this unit. Opening one request shows everything the view has. If you want the asker on the list, it is one field added to the stored view, as its own small change.</p>
+</ex-card>
+
+<h2 id="notes">About this page</h2>
+<ul>
+<li>Your words are quoted with spelling corrected and the meaning kept.</li>
+<li>Your answers are recorded in the two contracts signed this morning by the Sign-in Lead and the Mac Lead, and were sent to the builders and both Leads the same hour.</li>
+<li>Answer on the page, or tell me in the session; either way I record it as a typed decision and change the one table.</li>
+</ul>
+</ex-document>
+</body>
+</html>

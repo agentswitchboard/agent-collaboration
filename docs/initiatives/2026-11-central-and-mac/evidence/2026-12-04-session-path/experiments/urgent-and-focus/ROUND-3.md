@@ -1,0 +1,19 @@
+# A third assignment: two cheap tricks the library comparison does not cover
+
+First, the rule that cut off five Sol turns tonight: **call no MCP tool** (no deepwiki, no mcp__ anything); a tool call that asks for approval ends your turn. Use the shell, the cargo registry and the vendored source. The owner is asleep and asked for work to run through the night: decide reversible things yourself, record them, and do not end your turn at a milestone.
+
+Your race result is accepted: I reran the guarded tests (6 pass; each guard removed fails) and the deciding cells (quinn 10,967 stock, 438 rebind, 100 cold, 50 resumed; quiche BBR v2 462, 100, 51; after 100 ms the old path wins at 25). It is on the report with your matrix, under "What the library comparison leaves out". Thank you for the "where it loses" cases; they changed the recommendation from "race" to "keep the old one while it moves, try one fresh one when the route changed or nothing moves".
+
+Two options from the challenger's round 7 (/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/practices-research/2026-12-04-breadth/challenger/ROUND-7.md, rows 6 and 7) are still nobody's. Both fit your in-process harness on an injected clock, on both libraries.
+
+## Part A. Starting bet: **on a focus change, opening a fresh stream that is born at its final rank and cancelling the abandoned work beats re-ranking streams that already hold data, in both libraries, and makes quinn's stale priority irrelevant.**
+Tonight's facts (rerun by the Lead): in quiche a promoted stream fills the very next packet; in quinn 1,297 old bytes go first, and 6,000 more if a middle-ranked stream is waiting (/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-quiche/tables/protocol-probes.md). Test, with the high lane continuously busy and one chosen packet lost: (1) re-rank the existing stream; (2) open a new stream at the final rank, continue from the receiver's applied position, reset the old one; (3) as 2 but leave the old one to drain. Churn focus A to B to A to C at 100 ms spacing. Measure time to the first useful byte of the new view and to current, bytes wasted on cancelled work, how many streams still count against the peer's limits, and whether a hole can appear (the receiver must never show a gap or a repeat: use your applied-position guard and show it failing when removed). Say what stream-count limits it hits at 32 and 64 sessions.
+
+## Part B. Starting bet: **sending the few small urgent things twice, a few milliseconds apart, is worth more to the person on a lossy phone link than any congestion controller: the interrupt, the focus message, the first window after a return.**
+Test on your burst-loss phone link and a deeper-loss one: one copy against two copies spaced 10, 30 and 100 ms, and against two-data-plus-one-parity if that is quick. Same total byte budget noted. The interrupt is safe to repeat only with its original action id and intended turn: reuse your action guard and show it. Measure time until the machine has acted on it and the phone knows, at the typical and worst 1 in 100 over at least 200 seeded trials (your clock is injected, so this costs no real time), and the bytes spent. Find where it does nothing (a burst longer than the spacing; a full queue).
+
+## Lateral
+Is there a third cheap trick in the same family that neither the challenger nor I named? If one costs under half an hour to try in your harness, try it.
+
+## Return
+/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-transport/round3/: predictions.md first, then FINDINGS.md with the verdict on each bet first, what it changes in the design, then tables. Label statements OBSERVED, SOURCE, INFERRED or UNRESOLVED. A short message to the Lead when written.

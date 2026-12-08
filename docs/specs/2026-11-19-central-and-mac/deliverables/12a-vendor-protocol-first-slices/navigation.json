@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "Home", "href": "index.html", "icon": "folder" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Schema Lead's design and delivery plan", "description": "Links to the documents in the Schema Lead's worktree.", "icon": "book-open", "target": { "page": "home", "fragment": "documents" } }
+  ]
+}

@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Every TUI command: what works with M3, with M4, and what is refused</title>
+<meta name="demistify-records" content="./records.generated.js">
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>Every TUI command: what works with M3, with M4, and what is refused</h1>
+<p>Written on 6 December 2026, for <a href="../2026-11-session-stream/m4-driving.html">M4 · Driving</a>. You said: "I need to actually use the TUI, so it needs to be functional."</p>
+
+<ex-callout title="Provisional design, 6 December" tone="risk">
+  <p>Converging; not ready to build from. Your decisions of 6 December are in. M4's scope waits on D22 to D27 (which TUI commands join M4); building also waits on D46 (a stop when the disk cannot write), your yes on five homes, the compiled app with real agents on two Macs, and Central pieces not designed yet. Reviewed independently throughout 6 December; each pass and its verdict are in the work log.</p>
+</ex-callout>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>When M3 is done you can open, read, scroll, switch, search, copy and change how the screen looks.</p>
+  <p>M4 as designed adds Enter, the queue, stop, approvals and questions, and rename and fork where the agent can (your D42).</p>
+  <p>Still missing for daily use unless you choose them below: a new session, the pickers, skills and slash commands, attachments, compact, and transcript copy and export. Rewind is later: you moved it to a later milestone; in M4 undo, redo and revert are refused with a notice.</p>
+</ex-callout>
+
+<h2 id="picture">Five families</h2>
+<ex-mermaid id="tui-command-families" label="The TUI's commands in five families, stacked, with a count in each"><script type="text/plain">
+flowchart TB
+  works["Works with M3<br/>19"]
+  drive["Works with M4<br/>as designed or decided<br/>7"]
+  needed["Needed for daily use<br/>your choices<br/>12"]
+  refused["Refused, hidden<br/>or later<br/>7"]
+  danger["Dangerous:<br/>hidden or refused<br/>12"]
+  works --- drive --- needed --- refused --- danger
+  class works slot5
+  class drive slot2
+  class needed slot4
+  class refused slot3
+  class danger slot1
+</script></ex-mermaid>
+<p>Each number counts the rows of that family's table below; a few rows group several keys. The rows come from the project's earlier map of 48 commands, updated with Sol's newer reading of the pinned TUI source; where the two differ, Sol's reading is used. Rename and fork are counted with M4 (your D42); undo and redo with refused or later (your D28).</p>
+
+<h2 id="works-m3">Works with M3</h2>
+<details>
+<summary>19 commands that work once M3 is done</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Command</th><th>What it does</th><th>With M3</th><th>With M4</th></tr></thead>
+<tbody>
+<tr><td>Switch session · ctrl+x l, /sessions /resume /continue</td><td>Lists sessions and opens one</td><td>Works: the sessions you may read, from Central</td><td>Same</td></tr>
+<tr><td>Open session or project · ctrl+o, /open /project /projects</td><td>Opens a session or project</td><td>Works for sessions you may read</td><td>Same</td></tr>
+<tr><td>Moving through the transcript · page, line, first, last, latest</td><td>Scrolls and jumps</td><td>Works</td><td>Same</td></tr>
+<tr><td>Jump to message · ctrl+x g, /timeline</td><td>Filters the messages already loaded; a deep search hit opens through our plugin's page (<a href="m3-part-3-shim-and-plugins.html#search">part ③</a>)</td><td>Works</td><td>Same</td></tr>
+<tr><td>Search inside sessions · our plugin's command</td><td>Finds words across your sessions</td><td>Works, through our plugin</td><td>Same</td></tr>
+<tr><td>Copy last assistant message · ctrl+x y, /copy</td><td>Copies text</td><td>Works</td><td>Same</td></tr>
+<tr><td>Copy session ID · palette</td><td>Copies the session's id</td><td>Works; should copy the Router's id, not the screen's</td><td>Same</td></tr>
+<tr><td>Close tab · Reopen closed tab · ctrl+x w, ctrl+shift+t</td><td>Tabs</td><td>Works</td><td>Same</td></tr>
+<tr><td>Hide sidebar · ctrl+x b</td><td>Display</td><td>Works</td><td>Same</td></tr>
+<tr><td>Verbosity · palette</td><td>Display</td><td>Works</td><td>Same</td></tr>
+<tr><td>Switch theme · /themes</td><td>Display</td><td>Works</td><td>Same</td></tr>
+<tr><td>Open settings · /settings</td><td>Screen settings</td><td>Works; writes to our own profile</td><td>Same</td></tr>
+<tr><td>Open editor · ctrl+x e, /editor</td><td>Edits the prompt in an editor</td><td>Works</td><td>Same</td></tr>
+<tr><td>View status · ctrl+x s, /status</td><td>Shows the connection's status</td><td>Works; shows what the shim reports</td><td>Same</td></tr>
+<tr><td>View debug info · /debug</td><td>Screen information</td><td>Works</td><td>Same</td></tr>
+<tr><td>Toggle console · palette</td><td>Screen console</td><td>Works</td><td>Same</td></tr>
+<tr><td>Plugins · /plugins</td><td>Lists plugins</td><td>Works: lists our bundled plugins</td><td>Same</td></tr>
+<tr><td>Help · /help</td><td>Help text</td><td>Works; the text describes OpenCode</td><td>Same</td></tr>
+<tr><td>Exit · ctrl+c, ctrl+d, /exit /q /quit</td><td>Leaves the app</td><td>Works; its exit line names the wrong product</td><td>Same</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+
+<h2 id="works-m4">Works with M4 as designed or decided</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Command</th><th>What it does</th><th>With M3</th><th>With M4</th></tr></thead>
+<tbody>
+<tr><td>Send a prompt · Enter</td><td>Starts a turn or steers the running one</td><td>Refused with a notice (M3 reads)</td><td>Send now (your <a href="decisions.html#D20">D20</a>): starts a turn, or steers the running one</td></tr>
+<tr><td>Queue a prompt · ctrl+x enter; the waiting list's send now, delete, pull back</td><td>Holds a prompt until the turn ends</td><td>Refused with a notice</td><td>Works: the Router holds the queue</td></tr>
+<tr><td>Stop · Escape twice</td><td>Stops the running turn</td><td>Refused with a notice</td><td>Works: our plugin names the turn; the Router stops only that turn</td></tr>
+<tr><td>Answer an approval · once, always, reject</td><td>Lets the agent go on or not</td><td>Shown by our status line; answered in Central</td><td>Works in the TUI, answered through Central; "always" only when offered</td></tr>
+<tr><td>Answer a question · Enter, 1 to 9</td><td>Answers the agent's question</td><td>Shown by our status line</td><td>Works, the same path as approvals</td></tr>
+<tr><td>Rename session · ctrl+r, /rename</td><td>Sets the session's title</td><td>Refused with a notice</td><td>In M4 (your D42): the Router's own title (<a href="#three">below</a>)</td></tr>
+<tr><td>Fork session · /fork, the message menu</td><td>Starts a new session from this one</td><td>Refused with a notice</td><td>In M4 (your D42) where the agent can; otherwise refused with the reason</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="needed">Needed for daily use: your choices</h2>
+<p>Needed for a usable TUI and not yet in M4: each family is one of your choices <a href="#choices">below</a>.</p>
+<details>
+<summary>12 commands that M4 does not deliver unless you choose them</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Command</th><th>What it does</th><th>With M3</th><th>With M4</th></tr></thead>
+<tbody>
+<tr><td>New session · ctrl+x n, /new</td><td>Starts a session with its agent, folder and settings</td><td>Refused with a notice</td><td>Your choice (<a href="#choices">D22</a>)</td></tr>
+<tr><td>Clear session · /clear</td><td>The same as a new session</td><td>Refused with a notice</td><td>Your choice (D22)</td></tr>
+<tr><td>Switch model · ctrl+x m, /models</td><td>Picks the model for the next prompt</td><td>Shows the session's one model</td><td>Your choice (D23)</td></tr>
+<tr><td>Switch model variant · ctrl+t, /variants /effort /thinking</td><td>Picks effort or thinking</td><td>Refused with a notice</td><td>Your choice (D23)</td></tr>
+<tr><td>Switch agent or mode · ctrl+x a, shift+tab, /agents</td><td>Picks the agent or its mode</td><td>Refused with a notice</td><td>Your choice (D23)</td></tr>
+<tr><td>Skills · /skills</td><td>Adds a skill to the prompt</td><td>Refused with a notice</td><td>Your choice (D24)</td></tr>
+<tr><td>Slash commands the agent provides</td><td>Runs the agent's own command</td><td>Refused with a notice</td><td>Your choice (D24)</td></tr>
+<tr><td>Mention a file, agent or skill · @</td><td>Finds a file on the session's Mac</td><td>Refused with a notice</td><td>Your choice (D25)</td></tr>
+<tr><td>Attach an image or file · paste</td><td>Sends it with the prompt: up to 32 file paths per paste, images and PDF only, 20 MiB per paste (read in source)</td><td>Refused with a notice</td><td>Your choice (D25). Whatever M4 sends goes in pieces, only when it fits (D18; <a href="../2026-11-session-stream/m4-driving.html#large-prompts">what fits</a>)</td></tr>
+<tr><td>Compact session · ctrl+x c, /compact</td><td>Shortens the agent's context</td><td>Refused with a notice</td><td>Your choice (D26), where the agent can</td></tr>
+<tr><td>Copy session transcript · palette</td><td>Copies the whole session</td><td>Refused with a notice</td><td>Your choice (D27)</td></tr>
+<tr><td>Export session transcript · ctrl+x x, /export</td><td>Saves the whole session</td><td>Refused with a notice</td><td>Your choice (D27)</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<p>Each of these costs a Router port, a capability check per agent, a link request and result, shim events, and a check in the compiled app for each agent.</p>
+
+<h2 id="refused">Refused or hidden</h2>
+<h3 id="dangerous">Dangerous if they silently do nothing</h3>
+<p>A command here that silently does nothing, or acts on this Mac instead of the session's Mac, could run a shell or change files in the wrong place, or leave you believing a credential, a folder or a session changed when it did not.</p>
+<details>
+<summary>12 commands, hidden or refused with a notice</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Command</th><th>What it does</th><th>With M3 and M4</th></tr></thead>
+<tbody>
+<tr><td>Shell mode · ! in the composer</td><td>Runs a command outside the agent</td><td>Refused with a notice (no way was found to hide it)</td></tr>
+<tr><td>Terminal · open, select, close</td><td>A terminal in the TUI</td><td>Hidden</td></tr>
+<tr><td>Ask a side question · /btw</td><td>OpenCode's own model call</td><td>Hidden</td></tr>
+<tr><td>Manage workspaces · /worktrees</td><td>Creates, moves or deletes worktrees</td><td>Hidden</td></tr>
+<tr><td>Change working directory · /cd</td><td>Moves the session's folder</td><td>Hidden</td></tr>
+<tr><td>Delete a session · in the session picker</td><td>Removes the session</td><td>Refused with a notice</td></tr>
+<tr><td>Connect an integration · /connect</td><td>Provider credentials and sign-in</td><td>Hidden, with the "Getting started" panel</td></tr>
+<tr><td>MCP servers · /mcps</td><td>Connects or disconnects servers</td><td>Hidden</td></tr>
+<tr><td>Pair device · /pair /web</td><td>OpenCode's phone and browser pairing</td><td>Hidden</td></tr>
+<tr><td>Reload configuration · /reload</td><td>Reloads the profile</td><td>Hidden</td></tr>
+<tr><td>Restart and update the app</td><td>Restarts or updates OpenCode</td><td>Hidden</td></tr>
+<tr><td>Plugin management · update, check, disable</td><td>Changes plugins</td><td>Hidden</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<h3 id="refused-other">Refused, hidden or later</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Command</th><th>What it does</th><th>With M3 and M4</th></tr></thead>
+<tbody>
+<tr><td>View usage · /usage</td><td>Quota readings</td><td>Refused with a notice where there is no real data</td></tr>
+<tr><td>Usage statistics · /stats</td><td>OpenCode's own statistics page</td><td>Hidden</td></tr>
+<tr><td>Open diff viewer · /diff</td><td>Shows file changes</td><td>Hidden; could come back from file-change items later</td></tr>
+<tr><td>Subagent picker · down arrow</td><td>Opens child sessions</td><td>Only children we can authorize; otherwise hidden</td></tr>
+<tr><td>Open docs · palette</td><td>Opens OpenCode's website</td><td>Points at the wrong product; no way was found to hide it</td></tr>
+<tr><td>Undo · ctrl+x u, /undo; revert to here</td><td>Rewinds the session and its files</td><td>Refused with a notice in M4 (may also be hidden; hiding never replaces the refusal). A later milestone (your D28).</td></tr>
+<tr><td>Redo · /redo</td><td>Puts an undo back</td><td>Refused with a notice in M4 (may also be hidden; hiding never replaces the refusal). A later milestone (your D28).</td></tr>
+</tbody>
+</table>
+</div>
+<p>How a command is hidden without changing OpenCode: our profile's plugin list, what the shim answers, or our own plugin taking the command (read in source, not run yet).</p>
+
+<h2 id="three">Fork, rename and rewind</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Command</th><th>What the TUI does</th><th>What each agent can do today (read in source, not run)</th><th>What M4 delivers</th></tr></thead>
+<tbody>
+<tr><td><strong>Rename</strong></td><td>Sets the session's title</td><td>All three: the Router's own title for the session, kept in the Router and in Central's list; not the agent's native title</td><td>The TUI's rename, and the title on a second screen. Auto-generated titles and native rename are refused with the reason.</td></tr>
+<tr><td><strong>Fork</strong></td><td>Forks at a user message or whole, and opens the new session</td><td>Claude through ACP (the agents' protocol): a native fork in its local source, to be proven on a real session. Cursor: unknown. Antigravity: not advertised.</td><td>A fork where the agent can, with new ids and where it came from, in the same workspace and on the same Mac, registered with Central as a new session, needing read and drive. Otherwise refused with the reason.</td></tr>
+<tr><td><strong>Rewind</strong> (undo, redo, revert to here)</td><td>Changes files: restores them to before the message, puts them back, or cuts the history</td><td>No proven rewind. Claude's local source has checkpoints but no rewind call was found; Cursor and Antigravity: unknown.</td><td>Not in M4: moved to a later milestone (your D28). Undo, redo and revert to here are refused with a notice (they may also be hidden; hiding never replaces the refusal).</td></tr>
+</tbody>
+</table>
+</div>
+<ex-callout title="Rewind: later, by your decision" tone="decision">
+  <p>You said: "Rewind is less important than fork and rename and others, so you can push that to a later milestone." Rewind changes files, and no agent we drive offers a proven rewind today. In M4 the TUI's undo, redo and revert to here are refused with a notice; no rewind path is built.</p>
+</ex-callout>
+
+<h2 id="choices">Yours to decide</h2>
+<ex-section id="tui-open-decisions" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="tui-agent-decisions" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="tui-settled-decisions" title="You decided" holds="settled"></ex-section>
+
+<ex-section-item record="D22">
+  <ex-choice>
+    <ex-option data-option="in-m4"><template slot="summary">**Gain:** A new session from the TUI, with its agent, folder and settings.
+
+**Cost:** A Router port, a capability check per agent, a link request and result, shim events and a compiled-app check per agent. The new session is registered with Central in your workspace (your D43); /clear is the same command.</template></ex-option>
+    <ex-option data-option="later-refused-with-a-notice"><template slot="summary">**Gain:** M4 stays smaller.
+
+**Cost:** In M4 the TUI's entry is refused with a notice.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D23">
+  <ex-choice>
+    <ex-option data-option="in-m4"><template slot="summary">**Gain:** Choose the model, effort, agent and mode from the TUI.
+
+**Cost:** A Router port, a capability check per agent, a link request, shim events and a compiled-app check per agent.</template></ex-option>
+    <ex-option data-option="later-refused-with-a-notice"><template slot="summary">**Gain:** M4 stays smaller.
+
+**Cost:** The pickers are refused with a notice; the session keeps the model it has.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D24">
+  <ex-choice>
+    <ex-option data-option="in-m4"><template slot="summary">**Gain:** Skills and the agent's own slash commands from the TUI.
+
+**Cost:** A Router port, a capability check per agent, a link request, shim events and a compiled-app check per agent; the list comes from each agent.</template></ex-option>
+    <ex-option data-option="later-refused-with-a-notice"><template slot="summary">**Gain:** M4 stays smaller.
+
+**Cost:** Skills and slash commands are refused with a notice.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D25">
+  <ex-choice>
+    <ex-option data-option="in-m4"><template slot="summary">**Gain:** Attachments and @-file search on the session's Mac.
+
+**Cost:** A Router port, a capability check per agent, link requests, shim events and a compiled-app check per agent; plus a file search on the session's Mac, and uploads in pieces (your D18).</template></ex-option>
+    <ex-option data-option="later-refused-with-a-notice"><template slot="summary">**Gain:** M4 stays smaller.
+
+**Cost:** Attachments and @ mentions are refused with a notice; nothing is dropped silently.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D26">
+  <ex-choice>
+    <ex-option data-option="in-m4"><template slot="summary">**Gain:** Compact from the TUI, where the agent can.
+
+**Cost:** A Router port, a capability check per agent, a link request, shim events and a compiled-app check per agent; only where the agent can, and each agent compacts its own way.</template></ex-option>
+    <ex-option data-option="later-refused-with-a-notice"><template slot="summary">**Gain:** M4 stays smaller.
+
+**Cost:** Compact is refused with a notice.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D27">
+  <ex-choice>
+    <ex-option data-option="in-m4"><template slot="summary">**Gain:** Copy or export the whole transcript from the TUI.
+
+**Cost:** A Router port, a link request, shim events and a compiled-app check; the history must be complete and yours to read, never only its tail.</template></ex-option>
+    <ex-option data-option="later-refused-with-a-notice"><template slot="summary">**Gain:** M4 stays smaller.
+
+**Cost:** Copy and export of the whole transcript are refused with a notice.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D28">
+  <ex-choice>
+    <ex-option data-option="honest-refusal-until-an-agent-proves-it"><template slot="summary">**Gain:** The command path exists in M4; rewind turns on for an agent once it proves it.
+
+**Cost:** Until then undo, redo and revert to here are refused with "this agent cannot rewind".</template></ex-option>
+    <ex-option data-option="wait-for-the-sdk-harnesses"><template slot="summary">**Gain:** Nothing is built for rewind in M4.
+
+**Cost:** Undo, redo and revert to here are refused with a notice until a later milestone.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<p><strong>Still open, and where:</strong> which TUI commands join M4 (D22 to D27; <a href="#choices">the TUI commands page</a>); a stop when the disk cannot write (D46; <a href="../2026-11-session-stream/m4-driving.html#yours-disk-stop">the M4 page</a>); your yes on five proposed homes (<a href="../2026-11-session-stream/m3-m4-deliverables.html#yours">the deliverables page</a>).</p>
+
+<h2 id="sources">Builders' note: where this comes from</h2>
+<details>
+<summary>Sources, and what is not checked</summary>
+<ul>
+  <li>The project's earlier map, <a href="opencode-surface-map.html#commands">every command on the running screen</a> (48 commands, from a run of the TUI).</li>
+  <li>Sol's newer reading of the pinned TUI source (round 75): the five families, fork, rename and rewind. Read in source, not run.</li>
+  <li>Not checked: the compiled app; each agent's real fork, rename and rewind; which keys the person has re-bound.</li>
+</ul>
+</details>
+</ex-document>
+</body>
+</html>

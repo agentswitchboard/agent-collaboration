@@ -1,0 +1,90 @@
+{
+  "arm": "wide,coalesce,delta,up,bundle",
+  "seed": 29,
+  "exact": true,
+  "settled": {
+    "open": 749.400146484375,
+    "interrupt": 406.590576171875,
+    "recovery": 374.090087890625
+  },
+  "jointPass": true,
+  "open": {
+    "handshake": 322.85025,
+    "requestUp": 167.090087890625,
+    "server": 3.43603515625,
+    "responseDown": 527.973876953125,
+    "localPaint": 50.900146484375,
+    "bytes": 38208,
+    "load": [
+      6.751953125,
+      4.77685546875,
+      4.64794921875
+    ],
+    "heldPaintFromReadBody": null,
+    "flightGroups": [
+      {
+        "offset": 0,
+        "start": 1796457255679.518,
+        "last": 1796457255679.657,
+        "bytes": 38208,
+        "chunks": 31,
+        "atMs": 695.6181640625
+      }
+    ],
+    "remainderResident": null
+  },
+  "interrupt": {
+    "first": 89.6298828125,
+    "requestUp": 129.389892578125,
+    "replyFromKey": 350.78955078125,
+    "terminalFromKey": 350.8896484375,
+    "localObserved": 14.60009765625,
+    "localToPane": 55.699951171875,
+    "replyCopyWon": false,
+    "sentCopies": 0,
+    "quorumLoad": [
+      6.751953125,
+      4.77685546875,
+      4.64794921875
+    ],
+    "attemptsAtMachine": 1
+  },
+  "recovery": {
+    "first": 322.979248046875,
+    "probeAfterReturn": 293.114990234375,
+    "validationAfterProof": 10.900146484375,
+    "localPaint": 70.099853515625,
+    "mode": "bundled",
+    "records": 40,
+    "wireOperations": [
+      {
+        "op": "probe",
+        "id": 11,
+        "bytes": 785,
+        "rtt": 291.713167,
+        "sessionID": "ses_probeA0001",
+        "load": [
+          18.77587890625,
+          7.5302734375,
+          5.6318359375
+        ]
+      }
+    ],
+    "cue": 1796457271697.2,
+    "load": [
+      18.77587890625,
+      7.5302734375,
+      5.6318359375
+    ],
+    "skippedFailed": false,
+    "earlyCurrent": false
+  },
+  "liveMedian": 195.03662109375,
+  "relayLoss": {
+    "upstream": 4,
+    "downstream": 4,
+    "queueUp": 0,
+    "queueDown": 0
+  },
+  "quicClosed": []
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Decided: a Mac's id is a row in the Router's database</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D38">Back to the records</a></p>
+<h1>Decided: a Mac's id is a row in the Router's database</h1>
+<p data-design-record="link-calls/D38"></p>
+<ex-callout title="Superseded on storage DB by initiative/D110 (2026-12-04)" tone="changed">
+  <p><strong>Superseded on storage home:</strong> Under owner ruling <code>initiative/D110</code>, <code>machine_identity</code> (including <code>machine_id</code> and <code>enrollment_sealed</code>) and universal <code>session_credentials</code> live exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> wrapped by the Keychain/VM AES-256-GCM envelope key, leaving <code>machine_local.sqlite</code> queues-only with ZERO secrets and retiring the separate encrypted file store. Historical 22 November brief retained below.</p>
+</ex-callout>
+
+<ex-card id="c-d38" title="The machine id lives in the Router's database" tone="decision" tag="Owner selected · 22 Nov, to the Central Lead" pick>
+<p>"Its database is what I prefer. And the token agent receives should be keyed for that id, not replicated everywhere for authority with device login, right?"</p>
+<p>That is option C below, against my recommendation of A, and it replaces the decision I had made myself an hour earlier. The Router makes the machine id once and keeps it as a row in its own database. The credential from device login is kept once, in the Router's encrypted secret store, under that machine id and its enrollment, and copied nowhere else.</p>
+<p><strong>What follows, accepted:</strong> the change-over starts with an empty database, so each Mac gets a new id then and is enrolled again. That is your clean start. After that, anything that empties or replaces the database makes the Mac a new machine to central. A damaged or missing row on an enrolled Mac is a fault and is never quietly replaced by a new id.</p>
+</ex-card>
+<h2 id="decided">What you already decided</h2>
+<ex-card id="c-one" title="One id per Mac" tone="decision" tag="Owner selected · 18 Nov" pick>
+<p>Central knows a Mac by one machine id, and a session is named by machine id and session id (<a href="index.html#D28">D28</a>).</p>
+</ex-card>
+<ex-card id="c-kc" title="The credential lives in the Keychain" tone="decision" tag="Owner selected · 7 Nov" pick>
+<p>That is about the secret. The machine id is not a secret: it is sent in the open when the Mac asks to be enrolled.</p>
+</ex-card>
+
+<h2 id="facts">What the id has to do</h2>
+<ul>
+<li>It exists <strong>before</strong> the Mac is enrolled: the Mac sends it when it asks for a device code.</li>
+<li>It stays the same when the Mac is enrolled again after an enrollment ends. A new id would make central see a new Mac, with the old one left behind until someone removes it.</li>
+<li>A debug Router and the installed Router on the same Mac are two installs with two roots. Each has its own id, so a debug Router can enroll against staging.</li>
+</ul>
+<p>The Central Lead and the Sign-in Lead agreed between themselves that "the Router mints one id and keeps it in its own database". That sentence is theirs, not yours, and the Router's database is exactly what the change-over empties.</p>
+
+<h2 id="today">What exists today</h2>
+<ex-mermaid id="today-pic" label="What a Router keeps today, and what each survives" data-width="canvas"><script type="text/plain">
+flowchart TB
+  root["One Router root<br/>installed, or debug"]
+  ident["Identity files<br/>the Router's service id · made once at first start"]
+  secrets["Encrypted secret store<br/>key in the Keychain"]
+  db["The Router's database<br/>sessions, operations, inbox · starts empty at the change-over"]
+  root --> ident
+  root --> secrets
+  root --> db
+</script></ex-mermaid>
+<p>The Router already makes one durable id for itself at first start and keeps it in an identity file beside its other records, outside the database. On a fresh install it is made in the form sign-in requires for a machine id. On the two Macs running the old build it is in an older form, which sign-in would refuse; that does not matter here, because you told the Sign-in Lead on 22 November that nothing is deployed to production, testing is on a new staging installation only, and no history matters beyond the backup folder. A new install starts with a new root and a new id.</p>
+
+<h2 id="choice">The choice</h2>
+<ex-mermaid id="options-pic" label="Where the machine id lives under each option, and what makes it change" data-width="canvas"><script type="text/plain">
+flowchart TB
+  a["A · It is the Router's existing id<br/>nothing new is stored · changes only if the install's identity file is removed"]
+  b["B · A new identity file of its own<br/>one more small file · changes only if that file is removed"]
+  c["C · A row in the Router's database<br/>changes when a reset removes the row"]
+</script></ex-mermaid>
+<ex-choice id="machine-id-home" title="Where does the Router keep the Mac's one machine id?">
+<ex-option id="reuse" title="**A · The Router's existing id is the machine id** (recommended)">
+<template slot="summary">
+The id a fresh Router makes for itself at first start is the id it gives sign-in and central.
+
+- **Gain:** nothing new is stored. The Router has one identity, not two, and it is the first half of every session's name on both sides.
+- **Cost:** one value does two jobs: it is also what the Router uses to route locally today, until the old interfaces go. The enroll command checks the id is in the required form before it calls sign-in, and stops with a clear message if not.
+- **Who pays:** nobody now. If the two jobs ever needed different values, splitting them would be new work.
+</template>
+</ex-option>
+<ex-option id="own-file" title="**B · A small identity file of its own**">
+<template slot="summary">
+A second id, made once with the same create-once rule, in its own file outside the database.
+
+- **Gain:** the machine's identity at central and the Router's local routing id are separate and can change separately.
+- **Cost:** one more stored thing, and a place in the code where the Router's local id and its machine id are matched to each other, kept until the old local id is removed.
+- **Who pays:** the Mac line, to keep that match correct.
+</template>
+</ex-option>
+<ex-option id="database" title="**C · A row in the Router's database**">
+<template slot="summary">
+What the two Leads wrote down.
+
+- **Gain:** it sits with the Router's other state and is covered by whatever protects that.
+- **Cost:** the machine's identity follows the database's fate. A reset that removes the row makes the Mac a new machine to central: it needs enrolling again, and the old machine is left at central to be removed.
+- **Who pays:** you, at each such reset.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>I recommend A.</strong> Nothing new is stored and the Router has one identity. This recommendation moved twice today, and you should know why. I first recommended A. The Sign-in Lead's review said the existing id is refused on today's two Macs and is old state, so I changed to B. You then told the Sign-in Lead that only fresh staging installs matter and nothing old is carried, and it withdrew both objections: on a fresh root the id is in the required form and there is no old state. What remains is only that one value does two jobs for a while, which I accept. The Central Lead has no reason for a separately made value.</p>
+
+<h2 id="limits">What none of the three does</h2>
+<ul>
+<li>A fresh install always has a fresh id. Losing the whole Router folder, or copying it to another Mac, is outside this choice: the first needs a new enrollment, the second must not be done.</li>
+<li>A damaged identity is a fault, never a reason to quietly make a new id. With A or B, the Router and the enroll command use the same create-or-read step in the same private folder, so enrolling can come before the Router's first start; once a Mac is enrolled, both refuse to run with a missing or damaged id, and check that the stored enrollment and central's welcome name that exact machine.</li>
+<li>With A, the Router's local addresses and its identity at central change together for as long as the local id is still in use.</li>
+</ul>
+
+<h2 id="waits">What waits, and what does not</h2>
+<p><strong>Waits on this choice:</strong> the enrollment client, the second of six build steps for the Mac's connection. <strong>Does not wait:</strong> the types of both seams, and the link driver, which only needs "an id" handed to it.</p>
+</ex-document>
+</body>
+</html>

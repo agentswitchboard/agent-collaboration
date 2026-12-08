@@ -1,0 +1,118 @@
+Change Profiles Window settings in Terminal on Mac - Apple Support
+Apple
+Store
+Mac
+iPad
+iPhone
+Watch
+Vision
+AirPods
+Home
+Entertainment
+Accessories
+Support
+0 +
+Terminal User Guide
+macOS 27 Golden Gate
+macOS Tahoe 26
+macOS Sequoia 15
+macOS Sonoma 14
+macOS Ventura 13
+macOS Monterey 12
+macOS Big Sur 11.0
+macOS Catalina 10.15
+macOS Mojave 10.14
+macOS High Sierra
+Select version:
+macOS 27 Golden Gate
+macOS Tahoe 26
+macOS Sequoia 15
+macOS Sonoma 14
+macOS Ventura 13
+macOS Monterey 12
+macOS Big Sur 11.0
+macOS Catalina 10.15
+macOS Mojave 10.14
+macOS High Sierra
+Modifying this control will update this page automatically
+Search this guide
+Clear Search
+Table of Contents
+Terminal User Guide
+Welcome
+What is Terminal?
+Get started
+Work in Terminal windows
+Open or quit Terminal
+Open new Terminal windows and tabs
+Execute commands and run tools
+Specify files and folders
+Redirect Terminal input and output
+Correct typing errors
+Drag items into a Terminal Window
+Use window groups
+Customize Terminal
+Change settings
+Use profiles to change the look of Terminal windows
+Specify default and startup Terminal window profiles
+Set an audio or visual alert
+Limit the number of scrollback rows
+Import and export Terminal profiles
+Use automation and scripts
+Intro to shell scripts
+Make a file executable
+Script management with launchd
+Automate tasks using AppleScript and Terminal
+Keyboard shortcuts
+Copyright and trademarks
+Change Profiles Window settings in Terminal on Mac
+Use Window settings in Terminal to change the title, size, scrollback limit, and other behaviors for a Terminal window profile .
+To change these settings in the Terminal app on your Mac, choose Terminal &gt; Settings, click Profiles, select a profile, then click Window.
+Note: The settings you choose in this pane apply only to the profile you select. They don’t apply to the Terminal app in general.
+Open Terminal for me
+Option
+Description
+Title
+To change the title of a Terminal window, enter a name in the field.
+Use the title option checkboxes to select the information that appears in the title bar of a Terminal window.
+Working directory or document: Displays the working directory or document name.
+Path: Displays the directory or document path.
+Active process name: Displays the active process name.
+Arguments: Displays the arguments.
+Shell command name: Displays the name of the running shell command.
+Profile name: Displays the name of the window’s profile.
+TTY name: Displays the terminal name.
+Dimensions: Displays the size of the window.
+Command key: Displays the command key you can use to make the window active.
+Window Size
+To set the width and height of a Terminal window, enter the number of columns and rows you want.
+Smooth resize: When checked, new Terminal windows can be resized freely and include space below their last line. This setting allows windows to be tiled in more arrangements. See Use apps in Split View .
+Scrollback
+To set a limit to the number of rows in the Terminal window that you can scroll back through, click “Limit number of rows to,” then enter the new limit.
+Resume
+Change window restore options.
+Restore text when reopening windows: Restores the text from a previous app session so you can continue where you left off.
+Limit number of restored rows to: Sets the number of rows to restore when a window is reopened.
+Insert bookmark after restored text: Inserts a bookmark after the restored rows to help you quickly find and navigate to it.
+Note: These restore options are ignored if “Close windows when quitting an application” is turned on in System Settings. See Change Desktop & Dock settings .
+Minimized Windows
+To display information about minimized windows in the Dock, select “Display status and current contents in the Dock.”
+See also Change the title shown in a Terminal window on Mac Limit the number of scrollback rows in Terminal on Mac
+Helpful?
+Yes
+No
+Character limit:
+250
+Please don’t include any personal information in your comment.
+Maximum character limit is 250.
+Submit
+Thanks for your feedback.
+Apple Footer
+
+Apple
+Support
+Terminal User Guide
+Change Profiles Window settings in Terminal on Mac
+United States
+Copyright © 2026 Apple Inc. All rights reserved.
+Privacy Policy Terms of Use Sales and Refunds Site Map

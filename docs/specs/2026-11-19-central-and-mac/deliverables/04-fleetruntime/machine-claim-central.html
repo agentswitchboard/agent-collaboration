@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Machine claim: central's half</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="index.html">Back to this set's home</a></p>
+    <h1>Machine claim: central's half</h1>
+    <p>Program design, written by the central Lead on 20 November 2026. The other half is the Sign-in Lead's: <a href="signin-machine-claim.html">the claim row and its rules</a>. The two are reviewed together.</p>
+
+    <ex-callout title="Superseded on 20 November" tone="risk">
+      <p><strong>This page is history. Nothing is built from it.</strong> You ruled: "a machien cannot move to another organization". And: "you get rid of the mahcine then reregister.  orgnization are silos". Organizations are separate and nothing on the server compares them, so there is no claim, no question to central and no fence. Central changes nothing. What replaces it is on <a href="decisions.html#claim-no-move">the decisions page</a>.</p>
+    </ex-callout>
+    <ex-callout title="Where this page stood before that ruling" tone="tldr">
+      <p><strong>Draft, second version. Re-reviewed on 20 November and still not sound: 4 blockers. Nobody builds from this page. It is not corrected yet.</strong> The fence does close the late-approval case the first review found. What the second review found (<code>codex-router.collab-improvements/tmp/2026-11-19-unravel/machine-claim-review-2.md</code>):</p>
+      <ul>
+        <li><strong>The fence refuses old calls but leaves the old enrolment standing.</strong> After a machine moves from A to B, A's row is untouched. If the claim later returns to A, an old login of A's could work again. Whether that is allowed depends on what "enrolled in one organization" means, which is yours to say: it is the open question on <a href="decisions.html#claim-enforce">the decisions page</a>.</li>
+        <li><strong>A check that is abandoned can leave a healthy holder retrying for ever.</strong> Sign-in's half.</li>
+        <li><strong>"Retry" during a check can use up a one-time device code.</strong> Sign-in's half.</li>
+        <li><strong>Turning the gate on is not designed.</strong> Starting both sides empty is recorded as your decision, but not how old traffic is stopped first, or what happens if one side is later restored from a backup. Both halves.</li>
+      </ul>
+      <p>History of this version:</p>
+      <p>The first version said central needs only one read and writes nothing. An independent review of both halves on 20 November found the design not sound, with 5 blockers (<code>codex-router.collab-improvements/tmp/2026-11-19-unravel/machine-claim-review.md</code>). The decisive one: the sign-in service checks its claim row and then sends an approval to central, and between those two steps another organization can take the claim. Nothing the sign-in service keeps can call back a message it has already sent. So central has to refuse the late one itself.</p>
+      <p>This version adds that: <strong>a small fence in each organization's store.</strong> The calls still go one way, from the sign-in service to central. The copy of the Sign-in Lead's page beside this one is the version that was reviewed; its revision to the fence is being written.</p>
+    </ex-callout>
+
+    <h2 id="ruling">What you ruled</h2>
+    <aside class="design-item" id="D1" data-design-item="decision" data-authority="owner-words" data-source="decisions.html#claim; Lead work log entries-lead-e69c260f.jsonl, row 131, 20 November 2026 (chat)">
+      <p>One machine may not be enrolled in two organizations at once.</p>
+      <blockquote>no it may not, but how we ensure this /  only by the router righ?</blockquote>
+    </aside>
+    <p>You then asked for the most decoupled way, and whether the private link the sign-in service already has to central is the easy one. Keeping the claim with the sign-in service and the calls one-way is the two Leads' proposal, not yet your decision.</p>
+    <aside class="design-item" id="D2" data-design-item="decision" data-authority="author">
+      <p>The claim is kept by the sign-in service; the calls stay one-way; and each organization's store keeps a fence so that a call the sign-in service sent before a claim moved cannot take effect after it. Agreed between the central Lead and the Sign-in Lead on 20 November after the review. Not re-reviewed.</p>
+      <p>What would reopen it: a way for an enrolment to become grantable that passes neither the claim row nor the fence.</p>
+    </aside>
+
+    <h2 id="today">Today: where an enrolment can change, and where it cannot be seen</h2>
+    <p>Read on main at <code>c6c2b13c5</code>. Both hosts mount one shared router for the sign-in service's private link (<code>crates/collaboration-central-core/src/organization_signin_http.rs</code>, lines 25 to 63). It carries three entries for setting an organization up, the device-login decision, the machine-token decision, and eight admin operations of which one revokes an enrolment.</p>
+    <p>The two decisions share one shape (<code>machine_login_plans.rs</code>, lines 14 to 70; I read it). Each takes the store's central turn, samples the time inside the turn, reads the enrolment rows, decides from the rows and the time, and writes one guarded batch or nothing. So inside one store, two of them never overlap.</p>
+    <ex-mermaid id="today-decision" data-width="canvas" label="TODAY, on main. How one organization's store answers a device-login or machine-token decision"><script type="text/plain">
+flowchart LR
+  a[Sign-in service<br/>calls the<br/>private link]
+  b[Take this<br/>store's<br/>central turn]
+  c[Sample the<br/>time, inside<br/>the turn]
+  d[Read this<br/>machine's rows,<br/>decide from the<br/>rows and the<br/>time only]
+  f[Write one<br/>guarded batch,<br/>or nothing]
+  g[Release the<br/>turn, answer,<br/>run completion]
+  a --> b --> c --> d --> f --> g
+  class a slot6
+  class b,c,d,f,g slot1
+</script></ex-mermaid>
+    <p>Three things on main limit what any claim can promise. The first two are from the review's reading of main, with file and line there; I have not read those files myself.</p>
+    <ul>
+      <li><strong>The turn orders what is inside one store. It does not order what is still on its way to it.</strong> A call the sign-in service sent a moment ago can arrive after a later one.</li>
+      <li><strong>Some things never pass the sign-in service.</strong> A Router that already holds a valid token connects, reconnects and renews with central directly. A token lasts at most ten minutes after the grant that issued it. And an organization's standing can become valid again and make its existing rows usable without any new approval.</li>
+      <li><strong>An ending that is only a matter of time is not written down.</strong> An approval past its code's deadline, or an enrolment idle for 30 days, still reads "approved" or "enrolled" until the next token request touches it. If the store's clock stepped back, the same row could be granted again. I read the two comparisons (<code>machine_token_decision.rs</code>, lines 42 to 43 and 76 to 81).</li>
+    </ul>
+    <p>The private link has no per-call proof of who is calling. It trusts where the call comes from: on Cloudflare a private Worker reached only through the sign-in service's binding, on the self-hosted host a socket only the Router's own user can open (the review's reading). This design therefore requires that the sign-in service is the only caller of that link.</p>
+
+    <h2 id="question">The fence, and the question that raises it</h2>
+    <p><strong>PROPOSED.</strong> The sign-in service's claim row carries a version that goes up each time the row changes. Central keeps, for each machine in each organization's store, the highest version it has been told about. That is the fence.</p>
+    <ex-mermaid id="fence-flow" data-width="canvas" label="PROPOSED. Organization B's owner approves a machine that A holds, while an older call for A is still on its way"><script type="text/plain">
+sequenceDiagram
+  participant S as Sign-in service (claim row)
+  participant A as Central, A's store
+  participant B as Central, B's store
+  Note over S: row says A holds M, version 7.<br/>An approval for A was sent carrying 7<br/>and has not arrived yet
+  S->>S: B asks. Row becomes "checking", version 8
+  S->>A: question for M, carrying 8
+  A->>A: one batch under A's turn:<br/>raise M's fence to 8, read M's rows
+  A-->>S: not live
+  S->>S: row says B holds M, version 9
+  S->>B: device-login decision carrying 9
+  B-->>S: approved
+  Note over A: the old approval for A arrives, carrying 7
+  A-->>S: refused: 7 is below the fence 8.<br/>Retryable, and nothing is written
+  S->>S: A no longer holds M: the approver is told so
+</script></ex-mermaid>
+    <ex-code title="PROPOSED. The new table, in each organization's store" lang="sql"><script type="text/plain">
+CREATE TABLE login_machine_claim_fences (
+    machine_id    TEXT PRIMARY KEY NOT NULL,   -- the Router's own id, a UUIDv7
+    fence_version INTEGER NOT NULL,            -- validated in Rust: never lowered
+    updated_at    TEXT NOT NULL
+);
+</script></ex-code>
+    <ex-code title="PROPOSED. The question and its answer, as closed variants" lang="rust"><script type="text/plain">
+/// Asked by the sign-in service about the organization that holds a claim.
+pub struct FenceAndReport {
+    pub organization_id: OrganizationId,
+    pub machine_id: MachineId,
+    /// The claim row's version when the sign-in service began checking.
+    pub claim_version: ClaimVersion,
+}
+
+pub enum ClaimFenceAnswer {
+    /// The fence is at this version, and a token could be granted for this
+    /// machine here at the sampled time. The claim stays.
+    Live,
+    /// The fence is at this version, and no row for this machine can be
+    /// granted at the sampled time. The claim may move.
+    NotLive,
+    /// The store already holds a higher fence. Nothing was written.
+    StaleQuestion { fence: ClaimVersion },
+}
+</script></ex-code>
+    <ul>
+      <li><strong>One batch.</strong> Under the store's turn, the question raises the fence and reads the rows in the same batch, so the answer and the fence describe the same moment.</li>
+      <li><strong>The fence only goes up.</strong> A question carrying the version already stored writes nothing and answers again from the rows, so a repeat is safe. A question carrying a lower version is told it is stale, so an old check cannot move a claim.</li>
+      <li><strong>Both existing decisions carry the claim's version</strong> as a new field, and each reads the machine's fence with the rows it already reads under the turn. A call whose version is below the fence is refused with a new answer of its own, working name <code>ClaimVersionStale</code>, and nothing is written.</li>
+      <li><strong>That refusal is retryable, not final.</strong> When the question answered "live", the claim stays with the same organization, and a token request that was already on its way carries the older version. It must go back to the sign-in service to be sent again with the current one. It must not end the Router's login.</li>
+      <li><strong>A store that cannot answer does not answer "not live".</strong> It fails with "service unavailable", as the two decisions do today, and the claim is held.</li>
+    </ul>
+    <p>The earlier version of this page promised a definite "no such organization" answer. That is withdrawn. On both hosts, asking a store about an organization opens or creates that store, and the completion step that follows can run due work (the review's reading). An organization whose store cannot give a stamped, valid answer is "unavailable": the claim is held. Main has no way to remove an organization that I or the reviewer found; if one is added, releasing that organization's claims belongs to it.</p>
+
+    <h3 id="mapping">How "live" is worked out</h3>
+    <p>Live means: at the sampled time, at least one row for this machine could be granted a token by the token decision, given a valid request and a working store. So the question uses the token decision's own checks, shared as code and not written out a second time.</p>
+    <ex-markdown id="mapping-table" label="Each candidate row, and whether it makes the machine live. The comparisons are main's, from machine_token_decision.rs; the generation rule is from the review's reading"><script type="text/markdown">
+| A row for this machine | Live? | The rule on main |
+| --- | --- | --- |
+| Approved, the time is before the code's deadline, and the approval was made at the machine's current generation | Yes | A first grant is allowed only before the deadline and only at the current generation |
+| Approved, the time is at or past the deadline | No. Nothing is written | The first grant is refused and the row lapses (`:76-93`) |
+| Approved, but at an older generation than the machine's | No | It can never be activated, although it still reads "approved" |
+| The active enrolled row, last grant less than 30 days ago | Yes | A refresh is granted (`:35-55`) |
+| The active enrolled row, last grant 30 days ago or more | No. Nothing is written | A refresh is refused and the row expires (`:42-43`) |
+| Lapsed, expired or revoked | No | Refused as not active (`:57-65`) |
+| No row at all for this machine | No | A token request with no enrolment is refused (`:26-28`) |
+</script></ex-markdown>
+    <p>A machine can have several rows in one organization: one active enrolment and more than one pending approval. The machine is live if any one of them is. That needs a read of every row for a machine together with the machine's own record; main's reads fetch by enrolment or by request today, so this read is new. A row that cannot be decoded is not "not live": the store fails and the claim is held.</p>
+    <p>A refused token request does not mean the machine is not live. A request with the wrong client, or for a row at an old generation, is refused while another row for the same machine is still live.</p>
+    <aside class="design-item" id="D3" data-design-item="decision" data-authority="author">
+      <p>An unused approval stops holding a machine at its code's deadline, and an idle enrolment after 30 days, at the moment another organization asks, without waiting for a token request to write "lapsed" or "expired". The fence is what makes that safe: once it is raised, the old row cannot be granted whatever the clock later says.</p>
+      <p>Cost: the old organization's row still reads "approved" or "enrolled" after the machine has moved. Its list has to show the last grant, and say that the machine has moved, so that reads plainly.</p>
+    </aside>
+
+    <h3 id="order">What the fence closes, and what it does not</h3>
+    <ex-markdown id="order-table" label="The review's cases against the fence"><script type="text/markdown">
+| Case | Without the fence | With it |
+| --- | --- | --- |
+| An approval or token request for A, sent before the claim moved, arrives after | It takes effect: two organizations can grant | Refused: its version is below A's fence |
+| A's clock steps back after A answered "not live" | The same row can be granted again | Refused: any call for A still carries a version below the fence, whatever the clock says |
+| A retry of an old call | The same as the first row | The same |
+| The question answered "live", and A's own request was on its way | Not affected | Refused once as stale, then sent again by the sign-in service with the current version |
+| The sign-in service crashes while checking | A stale "checking" row | The next check carries a higher version and raises the fence again; the earlier one's answer is stale |
+</script></ex-markdown>
+    <p><strong>What the fence does not do.</strong> It does not end the old organization's stored row, close its sockets, or withdraw a token already issued. With an answer of "not live" there is no row that can be granted, so a token that is still valid exists only if a clock was wrong; it lasts at most ten minutes. This design is about which organization can be <em>granted</em> a token for a machine. Whether your rule also has to cut off a credential or a connection that already exists, at the moment of the move, is a question for you when this comes back, not something this page settles.</p>
+    <aside class="design-item" id="A1" data-design-item="assumption" data-authority="author">
+      <p>The sign-in service is the only caller of central's private link, and every call it sends for a machine carries the claim row's version as it was when the call was allowed. The first is a deployment requirement to prove on both hosts. The second is the Sign-in Lead's half.</p>
+      <p>Depends on it: the whole of <a href="#order">this section</a>.</p>
+    </aside>
+
+    <h2 id="where">Where the code goes</h2>
+    <ex-markdown id="where-table" label="Each piece, on main today and after the FleetRuntime split"><script type="text/markdown">
+| Piece | Its one job | On main today | After the split |
+| --- | --- | --- | --- |
+| The fence table | One row per machine: the highest claim version this store was told | New migration, in central's migration set | `fleet-storage-schema`, with the others |
+| The liveness check | From the machine record, every row for the machine and the time: live or not. A pure function sharing the token decision's checks | New, in `organization_authority/machine_login/` | `fleet-machine-login` |
+| The fence check inside the two decisions | Refuse a call whose version is below the fence | A new first step in each decision, and the fence added to the rows they read | `fleet-machine-login` |
+| The question's entry | Take the turn, sample the time, raise the fence and read the rows in one batch, answer | New, in `machine_login_plans.rs`, beside the two there | `fleet-machine-login` |
+| The route | Decode, call the entry, encode | One more route in `organization_signin_router`, and one more path in the Cloudflare host's private list | The same router, mounted by both hosts |
+| The contract types | The request, the answer, the new field, the new refusal | New, in `identity_contract`, with schema files and mirror vectors as the two decisions have | `fleet-contracts` |
+</script></ex-markdown>
+    <p><strong>Turning it on.</strong> Until the sign-in service sends a version, the field is absent and central behaves as main does. Once the gate is on, a call with no version is refused. Where that switch is kept, and that it is turned on only at a cutover where the claim table and central's stores both start empty, is part of the decision that comes to you.</p>
+
+    <h2 id="failure">What can go wrong, and what happens</h2>
+    <ex-markdown id="failure-table" label="Failures on central's side"><script type="text/markdown">
+| What goes wrong | What central does | What the sign-in service does with it |
+| --- | --- | --- |
+| The store cannot be read or written, or an answer is lost | Fails: service unavailable | Keeps the claim, asks again with the same version, which is safe to repeat |
+| The fence was raised but the answer never arrived | The fence stays raised | The same. Calls for the holder with the older version are refused as stale until the sign-in service settles the row and sends the current version |
+| A stored row cannot be decoded | Fails: service unavailable. It does not guess | Keeps the claim |
+| The request names another organization than the store's own | Fails, as the decisions do | Keeps the claim |
+| The organization's standing is not valid, or it has no stamp | Fails: service unavailable | Keeps the claim. This can hold a machine until someone repairs or removes that organization |
+</script></ex-markdown>
+
+    <h2 id="checks">Planned checks, central's side</h2>
+    <p>All planned. Nothing has been run. Each uses controlled time and the existing pause points before and after the time sample; none depends on the wall clock.</p>
+    <ex-markdown id="checks-table" label="Each check, what is seen, and the wrong build that must fail it"><script type="text/markdown">
+| Check | What is seen | A wrong build that fails it |
+| --- | --- | --- |
+| The liveness check alone: every row of the table, with the time one millisecond before, at, and after each deadline, and the idle threshold at its exact second | The table's answer | One that uses "more than" where main uses "at least"; one that treats an old-generation approval as live |
+| Mixed rows: an expired newer approval beside a valid older one; an active enrolment beside pending approvals | Live when any one row is live | One that reads only the newest or only the active row |
+| The liveness check and the token decision over generated rows and times, with the expected answers at the boundaries fixed by hand | Live exactly when some valid token request would be granted | A build where the two drift apart. A shared wrong helper would pass this, which is why the boundaries are fixed by hand |
+| The late call: hold an approval for A after the sign-in service's check and before it reaches A; raise A's fence and let B be approved; release the held call | A refuses it as stale; A's rows are unchanged; only B can be granted | No fence. This is the review's first blocker, and a random sequence of whole steps cannot catch it |
+| The same with a held first grant, a held refresh, and a retry | The same | A fence checked on approvals only |
+| Clock steps back after "not live", then the old call arrives; and the same after the store is closed and reopened | Still refused | A fence kept in memory; an ending that rests on time alone |
+| The question answered "live", then the holder's older request arrives | Refused as stale and retryable; the Router's login is intact after the sign-in service sends it again | A final refusal |
+| The same question twice; a question with a lower version | The second writes nothing and answers the same; the lower one is told it is stale | A fence that can be lowered |
+| On both hosts, through the real private link | Every answer above, on each host | A route mounted on one host only |
+| A store with no stamp, or with standing that is not valid | Service unavailable; no fence row is written | One that answers "not live" |
+</script></ex-markdown>
+
+    <h2 id="limits">Limits</h2>
+    <ul>
+      <li>The machine id is chosen by the Router install. The claim stops one id being granted in two organizations. It does not stop a reinstalled Router, which has a new id.</li>
+      <li>One sign-in service with one database. Two separate sign-in deployments do not share claims.</li>
+      <li>A machine held by an organization whose store cannot answer stays held. There is no automatic release.</li>
+      <li>The claim protocol has no call from central back to the sign-in service. Central still fetches the sign-in service's public keys when it needs them to verify, as today.</li>
+      <li>The Router still has to use one organization at a time and drop its old credential. That is in the Mac Lead's set.</li>
+    </ul>
+
+    <h2 id="owner">What will come to you, once both halves pass review</h2>
+    <p>Not a choice yet. It is listed so you can see that it has grown since "one table and one read".</p>
+    <ul>
+      <li>A claim table in the sign-in service's database, and a small fence table in each organization's store in central.</li>
+      <li>A new field on the two existing decision calls, one new question, and one new retryable refusal.</li>
+      <li>When another organization may take a machine over: at an unused approval's deadline, and after 30 days idle.</li>
+      <li>Whether your rule also has to cut off a token or a connection that already exists when a machine moves.</li>
+      <li>That it is turned on only at a cutover where both sides start empty.</li>
+      <li>The other way to do it, a single registry in central, laid beside this one. Since central gets a table either way, that comparison has to be made honestly: the fence keeps every organization's store independent and keeps the claim with the sign-in service; a registry puts the claim in one shared central store that every organization's store calls.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

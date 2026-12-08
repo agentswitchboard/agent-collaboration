@@ -1,0 +1,7 @@
+# Predictions before opening the composed journey's findings
+
+- **INFERRED.** I expect the failure to come from the driver's address transition, path validation, or connection-ID handling. The decisive positive result is the same established connection and stream delivering the exact remainder and FIN after a changed local address, with both peers processing the raw path events.
+- **INFERRED.** If the replacement path is reachable and the peers have usable IDs, explicitly probing it, feeding packets on both address pairs until validation, then promoting it should continue the page. I expect some old-path packet loss or retransmission and a rebuilt congestion estimate when the network changes materially.
+- **INFERRED.** An immediate migration with old-path traffic cut can fail differently from a make-before-break transition. I will preserve that control and report it as a separate scenario if the corrected sequence needs both addresses alive.
+- **INFERRED.** A validated path and a successful migrate call alone will be insufficient evidence. If the pinned library still stalls while we continue driving all paths, process returned source/destination metadata and have complete spare-ID exchange, the harness-only bet fails.
+- **INFERRED.** Quinn should continue its established stream after the socket change on the same synthetic profiles. Its reference will expose recovery time and bytes resent even though its driver owns more of the path machinery.

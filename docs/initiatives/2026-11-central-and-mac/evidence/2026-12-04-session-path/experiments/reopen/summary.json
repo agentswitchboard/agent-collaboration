@@ -1,0 +1,1809 @@
+[
+  {
+    "run": "warm-default-suffix-LZHuDV",
+    "firstMs": 1576,
+    "authorityToCurrentLabelMs": 40,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 32,
+    "offlineRequests": 33,
+    "startupStatus": {
+      "200": 30,
+      "204": 0,
+      "400": 0,
+      "404": 2
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 10.26513671875,
+    "loadEnd": 10.26513671875,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "warm-known-suffix-qjqFcQ",
+    "firstMs": 478,
+    "authorityToCurrentLabelMs": 36,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 10.26513671875,
+    "loadEnd": 10.00341796875,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "old-known-suffix-IJjIH1",
+    "firstMs": 490,
+    "authorityToCurrentLabelMs": 39,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 38,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 10.00341796875,
+    "loadEnd": 10.00341796875,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ],
+          [
+            "ses_probeB0001",
+            false
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "cold-known-suffix-Lo37WL",
+    "firstMs": 446,
+    "authorityToCurrentLabelMs": 50,
+    "exit": "kill",
+    "startupRequests": 23,
+    "offlineRequests": 26,
+    "startupStatus": {
+      "200": 23,
+      "204": 0,
+      "400": 0,
+      "404": 0
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 0,
+    "rowsAfter": 20,
+    "exactViewport": false,
+    "samples": 2,
+    "allSampledRowsAtSameCoordinates": false,
+    "actionArms": {},
+    "loadStart": 10.00341796875,
+    "loadEnd": 9.5224609375,
+    "restore": {}
+  },
+  {
+    "run": "stale-controls-known-suffix-KjlV4Z",
+    "firstMs": 553,
+    "authorityToCurrentLabelMs": 11,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 31,
+    "offlineRequests": 33,
+    "startupStatus": {
+      "200": 30,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": false,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": false,
+    "actionArms": {
+      "permissionKeyRequests": 0,
+      "stockPermissionAPI": "BadRequest: Offline fixture: action unavailable until authority is validated",
+      "interrupt": 400
+    },
+    "loadStart": 9.5224609375,
+    "loadEnd": 9.5224609375,
+    "restore": {}
+  },
+  {
+    "run": "stale-run-known-suffix-87xk5Y",
+    "firstMs": 499,
+    "authorityToCurrentLabelMs": 9,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 31,
+    "offlineRequests": 36,
+    "startupStatus": {
+      "200": 30,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 1,
+      "interrupt": 400
+    },
+    "loadStart": 9.5224609375,
+    "loadEnd": 9.9609375,
+    "restore": {}
+  },
+  {
+    "run": "tail-known-suffix-dixEyL",
+    "firstMs": 480,
+    "authorityToCurrentLabelMs": 37,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 32,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 4,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 9.9609375,
+    "loadEnd": 9.9609375,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 30,
+        "actual": 30
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-28",
+          "y": 1
+        },
+        {
+          "marker": "NOTE-29",
+          "y": 5
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 9
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 13
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 17
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "warm-known-revert-keep-gfNsgH",
+    "firstMs": 451,
+    "authorityToCurrentLabelMs": 36,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 16,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 9.9609375,
+    "loadEnd": 9.9609375,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 30,
+        "actual": 30
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-28",
+          "y": 1
+        },
+        {
+          "marker": "NOTE-29",
+          "y": 5
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 9
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 13
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 17
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "warm-known-revert-anchor-3FCFEa",
+    "firstMs": 468,
+    "authorityToCurrentLabelMs": 37,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 3,
+    "exactViewport": false,
+    "samples": 4,
+    "allSampledRowsAtSameCoordinates": false,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 9.9609375,
+    "loadEnd": 9.8837890625,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "resized-known-suffix-DR6fyj",
+    "firstMs": 478,
+    "authorityToCurrentLabelMs": 42,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 32,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 9.8837890625,
+    "loadEnd": 9.8837890625,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 80,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 39,
+        "actual": 39
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-28",
+          "y": 6
+        },
+        {
+          "marker": "NOTE-29",
+          "y": 10
+        }
+      ],
+      "exactRows": false,
+      "anchor": {
+        "anchor": {
+          "messageID": "msg_a_0029",
+          "offset": 1
+        },
+        "target": 46,
+        "actual": 46
+      },
+      "anchorRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        }
+      ]
+    }
+  },
+  {
+    "run": "draft-known-suffix-jjRwYI",
+    "firstMs": 484,
+    "authorityToCurrentLabelMs": 51,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 9.8837890625,
+    "loadEnd": 9.81298828125,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true,
+      "draft": {
+        "bytes": 20,
+        "cursor": 20
+      }
+    }
+  },
+  {
+    "run": "held-known-suffix-Sb06Jl",
+    "firstMs": 477,
+    "authorityToCurrentLabelMs": 40,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 34,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 9.81298828125,
+    "loadEnd": 10.14794921875,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "older-known-suffix-Bdznv8",
+    "firstMs": 525,
+    "authorityToCurrentLabelMs": 40,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 34,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 22,
+    "rowsAfter": 20,
+    "exactViewport": false,
+    "samples": 4,
+    "allSampledRowsAtSameCoordinates": false,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 10.14794921875,
+    "loadEnd": 10.14794921875,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "older-stream-known-suffix-niHjCA",
+    "firstMs": 492,
+    "authorityToCurrentLabelMs": 40,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 34,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 22,
+    "rowsAfter": 22,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 10.14794921875,
+    "loadEnd": 10.3759765625,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "warm-default-suffix-FaQH5U",
+    "firstMs": 1482,
+    "authorityToCurrentLabelMs": 40,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 10.3759765625,
+    "loadEnd": 10.3759765625,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "warm-known-suffix-hMyhRp",
+    "firstMs": 511,
+    "authorityToCurrentLabelMs": 55,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 10.3759765625,
+    "loadEnd": 10.10546875,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "old-known-suffix-IAYDp0",
+    "firstMs": 573,
+    "authorityToCurrentLabelMs": 54,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 32,
+    "offlineRequests": 38,
+    "startupStatus": {
+      "200": 31,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 10.10546875,
+    "loadEnd": 10.10546875,
+    "restore": {
+      "semantic": {
+        "requested": "msg_a_0023"
+      },
+      "coarseView": {
+        "route": {
+          "type": "session",
+          "sessionID": "ses_probeA0001"
+        },
+        "tabs": [
+          [
+            "ses_probeB0001",
+            false
+          ],
+          [
+            "ses_probeA0001",
+            true
+          ]
+        ],
+        "scrollTop": 73,
+        "ids": [
+          "msg_a_0021",
+          "msg_a_0022",
+          "msg_a_0023",
+          "msg_a_0024",
+          "msg_a_0025",
+          "msg_a_0026",
+          "msg_a_0027",
+          "msg_a_0028",
+          "msg_a_0029",
+          "msg_a_0030",
+          "msg_a_0031",
+          "msg_a_0032",
+          "msg_a_0033",
+          "msg_a_0034",
+          "msg_a_0035",
+          "msg_a_0036",
+          "msg_a_0037",
+          "msg_a_0038",
+          "msg_a_0039",
+          "msg_a_0062"
+        ],
+        "text": "OFFLINE-TAIL ",
+        "replacement": null,
+        "fenceHeld": false,
+        "lastFrameAt": 0
+      },
+      "coarseRows": [
+        {
+          "marker": "NOTE-39",
+          "y": 2
+        }
+      ],
+      "raw": {
+        "requested": 32,
+        "actual": 32
+      },
+      "rawRows": [
+        {
+          "marker": "NOTE-29",
+          "y": 3
+        },
+        {
+          "marker": "NOTE-30",
+          "y": 7
+        },
+        {
+          "marker": "NOTE-31",
+          "y": 11
+        },
+        {
+          "marker": "NOTE-32",
+          "y": 15
+        },
+        {
+          "marker": "NOTE-33",
+          "y": 19
+        }
+      ],
+      "exactRows": true
+    }
+  },
+  {
+    "run": "cold-default-suffix-Z7meCu",
+    "firstMs": 1454,
+    "authorityToCurrentLabelMs": 42,
+    "exit": "kill",
+    "startupRequests": 23,
+    "offlineRequests": 26,
+    "startupStatus": {
+      "200": 23,
+      "204": 0,
+      "400": 0,
+      "404": 0
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 0,
+    "rowsAfter": 20,
+    "exactViewport": false,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": false,
+    "actionArms": {},
+    "loadStart": 10.10546875,
+    "loadEnd": 10.4970703125,
+    "restore": {}
+  },
+  {
+    "run": "stale-controls-known-suffix-P8mDny",
+    "firstMs": 600,
+    "authorityToCurrentLabelMs": 69,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 31,
+    "offlineRequests": 33,
+    "startupStatus": {
+      "200": 30,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": false,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": false,
+    "actionArms": {
+      "permissionKeyRequests": 1,
+      "interrupt": 400
+    },
+    "loadStart": 23.73681640625,
+    "loadEnd": 24.158203125,
+    "restore": {}
+  },
+  {
+    "run": "stale-run-known-suffix-hl5dgT",
+    "firstMs": 645,
+    "authorityToCurrentLabelMs": 49,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 31,
+    "offlineRequests": 36,
+    "startupStatus": {
+      "200": 30,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 4,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 1,
+      "interrupt": 400
+    },
+    "loadStart": 24.158203125,
+    "loadEnd": 24.158203125,
+    "restore": {}
+  },
+  {
+    "run": "cold-known-suffix-AwgEwz",
+    "firstMs": 537,
+    "authorityToCurrentLabelMs": 57,
+    "exit": "kill",
+    "startupRequests": 23,
+    "offlineRequests": 26,
+    "startupStatus": {
+      "200": 23,
+      "204": 0,
+      "400": 0,
+      "404": 0
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 0,
+    "rowsAfter": 20,
+    "exactViewport": false,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": false,
+    "actionArms": {},
+    "loadStart": 24.158203125,
+    "loadEnd": 23.4248046875,
+    "restore": {}
+  },
+  {
+    "run": "auto-known-suffix-CiWjkf",
+    "firstMs": 695,
+    "authorityToCurrentLabelMs": 60,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 23.4248046875,
+    "loadEnd": 23.4248046875,
+    "restore": {
+      "firstWasAtAnchor": true,
+      "anchoredAfterMs": 702.297119140625,
+      "exactRows": true
+    }
+  },
+  {
+    "run": "auto-known-suffix-65p4Va",
+    "firstMs": 593,
+    "authorityToCurrentLabelMs": 43,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 23.4248046875,
+    "loadEnd": 23.390625,
+    "restore": {
+      "firstWasAtAnchor": false,
+      "anchoredAfterMs": 615.635986328125,
+      "exactRows": true
+    }
+  },
+  {
+    "run": "auto-default-suffix-EukMaR",
+    "firstMs": 1550,
+    "authorityToCurrentLabelMs": 50,
+    "seedExit": "kill",
+    "exit": "kill",
+    "startupRequests": 30,
+    "offlineRequests": 31,
+    "startupStatus": {
+      "200": 29,
+      "204": 0,
+      "400": 0,
+      "404": 1
+    },
+    "startupUnanswered": 0,
+    "outsideFetchRefusals": 0,
+    "websocketRefusals": 0,
+    "rowsBefore": 20,
+    "rowsAfter": 20,
+    "exactViewport": true,
+    "samples": 3,
+    "allSampledRowsAtSameCoordinates": true,
+    "actionArms": {
+      "escapeRequests": 0,
+      "interrupt": 400
+    },
+    "loadStart": 23.390625,
+    "loadEnd": 24.07958984375,
+    "restore": {
+      "firstWasAtAnchor": false,
+      "anchoredAfterMs": 1555.65283203125,
+      "exactRows": true
+    }
+  }
+]

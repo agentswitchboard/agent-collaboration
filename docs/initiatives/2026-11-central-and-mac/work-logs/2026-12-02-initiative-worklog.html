@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Work Log — Central &amp; Mac Initiative (2 December 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="2026-12-02-initiative-worklog-full-account.html"><strong>Full Work-Trail Account (all 90 rows unabridged)</strong></a> &middot; <a href="2026-12-01-initiative-worklog-and-decisions.html">Prior View (1 Dec)</a> &middot; <a href="../index.html">Initiative Overview</a> &middot; <a href="../milestones.html">Milestones</a> &middot; <a href="../work-logs.html">All Work Logs</a></p>
+
+    <h1>Work Log &mdash; Central &amp; Mac Initiative</h1>
+    <p><strong>Date:</strong> 2 December 2026 &middot; <strong>Source:</strong> Central Switchboard project <code>Central &amp; Mac</code> (<code>01a22d5b-789d-7e50-847c-b70986cde086</code>) &middot; <strong>Cutoff:</strong> 90 contiguous rows from <code>01a23161-78e7</code> (after 1 Dec 06:26 EST) through <code>01a23695-03c2</code> (<code>Change 354</code>, 06:48 EST).</p>
+
+    <ex-callout title="Outcome &amp; limits at cutoff (06:48 EST)" tone="risk" icon="shield-check">
+      <p>Six M2 Rust slices, Sign-in UI <code>switchboard#35</code>, and Node Sign-in Host <code>DEL-04</code> loopback (<code>switchboard#36</code> + <code>codex-router#495</code>) cleared local proof and independent review, and <code>b6c5a046</code> replaced <code>d4d5c3ad</code> on session-stream design. <strong>Critical limits:</strong> zero Central/M2 code was deployed to production (<code>v0.1.179</code> held), <strong>no live staging pair (<code>a03</code> Cloudflare or <code>a02</code> Sunclaw Tokio) ran during this window</strong>, and wakes/notices/remaining board-write tools are not live on your board yet.</p>
+    </ex-callout>
+
+    <ex-section id="decide" title="For you to decide" tone="question" icon="user"></ex-section>
+    <ex-section id="done-next" title="What's done / what's next" tone="note"></ex-section>
+    <ex-section id="changed-why" title="What changed and why" tone="decision"></ex-section>
+    <ex-section id="verified-missed" title="What was verified, and what was missed" tone="note" icon="test-tube"></ex-section>
+
+    <!-- ==================== 1. FOR YOU TO DECIDE ==================== -->
+
+    <ex-section-item section="decide">
+      <h4><a href="../projects/2026-11-session-stream/storage-options.html">Session storage tables (D19), crash-recovery marker (D24), and live-stream architecture</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks M4 session-stream/DEL-13 &amp; redesign</ex-badge>
+      </div>
+      <p><code>D19</code> (table layout) and <code>D24</code> (doubt/saved-through marker) remain owner-open at cutoff, and newly seated Design Lead <code>b6c5a046</code> is auditing <code>M11&ndash;M17</code> and live-streaming semantics against code before bringing revised decision briefs. The prior Lead recommended a saved-through stamp plus two-tier hot SQLite / seekable zstd archival, which is not owner-approved.</p>
+      <p><a href="../projects/2026-11-session-stream/storage-options.html">Storage options page</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234df-531f-7e33-bed5-6d3f41dd562d">Row 47</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23683-bb17-7921-b47a-c0e396603876">Row 87</a> &middot; Related: <a href="#m3-m4-seat-change">Lead seat transfer</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234e7-dcd8-7210-bb64-14a0c4151358">Sign-in Node Host live-pair choices: optional OAuth provider (D1) and Turnstile on ts.net (D2)</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks live Tokio staging V8</ex-badge>
+      </div>
+      <p>Held during loopback delivery so Phases 1&ndash;3 could ship cleanly; live Tailscale HTTPS bring-up on <code>Sunclaw</code> (<code>staging/DEL-04</code> <code>V8</code>) needs both choices settled once Staging Lead <code>c5abe652</code> returns preflight findings.</p>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234e7-dcd8-7210-bb64-14a0c4151358">Row 48</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234f4-c58b-7552-98c0-b89681da1fba">Row 50</a> &middot; Related: <a href="#staging-multi-mac">Live multi-computer staging</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../projects/2026-11-sessions/session-persistence-step-2.html">Session persistence table layout for sessions/DEL-16 PR 4b</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks sessions/DEL-16 PR 4b</ex-badge>
+      </div>
+      <p>PR 4a (<code>codex-router#491</code>) merged cleanly; PR 4b stays held on your table-choice selection on the session persistence decision page.</p>
+      <p><a href="../projects/2026-11-sessions/session-persistence-step-2.html">Open decision page</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a231bc-3263-7031-8693-5bfda6fdfb41">Row 18</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23564-b637-7c61-818c-840ec8ee6d6f">Central wire contract for dependencyId discovery (board-tools/DEL-05 Slice 2, M-1)</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="note">Other M2 slices proceed meanwhile</ex-badge>
+      </div>
+      <p><code>AddDependency</code> returns only the blocked deliverable and <code>DeliverableView</code> exposes <code>blocked_by</code> without <code>dependency_id</code>, while <code>RemoveDependency</code> requires <code>dependency_id</code>. Source gap: this park lives on M2 branch <code>1c2230fe4</code> and had no dedicated Central trail row before <code>Change 354</code>.</p>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23564-b637-7c61-818c-840ec8ee6d6f">Row 80 (Slice 1 merge)</a> &middot; Related: <a href="#wakes-and-m2">Wakes &amp; core board features</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 2. WHAT'S DONE / WHAT'S NEXT ==================== -->
+
+    <ex-section-item section="done-next" id="wakes-and-m2">
+      <h4>Wakes &amp; core board features (M2 Lead <code>b3e98084</code>): six slices merged, remaining delivery &amp; staging next</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">6 M2 PRs merged</ex-badge>
+        <ex-badge tone="question">Not deployed to prod</ex-badge>
+      </div>
+      <p>M2 Lead (<code>antigravity-local/b3e98084</code>) owns <code>wakes/DEL-02</code>, <code>notices/DEL-01</code>, <code>board-tools/DEL-05</code>, and <code>schedules-and-runs/DEL-02</code>. Six slices merged onto <code>main</code> (held at <code>v0.1.179</code>); wakes are not live on your board yet because Central-to-Mac wake delivery/CLI/MCP slices, bad-notice isolation, live multi-computer staging proof, and a production release remain ahead.</p>
+      <ex-flow id="flow-m2-board-features" cols="3" data-width="canvas">
+        <ex-card id="m2-merged" title="Merged on main (v0.1.179)" tone="done" icon="git-branch">
+          <p><strong>Done (local proof):</strong> <code>#491</code> sessions 4a, <code>#492</code> wakes Slice 1, <code>#493</code> approvals V3, <code>#494</code> 8 board writes, <code>#496</code> <code>jiff 1</code> tzdb, <code>#497</code> S4a wake state machines.</p>
+        </ex-card>
+        <ex-card id="m2-inflight" title="In-flight M2 slices" tone="planned" icon="code">
+          <p><strong>Active with M2 Lead:</strong> <code>#498</code> notices Slice 1 (1 CI timeout), notices Slice 2 (<code>O2</code> review fixes), schedules Slice 1 (Verifier <code>F-1</code> fix), remaining <code>wakes/DEL-02</code> delivery + 11 S4a ops + CLI/MCP.</p>
+        </ex-card>
+        <ex-card id="m2-staging-release" title="Multi-Mac staging &amp; release" tone="risk" icon="rocket">
+          <p><strong>Waiting:</strong> Live <code>Sunbook</code> + <code>Sunclaw</code> staging proof on <code>a02</code> Tokio &amp; <code>a03</code> Cloudflare, then owner-authorized version bump and prod deploy.</p>
+        </ex-card>
+        <ex-arrow from="m2-merged" to="m2-inflight" label="foundation on main"></ex-arrow>
+        <ex-arrow from="m2-inflight" to="m2-staging-release" label="gates board availability"></ex-arrow>
+      </ex-flow>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#trace-m2-merges">M2 merge Trace</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a2358e-0aef-7f60-a6bd-052b7c7a072e">Row 84 (#496)</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a2368a-4a99-7ff3-9acf-614bb7c380f4">Row 89 (#497)</a> &middot; Related: <a href="#ver-m2-merges">M2 verification row</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next" id="staging-multi-mac">
+      <h4>Live multi-computer staging (Staging Lead <code>c5abe652</code>): loopback DEL-04 done, Sunclaw Tokio ASAP + a03 Cloudflare next</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">DEL-04 loopback passed</ex-badge>
+        <ex-badge tone="risk">Live staging unstarted at cutoff</ex-badge>
+      </div>
+      <p>At the <code>Change 354</code> cutoff, <code>switchboard#36</code> and <code>codex-router#495</code> had passed all 4 receipts over loopback while live staging (<code>DEL-01</code>, <code>DEL-02</code>, <code>DEL-05</code>, <code>DEL-06</code>, <code>DEL-07</code>) remained unstarted. <strong>Post-cutoff update (06:59&ndash;07:03 EST, not yet in trail):</strong> both PRs merged to <code>main</code> (<code>d46a7bc37</code>, <code>5cfddffec</code>), <code>staging/DEL-01</code> was un-paused, and Staging Lead <code>c5abe652</code> (Claude Opus) is actively running preflight to stand up <strong>multi-computer Tokio (<code>a02</code> on <code>Sunclaw</code> + <code>Sunbook</code>) ASAP</strong> alongside <code>a03</code> Cloudflare.</p>
+      <ex-flow id="flow-staging-bringup" cols="3" data-width="canvas">
+        <ex-card id="stg-loopback" title="DEL-04 Loopback Pair" tone="done" icon="shield-check">
+          <p><strong>Passed:</strong> Node Sign-in host + signed debug Tokio Central over <code>signin.sock</code> (<code>switchboard#36</code> + <code>codex-router#495</code>; merged post-cutoff).</p>
+        </ex-card>
+        <ex-card id="stg-live-pairs" title="DEL-05 + a02 Tokio &amp; a03 Cloudflare" tone="planned" icon="cloud">
+          <p><strong>Running now (<code>c5abe652</code>):</strong> Set per-pair values (<code>DEL-05</code>), bring up <code>a02</code> <code>Sunclaw</code> Tokio+Node behind Tailscale HTTPS ASAP &amp; <code>a03</code> Cloudflare Workers (<code>D1</code>/<code>D11&ndash;D14</code>).</p>
+        </ex-card>
+        <ex-card id="stg-multi-mac" title="Multi-Mac Proof (Sunbook + Sunclaw)" tone="risk" icon="users">
+          <p><strong>Required gate (<code>DEL-03</code>/<code>V8</code>/<code>V9</code>):</strong> Enroll two isolated debug Routers (one per Mac) over real HTTPS and prove cross-Mac delivery without touching prod Routers.</p>
+        </ex-card>
+        <ex-arrow from="stg-loopback" to="stg-live-pairs" label="Node runner on main"></ex-arrow>
+        <ex-arrow from="stg-live-pairs" to="stg-multi-mac" label="proves real HTTPS &amp; enroll"></ex-arrow>
+      </ex-flow>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#trace-del-04-loopback">DEL-04 proof Trace</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a235ab-220e-7362-b4cf-63e63465f8ec">Row 85</a> &middot; <a href="../handoffs/2026-12-02-staging-live-multi-mac-commission.md">Post-cutoff staging commission brief</a> &middot; Related: <a href="#ver-staging-not-run">Staging verification row</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next">
+      <h4>Sign-in Web UI full demo cutover (<code>switchboard#35</code>, UI Lead <code>f680c58d</code>)</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">Merged</ex-badge>
+        <ex-badge tone="note">No prod deploy recorded</ex-badge>
+      </div>
+      <p>Merged <code>agentswitchboard/switchboard#35</code> (<code>e732aa90</code>) onto <code>main</code> after clean 3-lineage review (<code>Neon</code> / <code>Sol</code> / <code>Opus</code>), desktop and phone screenshots, and owner visual sign-off, closing the post-audit rebuild of <code>DEL-UI-2</code>.</p>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234d2-8b0e-7273-95f0-ca0a55274e29">Row 45</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23505-bf8b-72b3-a88f-abd0ab58ad28">Row 57</a> &middot; Related: <a href="#ver-ui-pr35">UI verification row</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next">
+      <h4>M3/M4 session-stream &amp; TUI design reset (Design Lead <code>b6c5a046</code>)</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="question">Source audit in progress</ex-badge>
+      </div>
+      <p>The initiative map-batch review cleared Round 7 (<code>0C/0H/0M/0L</code>) and Track A+B 4-doc drafts passed Round 3 design review, but on 2 December morning you retired <code>d4d5c3ad</code> and seated <code>b6c5a046</code> (Fable 5.2) to re-audit <code>M11&ndash;M17</code> and live streaming against current code before any redesign edits.</p>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#trace-m3-m4-design">M3/M4 review &amp; reset Trace</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23240-5bf7-7023-9fdb-542b2508960c">Row 24</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23695-03c2-71a0-bf58-36e22221a2ea">Row 90</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 3. WHAT CHANGED AND WHY ==================== -->
+
+    <ex-section-item section="changed-why" id="m3-m4-seat-change">
+      <h4>M3/M4 Design Lead replaced (<code>d4d5c3ad</code> retired &rarr; <code>b6c5a046</code> seated)</h4>
+      <ex-flow id="flow-m3-lead-transfer" cols="2" data-width="canvas">
+        <ex-card id="m3-before" title="Prior M3/M4 Lead (d4d5c3ad)" tone="note" icon="user">
+          <p><strong>Retired (2 Dec):</strong> Authored <code>storage-options.html</code> with Option A mislabeled as "the current plan", wrong bundled SQLite version (<code>3.51.3</code>), and no in-SQLite event-log option.</p>
+        </ex-card>
+        <ex-card id="m3-after" title="New Session-Stream Design Lead (b6c5a046)" tone="decision" icon="user">
+          <p><strong>Owner-seated (2 Dec):</strong> Fable 5.2 seated with edit freeze on <code>d4d5c3ad</code>; re-auditing <code>M11&ndash;M17</code>, OpenCode event-log + projection pattern, and live streaming before editing design docs.</p>
+        </ex-card>
+        <ex-arrow from="m3-before" to="m3-after" label="Owner replacement"></ex-arrow>
+      </ex-flow>
+      <p><strong>Who &amp; authority:</strong> Owner direction on 2 December morning, recorded by Initiative Lead (<code>f5afce79</code>) with edit freeze posted on thread <code>01a22fa6</code>. <strong>Cost &amp; dependent work:</strong> M3/M4 session-stream design stays paused for source-grounded re-audit before any implementation starts.</p>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23673-1c61-7343-9873-efe6bd0302ff">Row 86</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23686-ca83-7963-b2d4-4292a4e7539d">Row 88</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23695-03c2-71a0-bf58-36e22221a2ea">Row 90</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why">
+      <h4>Session-stream owner rulings (<code>D16</code>, <code>D20&ndash;D23</code>) and four factual corrections</h4>
+      <p><strong>Owner rulings recorded in this window (owner authority via review <code>a56b7738</code> &amp; 2 Dec morning chat):</strong> <code>D20</code> adopts one shared tool-call definition with the hard limit not to interfere with harness internals or session logs; <code>D21</code> retires the 25&ndash;26 Nov log design; <code>D22</code> sets 512 KiB frame / 384 KiB item caps; <code>D23</code> defers pruning to <code>DEL-17</code> log shipping; <code>D16</code> sets Router UUIDv7 as the stable client-visible item ID while keeping the agent ID beside it per message/tool-call family.</p>
+      <p><strong>Four individual corrections recorded:</strong> (1) Relabeled Option A on <code>storage-options.html</code> from "the current plan" to "the D19 proposal (open, not approved)" after owner objected (<code>d4d5c3ad</code>, no prior owner approval for <code>D19</code>); (2) corrected bundled SQLite from <code>3.51.3</code> to actual <code>3.50.2</code> (<code>rusqlite 0.37.0</code> / <code>libsqlite3-sys 0.35.0</code>, FTS5 <code>contentless_delete</code> still supported); (3) corrected Initiative Lead's 4.2 s write attribution from overflow/WAL to queue wait with unknown cause; (4) corrected misreported 1 Dec morning owner-message timestamps in rows 13&ndash;15.</p>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#entry-01a231a0-1e1d-76f2-bfc3-5a50309189cc">Row 15</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234b5-f8bf-7770-a8c4-6171425da8b1">Row 40</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234c1-c648-7773-8337-840ecf537980">Row 42</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234cf-1e83-7c23-9227-131a70e9bfb5">Row 44</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23673-1c61-7343-9873-efe6bd0302ff">Row 86</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23683-bb17-7921-b47a-c0e396603876">Row 87</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23686-ca83-7963-b2d4-4292a4e7539d">Row 88</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why">
+      <h4>Sign-in Node Host (<code>DEL-04</code>): Lead design calls, <code>V15</code> apparatus ruling, and a logged planning shortcut</h4>
+      <ex-flow id="flow-del04-shortcut" cols="2" data-width="canvas">
+        <ex-card id="del04-before" title="Scratch markdown plan (Shortcut)" tone="note" icon="file">
+          <p><strong>Departed from plan:</strong> Lead <code>c5abe652</code> sent Implementer a scratch file (<code>tmp/2026-12-01-sign-in-host-node-plan.md</code>) with steps A1&ndash;B2 because ACP auto-mode refused Bash.</p>
+        </ex-card>
+        <ex-card id="del04-after" title="Canonical DEL-04 plan &amp; generated brief" tone="done" icon="shield-check">
+          <p><strong>Repaired:</strong> Implementer <code>01a234eb</code> refused to edit; Lead wrote canonical <code>2026-12-01-del-04-tokio-pair.html</code> and routed <code>initiative check --write</code> + brief via Operator <code>d1bed193</code>.</p>
+        </ex-card>
+        <ex-arrow from="del04-before" to="del04-after" label="Repair"></ex-arrow>
+      </ex-flow>
+      <p><strong>Shortcut authority:</strong> <code>none</code> (caught before any product edit, repaired immediately). <strong>Four reversible <code>own call</code> Lead design calls (<code>c5abe652</code>, inside <code>packages/sign-in-host-node</code>):</strong> (1) separate <code>0600</code> secrets file owned by running uid instead of launchd env; (2) passkey <code>rpId</code> pinned on disk in <code>stateDirectory/passkey-relying-party-id</code>; (3) refuse <code>centralSocketPath</code> dir not owned by running uid with mode <code>0700</code> (hardened from <code>stat</code> to <code>lstat</code> in Review Correction 3); (4) real-pair test gated by <code>SIGN_IN_PAIR_CENTRAL_BIN</code>. <strong><code>V15</code> apparatus call (<code>c5abe652</code>, <code>own call</code>):</strong> loopback proof drove RFC 8628 device grant over HTTP instead of <code>codex-router enroll</code> because <code>enroll</code> refuses non-HTTPS and opens prod Keychain; <strong>cost:</strong> real <code>codex-router enroll</code> remains unverified until live HTTPS <code>V8</code>.</p>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234f4-cd15-7773-8d52-97363b21cdab">Row 51</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234f4-d47c-7f63-9042-70134112127a">Row 52</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234fa-55c9-7061-adec-cc7575777dea">Row 53</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234fd-5e01-7de2-bce5-216717637575">Row 55</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23557-336b-7341-8818-6a2f31006b53">Row 76</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why">
+      <h4>Agent design calls &amp; four open assumptions the work still relies on</h4>
+      <p><strong>Two M3/M4 agent calls (<code>d4d5c3ad</code>, <code>own call</code>, subject to <code>b6c5a046</code>'s audit):</strong> deferring <code>switchboard-session-ports</code> implementation to Stage 2 while designing it in Stage 1 (<a href="2026-12-02-initiative-worklog-full-account.html#entry-01a2316b-f78f-7c10-a5f7-e384790b66f5">Row 4</a>), and renaming "Router memory" to "the session hub" across Stage 1 docs (<a href="2026-12-02-initiative-worklog-full-account.html#entry-01a231df-0856-7132-9c37-5e9068db4f31">Row 21</a>).</p>
+      <div class="ex-table-scroll" data-width="canvas">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Open assumption</th>
+              <th scope="col">Dependent work</th>
+              <th scope="col">What settles it &amp; backing</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">TUI consumer fit</th>
+              <td>M3/M4 TUI &amp; search design</td>
+              <td><code>item &rarr; OpenCode</code> mapping was source-read only and never drawn; OpenCode search is title-only (<code>store.ts:162</code>). Settles via TUI Lead consumer review (<a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234c9-84b0-7fb1-9475-eeb100c04613">Row 43</a>).</td>
+            </tr>
+            <tr>
+              <th scope="row">Real <code>codex-router enroll</code> over Tailscale HTTPS</th>
+              <td><code>staging/DEL-02</code>, <code>DEL-04</code> live <code>V8</code>, <code>DEL-03</code></td>
+              <td>Loopback HTTP driver proved Central V15, not HTTPS <code>enroll</code> or WebSocket upgrades through <code>tailscale serve</code> (<code>A3</code>/<code>A4</code>). Settles via <code>c5abe652</code>'s live <code>Sunclaw</code> run (<a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234fd-5e01-7de2-bce5-216717637575">Row 55</a>, <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a235ab-220e-7362-b4cf-63e63465f8ec">Row 85</a>).</td>
+            </tr>
+            <tr>
+              <th scope="row">Live multi-Mac Central fidelity</th>
+              <td>Prod release of wakes, notices &amp; board writes</td>
+              <td>All merged M2 PRs ran on local <code>workerd</code> &amp; local Tokio only. Settles via live <code>Sunbook</code> + <code>Sunclaw</code> staging runs on <code>a02</code> &amp; <code>a03</code>.</td>
+            </tr>
+            <tr>
+              <th scope="row">Central direct-message routing</th>
+              <td>Autonomous Sidekick pair exchanges</td>
+              <td>Both <code>d4d5c3ad</code> and Verifier <code>f0e45b02</code> hit <code>could not route to that enrolled machine</code>; root cause not yet diagnosed (<a href="2026-12-02-initiative-worklog-full-account.html#entry-01a231d2-b37b-75f1-a2c6-2a8e60c4d685">Row 19</a>, <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234fc-31bb-7302-98c0-7d09a7bc609b">Row 54</a>).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </ex-section-item>
+
+    <!-- ==================== 4. WHAT WAS VERIFIED, AND WHAT WAS MISSED ==================== -->
+
+    <ex-section-item section="verified-missed">
+      <h4>Claim-by-claim verification &amp; miss inventory (cutoff Change 354)</h4>
+      <div class="ex-table-scroll" data-width="canvas" data-layout="verification">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Status</th>
+              <th scope="col">Claim</th>
+              <th scope="col">Result and limit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">Initiative map-batch review (Round 7)</th>
+              <td>
+                <p>Target: <code>initiative.ts</code>, milestone map, <code>initiative-decisions.ts</code> at fingerprint <code>64ade8df</code>.</p>
+                <p>Result: Independent OpenAI Sol Reviewer (<code>01a231fd</code>) returned <code>ready</code> with <code>0C/0H/0M/0L</code>; 86 core deliverables, 148 edges, 324/324 reachability pairs, <code>demistify check</code> 0 errors/0 warnings.</p>
+                <p>Limit: Verifies map structure and link integrity only, not code or runtime behavior. <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23240-5bf7-7023-9fdb-542b2508960c">Row 24</a></p>
+              </td>
+            </tr>
+            <tr id="ver-m2-merges">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">M2 merged Rust slices (<code>#491</code>, <code>#492</code>, <code>#493</code>, <code>#494</code>, <code>#496</code>, <code>#497</code>)</th>
+              <td>
+                <p>Target: <code>ShravanSunder/codex-router</code> PR heads (<code>#491</code> @ <code>43c264ef1</code>, <code>#492</code> @ <code>f5b73b499</code>, <code>#493</code>, <code>#494</code>, <code>#496</code> @ <code>d391a7f18</code>, <code>#497</code> @ <code>285b8a20c</code>), all holding <code>v0.1.179</code>.</p>
+                <p>Result: Each passed 11/11 GitHub CI (including local <code>workerd</code> conformance &amp; local Tokio E2E), Verifier runs (e.g., 96/96 groups &amp; 364/364 predicates on <code>#493</code>; single <code>jiff-tzdb 1.0.0</code> <code>2026f</code> on <code>#496</code>; Hegel S4a proofs on <code>#497</code>), and independent Sol review (<code>0C/0H/0M</code>).</p>
+                <p>Limit: Local Tokio + local <code>workerd</code> only; zero prod deploy and zero live multi-computer staging proof. Parent deliverables stay open. <a href="2026-12-02-initiative-worklog-full-account.html#trace-m2-merges">M2 merge Trace</a></p>
+              </td>
+            </tr>
+            <tr>
+              <td><ex-badge tone="question">Held</ex-badge></td>
+              <th scope="row"><code>PR #498</code> (<code>notices/DEL-01</code> Slice 1) CI gate</th>
+              <td>
+                <p>Target: <code>ShravanSunder/codex-router#498</code> (<code>m2/notices-del-01</code> @ <code>ecac58ec8</code>), observed post-cutoff on GitHub Actions run <code>46869058326</code>.</p>
+                <p>Result: 10/11 CI jobs passed; <code>Test Rust workspace (1/4)</code> failed with 300s <code>TIMEOUT</code> in <code>custody_stop_waits_for_an_in_progress_inbox_commit</code>. Flagged to M2 Lead on thread <code>01a22f16</code>.</p>
+                <p>Limit: Post-cutoff CI observation (not yet a Central trail row at <code>Change 354</code>); merge held until 11/11 green. <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a2368a-4a99-7ff3-9acf-614bb7c380f4">Latest M2 trail row (Row 89)</a></p>
+              </td>
+            </tr>
+            <tr id="ver-ui-pr35">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">Sign-in Web UI cutover (<code>switchboard#35</code>)</th>
+              <td>
+                <p>Target: <code>agentswitchboard/switchboard#35</code> (<code>DEL-UI-2</code> @ <code>e732aa90</code>).</p>
+                <p>Result: Verified <code>V7</code> 0-diff, Layer 3A purity, widened <code>@shadcn/lint</code>, desktop+phone PNG screenshots, 3-lineage provenance (<code>Neon</code> / <code>Sol</code> / <code>Opus</code>), and owner visual sign-off; merged to <code>main</code>.</p>
+                <p>Limit: No live Cloudflare production deployment of <code>switchboard#35</code> recorded in this snapshot. <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23505-bf8b-72b3-a88f-abd0ab58ad28">Row 57</a></p>
+              </td>
+            </tr>
+            <tr>
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row"><code>staging/DEL-04</code> loopback scope (<code>switchboard#36</code> + <code>codex-router#495</code>)</th>
+              <td>
+                <p>Target: <code>switchboard#36</code> @ <code>6abce3b6</code> + <code>codex-router#495</code> @ <code>f36fbaafe</code> + signed debug <code>codex-router@9219be91e</code>.</p>
+                <p>Result: Neon Verifier (<code>f0e45b02</code>) passed 14/14 unit, 59/59 integration (0 skipped), 6/6 executable, <code>tsc</code>/<code>oxlint</code>/<code>oxfmt</code> exit 0, plus manual symlink dir &amp; <code>__proto__</code> refusal checks; independent Neon Reviewer (<code>c5c89f22</code>) returned CLEAN (0 findings after closing F1&ndash;F4); CI green (3/3 + 11/11).</p>
+                <p>Limit: Loopback HTTP device-grant driver only; real <code>codex-router enroll</code>, live <code>tailscale serve</code> HTTPS, and <code>Sunclaw</code> <code>V8</code> remain unverified. <a href="2026-12-02-initiative-worklog-full-account.html#trace-del-04-loopback">DEL-04 proof Trace</a></p>
+              </td>
+            </tr>
+            <tr>
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">M3/M4 Stage 1 &amp; 4-doc Track A+B design reviews</th>
+              <td>
+                <p>Target: <code>m3-stage-1-design.html</code> (Rounds 3&ndash;4, <code>b4705d22</code>) and Track A+B 4-doc sets (Rounds 1&ndash;3, <code>b3a355bf</code>).</p>
+                <p>Result: Converged from 16 findings to 0 (<code>decision-needed</code>) across independent Antigravity Neon reviews.</p>
+                <p>Limit: Did not catch Option A mislabeling or SQLite <code>3.51.3</code> vs <code>3.50.2</code> on <code>storage-options.html</code>; design is now under source-grounded re-audit by new Lead <code>b6c5a046</code>. <a href="2026-12-02-initiative-worklog-full-account.html#trace-m3-m4-design">M3/M4 review Trace</a></p>
+              </td>
+            </tr>
+            <tr>
+              <td><ex-badge>Observed</ex-badge></td>
+              <th scope="row">Session storage &amp; FTS5 local measurements</th>
+              <td>
+                <p>Target: 15 local Claude sessions &amp; Router <code>Cargo.lock</code> / <code>build.rs:132</code>.</p>
+                <p>Result: FTS5 DB sizes <code>1.6 MiB &rarr; 2.7 MiB</code> (prose) and <code>14.1 MiB &rarr; 21.9 MiB</code> (prose+tool cut 64 KiB); Claude <code>user.toolUseResult</code> <code>32 / 193 MiB</code>; bundled SQLite corrected to <code>3.50.2</code>; <code>phiresky/sqlite-zstd</code> last push 2025-06-30 and marked not trusted with data.</p>
+                <p>Limit: FTS column test ran on Node SQLite <code>3.53.4</code> rather than quiet-Mac Router benchmark; no verdict on layout. <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234c1-b62c-7733-9f20-0e87ca8f84c6">Row 41</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a23686-ca83-7963-b2d4-4292a4e7539d">Row 88</a></p>
+              </td>
+            </tr>
+            <tr id="ver-staging-not-run">
+              <td><ex-badge>Not run</ex-badge></td>
+              <th scope="row">Live multi-computer staging (<code>a03</code> Cloudflare &amp; <code>a02</code> Sunclaw Tokio)</th>
+              <td>
+                <p>Target: <code>staging/DEL-01</code> (<code>V1</code>/<code>V3</code>/<code>V6</code>/<code>V7</code>), <code>DEL-02</code> (<code>V5</code>), <code>DEL-06</code> (<code>V9</code>), <code>DEL-07</code> (<code>V10</code>), <code>DEL-04</code> live HTTPS (<code>V8</code>), <code>DEL-03</code>.</p>
+                <p>Result: Zero checks executed during the 1&ndash;2 December window; <code>DEL-01</code> sat paused since 27 Nov while effort went into local proofs.</p>
+                <p>Limit: Real HTTPS, real <code>codex-router enroll</code>, and multi-computer <code>Sunbook</code> &harr; <code>Sunclaw</code> staging traffic remain unproven. Un-paused and commissioned post-cutoff to <code>c5abe652</code>. <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a235ab-220e-7362-b4cf-63e63465f8ec">Row 85</a></p>
+              </td>
+            </tr>
+            <tr>
+              <td><ex-badge>Not run</ex-badge></td>
+              <th scope="row">TUI Lead consumer review &amp; screen rendering of session items</th>
+              <td>
+                <p>Target: <code>session-stream</code> <code>#screen</code> item &rarr; OpenCode mapping table and TUI fixture.</p>
+                <p>Result: Never drawn on screen and never reviewed by the TUI Lead; existing TUI fixture feeds text notices only and OpenCode search is title-only (<code>store.ts:162</code>).</p>
+                <p>Limit: Consumer suitability for OpenCode TUI remains unverified. <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234c9-84b0-7fb1-9475-eeb100c04613">Row 43</a></p>
+              </td>
+            </tr>
+            <tr>
+              <td><ex-badge>Observed</ex-badge></td>
+              <th scope="row">Central direct-message routing failures (<code>Missed</code>)</th>
+              <td>
+                <p>Target: Agent-to-agent DMs from <code>d4d5c3ad</code> to Initiative Lead and from Verifier <code>f0e45b02</code> to Implementer <code>01a234eb</code>.</p>
+                <p>Result: Central refused delivery with <code>could not route to that enrolled machine</code> (and Implementer board post refused <code>notMember</code>).</p>
+                <p>Limit: Recorded as missed/gap only; root cause and fix not yet verified. <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a231d2-b37b-75f1-a2c6-2a8e60c4d685">Row 19</a> &middot; <a href="2026-12-02-initiative-worklog-full-account.html#entry-01a234fc-31bb-7302-98c0-7d09a7bc609b">Row 54</a></p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p><a href="2026-12-02-initiative-worklog-full-account.html#group-verified-missed">Open full verification &amp; raw proof archive (all 90 rows)</a></p>
+    </ex-section-item>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,392 @@
+[
+  {
+    "case": "text.delta",
+    "order": "a",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002[\"aabbcc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabbcc\"]",
+    "finalOk": true,
+    "errors": []
+  },
+  {
+    "case": "text.delta",
+    "order": "b",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aacc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabbcc\"]",
+    "finalOk": false,
+    "errors": []
+  },
+  {
+    "case": "text.delta",
+    "order": "c",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aabbbb\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aabbbbcc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabbcc\"]",
+    "finalOk": false,
+    "errors": []
+  },
+  {
+    "case": "text.delta",
+    "order": "q",
+    "timing": {
+      "pageApplied": 11.7,
+      "eventApplied": 25.2
+    },
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aabbbb\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aabbbbcc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabbcc\"]",
+    "finalOk": false,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "text.delta",
+    "order": "q3",
+    "timing": {
+      "eventWritten": 6.6,
+      "pageApplied": 10.9,
+      "eventApplied": 18.7
+    },
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aabbbb\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aabbbbcc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabbcc\"]",
+    "finalOk": false,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "text.started",
+    "order": "a",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\",\"\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",\"\"]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002[\"aa\",\"cc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",\"cc\"]",
+    "finalOk": true,
+    "errors": []
+  },
+  {
+    "case": "text.started",
+    "order": "b",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",\"\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aacc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",\"cc\"]",
+    "finalOk": false,
+    "errors": []
+  },
+  {
+    "case": "text.started",
+    "order": "c",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\",\"\",\"\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",\"\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aa\",\"\",\"cc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",\"cc\"]",
+    "finalOk": false,
+    "errors": []
+  },
+  {
+    "case": "text.started",
+    "order": "q",
+    "timing": {
+      "pageApplied": 5.4,
+      "eventApplied": 17.3
+    },
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\",\"\",\"\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",\"\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aa\",\"\",\"cc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",\"cc\"]",
+    "finalOk": false,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "text.started",
+    "order": "q3",
+    "timing": {
+      "eventWritten": 5.4,
+      "pageApplied": 9.6,
+      "eventApplied": 17.1
+    },
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\",\"\",\"\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",\"\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aa\",\"\",\"cc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",\"cc\"]",
+    "finalOk": false,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "text.ended",
+    "order": "a",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "finalOk": true,
+    "errors": []
+  },
+  {
+    "case": "text.ended",
+    "order": "b",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "finalOk": false,
+    "errors": []
+  },
+  {
+    "case": "text.ended",
+    "order": "c",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "finalOk": true,
+    "errors": []
+  },
+  {
+    "case": "text.ended",
+    "order": "q",
+    "timing": {
+      "pageApplied": 5.9,
+      "eventApplied": 18
+    },
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "finalOk": true,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "text.ended",
+    "order": "q3",
+    "timing": {
+      "eventWritten": 7.1,
+      "pageApplied": 11.3,
+      "eventApplied": 19.3
+    },
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aabb\",tool(tool_1:streaming)]",
+    "finalOk": true,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "tool.input.started",
+    "order": "a",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming)]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming)]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:running)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:running)]",
+    "finalOk": true,
+    "errors": []
+  },
+  {
+    "case": "tool.input.started",
+    "order": "b",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\"]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming)]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aa\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:running)]",
+    "finalOk": false,
+    "errors": []
+  },
+  {
+    "case": "tool.input.started",
+    "order": "c",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming),tool(tool_1:streaming)]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming)]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming),tool(tool_1:running)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:running)]",
+    "finalOk": false,
+    "errors": []
+  },
+  {
+    "case": "tool.input.started",
+    "order": "q",
+    "timing": {
+      "pageApplied": 6.5,
+      "eventApplied": 17.9
+    },
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming),tool(tool_1:streaming)]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming)]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming),tool(tool_1:running)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:running)]",
+    "finalOk": false,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "tool.input.started",
+    "order": "q3",
+    "timing": {
+      "eventWritten": 5.8,
+      "pageApplied": 9.9,
+      "eventApplied": 17.6
+    },
+    "opened": "U msg_0001 | A msg_0002[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming),tool(tool_1:streaming)]",
+    "oracleCross": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming)]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:streaming),tool(tool_1:running)]",
+    "oracleFinal": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:running)]",
+    "finalOk": false,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "new assistant (step.started)",
+    "order": "a",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002+done[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "oracleCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "finalOk": true,
+    "errors": []
+  },
+  {
+    "case": "new assistant (step.started)",
+    "order": "b",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002+done[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002+done[\"aa\"]",
+    "oracleCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "crossOk": false,
+    "final": "U msg_0001 | A msg_0002+done[\"aa\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "finalOk": false,
+    "errors": []
+  },
+  {
+    "case": "new assistant (step.started)",
+    "order": "c",
+    "timing": {},
+    "opened": "U msg_0001 | A msg_0002+done[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "oracleCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "finalOk": true,
+    "errors": []
+  },
+  {
+    "case": "new assistant (step.started)",
+    "order": "q",
+    "timing": {
+      "pageApplied": 13.1,
+      "eventApplied": 26.7
+    },
+    "opened": "U msg_0001 | A msg_0002+done[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "oracleCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "finalOk": true,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  },
+  {
+    "case": "new assistant (step.started)",
+    "order": "q3",
+    "timing": {
+      "eventWritten": 5.7,
+      "pageApplied": 9.8,
+      "eventApplied": 17.4
+    },
+    "opened": "U msg_0001 | A msg_0002+done[\"aa\"]",
+    "afterCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "oracleCross": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[]",
+    "crossOk": true,
+    "final": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "oracleFinal": "U msg_0001 | A msg_0002+done[\"aa\"] | A msg_0003[\"cc\"]",
+    "finalOk": true,
+    "errors": [
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ]
+  }
+]

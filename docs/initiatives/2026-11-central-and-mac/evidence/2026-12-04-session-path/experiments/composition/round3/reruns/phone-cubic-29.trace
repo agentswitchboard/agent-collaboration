@@ -1,0 +1,54 @@
+quinn,cubic,phone,full,29,65538,laptop_prompt_confirmed_at=65538 phone_held_until=67824 phone_cut_unchanged=true
+quinn,cubic,phone,full,29,0,dial device=0 slot=0 generation=1
+quinn,cubic,phone,full,29,0,probe stage=open-window when=start wire=0 packets=0 burst_loss=0 other_loss=0 fifo_us=0 page_block=0 page_pending=0 phone_ptos=0 router_ptos=0 cwnd=0 loss_cursor=2872333568:1564362352:0:0 owner=0 focus_at=0 focus_cut=0 phone_b=0 staged=0/0/0/0 page4=false preview=0:0/0:0/0:0/0:0
+quinn,cubic,phone,full,29,308,probe offer slot=0
+quinn,cubic,phone,full,29,460,probe window-at-host slot=0 body=256
+quinn,cubic,phone,full,29,613,probe window-at-phone slot=0 body=256
+quinn,cubic,phone,full,29,764,probe activate-at-host slot=0
+quinn,cubic,phone,full,29,915,probe active-at-phone slot=0
+quinn,cubic,phone,full,29,915,probe stage=open-window when=end wire=13709 packets=53 burst_loss=281 other_loss=0 fifo_us=19811 page_block=0 page_pending=0 phone_ptos=0 router_ptos=0 cwnd=12000 loss_cursor=2667780912457403021:1992963377158723119:0:0 owner=0 focus_at=0 focus_cut=0 phone_b=0 staged=0/0/0/0 page4=false preview=0:0/0:0/0:0/0:0
+quinn,cubic,phone,full,29,938,probe page-request id=1 prefix=0
+quinn,cubic,phone,full,29,938,probe page-request id=2 prefix=0
+quinn,cubic,phone,full,29,938,probe page-request id=3 prefix=0
+quinn,cubic,phone,full,29,938,probe stage=read-three when=start wire=14404 packets=58 burst_loss=281 other_loss=0 fifo_us=19811 page_block=0 page_pending=0 phone_ptos=0 router_ptos=0 cwnd=12000 loss_cursor=10410974905049905391:9176198325376638981:0:0 owner=0 focus_at=0 focus_cut=0 phone_b=32 staged=0/0/0/0 page4=false preview=0:0/0:0/0:0/0:0
+quinn,cubic,phone,full,29,1090,probe page-at-host id=1 prefix=0
+quinn,cubic,phone,full,29,1090,probe page-at-host id=2 prefix=0
+quinn,cubic,phone,full,29,1090,probe page-at-host id=3 prefix=0
+quinn,cubic,phone,full,29,5057,probe stage=read-three when=end wire=190846 packets=226 burst_loss=17872 other_loss=0 fifo_us=351352 page_block=1553 page_pending=0 phone_ptos=0 router_ptos=0 cwnd=11847 loss_cursor=12297910641728020088:5029417605251942019:0:0 owner=0 focus_at=0 focus_cut=0 phone_b=362 staged=29093/40186/21279/0 page4=false preview=1607:4432/1854:5057/1887:4097/0:0
+quinn,cubic,phone,full,29,9510,probe page-request id=4 prefix=0
+quinn,cubic,phone,full,29,9662,probe page-at-host id=4 prefix=0
+quinn,cubic,phone,full,29,10000,outage cut log=39 text=3256 page_prefix=0
+quinn,cubic,phone,full,29,20720,dial device=0 slot=1 generation=2
+quinn,cubic,phone,full,29,21028,probe offer slot=1
+quinn,cubic,phone,full,29,21180,probe window-at-host slot=1 body=256
+quinn,cubic,phone,full,29,21333,probe window-at-phone slot=1 body=256
+quinn,cubic,phone,full,29,21333,candidate offer declined because the old applied cursor advanced
+quinn,cubic,phone,full,29,25603,probe stage=resume-partial-page when=start wire=493833 packets=451 burst_loss=29480 other_loss=12450 fifo_us=1101907 page_block=19544 page_pending=0 phone_ptos=6 router_ptos=5 cwnd=17385 loss_cursor=10402947284240998494:11692330277231988961:0:0 owner=0 focus_at=0 focus_cut=0 phone_b=362 staged=29093/40186/21279/0 page4=true preview=1607:4432/1854:5057/1887:4097/0:0
+quinn,cubic,phone,full,29,47603,probe stage=resume-partial-page when=end wire=1462232 packets=1118 burst_loss=75924 other_loss=12450 fifo_us=3733630 page_block=41541 page_pending=0 phone_ptos=6 router_ptos=5 cwnd=11133 loss_cursor=15911445524685615285:977300259022277671:0:0 owner=0 focus_at=0 focus_cut=0 phone_b=362 staged=29093/40186/21279/12288 page4=true preview=1607:4432/1854:5057/1887:4097/28123:0
+quinn,cubic,phone,full,29,50603,probe stage=focus-B-existing-stream when=start wire=1569153 packets=1192 burst_loss=84636 other_loss=12450 fifo_us=4219703 page_block=44541 page_pending=0 phone_ptos=6 router_ptos=6 cwnd=12875 loss_cursor=13794280562367725837:12723831787582868334:0:0 owner=0 focus_at=0 focus_cut=0 phone_b=362 staged=29093/40186/21279/12288 page4=true preview=1607:4432/1854:5057/1887:4097/28123:0
+quinn,cubic,phone,full,29,50755,probe focus-at-host demand=2 session=1
+quinn,cubic,phone,full,29,58603,probe stage=focus-B-existing-stream when=end wire=1975068 packets=1472 burst_loss=99156 other_loss=12450 fifo_us=5518868 page_block=44692 page_pending=0 phone_ptos=6 router_ptos=6 cwnd=19869 loss_cursor=18321174426986773997:12271179192862037828:0:0 owner=0 focus_at=51131 focus_cut=16918 phone_b=8042 staged=29093/40186/21279/12288 page4=true preview=1607:4432/1854:5057/1887:4097/28123:0
+quinn,cubic,phone,full,29,58755,probe focus-at-host demand=3 session=0
+quinn,cubic,phone,full,29,62007,action-at-router device=0 ordinal=701 seq=249 token=9001 copy=1
+quinn,cubic,phone,full,29,62106,action-at-router device=0 ordinal=701 seq=249 token=9001 copy=2
+quinn,cubic,phone,full,29,62163,dropped first decoded interrupt outcome at consumer boundary
+quinn,cubic,phone,full,29,65324,address change kept slot=0 and both session stream IDs
+quinn,cubic,phone,full,29,65324,migration prefix=4096 same_generation=1
+quinn,cubic,phone,full,29,65324,dial device=1 slot=2 generation=1
+quinn,cubic,phone,full,29,65511,action-at-router device=1 ordinal=702 seq=264 token=9002 copy=1
+quinn,cubic,phone,full,29,65610,action-at-router device=1 ordinal=702 seq=264 token=9002 copy=2
+quinn,cubic,phone,full,29,85159,existing migrated page finished=false prefix_initial=4096 prefix_at_boundary=8192 concurrent_live_advanced=true
+quinn,cubic,phone,full,29,103159,same-association page retry from=8192 complete=false
+quinn,cubic,phone,full,29,103159,dial device=0 slot=3 generation=2
+quinn,cubic,phone,full,29,103467,probe offer slot=3
+quinn,cubic,phone,full,29,103619,probe window-at-host slot=3 body=256
+quinn,cubic,phone,full,29,103772,probe window-at-phone slot=3 body=256
+quinn,cubic,phone,full,29,103923,probe activate-at-host slot=3
+quinn,cubic,phone,full,29,103923,lease moved device=0 old_slot=0 new_slot=3 old_bulk=65536
+quinn,cubic,phone,full,29,104074,probe active-at-phone slot=3
+quinn,cubic,phone,full,29,105149,fresh association page retry from=57344 complete=true
+quinn,cubic,phone,full,29,105400,probe focus-at-host demand=4 session=0
+quinn,cubic,phone,full,29,177903,end read same control demand=5 stream=55 rtt=307 gap90=220 quiet=4000
+quinn,cubic,phone,full,29,178225,integrated tail=current elapsed=322 quiet=4000 dial_ms=none slot=None old=3 urgent_peak_phone=8132 urgent_peak_laptop=2032
+quinn,cubic,phone,full,29,178225,summary winner=Some(3) old_raw_probe=Some(857) overlap_log=7 overlap_text=14 old_stale=0 page_stale=1 resumed=65536 peak_overlap=65536 quarantine_cleared=Some(104071) ranks=5 late_focus=true background_payload=93579 candidate_abandoned=true optimistic_expiries=simulator
+quinn,cubic,phone,full,29,178225,wire old_udp=4194469 candidate_udp=7244 laptop_udp=3263731 migration_candidate_udp=5025899 stale_addr_dropped=41604 effects=2 phone_action_attempts=2 laptop_action_attempts=2

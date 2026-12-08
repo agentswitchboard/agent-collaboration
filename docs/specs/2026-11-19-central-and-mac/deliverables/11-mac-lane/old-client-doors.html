@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The old client doors: what each is, who uses it, and what to decide</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>The old client doors: what each is, who uses it, and what to decide</h1>
+<p><strong>In one sentence:</strong> besides the one front door we want, the Router has three older doors that speak a vendor's own protocol to that vendor's client; this page shows what each one is, who walks through it today, and the three choices that are yours.</p>
+<ex-callout title="What you are deciding" tone="tldr">
+<p>For three things people can do today, whether we keep them or drop them. All three are decided, 21 November.</p>
+<ol>
+<li>Running the ordinary Codex terminal client against the Router's Codex, on this Mac or over SSH. <strong>Retired.</strong> Its replacement is the Phase 2 terminal client, outside this plan.</li>
+<li>The command <code>agent-collaboration native</code>, which passes Codex's own protocol through a terminal pipe. <strong>Retired.</strong></li>
+<li>The command <code>agent-collaboration acp</code>, which lets a program that speaks ACP, such as an editor, drive a Router session. <strong>Retired.</strong></li>
+</ol>
+<p>Two other things on my earlier list are not choices. Watching a Codex session and prompting a Codex session from the front door are both kept; they only change route. That is design work, and it is mine.</p>
+</ex-callout>
+
+<section id="what-is-a-door">
+<h2>What a "door" is here</h2>
+<p>Two words first. <strong>MCP</strong> is the protocol agents use to call tools; our front door speaks it. <strong>ACP</strong> is a protocol some agent programs speak to whatever drives them; Cursor and Antigravity use it.</p>
+<p>A door is a socket a client program connects to in order to use the Router. The door we want is one: the front door, which speaks MCP, and which agents, the CLI and the AgentStudio daemon all use. The three old doors are different in kind. Each one makes the Router <strong>imitate a vendor's server</strong>, so that the vendor's own client, which knows nothing about the Router, can be pointed at it.</p>
+<ex-markdown id="doors-table" label="The three old doors (facts from main at c172f363b; counts are the Phase 1 Lead's, whole files)"><script type="text/markdown">
+| Door | Socket | What the Router pretends to be | Why it was built | Size |
+| --- | --- | --- | --- | ---: |
+| **The pass-through** | `codex-native.sock` | Nothing: it forwards a Codex client's bytes, untouched, to the real Codex app-server | So the ordinary Codex terminal client could be used while the Router manages the app-server (PR 38, 7 Sep) | 142 lines |
+| **The ACP face** | `codex-acp.sock` | An ACP agent. Behind it: Codex sessions (through `codex-acp-adapter`), and Claude and Cursor sessions | So an ACP client could create and prompt sessions (PR 72, PR 87, September) | 2,019 lines, plus `codex-acp-adapter`, 5,700 |
+| **The app-server face** | `router-sessions/<name>.sock` | A Codex app-server, in front of Claude and Cursor sessions | So the ordinary Codex terminal client could drive a Claude or Cursor session, with the Router's settings and skills shown in Codex's own picker (PR 87, PR 199) | 3,665 lines |
+</script></ex-markdown>
+</section>
+
+<section id="today">
+<h2>Who walks through each door today</h2>
+<ex-mermaid id="today-pic" label="Today. Top: who connects. Middle: the doors. Bottom: what is behind them" data-width="canvas"><script type="text/plain">
+flowchart TB
+  picker["Codex terminal client,<br/>started by agent-sessions"]
+  ssh["Codex terminal client,<br/>started over SSH"]
+  nb["agent-collaboration native"]
+  ab["agent-collaboration acp"]
+  ver["Verification journeys only"]
+  callers["Agents, the CLI,<br/>soon the AgentStudio daemon"]
+
+  pass["THE PASS-THROUGH"]
+  acp["THE ACP FACE"]
+  face["THE APP-SERVER FACE"]
+  door["THE FRONT DOOR (MCP)"]
+
+  shared["Shared session commands and events"]
+  codex["Codex app-server"]
+  cc["Claude and Cursor programs"]
+
+  picker --> pass
+  ssh --> pass
+  nb --> pass
+  ab --> acp
+  ver --> face
+  callers --> door
+
+  door -->|"Claude or Cursor session"| shared
+  door -->|"Codex: create, prompt, cancel"| acp
+  door -->|"Codex: watch"| pass
+  pass --> codex
+  acp -->|"Codex session"| codex
+  acp -->|"Claude or Cursor session"| shared
+  face --> shared
+  shared --> cc
+  class door slot1
+  class pass,acp,face slot2
+</script></ex-mermaid>
+<ex-callout title="The part that surprised me" tone="risk">
+<p>Look at the two arrows leaving the front door toward the old doors. When a tool call at the front door is about a <strong>Codex</strong> session, the front door does not go to the shared session commands. It turns around and connects to the ACP face to create, prompt or cancel, and to the pass-through to watch. For Claude and Cursor it goes straight to the shared commands. So two of the old doors are also plumbing inside the Router, and they cannot simply be shut. I checked the first of these in the code (<code>collaboration-mcp/src/mcp_server/carrier_tools.rs:40</code>, <code>collaboration-client/src/conversation_client.rs:705</code>); the second is the Phase 1 Lead's reading and I have not checked it.</p>
+</ex-callout>
+<ex-markdown id="users-table" label="Each user, in plain words"><script type="text/markdown">
+| What a person does | Through | What it is for |
+| --- | --- | --- |
+| Opens a new Codex session, or resumes one, with `agent-sessions`; the ordinary Codex terminal client starts, connected to the Router's Codex | The pass-through | Using Codex in a terminal while the Router can still see the session and deliver messages to it. The README: "Hosted `agent-sessions` new/resume launches resolve the advertised public native selector" |
+| The same, started on another machine over SSH | The pass-through | The same, remotely |
+| Runs `agent-collaboration native` | The pass-through | Lets another program speak Codex's protocol to the Router's Codex through a terminal pipe. I found no mention of it in the README |
+| Runs `agent-collaboration acp` | The ACP face | Lets a program that speaks ACP, such as an editor, drive a session. Its own description: "this bridge does not initialize or approve requests" |
+| Runs a verification journey | The app-server face | Proving that the ordinary Codex client can drive a Claude or Cursor session. No ordinary launcher in this repository uses this door. Whether anything installed elsewhere does is not known |
+| Calls a tool about a Codex session at the front door | The front door, then the ACP face or the pass-through inside | Everything agents and the CLI do with Codex sessions today |
+</script></ex-markdown>
+</section>
+
+<section id="target">
+<h2>Where this is going</h2>
+<ex-mermaid id="target-pic" label="Target: one door, one controller, Codex behind the same interface as the others" data-width="canvas"><script type="text/plain">
+flowchart TB
+  callers["Agents, the CLI, the AgentStudio daemon"]
+  door["THE FRONT DOOR (MCP)"]
+  hc["HARNESS CONTROLLER<br/>one controller per session"]
+  prov["HARNESS PROVIDERS"]
+  codex["Codex app-server"]
+  cc["Claude SDK program, Cursor, Antigravity"]
+  callers --> door
+  door --> hc
+  hc --> prov
+  prov --> codex
+  prov --> cc
+  class door slot1
+  class hc slot1
+  class prov slot2
+</script></ex-mermaid>
+<ex-markdown id="when-table" label="What lets each old door be removed"><script type="text/markdown">
+| Door | Can be removed when | Whose work |
+| --- | --- | --- |
+| The app-server face | We confirm nothing installed uses it. You already said we are not using it for clients. Its rules for settings, skills and trust move to the front door first | Mine; the Phase 1 Lead for the move |
+| The ACP face | Codex is behind the provider interface, so the front door no longer needs it for Codex. You decided to retire its client command | The Phase 1 Lead builds; I approve |
+| The pass-through | The front door can watch a Codex session through the provider. You decided to retire it and the launches that use it | Same |
+</script></ex-markdown>
+</section>
+
+<section id="choices">
+<h2>The three choices, all decided</h2>
+
+<h3 id="c1">1 · The ordinary Codex terminal client against the Router's Codex: retired (decided)</h3>
+<p><strong>Decided by you, 21 November, your second answer:</strong> retire it. Your words: "yeah we don't need the native thing. We have a different way in the Phase 2 TUI to do this; that's completely out of scope." So the pass-through goes with the other two, and its replacement, the Phase 2 terminal client, is not part of this plan.</p>
+<p><strong>What that removes.</strong> The pass-through (142 lines), starting a Codex terminal client through the Router with <code>agent-sessions</code> and over SSH, and the advertised native channel. <strong>What it gives.</strong> No program on this Mac other than the Codex provider connects to the Router's Codex app-server. It does not yet have exactly one client: you later chose to keep Codex Remote Control on for now, so a Codex client you paired, such as your phone, can still reach it. The hard cases of a second client (another client answering an approval first, sessions the Router watches without controlling) stay until Remote Control is switched off. <strong>When you feel it.</strong> Not until the new version replaces the Router you are running; version 0.1.125 keeps working as it does today until then.</p>
+<p><strong>Your first answer, kept for the record:</strong> keep it if it is no effort. Your words: "It would be great if ordinary pass-through can talk to the app server, but I don't want any extra code for that. It's just supposed to be socket piping, right? So we can keep it if it's no effort, if it directly talks to the socket and then the app server because it's just rerouting it to our app server."</p>
+<p><strong>The history you gave.</strong> It was built so the Codex app could talk to your app-server through the socket. That no longer works: the Codex app and the browser now start an app-server of their own.</p>
+<p><strong>Is it just piping? Yes.</strong> I read both files. It accepts a connection on <code>codex-native.sock</code>, opens one to the app-server's own socket, and passes each message across in both directions "without decoding application payloads or replaying work" (<code>collaboration-runtime/src/native_channel_relay.rs:11</code>). Beyond that it does four small things: gives the socket a name that stays the same while the app-server behind it is replaced, and drops the piped connections when it is; allows at most 32 connections; refuses a message over 64 MB; gives up if the connection is not set up in 30 seconds. It is 142 lines and needs nothing new to keep.</p>
+<h4 id="c1-retire-too">You then asked whether to retire this one too. I answered "yes, but not yet"; you answered "now"</h4>
+<ex-markdown id="c1-retire-table" label="Retiring the pass-through as well"><script type="text/markdown">
+| | Retire it now | Retire it when a replacement client works (recommended) |
+| --- | --- | --- |
+| What you lose | The only way to sit in a Codex session in a terminal while agents' messages arrive in that same session. A Codex client you start on its own runs an app-server of its own, so the Router cannot deliver into the session you are looking at | Nothing, on the day it goes |
+| What you gain | No other program on this Mac connects to the Router's Codex app-server. Gone: the launch-through-the-Router code for the terminal and for SSH, and the advertised native channel. It would also leave the app-server with exactly one client, but you later kept Codex Remote Control on for now, so a paired Codex client is still a second client and the hard cases of a second client stay until that is switched off | The same, later |
+| What it costs meanwhile | No terminal client for Router-managed Codex sessions until AgentStudio or our own terminal client drives one through the front door | 142 lines stay, and the Codex provider has to tolerate a second client for as long as the pass-through lives |
+</script></ex-markdown>
+<p>I had recommended keeping it until a replacement client worked. You chose the first column: the replacement is the Phase 2 terminal client's business and outside this plan. The Codex provider's end state is one client per app-server. While Codex Remote Control stays on, it keeps an allowance for a second client, in one place, removable when Remote Control is switched off.</p>
+<p><strong>One thing this puts in question.</strong> The Router still runs a system command at start-up whose only purpose is to make the Codex desktop app attach to the local app-server (<code>codex-native-integration/src/desktop_launch_policy.rs:8</code>, "enables the conventional local app-server daemon"). If the desktop app no longer attaches, that code has no purpose. I have not tested whether it still has any effect; it is logged, not removed.</p>
+
+<h3 id="c2">2 · The command <code>agent-collaboration native</code>: retired (decided)</h3>
+<p><strong>Decided by you, 21 November:</strong> retire it. You also wrote that you did not understand what it is, so here it is in plain words.</p>
+<p><strong>What it is.</strong> A command that does nothing of its own. You start it in a terminal; whatever another program types into it, it passes to the Router's Codex through the pass-through, and it prints the replies back. It exists for a program that speaks Codex's own protocol but can only talk to something it started itself, through that thing's input and output, and cannot open a socket. Its own description: "Native JSONL/WebSocket carrier bridge; no protocol initialization or replay is invented" (<code>agent-collaboration/src/native_stdio_bridge.rs:1</code>).</p>
+<ex-mermaid id="native-bridge-pic" label="What the command does" data-width="canvas"><script type="text/plain">
+flowchart TB
+  prog["Some program that speaks<br/>Codex's protocol"]
+  cmd["agent-collaboration native<br/>(passes lines both ways)"]
+  pass["The pass-through"]
+  codex["Codex app-server"]
+  prog -->|"its input and output"| cmd
+  cmd -->|"socket"| pass
+  pass --> codex
+</script></ex-mermaid>
+<p><strong>Who uses it.</strong> Nothing in this repository outside tests, and the README does not mention it. Removing it removes one public command. The pass-through under it is retired as well (choice 1).</p>
+
+<h3 id="c3">3 · The command <code>agent-collaboration acp</code>: retired (decided)</h3>
+<p><strong>Decided by you, 21 November:</strong> retire it. The Router stops acting as an ACP agent for clients. ACP stays in one direction only: below, between the Router and the Cursor and Antigravity programs.</p>
+<p><strong>What goes with it.</strong> The ACP face (2,019 lines) and, once Codex is behind the provider interface, the Codex adapter behind it (5,700 lines). An editor or other ACP client can no longer drive a Router session. The ACP face cannot be removed on the day of this decision, because the front door still uses it inside to reach Codex; it goes when that route is replaced.</p>
+</section>
+
+<section id="not-choices">
+<h2>What is not a choice</h2>
+<p>Two things people do today are kept whatever you chose above. Only the route inside the Router changes: both stop going through an old door and go through the harness controller.</p>
+<ex-markdown id="kept-table" label="Kept; only the route changes"><script type="text/markdown">
+| What | Today | Target |
+| --- | --- | --- |
+| Creating, prompting and cancelling a Codex session from the front door | Front door → ACP face → Codex adapter → Codex app-server | Front door → harness controller → Codex provider → Codex app-server |
+| Watching a Codex session from the front door | Front door → pass-through → Codex app-server | The Codex provider reports what Codex does; the harness controller publishes it; the front door delivers it. A read-only view |
+</script></ex-markdown>
+<p>What your three decisions leave: one front door and nothing else. All three old doors are removed, each once the front door no longer needs it inside and nothing installed depends on it.</p>
+</section>
+</ex-document>
+</body>
+</html>

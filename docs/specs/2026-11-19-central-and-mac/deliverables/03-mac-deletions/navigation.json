@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "3a–3d · Mac deletions", "href": "index.html", "icon": "folder" },
+    { "id": "mac-deletion", "title": "Deleting the Mac's old storage", "href": "mac-deletion.html", "icon": "hard-drives" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Decisions", "description": "Decided and open for Mac deletions.", "icon": "user", "children": [
+      { "title": "Decided", "description": "The recorded decisions.", "icon": "user", "target": { "page": "decisions", "fragment": "decided" } },
+      { "title": "Open", "description": "Open items from the overview.", "icon": "file", "target": { "page": "decisions", "fragment": "open" } }
+    ] },
+    { "title": "Deleting the Mac's old storage", "description": "Stores, deletion order and proof.", "icon": "hard-drives", "children": [
+      { "title": "What the Router on main stores today", "description": "The stores on the Mac.", "icon": "database", "target": { "page": "mac-deletion", "fragment": "today" } },
+      { "title": "The order, and why", "description": "The deletion order.", "icon": "path", "target": { "page": "mac-deletion", "fragment": "order" } },
+      { "title": "What does not work on main while this is out", "description": "Behavior during the deletion.", "icon": "gear", "target": { "page": "mac-deletion", "fragment": "dark" } },
+      { "title": "What needs you", "description": "Owner questions on this page.", "icon": "user", "target": { "page": "mac-deletion", "fragment": "decisions" } },
+      { "title": "Each step: what is done and how it is proven", "description": "Deletion steps and proof.", "icon": "shield-check", "target": { "page": "mac-deletion", "fragment": "steps" } },
+      { "title": "Proposals from the Lead", "description": "The Lead's proposals.", "icon": "book-open", "target": { "page": "mac-deletion", "fragment": "lead-calls" } },
+      { "title": "Where this touches other Leads", "description": "Work across lanes.", "icon": "users", "target": { "page": "mac-deletion", "fragment": "lanes" } }
+    ] }
+  ]
+}

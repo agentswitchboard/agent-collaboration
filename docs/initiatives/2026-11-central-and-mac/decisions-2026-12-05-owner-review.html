@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>For you: 5 Dec Owner Decisions (Plain-English Review)</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Back to the initiative</a> · <a href="decisions.html">All initiative decisions</a> · <a href="milestones.html">Milestones</a> · <a href="decisions-2026-12-02-owner-review.html">2 Dec Decisions</a></p>
+    <h1>For you: 5 Dec Owner Decisions</h1>
+    <p>All three 5 Dec items are now settled &mdash; moving sessions (<code>sessions/DEL-21</code> &amp; <code>D87</code>) is deferred until much later per your direction, <code>approvals/DEL-15</code> is moving forward cleanly, and the complete Workspace Data &amp; Access spec is queued cleanly (assuming all workspace members are active actors who influence the system and agents).</p>
+
+    <ex-callout id="D7-answer" title="Settled Owner Words (2026-12-05 · D6, D7 &amp; D87)" tone="decision">
+      <p id="D6-answer"><strong>Workspace Collaboration (<code>D6</code>):</strong> Complete Data &amp; Access spec before coding (<em>verbatim: &ldquo;thsi need sto be spect out rpperly this invovles data and access i canthayve you slop this togeter in peices&rdquo;</em>).</p>
+      <p><strong>Workspace Actors Premise (<code>D7</code>):</strong> All admitted workspace members actively influence the system and its agents (<em>verbatim: &ldquo;we shoukdl assume in a workspace all memebers in a workspace are actors who influece the system and agents&rdquo;</em>).</p>
+      <p id="D87-answer"><strong>Moving Sessions (<code>sessions/D87</code>):</strong> Deferred until much later (<em>verbatim: &ldquo;hmm i dotn thin kwe shokdukl be wokring on moving session at all till mcuhn later&rdquo;</em>).</p>
+    </ex-callout>
+
+    <ex-callout title="How to answer on this page" tone="tip">
+      <p>Click your preferred option card on each decision below. Click <strong>Details</strong> on an option to see exact tables, RPC contracts, and links back to the full design docs. Highlight or hover any block to comment, then press <code>C</code> and click <strong>Copy</strong> to paste your decision back into chat.</p>
+    </ex-callout>
+
+    <ex-callout title="Other initiative queue items (not duplicated here)" tone="note">
+      <p><strong>Why only 3 cards here:</strong> Three M3 / legacy items still report <code>Waiting on owner</code> across older project registries &mdash; <code>session-stream/D28</code> (assumed Option A on the 4 Dec evening review), <code>session-stream/D31</code> (with M3 Lead), and legacy <code>mac-side/D40</code> &mdash; so they stay on their existing M3 / inbox pages rather than mixing into this M2 / M2b batch.</p>
+    </ex-callout>
+
+    <ex-section id="open-2026-12-05" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent-2026-12-05" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled-2026-12-05" title="You decided" holds="settled"></ex-section>
+
+    <!-- 1 (#3): approvals/D42 -->
+    <ex-section-item record="approvals/D42">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>Where things stand right now:</strong> The four-document design for <code>approvals/DEL-15</code> (Parent-directed approvals, delivered <code>ApprovalNotice</code>s, and fail-closed <code>503</code> when Central is unavailable) just passed independent 🔎 Reviewer <strong>Sol Round 5</strong> (<code>APPROVE</code>, <code>0C / 0H / 0M / 0L</code>) and is ready to plan and build on top of your settled <a href="projects/2026-11-approvals/index.html#D17"><code>D17</code></a> primitives (<code>thisRequest</code>, <code>thisSession</code>, <code>keptUntilChanged</code>). Meanwhile, three adjacent ideas surfaced during design and review remain unbuilt on shared primitives: time-bounded leases (<code>forDuration</code>), append-only approval decision history, and Tool Portal unification.</p>
+
+          <ex-mermaid id="approvals-d42-pic" data-width="canvas" label="Option A (ship DEL-15 on current primitives now) vs Option B (pause to redesign shared primitives first)"><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A · Build DEL-15 Now (Recommended)"]
+    d15A["Build approvals/DEL-15 on D17\n(Parent MCP/CLI, notices, auth 503)"] --> sepA["Keep forDuration leases,\nappend-only history & Tool Portal\nas separate owner choices"]
+  end
+  subgraph optB["Option B · Pause & Redesign Primitives First"]
+    redB["Pause DEL-15 build\nReopen D17 + lease issuer/checker,\nhistory tables & Portal alignment"] --> d15B["Re-review & then start DEL-15"]
+  end
+  class d15A,sepA slot6
+  class redB,d15B slot2
+          </script></ex-mermaid>
+
+          <p><strong>What you must know about leases (<code>forDuration</code>) before deciding:</strong> External harness providers do not expire grants on a timer. So any timed auto-approval lease would have to choose ONE enforcement owner &mdash; Central post-<code>Raise</code> evaluation (commits an audited <code>allow_once</code> decision + owns expiry/revocation/restart durability) vs Mac pre-<code>Raise</code> lease cache &mdash; plus issuer attribution (Human vs Parent), canonical intent/scope binding, and hard-deny precedence.</p>
+
+          <ex-compare id="approvals-d42-compare" label="DEL-15 sequencing vs shared-primitive redesign" data-width="canvas">
+            <section id="d42-opt-a" label="A · Build DEL-15 now (Recommended)" icon="shield-check">
+              <section data-compare-row="change"><p><strong>What changes</strong></p><p>Proceed directly from the Sol-approved <code>DEL-15</code> design to implementation planning &amp; coding on current Central approval lifetimes (<code>thisRequest</code>, <code>thisSession</code>, <code>keptUntilChanged</code>), while excluding <code>thisTurn</code> UI baggage per your review.</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Unblocks the <code>#3</code> M2 build immediately; parent delegation approvals, durable notices, and strict <code>503</code> auth land without another spec cycle.</p></section>
+              <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Timed auto-approval leases (<code>forDuration</code>), append-only history tables, and Tool Portal alignment remain deferred to separate follow-up designs.</p></section>
+              <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Users/parents needing timed auto-approvals wait for the dedicated lease design decision (must still click <code>thisRequest</code> / <code>thisSession</code> / <code>keptUntilChanged</code> for now).</p></section>
+              <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Yes &mdash; additive lease, history, or Portal primitives layer cleanly onto Central later once <code>D17</code> is superseded intentionally.</p></section>
+              <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes <code>DEL-15</code> delivers M2 value without timed auto-approvals. Falsified if automated overnight agent runs cannot operate on <code>thisSession</code> + <code>thisRequest</code> alone before M2 closes.</p></section>
+            </section>
+            <section id="d42-opt-b" label="B · Redesign primitives first" icon="clock">
+              <section data-compare-row="change"><p><strong>What changes</strong></p><p>Hold <code>DEL-15</code> implementation and open new architecture decisions for time-bounded leases (superseding <code>D17</code>), append-only decision history, and Tool Portal alignment first.</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Parent approval UX, timed leases, history, and Portal presentation ship under one unified schema on the first build.</p></section>
+              <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Blocks M2 <code>DEL-15</code> parent approvals, notice delivery, and fail-closed auth <code>503</code> behind multiple unresolved owner architecture designs and a fresh Sol design review.</p></section>
+              <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>All M2 parent-child approval workflows wait until the broader primitive redesign converges.</p></section>
+              <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Mostly yes, though pausing forfeits immediate momentum on a freshly approved design.</p></section>
+              <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes redesigning leases, history, and Tool Portal before <code>DEL-15</code> prevents significant rework. Counter-evidence: timed leases belong in Central&rsquo;s <code>Raise</code>/<code>Decide</code> engine, while <code>DEL-15</code> mostly wires Parent MCP/CLI, notices, and <code>503</code>.</p></section>
+            </section>
+          </ex-compare>
+
+          <p><strong>Recommendation &amp; revisit signal:</strong> Choose <strong>Option A (Build <code>DEL-15</code> now)</strong>. Revisit timed leases immediately in their own decision brief as soon as overnight parent delegation reveals friction with <code>thisSession</code> grants. <strong>What waits if you defer:</strong> <code>approvals/DEL-15</code> implementation plan &amp; coding remain paused until you choose.</p>
+        </template>
+
+        <ex-option data-option="build-del15-on-current-primitives">
+          <template slot="summary"><strong>Recommended · Build DEL-15 now on current Central approval primitives:</strong> Start <code>DEL-15</code> implementation immediately under the Sol Round 5 approved design, and decide <code>forDuration</code> time leases, append-only history, and Tool Portal alignment separately.</template>
+          <template slot="details">
+            <p><strong>What ships immediately in <code>DEL-15</code>:</strong></p>
+            <ul>
+              <li>Parent <code>approve</code>/<code>deny</code> RPCs &amp; MCP/CLI tools using <code>D17</code> lifetimes (<code>thisRequest</code>, <code>thisSession</code>, <code>keptUntilChanged</code>).</li>
+              <li>Durable parent-approval wake/delivery (<code>ApprovalNotice</code>) and fail-closed authenticated <code>503</code> when Central is unreachable.</li>
+              <li>Full design set: <a href="projects/2026-11-approvals/specification.html#disclosure-boundary">Specification §4</a> · <a href="projects/2026-11-approvals/program-design.html#DEL-15">Program Design</a> · <a href="projects/2026-11-approvals/verification.html#del-15">Verification Design</a>.</li>
+            </ul>
+          </template>
+        </ex-option>
+
+        <ex-option data-option="redesign-primitives-before-del15">
+          <template slot="summary"><strong>Pause DEL-15 and redesign shared approval primitives first:</strong> Hold coding on <code>DEL-15</code> until <code>D17</code> is superseded with time-bounded leases, append-only decision history, and Portal presentation rules.</template>
+          <template slot="details">
+            <p><strong>What must be designed &amp; reviewed before <code>DEL-15</code> starts under Option B:</strong></p>
+            <ul>
+              <li>Lease enforcement owner (Central post-<code>Raise</code> evaluation vs Mac pre-<code>Raise</code> cache), issuer semantics (Human vs Parent delegate tree), canonical scope hash, and hard-deny override.</li>
+              <li>Append-only decision history table schema and Tool Portal presentation unification across Switchboard &amp; CLI.</li>
+            </ul>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- 2 (#4): workspace-collaboration/D6 (Settled per Review a00cbd50) -->
+    <ex-section-item record="workspace-collaboration/D6">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>What you ruled (Review <code>a00cbd50</code>):</strong> Stop piecemeal splitting on Workspace Collaboration (&ldquo;don&rsquo;t slop this together in pieces &mdash; this involves data and access and needs to be specced out properly&rdquo;). We will hold coding and write the complete, reviewed Data &amp; Access specification across Sign-in and Central together (Org Owner, Org Manager workspace discovery + org-level settings + ask-to-join, Org Member invite-only isolation, and Workspace Manager rules) before implementation starts.</p>
+        </template>
+
+        <ex-option data-option="ship-del04-now-followup-org-manager-with-d118">
+          <template slot="summary">Ship partial access rules now and add Org Manager discovery, org-level settings, and ask-to-join in a later follow-up.</template>
+        </ex-option>
+
+        <ex-option data-option="spec-complete-data-and-access-before-coding">
+          <template slot="summary"><strong>Owner Decision · Write the complete Org + Workspace Data &amp; Access Spec properly first:</strong> Hold coding until discovery, org-level workspace settings, ask-to-join, and member isolation are specified end-to-end across Sign-in and Central and pass independent review.</template>
+          <template slot="details">
+            <p><strong>What the complete Data &amp; Access specification will cover before coding:</strong></p>
+            <ul>
+              <li>Exact Sign-in + Central permission definitions for <code>OrgOwner</code>, <code>OrgManager</code>, and <code>OrgMember</code> plus <code>WorkspaceManager</code> / <code>WorkspaceMember</code>.</li>
+              <li>Unjoined Org Manager workspace discovery metadata boundary vs private workspace data (messages, threads, approvals).</li>
+              <li>Org-level workspace settings authority, durable ask-to-join request table/lifecycle, and migration / dual-host parity tests.</li>
+              <li><strong>D7 premise (2026-12-05):</strong> &ldquo;we shoukdl assume in a workspace all memebers in a workspace are actors who influece the system and agents&rdquo;.</li>
+            </ul>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- 3 (#2): sessions/D87 (Plain English) -->
+    <ex-section-item record="sessions/D87">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>Plain-English Summary:</strong> Switchboard lets you move a live coding session from one of your Macs to another &mdash; as long as <strong>both Macs belong to the same person</strong> (without an Org Owner stepping in).</p>
+          <p><strong>The tiny snag right now:</strong> When you sign in and connect a new Mac to Switchboard, the database saves <em>who clicked &ldquo;Approve Mac&rdquo;</em>. It does <strong>not</strong> have a separate field that says <em>&ldquo;which teammate actually uses this Mac&rdquo;</em>.</p>
+
+          <ex-mermaid id="sessions-d87-pic" data-width="canvas" label="Option A (treat Approve clicker as Mac owner right now) vs Option B (add a dedicated Who Owns This Mac step first)"><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A · Treat Mac Approver as Owner Right Now (Recommended)"]
+    enrA["Mac connected today\n(Saved who clicked Approve)"] --> sesA["New session remembers its owner\n(Clean owner field kept separate)"]
+    sesA --> movA["Move Mac A -> Mac B\nWorks immediately for personal Macs"]
+  end
+  subgraph optB["Option B · Add Dedicated 'Who Owns This Mac' Field First"]
+    enrB["Update Mac sign-in & DB\nAsk 'Who owns this Mac?' + assign old Macs"] --> movB["Wait to turn on live moves\nuntil every Mac has an explicit owner"]
+  end
+  class enrA,sesA,movA slot6
+  class enrB,movB slot2
+          </script></ex-mermaid>
+
+          <ex-compare id="sessions-d87-compare" label="How should Switchboard know who owns a Mac during session moves?" data-width="canvas">
+            <section id="d87-opt-a" label="A · Treat Mac Approver as Owner Now (Recommended)" icon="shield-check">
+              <section data-compare-row="who"><p><strong>Who it works for</strong></p><p>Anyone enrolling and using their own personal Macs (like your Macs today).</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Existing connected Macs work immediately without re-enrolling or extra screens &mdash; AND each session still saves its own clean owner field so admin-assigned company Macs plug in cleanly later without migrating old sessions.</p></section>
+              <section data-compare-row="costs"><p><strong>What happens if you pick this</strong></p><p>If an Org Admin connects and approves a laptop on behalf of another teammate right now, Switchboard will treat the Org Admin as that laptop&rsquo;s owner until we add the &ldquo;assign laptop to teammate&rdquo; feature later.</p></section>
+              <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Yes &mdash; once we add &ldquo;assign Mac to teammate&rdquo; later, Switchboard checks that field first and falls back to the approver only when unassigned.</p></section>
+            </section>
+            <section id="d87-opt-b" label="B · Add Explicit 'Who Owns This Mac?' Field First" icon="user">
+              <section data-compare-row="who"><p><strong>Who it works for</strong></p><p>Teams where an IT admin or Org Owner approves Macs on behalf of employees from day one.</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Zero guesswork between who approved a Mac and who sits at the keyboard.</p></section>
+              <section data-compare-row="costs"><p><strong>What happens if you pick this</strong></p><p>We must change Mac enrollment, sign-in UI, and assign owners to every already-connected Mac before live session moves can turn on.</p></section>
+              <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Yes, though it delays session moves until the sign-in/enrollment changes finish.</p></section>
+            </section>
+          </ex-compare>
+
+          <p><strong>Recommendation:</strong> Pick <strong>Option A</strong> if everyone today connects their own personal Macs, and let&rsquo;s add admin-assigned Mac ownership separately when company-managed team laptops matter.</p>
+        </template>
+
+        <ex-option data-option="approved-by-as-owner-with-dedicated-column">
+          <template slot="summary"><strong>Recommended · A · Assume whoever approved a personal Mac owns it right now:</strong> Works immediately for existing connected Macs with zero sign-in UI changes, while saving each session&rsquo;s owner cleanly so admin-assigned team Macs plug in smoothly later.</template>
+          <template slot="details">
+            <p><strong>Engineering details (internal mapping):</strong></p>
+            <ul>
+              <li>Populates immutable <code>actor_machine_sessions.owner_person_id</code> from <code>(launch_enrollment_id, launch_machine_id) &rarr; login_machine_approvals.approved_by_person_id</code> (strictly separate from Option A recovery&rsquo;s <code>authorized_by_person_id</code>).</li>
+              <li>Future admin-assigned device support simply switches launch lookup to <code>COALESCE(assigned_owner_person_id, approved_by_person_id)</code> without touching historical sessions.</li>
+              <li>Design pages: <a href="projects/2026-11-sessions/portable-session-move-spec.html">Specification</a> · <a href="projects/2026-11-sessions/portable-session-move-program.html">Program Design</a> · <a href="projects/2026-11-sessions/portable-session-move-verification.html#del-21">Verification</a>.</li>
+            </ul>
+          </template>
+        </ex-option>
+
+        <ex-option data-option="explicit-device-owner-assignment-first">
+          <template slot="summary"><strong>B · Add an explicit &ldquo;Who owns this Mac?&rdquo; step during Mac connection first:</strong> Wait to enable same-user live moves until Switchboard explicitly records who uses each Mac and backfills already-connected Macs.</template>
+          <template slot="details">
+            <p><strong>Engineering details (internal mapping):</strong></p>
+            <ul>
+              <li>Adds explicit <code>assigned_owner_person_id</code> to machine enrollment schema, approval RPC, and Switchboard/CLI enrollment flows, plus historical backfill before enabling <code>DEL-21</code> moves.</li>
+            </ul>
+          </template>
+        </ex-option>
+
+        <ex-option data-option="defer-del21-until-much-later">
+          <template slot="summary"><strong>Owner Decision · Defer moving sessions (<code>DEL-21</code>) until much later:</strong> Stop active M2 work on portable session moves; revisit Mac ownership rules only when session moving becomes active later.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+  </ex-document>
+</body>
+</html>

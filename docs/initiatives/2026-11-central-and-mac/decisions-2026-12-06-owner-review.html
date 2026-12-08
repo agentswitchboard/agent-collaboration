@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central &amp; Workspace Approvals — Ground-Truth Inventory &amp; Architecture Questions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="work-logs/2026-12-06-initiative-worklog.html">6 Dec Work Log</a> &middot; <a href="decisions-2026-12-05-owner-review.html">5 Dec Decisions</a> &middot; <a href="index.html">Initiative Overview</a> &middot; <a href="milestones.html">Milestones</a></p>
+
+    <h1>Central &amp; Workspace Approvals: Full Inventory &amp; Architecture Questions</h1>
+    <p><strong>Why we stepped back:</strong> Before adding another approval table for CLI join (<code>D118</code>) or human ask-to-join-workspace (<code>0028</code>), we inventoried every approval, authorization, and invitation table across Central SQL migrations (<code>0001</code>&ndash;<code>0027</code>), Sign-in Drizzle migrations (<code>0000</code>&ndash;<code>0005</code>), live Rust callers, and M2 specs. The word <em>&ldquo;approval&rdquo;</em> is currently split across <strong>10 items and 7+ separate tables</strong> &mdash; including one kind (<code>unproven_call</code>) with zero production callers.</p>
+
+    <ex-callout title="How to answer on this page" tone="note" icon="chat-circle">
+      <p>Review the complete inventory below, then click your pick on each of the 4 architecture questions (nothing is preselected). Press <code>C</code> to open Comments, add any notes, and click <strong>Copy</strong> to paste your answers back into chat.</p>
+    </ex-callout>
+
+    <!-- ==================== PART 1: COMPLETE GROUND-TRUTH INVENTORY ==================== -->
+
+    <h2 id="inventory">Complete Ground-Truth Inventory (Central, Sign-in &amp; Planned)</h2>
+    <p>Every approval, join, invitation, and single-use authorization currently in SQL or proposed across our repos &mdash; verified from <code>crates/fleet-storage-schema/migrations/central/0001..0027</code>, <code>switchboard-public/packages/sign-in-core/drizzle/0000..0005</code>, and live Rust caller searches:</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">#</th>
+            <th scope="col">Approval / Authorization</th>
+            <th scope="col">Where it lives today</th>
+            <th scope="col">Domain job &amp; lifetime</th>
+            <th scope="col">Who decides &amp; effect</th>
+            <th scope="col">Reality check (gaps / provenance)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1</td>
+            <th scope="row"><strong>Tool permission &amp; Agent question</strong><br/><small><code>provider_approval</code>, <code>provider_question</code></small></th>
+            <td>Central <code>0010</code>&ndash;<code>0015</code>, <code>0026</code><br/><code>approval_lifecycle_requests</code> + <code>approval_router_runs</code> + <code>approval_requests</code></td>
+            <td><strong>Live Agent Waiter.</strong> Tied to a live Mac Router run; 1h timer; Mac restart cancels as <code>RequesterGone</code>.</td>
+            <td>Parent agent or signed-in Person (no 2FA). Owes <code>DeliverEnding</code> back to Holder Mac.</td>
+            <td><ex-badge tone="done">Built &amp; active</ex-badge><br/>Core M2 <code>Release 1a</code> + <code>DEL-15</code> + Switchboard <code>#59</code>.</td>
+          </tr>
+          <tr>
+            <td>2</td>
+            <th scope="row"><strong>Unproven call</strong><br/><small><code>unproven_call</code></small></th>
+            <td>Central <code>0010</code> / <code>0026</code><br/>Inside <code>approval_lifecycle_requests</code> (NO row in <code>approval_requests</code>)</td>
+            <td><strong>Live Agent Waiter.</strong> Tied to <code>router_run_id</code>, 1h timer, cancelled on Mac restart.</td>
+            <td>Human only (no parent). Owes <code>DeliverEnding</code> back to Holder Mac.</td>
+            <td><ex-badge tone="risk">0 prod callers</ex-badge><br/>Only raised in tests &amp; conformance fixtures; overlaps with <code>D118</code>.</td>
+          </tr>
+          <tr>
+            <td>3</td>
+            <th scope="row"><strong>Owner decision proposal</strong><br/><small>One-tap Workspace decision</small></th>
+            <td>Central <code>0026</code><br/><code>approval_owner_decision_proposals</code> (outside <code>approval_requests</code>)</td>
+            <td><strong>Durable Central Action.</strong> Survives Mac restarts; no Mac callback.</td>
+            <td>Human with <code>DecideApproval</code> (+ workspace membership in <code>DEL-04</code>). Writes immutable Workspace entry.</td>
+            <td><ex-badge tone="note">Separate table</ex-badge><br/>Already migrated; not linked to <code>approval_requests</code> or unified inbox yet.</td>
+          </tr>
+          <tr>
+            <td>4</td>
+            <th scope="row"><strong>Workspace bot approval</strong><br/><small>Bot asking to act</small></th>
+            <td>Central <code>0024</code> / <code>0026</code> / <code>0027</code><br/><code>workspace_bot_approval_requests</code> (FK &rarr; <code>approval_requests</code>)</td>
+            <td><strong>Durable Central Action.</strong> <code>machine_id IS NULL</code>; survives restarts.</td>
+            <td>Org permissions + step-up (planned).</td>
+            <td><ex-badge tone="note">Raise/list only</ex-badge><br/>No decide RPC built yet; uses <code>approval_requests</code> provenance row.</td>
+          </tr>
+          <tr>
+            <td>5</td>
+            <th scope="row"><strong>Machine enrollment</strong><br/><small>New Mac / VM joining Org</small></th>
+            <td>Central <code>0001</code> (<code>login_machine_approvals</code>) + Sign-in <code>0000</code> (<code>deviceCode</code>)</td>
+            <td><strong>Durable Org Action.</strong> Short device-code expiry; survives Router restarts.</td>
+            <td>Org Owner + fresh 2FA step-up (<code>machine:enroll</code>). Enrolls machine &amp; issues credentials.</td>
+            <td><ex-badge tone="done">Built &amp; shipped</ex-badge><br/>Org-level auth flow owned jointly by Sign-in + Central.</td>
+          </tr>
+          <tr>
+            <td>6</td>
+            <th scope="row"><strong>Session reattachment auth</strong><br/><small>Move session across Macs</small></th>
+            <td>Central <code>0027</code><br/><code>actor_session_reattachment_authorizations</code></td>
+            <td><strong>Single-use Owner Grant.</strong> <code>issued | consumed</code> + <code>valid_until_ms</code>.</td>
+            <td>Owner-issued single-use grant authorizing session move.</td>
+            <td><ex-badge tone="note">Migrated, feature deferred</ex-badge><br/>Table exists in <code>0027</code>; moving sessions (<code>D87</code>) deferred on 5 Dec.</td>
+          </tr>
+          <tr>
+            <td>7</td>
+            <th scope="row"><strong>Org member invitation</strong><br/><small>Invite person to Org</small></th>
+            <td>Sign-in <code>0000</code> / <code>0001</code><br/><code>invitation</code> + <code>organization_admission_claim</code></td>
+            <td><strong>Sign-in Org Action.</strong> Better Auth org membership flow.</td>
+            <td>Org Owner / Manager invites; invitee accepts.</td>
+            <td><ex-badge tone="done">Sign-in owned</ex-badge><br/>Org identity layer (Sign-in D1, not Central).</td>
+          </tr>
+          <tr>
+            <td>8</td>
+            <th scope="row"><strong>Person ask-to-join workspace</strong><br/><small>Unjoined member requesting access</small></th>
+            <td><em>Proposed</em> for Central <code>0028</code><br/><code>workspace_join_requests</code> (M2 Workspace spec)</td>
+            <td><strong>Durable Central Action.</strong> 14d expiry, <code>pending | approved | declined | withdrawn | expired | superseded</code>.</td>
+            <td>Workspace Manager / Org Owner. Inserts active row in <code>workspace_members</code>.</td>
+            <td><ex-badge tone="question">Not built yet</ex-badge><br/>Proposed as another standalone bespoke table right before <code>D118</code>.</td>
+          </tr>
+          <tr>
+            <td>9</td>
+            <th scope="row"><strong>Direct CLI session join (<code>D118</code>)</strong><br/><small>Antigravity / Claude / Codex CLI</small></th>
+            <td><em>Not built yet</em> (today bypassed by <code>#523</code> <code>codex-router session admit</code>)</td>
+            <td><strong>Durable Central Action.</strong> Survives Mac Router restarts; prints <code>/approvals/&lt;id&gt;</code> link.</td>
+            <td>Human only (exact role &amp; 2FA open in Q3 below). Mints single-use <code>CentralGrant</code>.</td>
+            <td><ex-badge tone="question">Open design (this chat)</ex-badge><br/>Directly overlaps Q1 (shared vs bespoke table) and Q2 (<code>unproven_call</code>).</td>
+          </tr>
+          <tr>
+            <td>10</td>
+            <th scope="row"><strong>Timed auto-approval leases</strong><br/><small>Track 2 <code>forDuration</code></small></th>
+            <td><em>Proposed</em> (M2 Track 2 overview; not in SQL)</td>
+            <td><strong>Standing Policy / Lease</strong> (NOT a pending request).</td>
+            <td>Auto-answers future matching Live Agent Waiters until expiry/revocation.</td>
+            <td><ex-badge tone="note">Different domain noun</ex-badge><br/>Belongs to policy/grants, not pending approval requests.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="domain-model">The Domain Picture: 7+ Ad-Hoc Tables vs. 3 Real Domain Nouns</h2>
+    <p>Applying <em>Define the Domain First</em> and <em>One Owner per Truth</em>: the 10 items above are really just <strong>3 distinct domain nouns</strong> &mdash; only <strong>1</strong> of which is tied to a paused Mac process, while <strong>4+</strong> Central/workspace approval kinds share the exact same durable &ldquo;human approves a Central state change&rdquo; lifecycle.</p>
+
+    <ex-mermaid id="domain-sprawl-vs-clean" data-width="canvas" label="Today's scattered approval tables vs. the 3 distinct domain lifecycles"><script type="text/plain">
+flowchart LR
+  subgraph today["Today (7+ separate tables &amp; proposals)"]
+    t1["approval_lifecycle_requests<br/>(tool + question + unproven_call)"]
+    t2["approval_requests<br/>(partial provenance: tool + bot only)"]
+    t3["workspace_bot_approval_requests<br/>(raise/list only)"]
+    t4["approval_owner_decision_proposals<br/>(standalone table)"]
+    t5["workspace_join_requests<br/>(proposed 0028 bespoke table)"]
+    t6["session_join_approvals (D118)<br/>(proposed bespoke table)"]
+    t7["login_machine_approvals +<br/>Sign-in deviceCode / invitation"]
+  end
+  subgraph clean["3 Real Domain Nouns"]
+    n1["1. Live Agent Waiter<br/>Paused Mac subprocess · 1h timer<br/>router_run_id · DeliverEnding debt<br/>(Tool calls, Agent questions)"]
+    n2["2. Durable Central Action Request<br/>Human decides · survives restarts · zero Mac debt<br/>Commits directly on Central<br/>(CLI join, Human workspace join,<br/>Owner decisions, Workspace bots)"]
+    n3["3. Standing Policy / Org Auth<br/>Timed leases (Track 2) &amp;<br/>Sign-in org flows (Mac enroll, Invites)"]
+  end
+  t1 --> n1
+  t2 --> n2
+  t3 --> n2
+  t4 --> n2
+  t5 --> n2
+  t6 --> n2
+  t7 --> n3
+  class t1,n1 slot2
+  class t2,t3,t4,t5,t6,n2 slot6
+  class t7,n3 slot1
+    </script></ex-mermaid>
+
+    <!-- ==================== QUESTION 1: SHARED ENVELOPE VS BESPOKE TABLES ==================== -->
+
+    <h2 id="q1-storage-model">Question 1 (One-way door): How should Central model Durable Central &amp; Workspace Approvals?</h2>
+    <p>Right now, <code>approval_owner_decision_proposals</code> (<code>0026</code>), <code>workspace_bot_approval_requests</code> (<code>0027</code>), proposed <code>workspace_join_requests</code> (<code>0028</code>), and proposed <code>D118</code> CLI session join all need the same basics: a durable state machine (<code>pending &rarr; approved | declined | withdrawn | expired</code>), expiry, audit trail, a single <code>/approvals</code> inbox card, and a clickable <code>/approvals/&lt;id&gt;</code> deep link &mdash; while each commits its own typed effect on Central.</p>
+
+    <ex-mermaid id="pic-q1-envelope" data-width="canvas" label="Option A (one shared durable Central approval envelope + typed kind handlers) vs. Option B (separate bespoke table per feature)"><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A · Shared Durable Envelope (Recommended)"]
+    envA["Central Durable Approvals Envelope<br/>(id, workspace, state, expiry, audit, /approvals/&lt;id&gt;)"]
+    envA --> k1["session_join (D118)<br/>mints CentralGrant"]
+    envA --> k2["workspace_join (0028)<br/>adds workspace_member"]
+    envA --> k3["owner_decision (0026)<br/>writes decision entry"]
+    envA --> k4["workspace_bot (0027)<br/>runs bot action"]
+  end
+  subgraph optB["Option B · Separate Bespoke Table per Feature"]
+    uiB["Browser /approvals"] --> b1["session_join_approvals"]
+    uiB --> b2["workspace_join_requests"]
+    uiB --> b3["owner_decision_proposals"]
+    uiB --> b4["workspace_bot_approvals"]
+  end
+  class envA,k1,k2,k3,k4 slot6
+  class uiB,b1,b2,b3,b4 slot2
+    </script></ex-mermaid>
+
+    <ex-compare id="cmp-q1" label="Shared durable Central approval shell vs. bespoke tables per feature" data-width="canvas">
+      <section id="q1-a" label="A · One shared durable Central approval envelope + typed kind details (Recommended)" icon="database">
+        <section data-compare-row="shape"><p><strong>Storage &amp; API shape</strong></p><p>Keep <code>approval_lifecycle_requests</code> strictly for <strong>Live Agent Waiters</strong> (Mac subprocess callbacks). Give all <strong>Durable Central Action Requests</strong> (<code>session_join</code>, <code>workspace_join</code>, <code>owner_decision</code>, <code>workspace_bot</code>) one shared envelope table for ID, workspace, state, expiry, requester, decider, and inbox listing, plus small typed detail/effect tables per kind.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>One authoritative state machine, one <code>/approvals/&lt;id&gt;</code> router, one inbox query, and zero table sprawl when future workspace/Central approvals arrive. Every kind still enforces its own strict Rust-validated authority and commit effect.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Requires aligning M2&rsquo;s upcoming <code>workspace_join_requests</code> (<code>0028</code>) and <code>D118</code> on that shared envelope before either ships (and optionally folding or bridging <code>owner_decision</code> &amp; <code>workspace_bot</code>).</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Small upfront schema alignment between Initiative Lead and M2 Lead before migration <code>0028</code> is written.</p></section>
+        <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>One-way door once Central migrations and wire contracts ship.</p></section>
+      </section>
+      <section id="q1-b" label="B · Separate bespoke table per feature, unified only in UI" icon="stack">
+        <section data-compare-row="shape"><p><strong>Storage &amp; API shape</strong></p><p>Each feature owns its own standalone Central table &amp; RPC set (<code>approval_owner_decision_proposals</code>, <code>workspace_bot_approval_requests</code>, <code>workspace_join_requests</code>, <code>session_join_approvals</code>). Switchboard UI fans out to N endpoints to render <code>/approvals</code>.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Zero coordination needed between tracks right now; each feature schema stays tiny and self-contained.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Every new Central approval re-invents pending/expired/withdrawn states, pagination, replay protection, audit events, and <code>/approvals/&lt;id&gt;</code> routing (already drifting between <code>0026</code>, <code>0027</code>, and <code>0028</code>).</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Central engine maintainers and Switchboard UI (which has to merge and paginate N incompatible approval sources).</p></section>
+        <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Hard to unify later once multiple tables and RPCs are in production.</p></section>
+      </section>
+      <section id="q1-c" label="C · Unify ONLY workspace joins (Human + CLI session); leave existing 0026/0027 tables alone" icon="git-branch">
+        <section data-compare-row="shape"><p><strong>Storage &amp; API shape</strong></p><p>Leave already-migrated <code>approval_owner_decision_proposals</code> and <code>workspace_bot_approval_requests</code> untouched, and build one shared <code>workspace_join_approvals</code> table covering both human ask-to-join (<code>0028</code>) and CLI session join (<code>D118</code>).</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>No rework on already-migrated <code>0026</code>/<code>0027</code> code while avoiding creating two competing join-approval tables.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Leaves <code>owner_decision</code> and <code>workspace_bot</code> on separate patterns permanently (3 durable Central patterns instead of 1).</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Switchboard UI and future Central approval work carry 3 durable patterns forever.</p></section>
+        <section data-compare-row="reversible"><p><strong>Reversible?</strong></p><p>Harder to consolidate later once in production.</p></section>
+      </section>
+    </ex-compare>
+
+    <ex-choice id="choice-q1-storage-model" title="Q1: How should Central model Durable Central &amp; Workspace Approvals?">
+      <ex-option id="q1-opt-a-shared-envelope" title="**Recommended · A:** One shared durable Central approval envelope + typed kind details/effects">
+        <template slot="summary">
+Separates **Live Agent Waiters** (`approval_lifecycle_requests`, Mac subprocess + 1h timer) from **Durable Central Action Requests** (one shared lifecycle/expiry/inbox/deep-link envelope with typed handlers for `session_join`, `workspace_join`, `owner_decision`, `workspace_bot`).
+        </template>
+      </ex-option>
+      <ex-option id="q1-opt-b-bespoke" title="**B:** Separate bespoke table &amp; RPCs per approval feature">
+        <template slot="summary">
+Each feature (`workspace_join_requests`, `session_join_approvals`, `owner_decision_proposals`, `workspace_bot`) keeps its own standalone table and Switchboard UI fans out across them.
+        </template>
+      </ex-option>
+      <ex-option id="q1-opt-c-join-only" title="**C:** Unify only Human + CLI Workspace Joins; keep `0026`/`0027` tables as-is">
+        <template slot="summary">
+Avoids touching existing `0026`/`0027` owner-decision and bot tables while building one shared table for both human ask-to-join and `D118` CLI session join.
+        </template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== QUESTION 2: UNPROVEN_CALL ==================== -->
+
+    <h2 id="q2-unproven-call">Question 2 (Dead / Overlapping Scope): What happens to <code>unproven_call</code>?</h2>
+    <p><strong>What our ground-truth grep found:</strong> <code>approval_lifecycle_requests</code> already carries a third request kind called <code>unproven_call</code> (&ldquo;a call with no session secret and no owner sign-in, parked until approved&rdquo;), with <strong>zero production callers anywhere in <code>codex-router</code></strong> &mdash; it is only raised in tests and conformance fixtures. Meanwhile, <code>D118</code> solves the real unproven-caller problem by admitting the direct CLI chat as a real session.</p>
+
+    <ex-flow id="pic-q2-unproven" cols="2" data-width="canvas">
+      <ex-card id="q2-today" title="Today: unproven_call in Mac waiter table" tone="risk" icon="bug">
+        <p>Lives inside <code>approval_lifecycle_requests</code> (1h timer, cancelled on Mac Router restart, NO row in <code>approval_requests</code>) with <strong>0 production callers</strong>.</p>
+      </ex-card>
+      <ex-card id="q2-clean" title="Option A: Retire unproven_call &rarr; D118 only" tone="done" icon="shield-check">
+        <p>Any caller without a <code>SessionSecret</code> joins once via <code>D118</code>; no unauthenticated one-off RPC parking in the Mac waiter table.</p>
+      </ex-card>
+      <ex-arrow from="q2-today" to="q2-clean" label="Remove dead overlap"></ex-arrow>
+    </ex-flow>
+
+    <ex-compare id="cmp-q2" label="Disposition of unproven_call in approval_lifecycle_requests" data-width="canvas">
+      <section id="q2-a" label="A · Retire unproven_call (require D118 session admission) (Recommended)" icon="shield-check">
+        <section data-compare-row="meaning"><p><strong>Rule</strong></p><p>No unauthenticated one-off RPC parking. An external CLI caller must first be admitted as a workspace session (via <code>#523</code> today, <code>D118</code> browser join approval next), then all its calls run with a real <code>SessionSecret</code>.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Eliminates dead/unused scope from <code>fleet-approvals</code>, removes the awkward special case where <code>unproven_call</code> has no row in <code>approval_requests</code> provenance, and keeps one clean trust story.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>A small cleanup PR later to strip <code>UnprovenCall</code> variants &amp; fixtures (doesn&rsquo;t block M2 <code>Release 1a</code> / <code>DEL-15</code>).</p></section>
+      </section>
+      <section id="q2-b" label="B · Keep unproven_call for future one-off unauthenticated calls" icon="plug">
+        <section data-compare-row="meaning"><p><strong>Rule</strong></p><p>Keep <code>unproven_call</code> in <code>approval_lifecycle_requests</code> for future callers that want to run a single RPC without ever joining as an admitted session.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Preserves existing tested code if you ever want single-shot unauthenticated tool/MCP calls.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Maintains a parallel, currently unused admission-bypass mechanism inside the 1-hour Mac waiter table forever.</p></section>
+      </section>
+      <section id="q2-c" label="C · Use unproven_call itself to implement D118 CLI join" icon="terminal">
+        <section data-compare-row="meaning"><p><strong>Rule</strong></p><p>Route <code>D118</code> CLI session join through existing <code>Raise::UnprovenCall</code> inside <code>approval_lifecycle_requests</code>.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Uses existing wire &amp; store code immediately.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Ties CLI join links to a transient Mac <code>router_run_id</code> (Mac Router restart cancels the link as <code>RequesterGone</code>) and has no workspace provenance row in <code>approval_requests</code>.</p></section>
+      </section>
+    </ex-compare>
+
+    <ex-choice id="choice-q2-unproven-call" title="Q2: What should happen to unproven_call (currently 0 production callers)?">
+      <ex-option id="q2-opt-a-retire" title="**Recommended · A:** Retire `unproven_call` — callers join as admitted sessions (`D118`)">
+        <template slot="summary">
+Keep one clean trust model: no parking unauthenticated one-off RPCs in the Mac waiter table; strip unused `UnprovenCall` cleanly after M2 lands.
+        </template>
+      </ex-option>
+      <ex-option id="q2-opt-b-keep" title="**B:** Keep `unproven_call` alongside `D118` for future one-off calls">
+        <template slot="summary">
+Leave `unproven_call` intact in `approval_lifecycle_requests` even though `D118` handles session admission separately.
+        </template>
+      </ex-option>
+      <ex-option id="q2-opt-c-reuse" title="**C:** Implement `D118` on top of `unproven_call`">
+        <template slot="summary">
+Accept 1-hour timer and Mac Router restart cancellation (`RequesterGone`) in exchange for reusing `Raise::UnprovenCall` as-is.
+        </template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== QUESTION 3: D118 AUTHORITY & 2FA ==================== -->
+
+    <h2 id="q3-d118-authority">Question 3 (Security Boundary): Who can approve a direct CLI chat joining Workspace <code>W</code>, and does it need 2FA?</h2>
+    <p><strong>Context:</strong> Before a direct CLI chat can even ask to join Workspace <code>W</code>, two gates have <em>already</em> passed: (1) the Mac is enrolled in the Org (Org Owner + fresh 2FA via <code>machine:enroll</code>), and (2) the Mac is explicitly allowed for Workspace <code>W</code> (<code>AllowMachine</code>). Now a local CLI chat on that Mac asks for its own Central <code>SessionSecret</code> in Workspace <code>W</code>.</p>
+
+    <ex-mermaid id="pic-q3-gates" data-width="canvas" label="The 3 trust gates before a direct CLI chat gets a SessionSecret in Workspace W"><script type="text/plain">
+flowchart LR
+  g1["Gate 1 (Already Passed)<br/>Mac enrolled in Org<br/>Org Owner + fresh 2FA"] --> g2["Gate 2 (Already Passed)<br/>AllowMachine(Workspace W)<br/>Mac explicitly allowed in W"]
+  g2 --> g3["Gate 3 (Your Call Here)<br/>Approve D118 CLI Session Join<br/>A: WS Manager/Owner (no 2FA)<br/>B: Any WS Member (no 2FA)<br/>C: Org Owner + fresh 2FA"]
+  g3 --> grant["Mint CentralGrant<br/>Issue SessionSecret for W"]
+  class g1,g2 slot1
+  class g3 slot4
+  class grant slot6
+    </script></ex-mermaid>
+
+    <ex-compare id="cmp-q3" label="Who may approve D118 direct CLI session join and step-up requirement" data-width="canvas">
+      <section id="q3-a" label="A · Workspace Manager or Org Owner, signed-in (no fresh 2FA) (Recommended)" icon="shield-check">
+        <section data-compare-row="who"><p><strong>Who can approve</strong></p><p>An active <strong>Workspace Manager</strong> of <code>W</code> or the <strong>Org Owner</strong> on a normal signed-in Switchboard session (no extra 2FA prompt).</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Fast one-click browser approval (no 2FA friction every time you open a terminal chat), while preventing regular non-manager workspace members from admitting arbitrary local CLI processes.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Regular <code>workspace_member</code>s must ask a Workspace Manager or Org Owner to admit their direct CLI chats (or spawn through Switchboard UI instead).</p></section>
+      </section>
+      <section id="q3-b" label="B · Any active Workspace Member, signed-in (no fresh 2FA)" icon="users">
+        <section data-compare-row="who"><p><strong>Who can approve</strong></p><p>Any active admitted member of Workspace <code>W</code> (matches <code>D7</code>: all workspace members are active actors who can already start, prompt, and approve agents in <code>W</code>).</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Zero bottleneck for team members running CLI agents on an allowed Mac; 100% consistent with <code>D7</code> and <code>D16</code>.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Any member of <code>W</code> can admit a local CLI process on an allowed Mac into <code>W</code>.</p></section>
+      </section>
+      <section id="q3-c" label="C · Org Owner + fresh 2FA step-up (machine:enroll rigor)" icon="lock">
+        <section data-compare-row="who"><p><strong>Who can approve</strong></p><p>Org Owner only, with a fresh 2FA / passkey step-up check inside <code>SECOND_FACTOR_WINDOW_SECONDS</code>.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Strongest protection against a stolen browser cookie admitting a rogue local CLI process.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Requires a 2FA/passkey prompt whenever you open a new direct CLI chat and want it on Central.</p></section>
+      </section>
+    </ex-compare>
+
+    <ex-choice id="choice-q3-d118-authority" title="Q3: Who can approve a direct CLI chat joining Workspace W, and should it require fresh 2FA?">
+      <ex-option id="q3-opt-a-mgr-no-2fa" title="**Recommended · A:** Workspace Manager or Org Owner, signed-in (no fresh 2FA)">
+        <template slot="summary">
+One-click browser approval with no 2FA friction; limits admitting external CLI processes to Workspace Managers / Org Owner.
+        </template>
+      </ex-option>
+      <ex-option id="q3-opt-b-member-no-2fa" title="**B:** Any active Workspace Member, signed-in (no fresh 2FA)">
+        <template slot="summary">
+Consistent with `D7` / `D16` — any active workspace member can admit their own direct CLI chat on an already-allowed Mac.
+        </template>
+      </ex-option>
+      <ex-option id="q3-opt-c-owner-2fa" title="**C:** Org Owner + fresh 2FA step-up">
+        <template slot="summary">
+Treats admitting an external CLI chat with the same 2FA step-up rigor as enrolling a new machine.
+        </template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== QUESTION 4: TIMING & #523 OVERRIDE RETIREMENT ==================== -->
+
+    <h2 id="q4-timing">Question 4 (Sequencing &amp; Local Override): When do we build <code>D118</code>, and what happens to <code>#523</code>?</h2>
+    <p>Today, <code>#523</code> (<code>v0.1.181</code>) gives you a fast local terminal command (<code>codex-router session admit</code>) using <code>SessionCreator::RouterOperator {}</code>. Deciding Q1&ndash;Q3 now locks the architecture so M2 Workspace Collaboration (<code>0028</code>) doesn&rsquo;t build a throwaway bespoke table &mdash; while you choose <em>when</em> to spend build cycles on <code>D118</code> itself.</p>
+
+    <ex-flow id="pic-q4-sequence" cols="3" data-width="canvas">
+      <ex-card id="q4-step1" title="1. Now: Lock Q1–Q3" tone="decision" icon="database">
+        <p>Hand the shared durable approval shape to M2 Lead before migration <code>0028</code> is written.</p>
+      </ex-card>
+      <ex-card id="q4-step2" title="2. Next: Land M2 + #59" tone="note" icon="rocket">
+        <p>Finish <code>Release 1a</code>, <code>DEL-15</code>, and live <code>a03</code> E2E staging proof with zero rebase churn.</p>
+      </ex-card>
+      <ex-card id="q4-step3" title="3. Then: Build D118 &amp; retire #523" tone="planned" icon="shield-check">
+        <p><code>session admit</code> prints <code>/approvals/&lt;id&gt;</code> + <code>--wait</code>; retire <code>RouterOperator {}</code> in prod.</p>
+      </ex-card>
+      <ex-arrow from="q4-step1" to="q4-step2" label="unblocks clean 0028"></ex-arrow>
+      <ex-arrow from="q4-step2" to="q4-step3" label="Option A sequence"></ex-arrow>
+    </ex-flow>
+
+    <ex-compare id="cmp-q4" label="D118 build timing and #523 RouterOperator retirement" data-width="canvas">
+      <section id="q4-a" label="A · Lock Q1–Q3 now; build D118 right after M2 Release 1a + DEL-15 land (Recommended)" icon="rocket">
+        <section data-compare-row="plan"><p><strong>Sequence &amp; #523 fate</strong></p><p>Hand Q1&rsquo;s shared durable approval pattern to M2 Lead before migration <code>0028</code> is written, let <code>Release 1a</code> + <code>DEL-15</code> + <code>#59</code> finish staging &amp; merge first, then build <code>D118</code> (CLI prints clickable <code>/approvals/&lt;id&gt;</code> + <code>--wait</code>) and retire <code>SessionCreator::RouterOperator {}</code> in prod.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Zero contention with M2&rsquo;s active PRs and staging proof, zero throwaway tables in <code>0028</code>, and clean retirement of the <code>#523</code> bypass right afterward.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>You keep using <code>codex-router session admit</code> for a short window while M2 lands.</p></section>
+      </section>
+      <section id="q4-b" label="B · Build D118 immediately in parallel with M2" icon="terminal">
+        <section data-compare-row="plan"><p><strong>Sequence &amp; #523 fate</strong></p><p>Start implementing <code>D118</code> (Central + Mac + Switchboard UI <code>/approvals/&lt;id&gt;</code>) right now in parallel with M2 <code>Release 1a</code> / <code>DEL-15</code>, and retire <code>RouterOperator {}</code> as soon as it lands.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Fastest path to browser-approved direct CLI joins.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Central schema &amp; Switchboard <code>/approvals</code> UI conflict/rebase churn while M2 <code>Release 1a</code>, <code>DEL-15</code>, and <code>#59</code> are still landing.</p></section>
+      </section>
+      <section id="q4-c" label="C · Defer D118 build until after M2 &amp; M3 (keep #523 for now)" icon="clock">
+        <section data-compare-row="plan"><p><strong>Sequence &amp; #523 fate</strong></p><p>Lock Q1&rsquo;s architecture so <code>0028</code> is built cleanly, but defer coding <code>D118</code> browser join approvals until after M2/M3; keep <code>codex-router session admit</code> working meanwhile.</p></section>
+        <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Maximum focus on shipping M2 &amp; M3 without opening another UI/Central track.</p></section>
+        <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Local CLI <code>RouterOperator {}</code> override stays active longer.</p></section>
+      </section>
+    </ex-compare>
+
+    <ex-choice id="choice-q4-timing" title="Q4: When should we build D118 browser join approvals and retire #523's local override?">
+      <ex-option id="q4-opt-a-after-m2" title="**Recommended · A:** Lock Q1–Q3 now, build `D118` right after M2 `Release 1a` + `DEL-15` land, then retire `RouterOperator {}`">
+        <template slot="summary">
+Ensures migration `0028` follows your Q1 decision with zero rework, avoids rebase collisions during M2 staging, and retires `#523`'s bypass cleanly right after.
+        </template>
+      </ex-option>
+      <ex-option id="q4-opt-b-parallel" title="**B:** Build `D118` immediately in parallel with M2">
+        <template slot="summary">
+Kick off Central + Mac + UI implementation for `D118` right now alongside M2 PRs.
+        </template>
+      </ex-option>
+      <ex-option id="q4-opt-c-defer" title="**C:** Defer `D118` build until after M2 &amp; M3 (keep `#523` meanwhile)">
+        <template slot="summary">
+Apply Q1 to upcoming M2 Workspace schema (`0028`), but leave `#523` `codex-router session admit` in place until later.
+        </template>
+      </ex-option>
+    </ex-choice>
+  </ex-document>
+</body>
+</html>

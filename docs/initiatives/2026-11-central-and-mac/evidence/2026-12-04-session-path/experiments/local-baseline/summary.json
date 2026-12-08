@@ -1,0 +1,2165 @@
+{
+  "log": "suite-final.log",
+  "scrollProbe": [
+    {
+      "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round5/native/runs/scroll-local-known-8Ym1QU",
+      "profile": "local",
+      "theme": "known",
+      "loadStart": [
+        9.29931640625,
+        24.2021484375,
+        35.75
+      ],
+      "openMs": 536,
+      "elapsedToReply": 5,
+      "readRoundTrip": 0,
+      "firstKeyVisible": false,
+      "secondKeyVisible": true,
+      "secondKeyToPaintMs": 8,
+      "completed": true,
+      "loadEnd": [
+        8.95458984375,
+        23.88330078125,
+        35.56982421875
+      ]
+    },
+    {
+      "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round5/native/runs/scroll-good-known-dZDNEC",
+      "profile": "good",
+      "theme": "known",
+      "loadStart": [
+        8.95458984375,
+        23.88330078125,
+        35.56982421875
+      ],
+      "openMs": 601,
+      "elapsedToReply": 73,
+      "readRoundTrip": 68,
+      "firstKeyVisible": false,
+      "secondKeyVisible": true,
+      "secondKeyToPaintMs": 9,
+      "completed": true,
+      "loadEnd": [
+        8.95458984375,
+        23.88330078125,
+        35.56982421875
+      ]
+    },
+    {
+      "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round5/native/runs/scroll-phone-known-mTw3lE",
+      "profile": "phone",
+      "theme": "known",
+      "loadStart": [
+        8.95458984375,
+        23.88330078125,
+        35.56982421875
+      ],
+      "openMs": 1387,
+      "elapsedToReply": 465,
+      "readRoundTrip": 460,
+      "firstKeyVisible": false,
+      "secondKeyVisible": true,
+      "secondKeyToPaintMs": 9,
+      "completed": true,
+      "loadEnd": [
+        8.95458984375,
+        23.88330078125,
+        35.56982421875
+      ]
+    }
+  ],
+  "reopenProbe": [
+    {
+      "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round5/native/runs/quit-local-R51qWu",
+      "profile": "local",
+      "theme": "known",
+      "loadStart": [
+        13.7724609375,
+        19.95751953125,
+        31.41845703125
+      ],
+      "open": {
+        "elapsed": 497,
+        "prior": false,
+        "firstFrame": 425
+      },
+      "quit": {
+        "elapsed": 1496,
+        "exit": "0"
+      },
+      "reopen": {
+        "elapsed": 511,
+        "prior": true,
+        "firstFrame": 431
+      },
+      "finalQuit": {
+        "elapsed": 1496,
+        "exit": "0"
+      },
+      "completed": true,
+      "loadEnd": [
+        13.47021484375,
+        19.7919921875,
+        31.29248046875
+      ]
+    },
+    {
+      "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round5/native/runs/quit-good-rNhcs1",
+      "profile": "good",
+      "theme": "known",
+      "loadStart": [
+        13.47021484375,
+        19.7919921875,
+        31.29248046875
+      ],
+      "open": {
+        "elapsed": 626,
+        "prior": false,
+        "firstFrame": 409
+      },
+      "quit": {
+        "elapsed": 1382,
+        "exit": "0"
+      },
+      "reopen": {
+        "elapsed": 576,
+        "prior": true,
+        "firstFrame": 508
+      },
+      "finalQuit": {
+        "elapsed": 1509,
+        "exit": "0"
+      },
+      "completed": true,
+      "loadEnd": [
+        13.75244140625,
+        19.74560546875,
+        31.20849609375
+      ]
+    },
+    {
+      "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round5/native/runs/quit-phone-H86jQm",
+      "profile": "phone",
+      "theme": "known",
+      "loadStart": [
+        13.75244140625,
+        19.74560546875,
+        31.20849609375
+      ],
+      "open": {
+        "elapsed": 1459,
+        "prior": false,
+        "firstFrame": 506
+      },
+      "quit": {
+        "elapsed": 642,
+        "exit": "0"
+      },
+      "reopen": {
+        "elapsed": 735,
+        "prior": true,
+        "firstFrame": 639
+      },
+      "finalQuit": {
+        "elapsed": 1559,
+        "exit": "0"
+      },
+      "completed": true,
+      "loadEnd": [
+        14.01220703125,
+        19.69970703125,
+        31.125
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "path": "local-QQHQcK",
+      "profile": "local",
+      "loadStart": [
+        22.27587890625,
+        32.103515625,
+        39.97900390625
+      ],
+      "loadEnd": [
+        21.19677734375,
+        31.1796875,
+        39.42431640625
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 1387,
+          "settled": 1500,
+          "readToUseful": 84
+        },
+        {
+          "step": "type",
+          "first": 22,
+          "settled": 22
+        },
+        {
+          "step": "prompt",
+          "first": 28,
+          "settled": 72
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 51,
+          "settled": 51
+        },
+        {
+          "step": "interrupt",
+          "first": 65,
+          "settled": 65
+        },
+        {
+          "step": "scroll-1",
+          "first": 21,
+          "settled": 21
+        },
+        {
+          "step": "scroll-2",
+          "first": 21,
+          "settled": 21
+        },
+        {
+          "step": "scroll-3",
+          "first": 20,
+          "settled": 20
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 1,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 37,
+          "settled": 37
+        },
+        {
+          "step": "End",
+          "first": 21,
+          "settled": 68
+        },
+        {
+          "step": "switch cold B",
+          "first": 32,
+          "settled": 32
+        },
+        {
+          "step": "switch held A",
+          "first": 32,
+          "settled": 32
+        },
+        {
+          "step": "permission",
+          "first": 33,
+          "settled": 33
+        },
+        {
+          "step": "reopen",
+          "first": 445,
+          "settled": 529,
+          "readToUseful": 70
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 20,
+        "worst": 100,
+        "min": 18
+      }
+    },
+    {
+      "path": "good-QZVF2p",
+      "profile": "good",
+      "loadStart": [
+        21.19677734375,
+        31.1796875,
+        39.42431640625
+      ],
+      "loadEnd": [
+        17.69580078125,
+        29.14794921875,
+        38.34765625
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 426,
+          "settled": 615,
+          "readToUseful": 176
+        },
+        {
+          "step": "type",
+          "first": 23,
+          "settled": 23
+        },
+        {
+          "step": "prompt",
+          "first": 28,
+          "settled": 132
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 37,
+          "settled": 37
+        },
+        {
+          "step": "interrupt",
+          "first": 221,
+          "settled": 221
+        },
+        {
+          "step": "scroll-1",
+          "first": 23,
+          "settled": 23
+        },
+        {
+          "step": "scroll-2",
+          "first": 22,
+          "settled": 22
+        },
+        {
+          "step": "scroll-3",
+          "first": 20,
+          "settled": 20
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 69,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 8,
+          "settled": 5901
+        },
+        {
+          "step": "End",
+          "first": 23,
+          "settled": 68
+        },
+        {
+          "step": "switch cold B",
+          "first": 32,
+          "settled": 902
+        },
+        {
+          "step": "switch held A",
+          "first": 34,
+          "settled": 34
+        },
+        {
+          "step": "permission",
+          "first": 86,
+          "settled": 86
+        },
+        {
+          "step": "reopen",
+          "first": 451,
+          "settled": 542,
+          "readToUseful": 64
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 57,
+        "worst": 513,
+        "min": 42
+      }
+    },
+    {
+      "path": "phone-8PRhjE",
+      "profile": "phone",
+      "loadStart": [
+        17.69580078125,
+        29.14794921875,
+        38.34765625
+      ],
+      "loadEnd": [
+        9.51318359375,
+        24.75341796875,
+        36.078125
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 416,
+          "settled": 1364,
+          "readToUseful": 935
+        },
+        {
+          "step": "type",
+          "first": 23,
+          "settled": 23
+        },
+        {
+          "step": "prompt",
+          "first": 26,
+          "settled": 377
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 37,
+          "settled": 37
+        },
+        {
+          "step": "interrupt",
+          "first": 473,
+          "settled": 473
+        },
+        {
+          "step": "scroll-1",
+          "first": 9,
+          "settled": 9
+        },
+        {
+          "step": "scroll-2",
+          "first": 7,
+          "settled": 7
+        },
+        {
+          "step": "scroll-3",
+          "first": 21,
+          "settled": 21
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 460,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 7,
+          "settled": 34707
+        },
+        {
+          "step": "End",
+          "first": 21,
+          "settled": 63
+        },
+        {
+          "step": "switch cold B",
+          "first": 32,
+          "settled": 2531
+        },
+        {
+          "step": "switch held A",
+          "first": 32,
+          "settled": 32
+        },
+        {
+          "step": "permission",
+          "first": 335,
+          "settled": 335
+        },
+        {
+          "step": "reopen",
+          "first": 406,
+          "settled": 483,
+          "readToUseful": 62
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 206,
+        "worst": 250,
+        "min": 195
+      }
+    },
+    {
+      "path": "local-S9ik3F",
+      "profile": "local",
+      "loadStart": [
+        9.51318359375,
+        24.75341796875,
+        36.078125
+      ],
+      "loadEnd": [
+        10.3671875,
+        23.703125,
+        35.36962890625
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 407,
+          "settled": 472,
+          "readToUseful": 52
+        },
+        {
+          "step": "type",
+          "first": 21,
+          "settled": 21
+        },
+        {
+          "step": "prompt",
+          "first": 28,
+          "settled": 73
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 34,
+          "settled": 34
+        },
+        {
+          "step": "interrupt",
+          "first": 65,
+          "settled": 65
+        },
+        {
+          "step": "scroll-1",
+          "first": 22,
+          "settled": 22
+        },
+        {
+          "step": "scroll-2",
+          "first": 22,
+          "settled": 22
+        },
+        {
+          "step": "scroll-3",
+          "first": 7,
+          "settled": 7
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 1,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 45,
+          "settled": 45
+        },
+        {
+          "step": "End",
+          "first": 41,
+          "settled": 83
+        },
+        {
+          "step": "switch cold B",
+          "first": 54,
+          "settled": 54
+        },
+        {
+          "step": "switch held A",
+          "first": 62,
+          "settled": 62
+        },
+        {
+          "step": "permission",
+          "first": 51,
+          "settled": 51
+        },
+        {
+          "step": "reopen",
+          "first": 507,
+          "settled": 586,
+          "readToUseful": 64
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 19,
+        "worst": 45,
+        "min": 17
+      }
+    },
+    {
+      "path": "good-MW2nnt",
+      "profile": "good",
+      "loadStart": [
+        10.3671875,
+        23.703125,
+        35.36962890625
+      ],
+      "loadEnd": [
+        11.39794921875,
+        22.49853515625,
+        34.4609375
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 517,
+          "settled": 637,
+          "readToUseful": 174
+        },
+        {
+          "step": "type",
+          "first": 29,
+          "settled": 29
+        },
+        {
+          "step": "prompt",
+          "first": 30,
+          "settled": 134
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 44,
+          "settled": 44
+        },
+        {
+          "step": "interrupt",
+          "first": 229,
+          "settled": 229
+        },
+        {
+          "step": "scroll-1",
+          "first": 10,
+          "settled": 10
+        },
+        {
+          "step": "scroll-2",
+          "first": 7,
+          "settled": 7
+        },
+        {
+          "step": "scroll-3",
+          "first": 21,
+          "settled": 21
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 69,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 8,
+          "settled": 5887
+        },
+        {
+          "step": "End",
+          "first": 23,
+          "settled": 70
+        },
+        {
+          "step": "switch cold B",
+          "first": 32,
+          "settled": 899
+        },
+        {
+          "step": "switch held A",
+          "first": 32,
+          "settled": 32
+        },
+        {
+          "step": "permission",
+          "first": 85,
+          "settled": 85
+        },
+        {
+          "step": "reopen",
+          "first": 441,
+          "settled": 514,
+          "readToUseful": 60
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 55,
+        "worst": 62,
+        "min": 44
+      }
+    },
+    {
+      "path": "phone-ZbtdSb",
+      "profile": "phone",
+      "loadStart": [
+        11.39794921875,
+        22.49853515625,
+        34.4609375
+      ],
+      "loadEnd": [
+        18.27734375,
+        22.09716796875,
+        33.47412109375
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 435,
+          "settled": 1376,
+          "readToUseful": 928
+        },
+        {
+          "step": "type",
+          "first": 24,
+          "settled": 24
+        },
+        {
+          "step": "prompt",
+          "first": 29,
+          "settled": 378
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 37,
+          "settled": 37
+        },
+        {
+          "step": "interrupt",
+          "first": 471,
+          "settled": 471
+        },
+        {
+          "step": "scroll-1",
+          "first": 22,
+          "settled": 22
+        },
+        {
+          "step": "scroll-2",
+          "first": 8,
+          "settled": 8
+        },
+        {
+          "step": "scroll-3",
+          "first": 9,
+          "settled": 9
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 460,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 8,
+          "settled": 34701
+        },
+        {
+          "step": "End",
+          "first": 27,
+          "settled": 77
+        },
+        {
+          "step": "switch cold B",
+          "first": 33,
+          "settled": 2531
+        },
+        {
+          "step": "switch held A",
+          "first": 33,
+          "settled": 33
+        },
+        {
+          "step": "permission",
+          "first": 351,
+          "settled": 351
+        },
+        {
+          "step": "reopen",
+          "first": 461,
+          "settled": 601,
+          "readToUseful": 116
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 200,
+        "worst": 226,
+        "min": 194
+      }
+    },
+    {
+      "path": "local-9YJStc",
+      "profile": "local",
+      "loadStart": [
+        18.27734375,
+        22.09716796875,
+        33.47412109375
+      ],
+      "loadEnd": [
+        20.86669921875,
+        22.53466796875,
+        33.31005859375
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 474,
+          "settled": 617,
+          "readToUseful": 117
+        },
+        {
+          "step": "type",
+          "first": 23,
+          "settled": 23
+        },
+        {
+          "step": "prompt",
+          "first": 29,
+          "settled": 77
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 35,
+          "settled": 35
+        },
+        {
+          "step": "interrupt",
+          "first": 67,
+          "settled": 67
+        },
+        {
+          "step": "scroll-1",
+          "first": 23,
+          "settled": 23
+        },
+        {
+          "step": "scroll-2",
+          "first": 23,
+          "settled": 23
+        },
+        {
+          "step": "scroll-3",
+          "first": 22,
+          "settled": 22
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 1,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 36,
+          "settled": 36
+        },
+        {
+          "step": "End",
+          "first": 23,
+          "settled": 68
+        },
+        {
+          "step": "switch cold B",
+          "first": 31,
+          "settled": 31
+        },
+        {
+          "step": "switch held A",
+          "first": 32,
+          "settled": 32
+        },
+        {
+          "step": "permission",
+          "first": 31,
+          "settled": 31
+        },
+        {
+          "step": "reopen",
+          "first": 425,
+          "settled": 493,
+          "readToUseful": 56
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 20,
+        "worst": 60,
+        "min": 17
+      }
+    },
+    {
+      "path": "good-8RJrdw",
+      "profile": "good",
+      "loadStart": [
+        20.86669921875,
+        22.53466796875,
+        33.31005859375
+      ],
+      "loadEnd": [
+        16.89404296875,
+        21.30224609375,
+        32.42236328125
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 434,
+          "settled": 634,
+          "readToUseful": 187
+        },
+        {
+          "step": "type",
+          "first": 21,
+          "settled": 21
+        },
+        {
+          "step": "prompt",
+          "first": 29,
+          "settled": 131
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 34,
+          "settled": 34
+        },
+        {
+          "step": "interrupt",
+          "first": 221,
+          "settled": 221
+        },
+        {
+          "step": "scroll-1",
+          "first": 23,
+          "settled": 23
+        },
+        {
+          "step": "scroll-2",
+          "first": 21,
+          "settled": 21
+        },
+        {
+          "step": "scroll-3",
+          "first": 20,
+          "settled": 20
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 68,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 8,
+          "settled": 5902
+        },
+        {
+          "step": "End",
+          "first": 24,
+          "settled": 70
+        },
+        {
+          "step": "switch cold B",
+          "first": 64,
+          "settled": 919
+        },
+        {
+          "step": "switch held A",
+          "first": 45,
+          "settled": 45
+        },
+        {
+          "step": "permission",
+          "first": 86,
+          "settled": 86
+        },
+        {
+          "step": "reopen",
+          "first": 454,
+          "settled": 533,
+          "readToUseful": 62
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 51,
+        "worst": 69,
+        "min": 44
+      }
+    },
+    {
+      "path": "phone-bxBJX8",
+      "profile": "phone",
+      "loadStart": [
+        16.89404296875,
+        21.30224609375,
+        32.42236328125
+      ],
+      "loadEnd": [
+        13.9306640625,
+        19.58837890625,
+        31.0185546875
+      ],
+      "theme": "known",
+      "completed": true,
+      "steps": [
+        {
+          "step": "start/open",
+          "first": 437,
+          "settled": 1388,
+          "readToUseful": 937
+        },
+        {
+          "step": "type",
+          "first": 31,
+          "settled": 31
+        },
+        {
+          "step": "prompt",
+          "first": 29,
+          "settled": 379
+        },
+        {
+          "step": "interrupt-arm",
+          "first": 41,
+          "settled": 41
+        },
+        {
+          "step": "interrupt",
+          "first": 477,
+          "settled": 477
+        },
+        {
+          "step": "scroll-1",
+          "first": 22,
+          "settled": 22
+        },
+        {
+          "step": "scroll-2",
+          "first": 24,
+          "settled": 24
+        },
+        {
+          "step": "scroll-3",
+          "first": 24,
+          "settled": 24
+        },
+        {
+          "step": "scroll missing page",
+          "first": null,
+          "settled": null,
+          "readRoundTrip": 460,
+          "requestToFirst": null
+        },
+        {
+          "step": "Home",
+          "first": 9,
+          "settled": 34700
+        },
+        {
+          "step": "End",
+          "first": 23,
+          "settled": 69
+        },
+        {
+          "step": "switch cold B",
+          "first": 35,
+          "settled": 2531
+        },
+        {
+          "step": "switch held A",
+          "first": 35,
+          "settled": 35
+        },
+        {
+          "step": "permission",
+          "first": 349,
+          "settled": 349
+        },
+        {
+          "step": "reopen",
+          "first": 704,
+          "settled": 900,
+          "readToUseful": 123
+        }
+      ],
+      "live": {
+        "n": 40,
+        "med": 208,
+        "worst": 290,
+        "min": 195
+      }
+    }
+  ],
+  "byStep": {
+    "start/open": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 474,
+          "worst": 1387,
+          "min": 407
+        },
+        "settled": {
+          "n": 3,
+          "med": 617,
+          "worst": 1500,
+          "min": 472
+        },
+        "request": null,
+        "readToUseful": {
+          "n": 3,
+          "med": 84,
+          "worst": 117,
+          "min": 52
+        },
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 434,
+          "worst": 517,
+          "min": 426
+        },
+        "settled": {
+          "n": 3,
+          "med": 634,
+          "worst": 637,
+          "min": 615
+        },
+        "request": null,
+        "readToUseful": {
+          "n": 3,
+          "med": 176,
+          "worst": 187,
+          "min": 174
+        },
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 435,
+          "worst": 437,
+          "min": 416
+        },
+        "settled": {
+          "n": 3,
+          "med": 1376,
+          "worst": 1388,
+          "min": 1364
+        },
+        "request": null,
+        "readToUseful": {
+          "n": 3,
+          "med": 935,
+          "worst": 937,
+          "min": 928
+        },
+        "requestToFirst": null
+      }
+    },
+    "cold open request→paint": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 84,
+          "worst": 117,
+          "min": 52
+        },
+        "settled": {
+          "n": 3,
+          "med": 84,
+          "worst": 117,
+          "min": 52
+        }
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 176,
+          "worst": 187,
+          "min": 174
+        },
+        "settled": {
+          "n": 3,
+          "med": 176,
+          "worst": 187,
+          "min": 174
+        }
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 935,
+          "worst": 937,
+          "min": 928
+        },
+        "settled": {
+          "n": 3,
+          "med": 935,
+          "worst": 937,
+          "min": 928
+        }
+      }
+    },
+    "live 20 s": {
+      "local": {
+        "first": {
+          "n": 120,
+          "med": 20,
+          "worst": 100,
+          "min": 17
+        },
+        "settled": {
+          "n": 120,
+          "med": 20,
+          "worst": 100,
+          "min": 17
+        }
+      },
+      "good": {
+        "first": {
+          "n": 120,
+          "med": 56,
+          "worst": 513,
+          "min": 42
+        },
+        "settled": {
+          "n": 120,
+          "med": 56,
+          "worst": 513,
+          "min": 42
+        }
+      },
+      "phone": {
+        "first": {
+          "n": 120,
+          "med": 206,
+          "worst": 290,
+          "min": 194
+        },
+        "settled": {
+          "n": 120,
+          "med": 206,
+          "worst": 290,
+          "min": 194
+        }
+      }
+    },
+    "type": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 22,
+          "worst": 23,
+          "min": 21
+        },
+        "settled": {
+          "n": 3,
+          "med": 22,
+          "worst": 23,
+          "min": 21
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 23,
+          "worst": 29,
+          "min": 21
+        },
+        "settled": {
+          "n": 3,
+          "med": 23,
+          "worst": 29,
+          "min": 21
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 24,
+          "worst": 31,
+          "min": 23
+        },
+        "settled": {
+          "n": 3,
+          "med": 24,
+          "worst": 31,
+          "min": 23
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "prompt": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 28,
+          "worst": 29,
+          "min": 28
+        },
+        "settled": {
+          "n": 3,
+          "med": 73,
+          "worst": 77,
+          "min": 72
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 29,
+          "worst": 30,
+          "min": 28
+        },
+        "settled": {
+          "n": 3,
+          "med": 132,
+          "worst": 134,
+          "min": 131
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 29,
+          "worst": 29,
+          "min": 26
+        },
+        "settled": {
+          "n": 3,
+          "med": 378,
+          "worst": 379,
+          "min": 377
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "interrupt-arm": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 35,
+          "worst": 51,
+          "min": 34
+        },
+        "settled": {
+          "n": 3,
+          "med": 35,
+          "worst": 51,
+          "min": 34
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 37,
+          "worst": 44,
+          "min": 34
+        },
+        "settled": {
+          "n": 3,
+          "med": 37,
+          "worst": 44,
+          "min": 34
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 37,
+          "worst": 41,
+          "min": 37
+        },
+        "settled": {
+          "n": 3,
+          "med": 37,
+          "worst": 41,
+          "min": 37
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "interrupt": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 65,
+          "worst": 67,
+          "min": 65
+        },
+        "settled": {
+          "n": 3,
+          "med": 65,
+          "worst": 67,
+          "min": 65
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 221,
+          "worst": 229,
+          "min": 221
+        },
+        "settled": {
+          "n": 3,
+          "med": 221,
+          "worst": 229,
+          "min": 221
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 473,
+          "worst": 477,
+          "min": 471
+        },
+        "settled": {
+          "n": 3,
+          "med": 473,
+          "worst": 477,
+          "min": 471
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "scroll-1": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 22,
+          "worst": 23,
+          "min": 21
+        },
+        "settled": {
+          "n": 3,
+          "med": 22,
+          "worst": 23,
+          "min": 21
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 23,
+          "worst": 23,
+          "min": 10
+        },
+        "settled": {
+          "n": 3,
+          "med": 23,
+          "worst": 23,
+          "min": 10
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 22,
+          "worst": 22,
+          "min": 9
+        },
+        "settled": {
+          "n": 3,
+          "med": 22,
+          "worst": 22,
+          "min": 9
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "scroll-2": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 22,
+          "worst": 23,
+          "min": 21
+        },
+        "settled": {
+          "n": 3,
+          "med": 22,
+          "worst": 23,
+          "min": 21
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 21,
+          "worst": 22,
+          "min": 7
+        },
+        "settled": {
+          "n": 3,
+          "med": 21,
+          "worst": 22,
+          "min": 7
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 8,
+          "worst": 24,
+          "min": 7
+        },
+        "settled": {
+          "n": 3,
+          "med": 8,
+          "worst": 24,
+          "min": 7
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "scroll-3": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 20,
+          "worst": 22,
+          "min": 7
+        },
+        "settled": {
+          "n": 3,
+          "med": 20,
+          "worst": 22,
+          "min": 7
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 20,
+          "worst": 21,
+          "min": 20
+        },
+        "settled": {
+          "n": 3,
+          "med": 20,
+          "worst": 21,
+          "min": 20
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 21,
+          "worst": 24,
+          "min": 9
+        },
+        "settled": {
+          "n": 3,
+          "med": 21,
+          "worst": 24,
+          "min": 9
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "scroll missing page": {
+      "local": {
+        "first": null,
+        "settled": null,
+        "request": {
+          "n": 3,
+          "med": 1,
+          "worst": 1,
+          "min": 1
+        },
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": null,
+        "settled": null,
+        "request": {
+          "n": 3,
+          "med": 69,
+          "worst": 69,
+          "min": 68
+        },
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": null,
+        "settled": null,
+        "request": {
+          "n": 3,
+          "med": 460,
+          "worst": 460,
+          "min": 460
+        },
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "Home": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 37,
+          "worst": 45,
+          "min": 36
+        },
+        "settled": {
+          "n": 3,
+          "med": 37,
+          "worst": 45,
+          "min": 36
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 8,
+          "worst": 8,
+          "min": 8
+        },
+        "settled": {
+          "n": 3,
+          "med": 5901,
+          "worst": 5902,
+          "min": 5887
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 8,
+          "worst": 9,
+          "min": 7
+        },
+        "settled": {
+          "n": 3,
+          "med": 34701,
+          "worst": 34707,
+          "min": 34700
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "End": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 23,
+          "worst": 41,
+          "min": 21
+        },
+        "settled": {
+          "n": 3,
+          "med": 68,
+          "worst": 83,
+          "min": 68
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 23,
+          "worst": 24,
+          "min": 23
+        },
+        "settled": {
+          "n": 3,
+          "med": 70,
+          "worst": 70,
+          "min": 68
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 23,
+          "worst": 27,
+          "min": 21
+        },
+        "settled": {
+          "n": 3,
+          "med": 69,
+          "worst": 77,
+          "min": 63
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "switch cold B": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 32,
+          "worst": 54,
+          "min": 31
+        },
+        "settled": {
+          "n": 3,
+          "med": 32,
+          "worst": 54,
+          "min": 31
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 32,
+          "worst": 64,
+          "min": 32
+        },
+        "settled": {
+          "n": 3,
+          "med": 902,
+          "worst": 919,
+          "min": 899
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 33,
+          "worst": 35,
+          "min": 32
+        },
+        "settled": {
+          "n": 3,
+          "med": 2531,
+          "worst": 2531,
+          "min": 2531
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "switch held A": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 32,
+          "worst": 62,
+          "min": 32
+        },
+        "settled": {
+          "n": 3,
+          "med": 32,
+          "worst": 62,
+          "min": 32
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 34,
+          "worst": 45,
+          "min": 32
+        },
+        "settled": {
+          "n": 3,
+          "med": 34,
+          "worst": 45,
+          "min": 32
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 33,
+          "worst": 35,
+          "min": 32
+        },
+        "settled": {
+          "n": 3,
+          "med": 33,
+          "worst": 35,
+          "min": 32
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "permission": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 33,
+          "worst": 51,
+          "min": 31
+        },
+        "settled": {
+          "n": 3,
+          "med": 33,
+          "worst": 51,
+          "min": 31
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 86,
+          "worst": 86,
+          "min": 85
+        },
+        "settled": {
+          "n": 3,
+          "med": 86,
+          "worst": 86,
+          "min": 85
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 349,
+          "worst": 351,
+          "min": 335
+        },
+        "settled": {
+          "n": 3,
+          "med": 349,
+          "worst": 351,
+          "min": 335
+        },
+        "request": null,
+        "readToUseful": null,
+        "requestToFirst": null
+      }
+    },
+    "reopen": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 445,
+          "worst": 507,
+          "min": 425
+        },
+        "settled": {
+          "n": 3,
+          "med": 529,
+          "worst": 586,
+          "min": 493
+        },
+        "request": null,
+        "readToUseful": {
+          "n": 3,
+          "med": 64,
+          "worst": 70,
+          "min": 56
+        },
+        "requestToFirst": null
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 451,
+          "worst": 454,
+          "min": 441
+        },
+        "settled": {
+          "n": 3,
+          "med": 533,
+          "worst": 542,
+          "min": 514
+        },
+        "request": null,
+        "readToUseful": {
+          "n": 3,
+          "med": 62,
+          "worst": 64,
+          "min": 60
+        },
+        "requestToFirst": null
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 461,
+          "worst": 704,
+          "min": 406
+        },
+        "settled": {
+          "n": 3,
+          "med": 601,
+          "worst": 900,
+          "min": 483
+        },
+        "request": null,
+        "readToUseful": {
+          "n": 3,
+          "med": 116,
+          "worst": 123,
+          "min": 62
+        },
+        "requestToFirst": null
+      }
+    },
+    "cached reopen request→paint": {
+      "local": {
+        "first": {
+          "n": 3,
+          "med": 64,
+          "worst": 70,
+          "min": 56
+        },
+        "settled": {
+          "n": 3,
+          "med": 64,
+          "worst": 70,
+          "min": 56
+        }
+      },
+      "good": {
+        "first": {
+          "n": 3,
+          "med": 62,
+          "worst": 64,
+          "min": 60
+        },
+        "settled": {
+          "n": 3,
+          "med": 62,
+          "worst": 64,
+          "min": 60
+        }
+      },
+      "phone": {
+        "first": {
+          "n": 3,
+          "med": 116,
+          "worst": 123,
+          "min": 62
+        },
+        "settled": {
+          "n": 3,
+          "med": 116,
+          "worst": 123,
+          "min": 62
+        }
+      }
+    },
+    "quit gracefully": {
+      "local": {
+        "first": null,
+        "settled": {
+          "n": 1,
+          "med": 1496,
+          "worst": 1496,
+          "min": 1496
+        }
+      },
+      "good": {
+        "first": null,
+        "settled": {
+          "n": 1,
+          "med": 1382,
+          "worst": 1382,
+          "min": 1382
+        }
+      },
+      "phone": {
+        "first": null,
+        "settled": {
+          "n": 1,
+          "med": 642,
+          "worst": 642,
+          "min": 642
+        }
+      }
+    },
+    "reopen after graceful quit": {
+      "local": {
+        "first": {
+          "n": 1,
+          "med": 431,
+          "worst": 431,
+          "min": 431
+        },
+        "settled": {
+          "n": 1,
+          "med": 511,
+          "worst": 511,
+          "min": 511
+        }
+      },
+      "good": {
+        "first": {
+          "n": 1,
+          "med": 508,
+          "worst": 508,
+          "min": 508
+        },
+        "settled": {
+          "n": 1,
+          "med": 576,
+          "worst": 576,
+          "min": 576
+        }
+      },
+      "phone": {
+        "first": {
+          "n": 1,
+          "med": 639,
+          "worst": 639,
+          "min": 639
+        },
+        "settled": {
+          "n": 1,
+          "med": 735,
+          "worst": 735,
+          "min": 735
+        }
+      }
+    },
+    "missing page (second PageUp)": {
+      "local": {
+        "first": {
+          "n": 1,
+          "med": 8,
+          "worst": 8,
+          "min": 8
+        },
+        "settled": {
+          "n": 1,
+          "med": 8,
+          "worst": 8,
+          "min": 8
+        }
+      },
+      "good": {
+        "first": {
+          "n": 1,
+          "med": 9,
+          "worst": 9,
+          "min": 9
+        },
+        "settled": {
+          "n": 1,
+          "med": 9,
+          "worst": 9,
+          "min": 9
+        }
+      },
+      "phone": {
+        "first": {
+          "n": 1,
+          "med": 9,
+          "worst": 9,
+          "min": 9
+        },
+        "settled": {
+          "n": 1,
+          "med": 9,
+          "worst": 9,
+          "min": 9
+        }
+      }
+    }
+  }
+}

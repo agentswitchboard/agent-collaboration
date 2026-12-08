@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "Home", "href": "index.html", "icon": "folder" },
+    { "id": "verification", "title": "Verification design", "href": "verification-design.html", "icon": "test-tube" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Reopen or refuse a Codex thread", "description": "The planned machine and checks for recorded access.", "icon": "gear", "target": { "page": "verification", "fragment": "state-machines" } },
+    { "title": "Observe the requests Codex gets", "description": "Planned runs for a restart, a refused reopen and a normal reopen.", "icon": "test-tube", "target": { "page": "verification", "fragment": "verification-scripts" } }
+  ]
+}

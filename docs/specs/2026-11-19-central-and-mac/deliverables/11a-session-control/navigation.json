@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "home",
+      "title": "Home",
+      "href": "index.html",
+      "icon": "folder"
+    },
+    {
+      "id": "requirements",
+      "title": "Requirements",
+      "href": "requirements.html",
+      "icon": "user"
+    },
+    {
+      "id": "specification",
+      "title": "Specification",
+      "href": "specification.html",
+      "icon": "book-open"
+    },
+    {
+      "id": "program-design",
+      "title": "Program design",
+      "href": "program-design.html",
+      "icon": "stack"
+    },
+    {
+      "id": "session-owner",
+      "title": "One owner per session",
+      "href": "session-owner.html",
+      "icon": "stack"
+    },
+    {
+      "id": "state-machines",
+      "title": "Every state machine",
+      "href": "state-machines.html",
+      "icon": "stack"
+    },
+    {
+      "id": "request-ownership",
+      "title": "Who owns a request",
+      "href": "request-ownership.html",
+      "icon": "stack"
+    },
+    {
+      "id": "verification",
+      "title": "Verification design",
+      "href": "verification.html",
+      "icon": "test-tube"
+    },
+    {
+      "id": "plan",
+      "title": "Plan",
+      "href": "plan.html",
+      "icon": "rocket"
+    },
+    {
+      "id": "decisions",
+      "title": "Decisions",
+      "href": "decisions.html",
+      "icon": "users"
+    },
+    {
+      "id": "overview",
+      "title": "Back to the overview",
+      "href": "../../overview.html",
+      "icon": "path"
+    }
+  ],
+  "map": [
+    {
+      "title": "Open decisions",
+      "description": "The two choices waiting for the owner.",
+      "icon": "user",
+      "target": {
+        "page": "decisions",
+        "fragment": "open"
+      },
+      "children": [
+        {
+          "title": "What a reopen reports",
+          "description": "Whether pull request 291 reports a mode difference before it merges.",
+          "icon": "user",
+          "target": {
+            "page": "decisions",
+            "fragment": "open-reopen-difference"
+          }
+        },
+        {
+          "title": "Steering a busy session",
+          "description": "What a steer does when the harness can't take it mid-turn.",
+          "icon": "user",
+          "target": {
+            "page": "decisions",
+            "fragment": "open-steer-busy"
+          }
+        }
+      ]
+    },
+    {
+      "title": "State machines and automated tests",
+      "description": "Which lifecycles are explicit machines, which are hidden, and the Hegel, Turmoil and script checks planned for each.",
+      "icon": "test-tube",
+      "target": {
+        "page": "verification",
+        "fragment": "state-machines"
+      },
+      "children": [
+        {
+          "title": "What exists on pull request 291",
+          "description": "The machines and tests already written.",
+          "icon": "stack",
+          "target": {
+            "page": "verification",
+            "fragment": "machines-exist"
+          }
+        },
+        {
+          "title": "Planned machines and tests",
+          "description": "Each hidden machine, what Hegel and Turmoil check, and the wrong build that must fail.",
+          "icon": "test-tube",
+          "target": {
+            "page": "verification",
+            "fragment": "machines-planned"
+          }
+        },
+        {
+          "title": "Verification scripts",
+          "description": "Automated runs against a real harness on the debug Router.",
+          "icon": "rocket",
+          "target": {
+            "page": "verification",
+            "fragment": "machines-scripts"
+          }
+        }
+      ]
+    },
+    {
+      "title": "The session owner's rules",
+      "description": "Tables T1 to T8 and invariants I1 to I9 that these tests defend.",
+      "icon": "stack",
+      "target": {
+        "page": "session-owner",
+        "fragment": "invariants"
+      }
+    }
+  ]
+}

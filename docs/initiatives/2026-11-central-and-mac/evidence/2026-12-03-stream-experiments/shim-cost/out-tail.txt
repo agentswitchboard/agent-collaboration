@@ -1,0 +1,22 @@
+load before: 5.92 12.15 14.74
+| text size | method | ns per op (med / worst) |
+|---|---|---|
+| 1024 | tail = whole.startsWith(prev) ? whole.slice(prev.length) : null (verified prefix) | 43 / 48 |
+| 1024 | tail = whole.slice(prev.length) (length only, unverified) | 12 / 16 |
+| 1024 | verify only last 64 chars of prev, then slice (cheap guard) | 16 / 28 |
+| 1024 | stream already sends tail: read delta field (no diff) | 3 / 4 |
+| 1024 | JSON.parse of whole-text frame (1049 B) | 148 / 171 |
+| 1024 | JSON.parse of delta-only frame (26 B) | 50 / 53 |
+| 26624 | tail = whole.startsWith(prev) ? whole.slice(prev.length) : null (verified prefix) | 640 / 641 |
+| 26624 | tail = whole.slice(prev.length) (length only, unverified) | 13 / 30 |
+| 26624 | verify only last 64 chars of prev, then slice (cheap guard) | 23 / 37 |
+| 26624 | stream already sends tail: read delta field (no diff) | 2 / 3 |
+| 26624 | JSON.parse of whole-text frame (26649 B) | 1508 / 1563 |
+| 26624 | JSON.parse of delta-only frame (26 B) | 51 / 61 |
+| 240640 | tail = whole.startsWith(prev) ? whole.slice(prev.length) : null (verified prefix) | 4875 / 5017 |
+| 240640 | tail = whole.slice(prev.length) (length only, unverified) | 7 / 17 |
+| 240640 | verify only last 64 chars of prev, then slice (cheap guard) | 23 / 25 |
+| 240640 | stream already sends tail: read delta field (no diff) | 3 / 4 |
+| 240640 | JSON.parse of whole-text frame (240665 B) | 13823 / 14506 |
+| 240640 | JSON.parse of delta-only frame (26 B) | 49 / 157 |
+load after: 5.92 12.15 14.74

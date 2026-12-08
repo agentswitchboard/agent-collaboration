@@ -1,0 +1,373 @@
+{
+  "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round8/native/runs/offline-refreshing-YQhbAa",
+  "cell": "offline-refreshing",
+  "result": {
+    "offlineList": {
+      "kind": "list",
+      "at": 1796452415709,
+      "ms": 786.343375,
+      "ids": [
+        "ses_atlas_shared",
+        "ses_birch_shared",
+        "ses_cedar_cedar"
+      ],
+      "machines": [
+        "atlas",
+        "birch",
+        "cedar"
+      ],
+      "projectID": null,
+      "directory": null
+    },
+    "offlineDraft": "OFFLINE-DRAFT",
+    "otherEffects": [
+      {
+        "kind": "effect",
+        "at": 1796452416160,
+        "ms": 1237.721917,
+        "operation": "prompt",
+        "machine": "atlas",
+        "rawSession": "ses_shared",
+        "clientSession": "ses_atlas_shared",
+        "body": {
+          "id": "msg_244e87a9e001dOlxWRsBE6uvrw",
+          "text": "PROMPT-ATLAS-WHILE-B-OFFLINE",
+          "files": [],
+          "agents": [],
+          "delivery": "steer"
+        },
+        "boundMachine": "atlas",
+        "focused": "atlas"
+      },
+      {
+        "kind": "effect",
+        "at": 1796452416478,
+        "ms": 1555.166417,
+        "operation": "prompt",
+        "machine": "cedar",
+        "rawSession": "ses_cedar",
+        "clientSession": "ses_cedar_cedar",
+        "body": {
+          "id": "msg_244e87bdc0018hPZtaDm0SidIZ",
+          "text": "PROMPT-CEDAR-WHILE-B-OFFLINE",
+          "files": [],
+          "agents": [],
+          "delivery": "steer"
+        },
+        "boundMachine": "cedar",
+        "focused": "cedar"
+      }
+    ],
+    "recovered": {
+      "route": {
+        "type": "session",
+        "sessionID": "ses_birch_shared"
+      },
+      "machine": "birch",
+      "location": "/fixture/birch/work",
+      "model": {
+        "providerID": "shared-provider",
+        "modelID": "shared-model"
+      },
+      "catalogs": [
+        {
+          "machine": "atlas",
+          "directory": "/fixture/atlas/work",
+          "models": [
+            "Atlas Model"
+          ],
+          "agents": [
+            "Atlas Agent",
+            "Atlas Specific Agent"
+          ],
+          "globalForms": []
+        },
+        {
+          "machine": "birch",
+          "directory": "/fixture/birch/work",
+          "models": [
+            "Birch Model"
+          ],
+          "agents": [
+            "Birch Agent",
+            "Birch Specific Agent"
+          ],
+          "globalForms": []
+        },
+        {
+          "machine": "cedar",
+          "directory": "/fixture/cedar/work",
+          "models": [
+            "Cedar Model"
+          ],
+          "agents": [
+            "Cedar Agent",
+            "Cedar Specific Agent"
+          ],
+          "globalForms": []
+        }
+      ],
+      "sessions": [
+        {
+          "id": "ses_atlas_shared",
+          "title": "Fixture Atlas",
+          "projectID": "prj_atlas",
+          "location": "/fixture/atlas/work",
+          "updated": 1796452414223
+        },
+        {
+          "id": "ses_atlas_child",
+          "title": "Child Atlas",
+          "projectID": "prj_atlas",
+          "location": "/fixture/atlas/work",
+          "updated": 1796452414223
+        },
+        {
+          "id": "ses_birch_shared",
+          "title": "Fixture Birch",
+          "projectID": "prj_birch",
+          "location": "/fixture/birch/work",
+          "updated": 1796452413223
+        },
+        {
+          "id": "ses_birch_child",
+          "title": "Child Birch",
+          "projectID": "prj_birch",
+          "location": "/fixture/birch/work",
+          "updated": 1796452413223
+        },
+        {
+          "id": "ses_cedar_cedar",
+          "title": "Fixture Cedar",
+          "projectID": "prj_cedar",
+          "location": "/fixture/cedar/work",
+          "updated": 1796452412223
+        },
+        {
+          "id": "ses_cedar_child",
+          "title": "Child Cedar",
+          "projectID": "prj_cedar",
+          "location": "/fixture/cedar/work",
+          "updated": 1796452412223
+        }
+      ],
+      "active": "running",
+      "rows": [
+        {
+          "id": "msg_p_0000001",
+          "type": "user",
+          "text": "BIRCH-HIST-1"
+        },
+        {
+          "id": "msg_p_0000002",
+          "type": "user",
+          "text": "BIRCH-HIST-2"
+        },
+        {
+          "id": "msg_p_0000003",
+          "type": "user",
+          "text": "BIRCH-HIST-3"
+        },
+        {
+          "id": "msg_p_0000004",
+          "type": "assistant",
+          "text": "ANSWER-BIRCH "
+        },
+        {
+          "id": "msg_p_0000005",
+          "type": "user",
+          "text": "BIRCH-RECOVERED"
+        }
+      ],
+      "permissions": [],
+      "family": [
+        "ses_birch_shared",
+        "ses_birch_child"
+      ],
+      "draft": "OFFLINE-DRAFT",
+      "authority": [
+        {
+          "machine": "atlas",
+          "reachable": true,
+          "actions": [
+            {
+              "operation": "prompt",
+              "machine": "atlas",
+              "rawSession": "ses_shared",
+              "clientSession": "ses_atlas_shared",
+              "body": {
+                "id": "msg_244e87a9e001dOlxWRsBE6uvrw",
+                "text": "PROMPT-ATLAS-WHILE-B-OFFLINE",
+                "files": [],
+                "agents": [],
+                "delivery": "steer"
+              },
+              "boundMachine": "atlas",
+              "focused": "atlas"
+            }
+          ],
+          "sessions": [
+            {
+              "alias": "ses_atlas_shared",
+              "raw": "ses_shared",
+              "rows": [
+                {
+                  "id": "msg_p_0000001",
+                  "text": "ATLAS-HIST-1",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000002",
+                  "text": "ATLAS-HIST-2",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000003",
+                  "text": "ATLAS-HIST-3",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000004",
+                  "type": "assistant"
+                },
+                {
+                  "id": "msg_p_0000005",
+                  "text": "PROMPT-ATLAS-WHILE-B-OFFLINE",
+                  "type": "user"
+                }
+              ],
+              "running": true,
+              "permission": false
+            },
+            {
+              "alias": "ses_atlas_child",
+              "raw": "ses_child",
+              "rows": [],
+              "running": false,
+              "permission": false
+            }
+          ]
+        },
+        {
+          "machine": "birch",
+          "reachable": true,
+          "actions": [],
+          "sessions": [
+            {
+              "alias": "ses_birch_shared",
+              "raw": "ses_shared",
+              "rows": [
+                {
+                  "id": "msg_p_0000001",
+                  "text": "BIRCH-HIST-1",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000002",
+                  "text": "BIRCH-HIST-2",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000003",
+                  "text": "BIRCH-HIST-3",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000004",
+                  "type": "assistant"
+                },
+                {
+                  "id": "msg_p_0000005",
+                  "text": "BIRCH-RECOVERED",
+                  "type": "user"
+                }
+              ],
+              "running": true,
+              "permission": false
+            },
+            {
+              "alias": "ses_birch_child",
+              "raw": "ses_child",
+              "rows": [],
+              "running": false,
+              "permission": false
+            }
+          ]
+        },
+        {
+          "machine": "cedar",
+          "reachable": true,
+          "actions": [
+            {
+              "operation": "prompt",
+              "machine": "cedar",
+              "rawSession": "ses_cedar",
+              "clientSession": "ses_cedar_cedar",
+              "body": {
+                "id": "msg_244e87bdc0018hPZtaDm0SidIZ",
+                "text": "PROMPT-CEDAR-WHILE-B-OFFLINE",
+                "files": [],
+                "agents": [],
+                "delivery": "steer"
+              },
+              "boundMachine": "cedar",
+              "focused": "cedar"
+            }
+          ],
+          "sessions": [
+            {
+              "alias": "ses_cedar_cedar",
+              "raw": "ses_cedar",
+              "rows": [
+                {
+                  "id": "msg_p_0000001",
+                  "text": "CEDAR-HIST-1",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000002",
+                  "text": "CEDAR-HIST-2",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000003",
+                  "text": "CEDAR-HIST-3",
+                  "type": "user"
+                },
+                {
+                  "id": "msg_p_0000004",
+                  "type": "assistant"
+                },
+                {
+                  "id": "msg_p_0000005",
+                  "text": "PROMPT-CEDAR-WHILE-B-OFFLINE",
+                  "type": "user"
+                }
+              ],
+              "running": true,
+              "permission": false
+            },
+            {
+              "alias": "ses_cedar_child",
+              "raw": "ses_child",
+              "rows": [],
+              "running": false,
+              "permission": false
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "exit": "kill",
+  "loadStart": [
+    26.08056640625,
+    17.24169921875,
+    13.75634765625
+  ],
+  "loadEnd": [
+    25.51318359375,
+    17.2705078125,
+    13.78662109375
+  ]
+}

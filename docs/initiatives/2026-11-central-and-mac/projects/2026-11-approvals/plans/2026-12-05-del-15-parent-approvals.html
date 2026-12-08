@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Implementation Plan — approvals/DEL-15 (Parent Approvals &amp; ApprovalNotice Demux)</title>
+  <meta name="demistify-records" content="../records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../overview.html">Approvals Overview</a> &middot; <a href="../program-design.html#DEL-15">Program Design (DEL-15)</a> &middot; <a href="../verification.html#del-15">Verification Design (V13&ndash;V15)</a> &middot; <a href="../releases-and-milestones-review.html">Releases &amp; Track Split</a></p>
+
+    <h1>Implementation Plan &mdash; <code>approvals/DEL-15</code> (Parent Approvals &amp; <code>ApprovalNotice</code> Demux)</h1>
+    <p><strong>Reader question:</strong> What gets built on the Mac for Track 1 Release 1b (pure Parent-session approval tools + <code>ApprovalNotice</code> demux), in which exact steps, and how is each step proven against <code>V13</code>&ndash;<code>V15</code>?</p>
+
+    <ex-callout title="Canonical Plan Record (Immutable Meaning)" tone="done" icon="shield-check" data-width="canvas">
+      <ul>
+        <li><strong>plan path:</strong> <code>docs/initiatives/2026-11-central-and-mac/projects/2026-11-approvals/plans/2026-12-05-del-15-parent-approvals.html</code></li>
+        <li><strong>originating planner:</strong> <code>plan-implementation</code> &middot; <strong>supersedes:</strong> <code>none</code> &middot; <strong>planning result:</strong> <code>ready</code></li>
+        <li><strong>governing planning basis:</strong> <code>reviewed-four-document-design</code> &mdash; <a href="../overview.html"><code>projects/2026-11-approvals/overview.html</code></a> (needs <code>N4</code>, rules <code>R48</code>&ndash;<code>R53</code>, realizations <code>M1</code>&ndash;<code>M5</code>, checks <code>V13</code>&ndash;<code>V15</code>, decisions <a href="../../../decisions-2026-12-05-owner-review.html#approvals%2FD42"><code>approvals/D42</code></a> &amp; <a href="../releases-and-milestones-review.html#D43-answer"><code>approvals/D43</code></a>); independent design review <strong>Sol Round 5 <code>APPROVE</code></strong> (<code>0C / 0H / 0M / 0L</code>); sign-in <code>429/5xx</code> retry peeled cleanly to <code>link-calls/DEL-14</code> per <code>approvals/D43</code>.</li>
+        <li><strong>delivery context:</strong> <code>requested terminal: pr-ready-unmerged</code> &middot; <code>delivery grouping: single:del-15-parent-approvals</code> &middot; <code>PR topology: one-pr</code> &middot; <code>repositories: codex-router</code></li>
+        <li><strong>planned-at branch / HEAD:</strong> <code>main @ 293bba907f87b67fe494959c1455acd8fb04ddb3</code> (<code>v0.1.181</code>, includes PR <code>#523</code> interactive <code>session admit</code> and <code>caller_token::connect_as_caller</code>).</li>
+      </ul>
+    </ex-callout>
+
+    <h2 id="goal-and-scope">1. Goal, Scope, Non-Goals &amp; Prerequisites</h2>
+    <p><code>approvals/DEL-15</code> delivers the complete Mac side of Track 1 Release 1b: letting a live Parent agent list, read, decide, and pass on waiting child approvals over <code>/mcp/coordination</code> and <code>agent-collaboration approval</code> (with strict Hop 1 bearer verification and 24-hour <code>operation_id</code> replay), and receiving Central&rsquo;s <code>MacCall::ApprovalNotice</code> wakes through an isolated cap-8 demux lane and bounded cap-64 Host busy-turn queue &mdash; with <strong>zero Central changes</strong> (all Central RPCs and <code>MacCall::ApprovalNotice</code> types already exist in <code>crates/central-link-protocol/src/approval_rpc.rs</code> on <code>293bba907</code>).</p>
+    <ul>
+      <li><strong>In scope:</strong> <code>N4</code>, <code>R48</code>&ndash;<code>R53</code>, <code>M1</code>&ndash;<code>M5</code>, <code>V13</code>&ndash;<code>V15</code> across 3 deliverable steps (1 PR, version bump <code>0.1.181 &rarr; 0.1.182</code> + <code>Cargo.lock</code> before merge per <code>AGENTS.md</code>).</li>
+      <li><strong>Explicit non-goals:</strong> Sign-in <code>429/5xx</code> backoff (moved to <code>link-calls/DEL-14</code> per <code>D43</code>), Track 2 Timed Leases (separate post-M2 spec per <code>D43</code>), Parked Unproven Starts (<code>DEL-08</code> Release 1c), and any Central migration or wire change.</li>
+      <li><strong>Prerequisites from deliverable record (earned there, never duplicated here):</strong> <code>approvals/DEL-06</code> (<code>V6</code> Central parent routing &amp; notices), <code>approvals/DEL-12</code> (<code>V11</code> Mac approval custody core, merged in <code>#519</code>), and <code>sessions/DEL-03</code> (live-session admission, merged in <code>#522</code>/<code>#523</code>).</li>
+    </ul>
+
+    <h2 id="reanchor">2. Code Re-Anchor on <code>main @ 293bba907</code> (<code>v0.1.181</code>)</h2>
+    <ex-mermaid id="del15-step-graph" data-width="canvas" label="DEL-15 three-step execution graph (single PR, strict Hop 1 bearer + isolated ApprovalNotice lane)"><script type="text/plain">
+flowchart LR
+  S1["Step 1: approval-coordination-port-and-coordinator\nM1, M2 · R48-R50\nswitchboard-coordination-ports::approval_tools\nswitchboard-message-system::approval_tool_port"]
+  S2["Step 2: mcp-coordination-and-cli-approval-commands\nM2, M3 · R48-R50 · Earns V13\n/mcp/coordination tools + client + CLI un-retire\nUses #523 caller_token::connect_as_caller"]
+  S3["Step 3: mac-call-approval-notice-demux-and-host-delivery\nM4, M5 · R51-R53 · Earns V14, V15\nMacCallTable cap-8 + demux + ApprovalNoticeDriver\n+ Host ExternalProviderSupervisor cap-64 queue"]
+
+  S1 -->|"requires"| S2
+  S1 -.->|"independent after link types"| S3
+  S2 -->|"integration gate (one PR)"| G["Full DEL-15 Verification Batch (V13-V15)"]
+  S3 --> G
+
+  class S1,S2,S3 slot6
+  class G slot3
+    </script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Record</th>
+            <th scope="col">Verified Existing Owner on <code>293bba907</code></th>
+            <th scope="col">Change Needed</th>
+            <th scope="col">Planned Check</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>M1</code>, <code>R48</code>&ndash;<code>R50</code></td>
+            <td><code>crates/switchboard-coordination-ports/src/lib.rs:6-10</code> (sibling pattern: <code>schedule_tools.rs</code>, <code>wake_tools.rs</code>)</td>
+            <td>Add <code>approval_tools.rs</code> (<code>ApprovalCoordinationPort</code>, typed arguments/outputs, <code>ProviderAnswer</code> excluding <code>UnprovenCall</code>, required nullable <code>next</code>, <code>ApprovalLostAnswer::Write { operation_id }</code>, CLI help &amp; text formatters).</td>
+            <td>Unit + <code>V13</code></td>
+          </tr>
+          <tr>
+            <td><code>M2</code>, <code>R48</code>&ndash;<code>R50</code></td>
+            <td><code>crates/switchboard-message-system/src/schedule_tool_port.rs:22-60</code> (<code>ScheduleCoordinator</code> over <code>LocalSessionProofProvider</code> + <code>CentralWorkPort</code>) &amp; <code>crates/central-link-protocol/src/approval_rpc.rs:5-11</code></td>
+            <td>Add <code>approval_tool_port.rs</code> (<code>ApprovalCoordinator</code>): resolve proof via <code>LocalSessionProofProvider</code> (zero Central calls when proof missing), mint UUIDv7 <code>operation_id</code> on omitted write calls, preserve all typed Central outcomes &amp; distinct <code>ApprovalLostAnswer::Write</code> vs <code>Read</code>.</td>
+            <td>Unit + <code>V13</code></td>
+          </tr>
+          <tr>
+            <td><code>M3</code>, <code>R48</code>&ndash;<code>R50</code></td>
+            <td><code>crates/collaboration-mcp/src/mcp_server.rs:134</code>, <code>coordination_schedule_tools.rs:23-60</code>, <code>crates/collaboration-client/src/collaboration_client_schedule_calls.rs</code>, <code>crates/agent-collaboration/src/retired_command_groups.rs:35</code> (<code>"approval"</code>), <code>wake_commands.rs:45</code> (<code>caller_token::connect_as_caller</code>), <code>crates/codex-router-host/src/collaboration_runtime/message_startup.rs:236</code></td>
+            <td>Mount <code>approval_list/read/decide/pass_on</code> on <code>/mcp/coordination</code> with Hop 1 <code>McpSessionAuth</code> bearer gate before proof/Central; add client calls; remove <code>"approval"</code> from <code>RETIRED_COMMAND_GROUPS</code> and add <code>approval_commands.rs</code> using <code>caller_token::connect_as_caller</code>; wire <code>ApprovalCoordinator</code> in <code>message_startup.rs</code>.</td>
+            <td><strong>Earns <code>V13</code></strong></td>
+          </tr>
+          <tr>
+            <td><code>M4</code>, <code>R51</code>&ndash;<code>R52</code></td>
+            <td><code>crates/switchboard-central-link/src/mac_call_policy.rs:9-12</code> (<code>MAX_OPEN_MAC_CALLS = 64</code>, <code>MAX_SEEN_MAC_CALLS = 4096</code>), <code>mac_call_lane.rs</code>, <code>crates/switchboard-message-system/src/message_unit.rs:222-335</code>, <code>mac_call_demux.rs:13-100</code> (line 91 currently maps <code>ApprovalNotice =&gt; None</code>)</td>
+            <td>Enforce <code>MAX_OPEN_APPROVAL_NOTICES = 8</code> in <code>MacCallTable</code> with exact precedence (duplicate &rarr; 4096 seen &rarr; unannounced &rarr; physical <code>machine_id</code> <code>WrongTarget</code> &rarr; notice cap-8 <code>CentralFault</code> &rarr; shared 64-open <code>CloseConnection</code>); announce <code>MacCallKind::ApprovalNotice</code>; add isolated <code>approval_notices</code> demux feeder &amp; <code>approval_notice_driver.rs</code> (org/enrollment/connection <code>WrongTarget</code> + serialized shutdown vs Host acceptance gate).</td>
+            <td><strong>Earns <code>V14</code></strong></td>
+          </tr>
+          <tr>
+            <td><code>M5</code>, <code>R52</code>&ndash;<code>R53</code></td>
+            <td><code>crates/codex-router-host/src/provider_schedule_delivery.rs</code>, <code>provider_acp_delivery_route.rs</code>, <code>ExternalProviderSupervisor</code></td>
+            <td>Add <code>provider_approval_notice_delivery.rs</code>: resolve authoritative <code>CentralSessionId</code> (never treating it as local <code>SessionId</code>), submit id-only prompt on idle parent before replying <code>Received</code>, coalesce busy notices up to cap-64 + <code>overflowed</code>, drain on <code>Idle</code> with pagination hint, merge returned busy-race snapshots cleanly, clear definite/uncertain/stale-generation queues without spin-looping, and reply <code>NotHere</code> for cold/unregistered sessions.</td>
+            <td><strong>Earns <code>V15</code></strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="steps">3. Proof-Bearing Implementation Steps</h2>
+    <p>Project proof-layer source: <code>AGENTS.md</code> (<code>*_test.rs</code> unit tests, <code>tests/integration/main.rs</code> integration aggregate run under <code>cargo nextest run</code>, <code>tests/e2e/main.rs</code> when whole-process). Every step below matches one exact issue ID in <code>deliverables/del-15-parent-approvals-notices-and-auth-503.ts</code>.</p>
+
+    <h3 id="approval-coordination-port-and-coordinator">Step 1 &middot; <code>approval-coordination-port-and-coordinator</code></h3>
+    <ul>
+      <li><strong>Records served:</strong> <code>N4</code>, <code>R48</code>, <code>R49</code>, <code>R50</code>, <code>M1</code>, <code>M2</code>.</li>
+      <li><strong>Reads:</strong> <code>approvals/specification.html#parent-surface</code>, <code>approvals/program-design.html#del-15</code>, <code>crates/switchboard-coordination-ports/src/schedule_tools.rs</code>, <code>crates/switchboard-message-system/src/schedule_tool_port.rs</code>, <code>crates/central-link-protocol/src/approval_rpc.rs</code>.</li>
+      <li><strong>Write surfaces:</strong> <code>crates/switchboard-coordination-ports/src/{lib.rs,approval_tools.rs,approval_tools_test.rs}</code>, <code>crates/switchboard-message-system/src/{lib.rs,approval_tool_port.rs,approval_tool_port_test.rs}</code>, <code>crates/switchboard-coordination-ports/Cargo.toml</code> (if needed for <code>approval-request-protocol</code> / <code>workspace-ids</code>).</li>
+      <li><strong>Proof it must produce (pre-change signal &rarr; green):</strong>
+        <ul>
+          <li><em>Wrong behaviors caught:</em> (1) admitting <code>UnprovenCall</code> in parent <code>ProviderAnswer</code> input, (2) omitting <code>next: null</code> on last page JSON, (3) calling Central when <code>LocalSessionProofProvider</code> has no credential, (4) collapsing lost write into generic transport error without returning minted <code>operation_id</code>, (5) flattening <code>PersonRequired</code> / <code>AlreadyDecided { by, at }</code> / <code>PassedOn { to }</code> / <code>OperationConflict</code> / <code>NotVisible</code> / <code>SessionProofNotAccepted</code>, (6) leaking session secret in Debug/Display/formatted text.</li>
+          <li><em>Layer &amp; oracle:</em> Unit / property table in <code>approval_tools_test.rs</code> and <code>approval_tool_port_test.rs</code> with scripted <code>CentralWorkPort</code> &amp; injected <code>RuntimeClock</code> (no wall clock), asserting exact wire JSON and typed outcomes against <code>R48</code>&ndash;<code>R50</code>.</li>
+        </ul>
+      </li>
+      <li><strong>Existing test disposition:</strong> Keep all existing <code>switchboard-coordination-ports</code> and <code>switchboard-message-system</code> tests unchanged; check crate-layer policy tests in <code>workspace-architecture-check</code>.</li>
+      <li><strong>Quality commands:</strong> <code>env -u CC -u CXX cargo nextest run -p switchboard-coordination-ports -p switchboard-message-system</code> &amp; <code>cargo clippy -p switchboard-coordination-ports -p switchboard-message-system --all-targets -- -D warnings</code>.</li>
+    </ul>
+
+    <h3 id="mcp-coordination-and-cli-approval-commands">Step 2 &middot; <code>mcp-coordination-and-cli-approval-commands</code> (Earns <code>V13</code>)</h3>
+    <ul>
+      <li><strong>Records served:</strong> <code>N4</code>, <code>R48</code>, <code>R49</code>, <code>R50</code>, <code>M2</code>, <code>M3</code>; <strong>earns <code>V13</code></strong> (requires Step 1).</li>
+      <li><strong>Reads:</strong> <code>approvals/verification.html#del-15</code> (<code>V13</code>), <code>crates/collaboration-mcp/src/mcp_server/{mod.rs,coordination_schedule_tools.rs}</code>, <code>crates/collaboration-client/src/collaboration_client_schedule_calls.rs</code>, <code>crates/agent-collaboration/src/{lib.rs,retired_command_groups.rs,wake_commands.rs,caller_token.rs}</code>, <code>crates/codex-router-host/src/collaboration_runtime/message_startup.rs</code>.</li>
+      <li><strong>Write surfaces:</strong> <code>crates/collaboration-mcp/src/mcp_server/{mod.rs,coordination_approval_tools.rs}</code> (plus <code>collaboration-service</code> / application plumbing if needed), <code>crates/collaboration-client/src/{lib.rs,collaboration_client.rs,collaboration_client_approval_calls.rs}</code>, <code>crates/agent-collaboration/src/{lib.rs,retired_command_groups.rs,approval_commands.rs,approval_command_arguments.rs}</code>, <code>crates/codex-router-host/src/collaboration_runtime/message_startup.rs</code>, integration tests in <code>crates/codex-router-host/tests/integration/</code> and <code>crates/agent-collaboration/tests/integration/</code>.</li>
+      <li><strong>Planned check earned (<code>V13</code>):</strong>
+        <ul>
+          <li><em>Wrong behaviors caught:</em> (1) bearerless or revoked pre-<code>session/load</code> bearer hitting <code>LocalSessionProofProvider</code> (<code>proof_provider_calls &gt; 0</code>) or Central instead of failing at HTTP <code>401</code> / <code>authenticationRequired</code>, (2) <code>agent-collaboration approval</code> still refused as retired, (3) <code>operation_id</code> replay failing at <code>24h - 1ms</code> or erroneously replaying at exact <code>24h</code> / <code>&gt;24h</code> against Central&rsquo;s <code>created_at &gt; cutoff</code> <code>runtime_request_log</code>, (4) bearer or Central secret canary appearing in stdout/stderr/MCP/logs.</li>
+          <li><em>Layer &amp; oracle:</em> Real <code>/mcp/coordination</code> (LoopbackTcp + owner Unix socket) + real signed <code>agent-collaboration</code> binary against real <code>TokioWorkspaceHost</code> Central with injected clock (`24h - 1ms`, `24h`, `>24h` boundary cases + lost-reply `decide` and `pass_on` + rotated `McpSessionAuth` across `session/load`).</li>
+        </ul>
+      </li>
+      <li><strong>Existing test disposition:</strong> Check <code>crates/agent-collaboration</code> tests asserting <code>"approval"</code> is retired &mdash; <code>repair</code>/update ONLY those retired-group assertions citing <code>approvals/R48</code> (retiring the old local-approval refusal contract for <code>approval</code> while keeping <code>question</code> and other retired groups refused).</li>
+      <li><strong>Quality commands:</strong> <code>env -u CC -u CXX cargo nextest run -p collaboration-mcp -p collaboration-client -p agent-collaboration -p codex-router-host -E 'test(approval)'</code> &amp; <code>cargo clippy -p collaboration-mcp -p collaboration-client -p agent-collaboration --all-targets -- -D warnings</code>.</li>
+    </ul>
+
+    <h3 id="mac-call-approval-notice-demux-and-host-delivery">Step 3 &middot; <code>mac-call-approval-notice-demux-and-host-delivery</code> (Earns <code>V14</code> &amp; <code>V15</code>)</h3>
+    <ul>
+      <li><strong>Records served:</strong> <code>N4</code>, <code>R51</code>, <code>R52</code>, <code>R53</code>, <code>M4</code>, <code>M5</code>; <strong>earns <code>V14</code> &amp; <code>V15</code></strong>.</li>
+      <li><strong>Reads:</strong> <code>approvals/verification.html#del-15</code> (<code>V14</code>, <code>V15</code>), <code>crates/switchboard-central-link/src/{mac_call_policy.rs,mac_call_lane.rs}</code>, <code>crates/switchboard-message-system/src/{message_unit.rs,mac_call_demux.rs}</code>, <code>crates/codex-router-host/src/{provider_schedule_delivery.rs,provider_acp_delivery_route.rs,collaboration_runtime/message_startup.rs}</code>.</li>
+      <li><strong>Write surfaces:</strong> <code>crates/switchboard-central-link/src/{mac_call_policy.rs,mac_call_lane.rs,mac_call_lane_test.rs}</code>, <code>crates/switchboard-message-system/src/{lib.rs,message_unit.rs,mac_call_demux.rs,approval_notice_driver.rs,approval_notice_driver_test.rs}</code>, <code>crates/codex-router-host/src/{lib.rs,provider_approval_notice_delivery.rs,provider_approval_notice_delivery_test.rs,collaboration_runtime/message_startup.rs}</code>, and integration suites under <code>crates/switchboard-message-system/tests/integration/</code> &amp; <code>crates/codex-router-host/tests/integration/</code>.</li>
+      <li><strong>Planned checks earned (<code>V14</code> &amp; <code>V15</code>):</strong>
+        <ul>
+          <li><em><code>V14</code> wrong behaviors caught:</em> (1) 9th stalled <code>ApprovalNotice</code> consuming shared 56 slots or closing the link instead of refusing <code>CentralFault</code>, (2) wrong <code>machine_id</code> losing to cap-8 instead of returning <code>WrongTarget</code>, (3) live-link shutdown vs Host acceptance race returning <code>Received</code> with <code>host_effects == 0</code> or <code>UnknownCall</code> with <code>host_effects == 1</code>, (4) wrong org/enrollment/connection invoking <code>ApprovalNoticeDeliveryPort</code> instead of <code>WrongTarget</code>, (5) unregistered/cold session not replying <code>NotHere</code>.</li>
+          <li><em><code>V15</code> wrong behaviors caught:</em> (1) treating <code>CentralSessionId</code> as local <code>SessionId</code> when they intentionally differ, (2) leaking child offer text into the id-only wake prompt, (3) dropping <code>overflowed = true</code> or exceeding cap-64 when 105 notices arrive while busy (plus pagination reaching 101..105), (4) failing to merge returned 64-ID busy-race snapshot with fresh arrivals, (5) spin-looping on definite/uncertain/terminal failure or letting an older generation batch hit a replacement run, (6) failing reconnect re-offer of unread still-Waiting control while suppressing committed-read request.</li>
+          <li><em>Layer &amp; oracle:</em> Deterministic barrier-synchronized integration tests over real <code>MacCallTable</code> + <code>run_mac_call_demux</code> + <code>ApprovalNoticeDriver</code> + real <code>ExternalProviderSupervisor</code> + live <code>TokioWorkspaceHost</code> Central with injected clock (zero wall-clock sleeps).</li>
+        </ul>
+      </li>
+      <li><strong>Existing test disposition:</strong> Keep all existing <code>mac_call_lane</code>, <code>mac_call_demux</code>, <code>joined_approval_stack</code>, and <code>joined_schedule_stack</code> tests passing; repair any exhaustive <code>MacCallKind</code> match arm tests only where <code>MacCallKind::ApprovalNotice</code> is now handled instead of refused.</li>
+      <li><strong>Quality commands:</strong> <code>env -u CC -u CXX cargo nextest run -p switchboard-central-link -p switchboard-message-system -p codex-router-host -E 'test(approval) | test(mac_call)'</code>, <code>cargo clippy --workspace --all-targets -- -D warnings</code>, and <code>cargo nextest run -p workspace-architecture-check --run-ignored only</code> (cycle ratchet).</li>
+    </ul>
+
+    <h2 id="integration-and-stops">4. Integration Gates, Version Bump &amp; Stop Conditions</h2>
+    <ul>
+      <li><strong>Single PR + Release Version Gate (<code>AGENTS.md</code>):</strong> All 3 steps land in one PR (<code>feat/m2-del15-parent-approvals</code> off <code>main @ 293bba907</code>), bumping workspace version <code>0.1.181 &rarr; 0.1.182</code> and updating <code>Cargo.lock</code> before merge; file-size craft rule holds (split proactively under 600 lines).</li>
+      <li><strong>Batch boundary for independent Verifier:</strong> After all 3 steps and local integration gates pass in one clean commit, pin that commit for the paired <strong>🔬 OpenAI Sol Verifier</strong> to run independent <code>V13</code>&ndash;<code>V15</code> test checks &amp; observations, followed by Lead 5-condition acceptance and independent <strong>🔎 OpenAI Sol Reviewer</strong>.</li>
+      <li><strong>Stop / replan conditions:</strong> Stop and escalate to Lead immediately if (a) any Central RPC or schema change is required, (b) Hop 1 bearer verification conflicts with PR <code>#523</code>&rsquo;s <code>interactive_session_bearers.rs</code> / <code>caller_token.rs</code>, (c) module-cycle ratchet detects any new cycle, or (d) any <code>V13</code>&ndash;<code>V15</code> passing condition cannot be met without altering a spec rule.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,3143 @@
+{
+ "label": "Part 0 base",
+ "steps": [
+  "1 session.inbox.enqueued (user prompt enqueued)",
+  "2 session.execution.started (execution started)",
+  "3 session.inbox.delivered (user prompt delivered)",
+  "4 session.step.started (step 1 started)",
+  "5 session.step.first-token (step 1 first token)",
+  "6 session.reasoning.started (reasoning started)",
+  "7 session.reasoning.delta (reasoning delta 1)",
+  "8 session.reasoning.delta (reasoning delta 2)",
+  "9 session.reasoning.ended (reasoning ended)",
+  "10 session.text.started (text block 1 started)",
+  "11 session.text.delta (text 1 delta 1)",
+  "12 session.text.delta (text 1 delta 2)",
+  "13 session.text.delta (text 1 delta 3)",
+  "14 session.text.ended (text block 1 ended)",
+  "15 session.tool.input.started (tool 1 input started)",
+  "16 session.tool.input.delta (tool 1 input delta 1)",
+  "17 session.tool.input.delta (tool 1 input delta 2)",
+  "18 session.tool.input.ended (tool 1 input ended)",
+  "19 session.tool.called (tool 1 called)",
+  "20 session.tool.progress (tool 1 progress)",
+  "21 session.tool.success (tool 1 success)",
+  "22 session.text.started (text block 2 started)",
+  "23 session.text.delta (text 2 delta 1)",
+  "24 session.text.delta (text 2 delta 2)",
+  "25 session.text.ended (text block 2 ended)",
+  "26 session.step.streamed (step 1 streamed)",
+  "27 session.step.ended (step 1 ended)",
+  "28 session.step.started (step 2 started)",
+  "29 session.tool.input.started (tool 2 input started)",
+  "30 session.tool.input.ended (tool 2 input ended)",
+  "31 session.tool.called (tool 2 called)",
+  "32 session.tool.failed (tool 2 failed)",
+  "33 session.text.started (text block 3 started)",
+  "34 session.text.delta (text 3 delta 1)",
+  "35 session.text.ended (text block 3 ended)",
+  "36 session.step.ended (step 2 ended)",
+  "37 session.synthetic (synthetic notice)",
+  "38 session.shell.started (shell started)",
+  "39 session.shell.ended (shell ended)",
+  "40 session.execution.succeeded (execution succeeded)"
+ ],
+ "control": {
+  "P vs P": 0,
+  "E vs E": 0,
+  "E vs E, every intermediate state": 0
+ },
+ "final": [
+  {
+   "delivery": "E",
+   "cutAfter": "(nothing in page)",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].content[0:reasoning].native",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(1)",
+   "cutAfter": "1:user prompt enqueued",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].content[0:reasoning].native",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(2)",
+   "cutAfter": "2:execution started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].content[0:reasoning].native",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(3)",
+   "cutAfter": "3:user prompt delivered",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].content[0:reasoning].native",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(4)",
+   "cutAfter": "4:step 1 started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].content[0:reasoning].native",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(5)",
+   "cutAfter": "5:step 1 first token",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a1].content[0:reasoning].native",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(6)",
+   "cutAfter": "6:reasoning started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(7)",
+   "cutAfter": "7:reasoning delta 1",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(8)",
+   "cutAfter": "8:reasoning delta 2",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(9)",
+   "cutAfter": "9:reasoning ended",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(10)",
+   "cutAfter": "10:text block 1 started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(11)",
+   "cutAfter": "11:text 1 delta 1",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(12)",
+   "cutAfter": "12:text 1 delta 2",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(13)",
+   "cutAfter": "13:text 1 delta 3",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(14)",
+   "cutAfter": "14:text block 1 ended",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(15)",
+   "cutAfter": "15:tool 1 input started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(16)",
+   "cutAfter": "16:tool 1 input delta 1",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(17)",
+   "cutAfter": "17:tool 1 input delta 2",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(18)",
+   "cutAfter": "18:tool 1 input ended",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(19)",
+   "cutAfter": "19:tool 1 called",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(20)",
+   "cutAfter": "20:tool 1 progress",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(21)",
+   "cutAfter": "21:tool 1 success",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(22)",
+   "cutAfter": "22:text block 2 started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(23)",
+   "cutAfter": "23:text 2 delta 1",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(24)",
+   "cutAfter": "24:text 2 delta 2",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(25)",
+   "cutAfter": "25:text block 2 ended",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(26)",
+   "cutAfter": "26:step 1 streamed",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(27)",
+   "cutAfter": "27:step 1 ended",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(28)",
+   "cutAfter": "28:step 2 started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(29)",
+   "cutAfter": "29:tool 2 input started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(30)",
+   "cutAfter": "30:tool 2 input ended",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(31)",
+   "cutAfter": "31:tool 2 called",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(32)",
+   "cutAfter": "32:tool 2 failed",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(33)",
+   "cutAfter": "33:text block 3 started",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(34)",
+   "cutAfter": "34:text 3 delta 1",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(35)",
+   "cutAfter": "35:text block 3 ended",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(36)",
+   "cutAfter": "36:step 2 ended",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(37)",
+   "cutAfter": "37:synthetic notice",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_agree_0038].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    }
+   ]
+  },
+  {
+   "delivery": "C(38)",
+   "cutAfter": "38:shell started",
+   "differences": []
+  },
+  {
+   "delivery": "C(39)",
+   "cutAfter": "39:shell ended",
+   "differences": []
+  },
+  {
+   "delivery": "P",
+   "cutAfter": "40:execution succeeded",
+   "differences": []
+  }
+ ],
+ "burst": [
+  {
+   "delivery": "E",
+   "differences": 8,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(1)",
+   "differences": 8,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(2)",
+   "differences": 8,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(3)",
+   "differences": 8,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(4)",
+   "differences": 6,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(5)",
+   "differences": 6,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(6)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(7)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(8)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(9)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(10)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(11)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(12)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(13)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(14)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(15)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(16)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(17)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(18)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(19)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(20)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(21)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(22)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(23)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(24)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(25)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(26)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(27)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(28)",
+   "differences": 3,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(29)",
+   "differences": 3,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(30)",
+   "differences": 3,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(31)",
+   "differences": 3,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(32)",
+   "differences": 1,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(33)",
+   "differences": 1,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(34)",
+   "differences": 1,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(35)",
+   "differences": 1,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(36)",
+   "differences": 1,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(37)",
+   "differences": 1,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(38)",
+   "differences": 0,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(39)",
+   "differences": 0,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "P",
+   "differences": 0,
+   "sameAsSettled": true
+  }
+ ],
+ "refetches": {
+  "E": [
+   "after step 2 (execution started): GET /api/session/ses_agree_0001",
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(1)": [
+   "after step 2 (execution started): GET /api/session/ses_agree_0001",
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(2)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(3)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(4)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(5)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(6)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(7)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(8)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(9)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(10)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(11)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(12)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(13)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(14)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(15)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(16)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(17)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(18)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(19)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(20)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(21)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(22)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(23)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(24)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(25)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(26)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(27)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(28)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(29)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(30)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(31)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(32)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(33)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(34)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(35)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(36)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(37)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(38)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ],
+  "C(39)": [
+   "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+  ]
+ },
+ "pairsCompared": 820,
+ "pairsDiffering": 655,
+ "pairsDifferingByValue": 239,
+ "reachability": [
+  {
+   "kind": "value",
+   "path": ".status",
+   "pageValue": "idle",
+   "eventsValue": "running",
+   "pageCutK": "0-1",
+   "comparedAtJ": "2-39",
+   "firstSeenAtStep": "2:execution started",
+   "lastSeenAtStep": "39:shell ended",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a1].metadata",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-3",
+   "comparedAtJ": "4-40",
+   "firstSeenAtStep": "4:step 1 started",
+   "lastSeenAtStep": "40:execution succeeded",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a1].snapshot",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-3",
+   "comparedAtJ": "4-40",
+   "firstSeenAtStep": "4:step 1 started",
+   "lastSeenAtStep": "40:execution succeeded",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a1].content[0:reasoning].native",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-5",
+   "comparedAtJ": "6-40",
+   "firstSeenAtStep": "6:reasoning started",
+   "lastSeenAtStep": "40:execution succeeded",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[0:reasoning].text",
+   "pageValue": "",
+   "eventsValue": "r0000001z ",
+   "pageCutK": "0-6",
+   "comparedAtJ": "7",
+   "firstSeenAtStep": "7:reasoning delta 1",
+   "lastSeenAtStep": "7:reasoning delta 1",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[0:reasoning].text",
+   "pageValue": "",
+   "eventsValue": "r0000001z r0000002z",
+   "pageCutK": "0-6",
+   "comparedAtJ": "8",
+   "firstSeenAtStep": "8:reasoning delta 2",
+   "lastSeenAtStep": "8:reasoning delta 2",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[0:reasoning].text",
+   "pageValue": "",
+   "eventsValue": "r0000002z",
+   "pageCutK": "7",
+   "comparedAtJ": "8",
+   "firstSeenAtStep": "8:reasoning delta 2",
+   "lastSeenAtStep": "8:reasoning delta 2",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[1:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000001z ",
+   "pageCutK": "0-10",
+   "comparedAtJ": "11",
+   "firstSeenAtStep": "11:text 1 delta 1",
+   "lastSeenAtStep": "11:text 1 delta 1",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[1:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000001z s0000002z ",
+   "pageCutK": "0-10",
+   "comparedAtJ": "12",
+   "firstSeenAtStep": "12:text 1 delta 2",
+   "lastSeenAtStep": "12:text 1 delta 2",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[1:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000002z ",
+   "pageCutK": "11",
+   "comparedAtJ": "12",
+   "firstSeenAtStep": "12:text 1 delta 2",
+   "lastSeenAtStep": "12:text 1 delta 2",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[1:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000001z s0000002z s0000003z",
+   "pageCutK": "0-10",
+   "comparedAtJ": "13",
+   "firstSeenAtStep": "13:text 1 delta 3",
+   "lastSeenAtStep": "13:text 1 delta 3",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[1:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000002z s0000003z",
+   "pageCutK": "11",
+   "comparedAtJ": "13",
+   "firstSeenAtStep": "13:text 1 delta 3",
+   "lastSeenAtStep": "13:text 1 delta 3",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[1:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000003z",
+   "pageCutK": "12",
+   "comparedAtJ": "13",
+   "firstSeenAtStep": "13:text 1 delta 3",
+   "lastSeenAtStep": "13:text 1 delta 3",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[2:call_agree_1].state.input",
+   "pageValue": "",
+   "eventsValue": "{\"filePath\":",
+   "pageCutK": "0-15",
+   "comparedAtJ": "16",
+   "firstSeenAtStep": "16:tool 1 input delta 1",
+   "lastSeenAtStep": "16:tool 1 input delta 1",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[2:call_agree_1].state.input",
+   "pageValue": "",
+   "eventsValue": "{\"filePath\":\"filler-a.txt\"}",
+   "pageCutK": "0-15",
+   "comparedAtJ": "17",
+   "firstSeenAtStep": "17:tool 1 input delta 2",
+   "lastSeenAtStep": "17:tool 1 input delta 2",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[2:call_agree_1].state.input",
+   "pageValue": "",
+   "eventsValue": "\"filler-a.txt\"}",
+   "pageCutK": "16",
+   "comparedAtJ": "17",
+   "firstSeenAtStep": "17:tool 1 input delta 2",
+   "lastSeenAtStep": "17:tool 1 input delta 2",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[2:call_agree_1].state.metadata.progress",
+   "pageValue": "«absent»",
+   "eventsValue": "g0000001z",
+   "pageCutK": "0-19",
+   "comparedAtJ": "20",
+   "firstSeenAtStep": "20:tool 1 progress",
+   "lastSeenAtStep": "20:tool 1 progress",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[3:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000004z ",
+   "pageCutK": "0-22",
+   "comparedAtJ": "23",
+   "firstSeenAtStep": "23:text 2 delta 1",
+   "lastSeenAtStep": "23:text 2 delta 1",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[3:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000004z s0000005z",
+   "pageCutK": "0-22",
+   "comparedAtJ": "24",
+   "firstSeenAtStep": "24:text 2 delta 2",
+   "lastSeenAtStep": "24:text 2 delta 2",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a1].content[3:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000005z",
+   "pageCutK": "23",
+   "comparedAtJ": "24",
+   "firstSeenAtStep": "24:text 2 delta 2",
+   "lastSeenAtStep": "24:text 2 delta 2",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a2].metadata",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-27",
+   "comparedAtJ": "28-40",
+   "firstSeenAtStep": "28:step 2 started",
+   "lastSeenAtStep": "40:execution succeeded",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a2].snapshot",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-27",
+   "comparedAtJ": "28-40",
+   "firstSeenAtStep": "28:step 2 started",
+   "lastSeenAtStep": "40:execution succeeded",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a2].content[call_agree_2].state.metadata",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-31",
+   "comparedAtJ": "32",
+   "firstSeenAtStep": "32:tool 2 failed",
+   "lastSeenAtStep": "32:tool 2 failed",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a2].content[call_agree_2].state.content",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-31",
+   "comparedAtJ": "32",
+   "firstSeenAtStep": "32:tool 2 failed",
+   "lastSeenAtStep": "32:tool 2 failed",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.metadata",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-31",
+   "comparedAtJ": "33-40",
+   "firstSeenAtStep": "33:text block 3 started",
+   "lastSeenAtStep": "40:execution succeeded",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_a2].content[0:call_agree_2].state.content",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-31",
+   "comparedAtJ": "33-40",
+   "firstSeenAtStep": "33:text block 3 started",
+   "lastSeenAtStep": "40:execution succeeded",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_agree_a2].content[1:text].text",
+   "pageValue": "",
+   "eventsValue": "s0000006z",
+   "pageCutK": "0-33",
+   "comparedAtJ": "34",
+   "firstSeenAtStep": "34:text 3 delta 1",
+   "lastSeenAtStep": "34:text 3 delta 1",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_0038].exit",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-37",
+   "comparedAtJ": "38",
+   "firstSeenAtStep": "38:shell started",
+   "lastSeenAtStep": "38:shell started",
+   "stillAtEnd": false
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_agree_0038].metadata",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-37",
+   "comparedAtJ": "38-40",
+   "firstSeenAtStep": "38:shell started",
+   "lastSeenAtStep": "40:execution succeeded",
+   "stillAtEnd": true
+  }
+ ],
+ "omit": [
+  {
+   "omitted": "1:user prompt enqueued",
+   "valueDifferences": [
+    ".messages[msg_agree_u1]: {\"id\":\"msg_agree_u1\",\"time\":{\"created\":1800000003000},\"text\":\"prompt p0000001z p0000002z\",\"type\":\"user\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "2:execution started",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "3:user prompt delivered",
+   "valueDifferences": [
+    ".messages[msg_agree_u1].time.created: 1800000003000 | 1800000001000",
+    ".pending[msg_agree_u1]: \"«absent»\" | {\"id\":\"msg_agree_u1\",\"sessionID\":\"ses_agree_0001\",\"time\":{\"created\":1800000001000},\"type\":\"user\",\"payload\":{\"text\":\"prompt p0000001z p0000002z\"},\"delivery\":\"steer\"}"
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "4:step 1 started",
+   "valueDifferences": [
+    ".messages[msg_agree_a1]: {\"id\":\"msg_agree_a1\",\"time\":{\"created\":1800000003500,\"firstToken\":1800000005000,\"streamed\":1800000026000,\"completed\":1800000027000},\"type\":\"assistant\",\"agent\":\"fixture\",\"model\":{\"id\":\"fixture\",\"providerID\":\"fixture\"},\"content\":[{\"type\":\"reasoning\",\"text\":\"r0000001z r0000002z\",\"time\":{\"created\":1800000006000,\"completed\":1800000009000}},{\"type\":\"text\",\"text\":\"s0000001z s0000002z s0000003z\"},{\"type\":\"tool\",\"id\":\"call_agree_1\",\"name\":\"read\",\"executed\":true,\"state\":{\"status\":\"completed\",\"input\":{\"filePath\":\"filler-a.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"o0000001z o0000002z\"}],\"metadata\":{\"lines\":2}},\"time\":{\"created\":1800000015000,\"ran\":1800000019000,\"completed\":1800000021000}},{\"type\":\"text\",\"text\":\"s0000004z s0000005z\"}],\"finish\":\"tool-calls\",\"rawFinish\":\"tool_use\",\"cost\":0.0125,\"tokens\":{\"input\":100,\"output\":10,\"reasoning\":1,\"cache\":{\"read\":7,\"write\":3}}} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "5:step 1 first token",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].time.firstToken: 1800000005000 | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "6:reasoning started",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].content[0:reasoning].type: \"reasoning\" | \"text\"",
+    ".messages[msg_agree_a1].content[0:reasoning].text: \"r0000001z r0000002z\" | \"s0000001z s0000002z s0000003z\"",
+    ".messages[msg_agree_a1].content[0:reasoning].time: {\"created\":1800000006000,\"completed\":1800000009000} | \"«absent»\"",
+    ".messages[msg_agree_a1].content[1:text].type: \"text\" | \"tool\"",
+    ".messages[msg_agree_a1].content[1:text].text: \"s0000001z s0000002z s0000003z\" | \"«absent»\"",
+    ".messages[msg_agree_a1].content[1:text].id: \"«absent»\" | \"call_agree_1\"",
+    ".messages[msg_agree_a1].content[1:text].name: \"«absent»\" | \"read\"",
+    ".messages[msg_agree_a1].content[1:text].time: \"«absent»\" | {\"created\":1800000015000,\"ran\":1800000019000,\"completed\":1800000021000}",
+    ".messages[msg_agree_a1].content[1:text].state: \"«absent»\" | {\"status\":\"completed\",\"input\":{\"filePath\":\"filler-a.txt\"},\"metadata\":{\"lines\":2},\"content\":[{\"type\":\"text\",\"text\":\"o0000001z o0000002z\"}]}",
+    ".messages[msg_agree_a1].content[1:text].executed: \"«absent»\" | true",
+    ".messages[msg_agree_a1].content[2:call_agree_1].type: \"tool\" | \"text\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].id: \"call_agree_1\" | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].name: \"read\" | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].executed: true | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].state: {\"status\":\"completed\",\"input\":{\"filePath\":\"filler-a.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"o0000001z o0000002z\"}],\"metadata\":{\"lines\":2}} | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].time: {\"created\":1800000015000,\"ran\":1800000019000,\"completed\":1800000021000} | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].text: \"«absent»\" | \"s0000004z s0000005z\"",
+    ".messages[msg_agree_a1].content[3:text]: {\"type\":\"text\",\"text\":\"s0000004z s0000005z\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "7:reasoning delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "8:reasoning delta 2",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "9:reasoning ended",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].content[0:reasoning].time.completed: 1800000009000 | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "10:text block 1 started",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].content[1:text].type: \"text\" | \"tool\"",
+    ".messages[msg_agree_a1].content[1:text].text: \"s0000001z s0000002z s0000003z\" | \"«absent»\"",
+    ".messages[msg_agree_a1].content[1:text].id: \"«absent»\" | \"call_agree_1\"",
+    ".messages[msg_agree_a1].content[1:text].name: \"«absent»\" | \"read\"",
+    ".messages[msg_agree_a1].content[1:text].time: \"«absent»\" | {\"created\":1800000015000,\"ran\":1800000019000,\"completed\":1800000021000}",
+    ".messages[msg_agree_a1].content[1:text].state: \"«absent»\" | {\"status\":\"completed\",\"input\":{\"filePath\":\"filler-a.txt\"},\"metadata\":{\"lines\":2},\"content\":[{\"type\":\"text\",\"text\":\"o0000001z o0000002z\"}]}",
+    ".messages[msg_agree_a1].content[1:text].executed: \"«absent»\" | true",
+    ".messages[msg_agree_a1].content[2:call_agree_1].type: \"tool\" | \"text\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].id: \"call_agree_1\" | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].name: \"read\" | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].executed: true | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].state: {\"status\":\"completed\",\"input\":{\"filePath\":\"filler-a.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"o0000001z o0000002z\"}],\"metadata\":{\"lines\":2}} | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].time: {\"created\":1800000015000,\"ran\":1800000019000,\"completed\":1800000021000} | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].text: \"«absent»\" | \"s0000004z s0000005z\"",
+    ".messages[msg_agree_a1].content[3:text]: {\"type\":\"text\",\"text\":\"s0000004z s0000005z\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "11:text 1 delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "12:text 1 delta 2",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "13:text 1 delta 3",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "14:text block 1 ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "15:tool 1 input started",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].content[2:call_agree_1].type: \"tool\" | \"text\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].id: \"call_agree_1\" | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].name: \"read\" | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].executed: true | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].state: {\"status\":\"completed\",\"input\":{\"filePath\":\"filler-a.txt\"},\"content\":[{\"type\":\"text\",\"text\":\"o0000001z o0000002z\"}],\"metadata\":{\"lines\":2}} | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].time: {\"created\":1800000015000,\"ran\":1800000019000,\"completed\":1800000021000} | \"«absent»\"",
+    ".messages[msg_agree_a1].content[2:call_agree_1].text: \"«absent»\" | \"s0000004z s0000005z\"",
+    ".messages[msg_agree_a1].content[3:text]: {\"type\":\"text\",\"text\":\"s0000004z s0000005z\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "16:tool 1 input delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "17:tool 1 input delta 2",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "18:tool 1 input ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "19:tool 1 called",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001/message?limit=20&order=desc",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "20:tool 1 progress",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "21:tool 1 success",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001/message?limit=20&order=desc",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "22:text block 2 started",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].content[1:text].text: \"s0000001z s0000002z s0000003z\" | \"s0000004z s0000005z\"",
+    ".messages[msg_agree_a1].content[3:text]: {\"type\":\"text\",\"text\":\"s0000004z s0000005z\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "23:text 2 delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "24:text 2 delta 2",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "25:text block 2 ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "26:step 1 streamed",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].time.streamed: 1800000026000 | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "27:step 1 ended",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].time.completed: 1800000027000 | 1800000028000",
+    ".messages[msg_agree_a1].finish: \"tool-calls\" | \"«absent»\"",
+    ".messages[msg_agree_a1].rawFinish: \"tool_use\" | \"«absent»\"",
+    ".messages[msg_agree_a1].cost: 0.0125 | \"«absent»\"",
+    ".messages[msg_agree_a1].tokens: {\"input\":100,\"output\":10,\"reasoning\":1,\"cache\":{\"read\":7,\"write\":3}} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "28:step 2 started",
+   "valueDifferences": [
+    ".messages[msg_agree_a2]: {\"id\":\"msg_agree_a2\",\"time\":{\"created\":1800000027500,\"completed\":1800000036000},\"type\":\"assistant\",\"agent\":\"fixture\",\"model\":{\"id\":\"fixture\",\"providerID\":\"fixture\"},\"content\":[{\"type\":\"tool\",\"id\":\"call_agree_2\",\"name\":\"read\",\"executed\":true,\"state\":{\"status\":\"error\",\"input\":{\"filePath\":\"filler-b.txt\"},\"error\":{\"type\":\"unknown\",\"message\":\"synthetic failure f0000001z\"}},\"time\":{\"created\":1800000029000,\"ran\":1800000031000,\"completed\":1800000032000}},{\"type\":\"text\",\"text\":\"s0000006z s0000007z\"}],\"finish\":\"stop\",\"cost\":0.025,\"tokens\":{\"input\":200,\"output\":20,\"reasoning\":2,\"cache\":{\"read\":14,\"write\":6}}} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "29:tool 2 input started",
+   "valueDifferences": [
+    ".messages[msg_agree_a2].content[0:call_agree_2].type: \"tool\" | \"text\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].id: \"call_agree_2\" | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].name: \"read\" | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].executed: true | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].state: {\"status\":\"error\",\"input\":{\"filePath\":\"filler-b.txt\"},\"error\":{\"type\":\"unknown\",\"message\":\"synthetic failure f0000001z\"}} | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].time: {\"created\":1800000029000,\"ran\":1800000031000,\"completed\":1800000032000} | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].text: \"«absent»\" | \"s0000006z s0000007z\"",
+    ".messages[msg_agree_a2].content[1:text]: {\"type\":\"text\",\"text\":\"s0000006z s0000007z\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "30:tool 2 input ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "31:tool 2 called",
+   "valueDifferences": [
+    ".messages[msg_agree_a2].content[0:call_agree_2].state.input.filePath: \"filler-b.txt\" | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].time.ran: 1800000031000 | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "32:tool 2 failed",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001/message?limit=20&order=desc",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "33:text block 3 started",
+   "valueDifferences": [
+    ".messages[msg_agree_a2].content[1:text]: {\"type\":\"text\",\"text\":\"s0000006z s0000007z\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "34:text 3 delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "35:text block 3 ended",
+   "valueDifferences": [
+    ".messages[msg_agree_a2].content[1:text].text: \"s0000006z s0000007z\" | \"s0000006z\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "36:step 2 ended",
+   "valueDifferences": [
+    ".messages[msg_agree_a2].time.completed: 1800000036000 | \"«absent»\"",
+    ".messages[msg_agree_a2].finish: \"stop\" | \"«absent»\"",
+    ".messages[msg_agree_a2].cost: 0.025 | \"«absent»\"",
+    ".messages[msg_agree_a2].tokens: {\"input\":200,\"output\":20,\"reasoning\":2,\"cache\":{\"read\":14,\"write\":6}} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "37:synthetic notice",
+   "valueDifferences": [
+    ".messages[msg_agree_0037]: {\"id\":\"msg_agree_0037\",\"metadata\":{\"source\":\"agreement-experiment\"},\"time\":{\"created\":1800000037000},\"text\":\"notice n0000001z\",\"description\":\"synthetic notice\",\"type\":\"synthetic\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "38:shell started",
+   "valueDifferences": [
+    ".messages[msg_agree_0038]: {\"id\":\"msg_agree_0038\",\"time\":{\"created\":1800000038000,\"completed\":1800000039000},\"type\":\"shell\",\"shellID\":\"sh_agree_0001\",\"command\":\"printf filler\",\"status\":\"exited\",\"exit\":0,\"output\":{\"output\":\"filler\\n\",\"cursor\":7,\"size\":7,\"truncated\":false}} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "39:shell ended",
+   "valueDifferences": [
+    ".messages[msg_agree_0038].time.completed: 1800000039000 | \"«absent»\"",
+    ".messages[msg_agree_0038].status: \"exited\" | \"running\"",
+    ".messages[msg_agree_0038].exit: 0 | \"«undefined»\"",
+    ".messages[msg_agree_0038].output: {\"output\":\"filler\\n\",\"cursor\":7,\"size\":7,\"truncated\":false} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "omitted": "40:execution succeeded",
+   "valueDifferences": [
+    ".messages[msg_agree_0040]: {\"id\":\"msg_agree_0040\",\"time\":{\"created\":1800000040000},\"type\":\"idle\",\"outcome\":\"succeeded\"} | \"«absent»\"",
+    ".status: \"idle\" | \"running\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001"
+   ]
+  }
+ ],
+ "swap": [
+  {
+   "swapped": "1:user prompt enqueued <-> 2:execution started",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "2:execution started <-> 3:user prompt delivered",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "3:user prompt delivered <-> 4:step 1 started",
+   "valueDifferences": [
+    ".messages.«order»: [\"msg_agree_u1\",\"msg_agree_a1\",\"msg_agree_a2\",\"msg_agree_0037\",\"msg_agree_0038\",\"msg_agree_0040\"] | [\"msg_agree_a1\",\"msg_agree_u1\",\"msg_agree_a2\",\"msg_agree_0037\",\"msg_agree_0038\",\"msg_agree_0040\"]"
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "4:step 1 started <-> 5:step 1 first token",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].time.firstToken: 1800000005000 | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "5:step 1 first token <-> 6:reasoning started",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "6:reasoning started <-> 7:reasoning delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "7:reasoning delta 1 <-> 8:reasoning delta 2",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "8:reasoning delta 2 <-> 9:reasoning ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "9:reasoning ended <-> 10:text block 1 started",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "10:text block 1 started <-> 11:text 1 delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "11:text 1 delta 1 <-> 12:text 1 delta 2",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "12:text 1 delta 2 <-> 13:text 1 delta 3",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "13:text 1 delta 3 <-> 14:text block 1 ended",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].content[1:text].text: \"s0000001z s0000002z s0000003z\" | \"s0000001z s0000002z s0000003zs0000003z\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "14:text block 1 ended <-> 15:tool 1 input started",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "15:tool 1 input started <-> 16:tool 1 input delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "16:tool 1 input delta 1 <-> 17:tool 1 input delta 2",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "17:tool 1 input delta 2 <-> 18:tool 1 input ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "18:tool 1 input ended <-> 19:tool 1 called",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "19:tool 1 called <-> 20:tool 1 progress",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "20:tool 1 progress <-> 21:tool 1 success",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "21:tool 1 success <-> 22:text block 2 started",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "22:text block 2 started <-> 23:text 2 delta 1",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].content[1:text].text: \"s0000001z s0000002z s0000003z\" | \"s0000001z s0000002z s0000003zs0000004z \""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "23:text 2 delta 1 <-> 24:text 2 delta 2",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "24:text 2 delta 2 <-> 25:text block 2 ended",
+   "valueDifferences": [
+    ".messages[msg_agree_a1].content[3:text].text: \"s0000004z s0000005z\" | \"s0000004z s0000005zs0000005z\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "25:text block 2 ended <-> 26:step 1 streamed",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "26:step 1 streamed <-> 27:step 1 ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "27:step 1 ended <-> 28:step 2 started",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "28:step 2 started <-> 29:tool 2 input started",
+   "valueDifferences": [
+    ".messages[msg_agree_a2].content[0:call_agree_2].type: \"tool\" | \"text\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].id: \"call_agree_2\" | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].name: \"read\" | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].executed: true | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].state: {\"status\":\"error\",\"input\":{\"filePath\":\"filler-b.txt\"},\"error\":{\"type\":\"unknown\",\"message\":\"synthetic failure f0000001z\"}} | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].time: {\"created\":1800000029000,\"ran\":1800000031000,\"completed\":1800000032000} | \"«absent»\"",
+    ".messages[msg_agree_a2].content[0:call_agree_2].text: \"«absent»\" | \"s0000006z s0000007z\"",
+    ".messages[msg_agree_a2].content[1:text]: {\"type\":\"text\",\"text\":\"s0000006z s0000007z\"} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "29:tool 2 input started <-> 30:tool 2 input ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "30:tool 2 input ended <-> 31:tool 2 called",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "31:tool 2 called <-> 32:tool 2 failed",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001/message?limit=20&order=desc",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "32:tool 2 failed <-> 33:text block 3 started",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "33:text block 3 started <-> 34:text 3 delta 1",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "34:text 3 delta 1 <-> 35:text block 3 ended",
+   "valueDifferences": [
+    ".messages[msg_agree_a2].content[1:text].text: \"s0000006z s0000007z\" | \"s0000006z s0000007zs0000006z\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "35:text block 3 ended <-> 36:step 2 ended",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "36:step 2 ended <-> 37:synthetic notice",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "37:synthetic notice <-> 38:shell started",
+   "valueDifferences": [
+    ".messages.«order»: [\"msg_agree_u1\",\"msg_agree_a1\",\"msg_agree_a2\",\"msg_agree_0037\",\"msg_agree_0038\",\"msg_agree_0040\"] | [\"msg_agree_u1\",\"msg_agree_a1\",\"msg_agree_a2\",\"msg_agree_0038\",\"msg_agree_0037\",\"msg_agree_0040\"]"
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "38:shell started <-> 39:shell ended",
+   "valueDifferences": [
+    ".messages[msg_agree_0038].time.completed: 1800000039000 | \"«absent»\"",
+    ".messages[msg_agree_0038].status: \"exited\" | \"running\"",
+    ".messages[msg_agree_0038].exit: 0 | \"«undefined»\"",
+    ".messages[msg_agree_0038].output: {\"output\":\"filler\\n\",\"cursor\":7,\"size\":7,\"truncated\":false} | \"«absent»\""
+   ],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  },
+  {
+   "swapped": "39:shell ended <-> 40:execution succeeded",
+   "valueDifferences": [],
+   "clientRefetched": [
+    "GET /api/session/ses_agree_0001",
+    "GET /api/session/ses_agree_0001"
+   ]
+  }
+ ],
+ "finalStateP": {
+  "messages": [
+   {
+    "id": "msg_agree_u1",
+    "time": {
+     "created": 1800000003000
+    },
+    "text": "prompt p0000001z p0000002z",
+    "type": "user"
+   },
+   {
+    "id": "msg_agree_a1",
+    "time": {
+     "created": 1800000003500,
+     "firstToken": 1800000005000,
+     "streamed": 1800000026000,
+     "completed": 1800000027000
+    },
+    "type": "assistant",
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "content": [
+     {
+      "type": "reasoning",
+      "text": "r0000001z r0000002z",
+      "time": {
+       "created": 1800000006000,
+       "completed": 1800000009000
+      }
+     },
+     {
+      "type": "text",
+      "text": "s0000001z s0000002z s0000003z"
+     },
+     {
+      "type": "tool",
+      "id": "call_agree_1",
+      "name": "read",
+      "executed": true,
+      "state": {
+       "status": "completed",
+       "input": {
+        "filePath": "filler-a.txt"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "o0000001z o0000002z"
+        }
+       ],
+       "metadata": {
+        "lines": 2
+       }
+      },
+      "time": {
+       "created": 1800000015000,
+       "ran": 1800000019000,
+       "completed": 1800000021000
+      }
+     },
+     {
+      "type": "text",
+      "text": "s0000004z s0000005z"
+     }
+    ],
+    "finish": "tool-calls",
+    "rawFinish": "tool_use",
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   {
+    "id": "msg_agree_a2",
+    "time": {
+     "created": 1800000027500,
+     "completed": 1800000036000
+    },
+    "type": "assistant",
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "content": [
+     {
+      "type": "tool",
+      "id": "call_agree_2",
+      "name": "read",
+      "executed": true,
+      "state": {
+       "status": "error",
+       "input": {
+        "filePath": "filler-b.txt"
+       },
+       "error": {
+        "type": "unknown",
+        "message": "synthetic failure f0000001z"
+       }
+      },
+      "time": {
+       "created": 1800000029000,
+       "ran": 1800000031000,
+       "completed": 1800000032000
+      }
+     },
+     {
+      "type": "text",
+      "text": "s0000006z s0000007z"
+     }
+    ],
+    "finish": "stop",
+    "cost": 0.025,
+    "tokens": {
+     "input": 200,
+     "output": 20,
+     "reasoning": 2,
+     "cache": {
+      "read": 14,
+      "write": 6
+     }
+    }
+   },
+   {
+    "id": "msg_agree_0037",
+    "metadata": {
+     "source": "agreement-experiment"
+    },
+    "time": {
+     "created": 1800000037000
+    },
+    "text": "notice n0000001z",
+    "description": "synthetic notice",
+    "type": "synthetic"
+   },
+   {
+    "id": "msg_agree_0038",
+    "time": {
+     "created": 1800000038000,
+     "completed": 1800000039000
+    },
+    "type": "shell",
+    "shellID": "sh_agree_0001",
+    "command": "printf filler",
+    "status": "exited",
+    "exit": 0,
+    "output": {
+     "output": "filler\n",
+     "cursor": 7,
+     "size": 7,
+     "truncated": false
+    }
+   },
+   {
+    "id": "msg_agree_0040",
+    "time": {
+     "created": 1800000040000
+    },
+    "type": "idle",
+    "outcome": "succeeded"
+   }
+  ],
+  "pending": [],
+  "permission": [],
+  "form": [],
+  "status": "idle",
+  "session": {
+   "agent": "fixture",
+   "model": {
+    "id": "fixture",
+    "providerID": "fixture"
+   },
+   "cost": 0.037500000000000006,
+   "tokens": {
+    "input": 300,
+    "output": 30,
+    "reasoning": 3,
+    "cache": {
+     "read": 21,
+     "write": 9
+    }
+   }
+  }
+ },
+ "finalStateE": {
+  "messages": [
+   {
+    "id": "msg_agree_u1",
+    "type": "user",
+    "text": "prompt p0000001z p0000002z",
+    "time": {
+     "created": 1800000003000
+    }
+   },
+   {
+    "id": "msg_agree_a1",
+    "type": "assistant",
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "metadata": "«undefined»",
+    "content": [
+     {
+      "type": "reasoning",
+      "text": "r0000001z r0000002z",
+      "native": "«undefined»",
+      "time": {
+       "created": 1800000006000,
+       "completed": 1800000009000
+      }
+     },
+     {
+      "type": "text",
+      "text": "s0000001z s0000002z s0000003z"
+     },
+     {
+      "type": "tool",
+      "id": "call_agree_1",
+      "name": "read",
+      "time": {
+       "created": 1800000015000,
+       "ran": 1800000019000,
+       "completed": 1800000021000
+      },
+      "state": {
+       "status": "completed",
+       "input": {
+        "filePath": "filler-a.txt"
+       },
+       "metadata": {
+        "lines": 2
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "o0000001z o0000002z"
+        }
+       ]
+      },
+      "executed": true
+     },
+     {
+      "type": "text",
+      "text": "s0000004z s0000005z"
+     }
+    ],
+    "snapshot": "«undefined»",
+    "time": {
+     "created": 1800000003500,
+     "firstToken": 1800000005000,
+     "streamed": 1800000026000,
+     "completed": 1800000027000
+    },
+    "finish": "tool-calls",
+    "rawFinish": "tool_use",
+    "cost": 0.0125,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 1,
+     "cache": {
+      "read": 7,
+      "write": 3
+     }
+    }
+   },
+   {
+    "id": "msg_agree_a2",
+    "type": "assistant",
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "metadata": "«undefined»",
+    "content": [
+     {
+      "type": "tool",
+      "id": "call_agree_2",
+      "name": "read",
+      "time": {
+       "created": 1800000029000,
+       "ran": 1800000031000,
+       "completed": 1800000032000
+      },
+      "state": {
+       "status": "error",
+       "error": {
+        "type": "unknown",
+        "message": "synthetic failure f0000001z"
+       },
+       "input": {
+        "filePath": "filler-b.txt"
+       },
+       "metadata": "«undefined»",
+       "content": "«undefined»"
+      },
+      "executed": true
+     },
+     {
+      "type": "text",
+      "text": "s0000006z s0000007z"
+     }
+    ],
+    "snapshot": "«undefined»",
+    "time": {
+     "created": 1800000027500,
+     "completed": 1800000036000
+    },
+    "finish": "stop",
+    "cost": 0.025,
+    "tokens": {
+     "input": 200,
+     "output": 20,
+     "reasoning": 2,
+     "cache": {
+      "read": 14,
+      "write": 6
+     }
+    }
+   },
+   {
+    "id": "msg_agree_0037",
+    "type": "synthetic",
+    "text": "notice n0000001z",
+    "description": "synthetic notice",
+    "metadata": {
+     "source": "agreement-experiment"
+    },
+    "time": {
+     "created": 1800000037000
+    }
+   },
+   {
+    "id": "msg_agree_0038",
+    "type": "shell",
+    "shellID": "sh_agree_0001",
+    "command": "printf filler",
+    "status": "exited",
+    "exit": 0,
+    "metadata": "«undefined»",
+    "time": {
+     "created": 1800000038000,
+     "completed": 1800000039000
+    },
+    "output": {
+     "output": "filler\n",
+     "cursor": 7,
+     "size": 7,
+     "truncated": false
+    }
+   },
+   {
+    "id": "msg_agree_0040",
+    "type": "idle",
+    "outcome": "succeeded",
+    "time": {
+     "created": 1800000040000
+    }
+   }
+  ],
+  "pending": [],
+  "permission": [],
+  "form": [],
+  "status": "idle",
+  "session": {
+   "agent": "fixture",
+   "model": {
+    "id": "fixture",
+    "providerID": "fixture"
+   },
+   "cost": 0.037500000000000006,
+   "tokens": {
+    "input": 300,
+    "output": 30,
+    "reasoning": 3,
+    "cache": {
+     "read": 21,
+     "write": 9
+    }
+   }
+  }
+ }
+}

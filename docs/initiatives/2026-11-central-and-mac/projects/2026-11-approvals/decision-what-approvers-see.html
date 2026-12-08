@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>For you: What Tool-Call Details Should Approvers See? (approvals/D44)</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="overview.html">Approvals Overview</a> &middot; <a href="releases-and-milestones-review.html">Releases &amp; Track Split</a> &middot; <a href="../../decisions-2026-12-05-owner-review.html">5 Dec Decisions</a> &middot; <a href="../../milestones.html#M2">Milestones</a></p>
+
+    <h1>For you: What Tool-Call Details Should Approvers See?</h1>
+    <p><strong>One decision for Release 1a (<code>approvals/D44</code>):</strong> When an agent asks permission to run a command or edit a file, should Switchboard send a <strong>secret-redacted preview of the command / file path</strong> to Central so the approver knows what they are approving, while keeping raw internal provider IDs on the Mac?</p>
+
+    <ex-callout title="How to answer on this page" tone="note" icon="chat-circle">
+      <p>Pick your option below, press <code>C</code>, and copy back into chat. Only <strong>Release 1a <code>DEL-12</code> Case 8</strong> waits on this pick; Release 1b (Parent Approvals <code>DEL-15</code>), Track 2 Timed Leases, and Workspace Data &amp; Access all continue in parallel.</p>
+    </ex-callout>
+
+    <ex-section id="needs-owner" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="decided-by-agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+
+    <ex-section-item record="D44">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>Why this is genuinely open right now:</strong> An earlier agent-authored design ruling (<code>D19</code>, 22 Nov, never owner-reviewed) wrote <em>&ldquo;no command output, file contents, raw provider request or call arguments&rdquo;</em>, and <code>R13</code> added <em>&ldquo;the provider&rsquo;s own ids stay on the Mac.&rdquo;</em> Meanwhile, merged Mac code (PR <code>#519</code>) intentionally extracts a secret-redacted preview of safe fields (<code>command</code>, <code>path</code>, <code>file</code>, <code>pattern</code>, <code>query</code>, <code>url</code>) so an approver can tell <code>git status</code> apart from <code>rm -rf</code> &mdash; and also appends the raw provider <code>tool_call_id</code> into the subject line. Neither the spec nor the code settles both parts together, so you decide the boundary.</p>
+
+          <ex-mermaid id="d44-current-vs-options" data-width="canvas" label="Today's mismatch on main vs. Option A (Redacted preview, no provider ID), Option B (Hide all args &amp; ID), and Option C (Keep #519 as-is)"><script type="text/plain">
+flowchart LR
+  subgraph today["Today on main (PR #519 vs literal R13/D19)"]
+    macT["Mac Agent asks permission\nBash: echo safe TOKEN=secret\n(tool_call_id: toolu_01ABC)"] -->|"PR #519 sends BOTH"| wireT["Central &amp; Browser /approvals\nTitle: Bash\nDesc: command: echo safe TOKEN=[redacted]\nSubject: Execute: Bash (toolu_01ABC)"]
+    specT["Spec R13 / D19\nForbids call args AND provider IDs"] -.->|"Conflicts on BOTH"| wireT
+  end
+  subgraph optA["Option A · Redacted Preview + No Provider ID (Recommended)"]
+    macA["Mac redacts secrets &amp; URLs\nDrops tool_call_id before wire"] --> wireA["Central &amp; Browser /approvals\nTitle: Bash\nDesc: command: echo safe TOKEN=[redacted]\nSubject: Execute: Bash"]
+  end
+  subgraph optB["Option B · Strict D19 Literal"]
+    macB["Mac strips all args\nAND tool_call_id"] --> wireB["Central &amp; Browser /approvals\nTitle: Bash\nDesc: (text note only, no command/path)\nSubject: Execute: Bash"]
+  end
+  class macT,wireT,specT slot5
+  class macA,wireA slot6
+  class macB,wireB slot2
+          </script></ex-mermaid>
+
+          <ex-compare id="d44-compare" label="What crosses the Mac -> Central wire on an approval card?" data-width="canvas">
+            <section id="d44-opt-a" label="A · Secret-Redacted Preview, Keep Provider IDs Mac-Only (Recommended)" icon="shield-check">
+              <section data-compare-row="approver-sees"><p><strong>What the approver sees</strong></p><p>Tool title, action kind, and a bounded, secret-redacted preview of allowlisted fields (<code>command</code>, <code>path</code>, <code>file</code>, <code>pattern</code>, <code>query</code>, <code>description</code>; secret values &amp; URLs masked to <code>[redacted]</code>). Raw provider <code>tool_call_id</code> stays on the Mac.</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Humans in Browser <code>/approvals</code> and Parent agents can actually judge risk before clicking Allow, while Central never stores raw file contents, command outputs, full request JSON, or provider IDs.</p></section>
+              <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Allowlisted argument text (e.g. a shell command or file path) leaves the Mac for Central (up to 2,000 chars, 60-day retention). An exotic secret format that bypasses token/URL redaction could appear in Central&rsquo;s description field. Requires a tiny 1-line fix in <code>translate_permission.rs</code> to drop <code>tool_call_id</code> from <code>subject</code>.</p></section>
+              <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Organizations with ultra-strict zero-argument Central residency policies bear the residual redaction risk; developers maintain the redactor test suite.</p></section>
+              <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes you want to see the command/file path in Switchboard Browser <code>/approvals</code> before clicking Approve. Falsified if you prefer blind tool-name-only approval cards on Central and want to inspect commands only locally.</p></section>
+            </section>
+            <section id="d44-opt-b" label="B · Strict D19 Literal (No Call Arguments, No Provider IDs)" icon="lock">
+              <section data-compare-row="approver-sees"><p><strong>What the approver sees</strong></p><p>Only the tool title, kind, and non-argument text note &mdash; no <code>command</code>, no <code>path</code>, no <code>file</code>, and no <code>tool_call_id</code>.</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Zero command lines or file paths ever touch Central storage; matches <code>D19</code> and <code>R13</code> word-for-word.</p></section>
+              <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Browser <code>/approvals</code> and remote CLI approvers often see only &ldquo;Bash&rdquo; or &ldquo;Edit&rdquo; with no idea what command or file the agent is asking to run/change &mdash; making remote approval nearly unusable or rubber-stamped. Requires stripping <code>safe_arguments</code> and <code>tool_call_id</code> on the Mac.</p></section>
+              <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Every human and Parent approver pays on every single approval prompt (forced to approve blind or walk back to the Mac).</p></section>
+              <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes Central must never receive any part of a command or file path, even redacted. Falsified the first time you get a remote <code>Bash</code> approval on your phone/browser and cannot tell what command it wants to run.</p></section>
+            </section>
+            <section id="d44-opt-c" label="C · Keep PR #519 As-Is (Allow Redacted Preview AND Provider tool_call_id)" icon="code">
+              <section data-compare-row="approver-sees"><p><strong>What the approver sees</strong></p><p>Same redacted command/path preview as Option A, plus the raw provider <code>tool_call_id</code> string appended inside <code>subject</code> (e.g. <code>Execute: Bash (toolu_01ABC)</code>).</p></section>
+              <section data-compare-row="gains"><p><strong>What you gain</strong></p><p>Zero Mac code changes required right now (only spec update); raw provider IDs appear in Central records for debugging correlation.</p></section>
+              <section data-compare-row="costs"><p><strong>What it costs</strong></p><p>Weakens <code>R13</code>&rsquo;s clean boundary that provider-internal IDs stay on the Mac, leaking harness-specific opaque IDs into user-facing subject lines and Central storage.</p></section>
+              <section data-compare-row="who-pays"><p><strong>Who bears the cost</strong></p><p>Approvers see ugly opaque provider IDs in UI subjects, and future harnesses must keep exposing internal IDs across Central.</p></section>
+              <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes debugging correlation needs raw provider <code>tool_call_id</code> inside Central&rsquo;s human-facing subject field. Falsified because Switchboard already assigns a canonical UUIDv7 <code>request_id</code> and keeps local correlation on the Mac.</p></section>
+            </section>
+          </ex-compare>
+
+          <p><strong>Recommendation &amp; revisit signal:</strong> Choose <strong>Option A</strong> &mdash; show bounded, secret-redacted <code>command</code>/<code>path</code>/<code>file</code> previews so approvers can make informed decisions, and drop <code>tool_call_id</code> from the Central wire (1-line fix) so provider IDs stay Mac-only. Revisit only if you introduce a zero-knowledge/local-only enterprise workspace tier that forbids even redacted command previews from leaving the Mac.</p>
+        </template>
+
+        <ex-option data-option="redacted-preview-no-provider-id">
+          <template slot="summary"><strong>Recommended · A · Show bounded, secret-redacted command/path previews on approval cards, and keep raw provider IDs (<code>tool_call_id</code>) Mac-only:</strong> Makes remote Browser/CLI/Parent approvals genuinely readable while honoring <code>R13</code>&rsquo;s Mac-only provider-ID boundary (supersedes agent-authored <code>D19</code>).</template>
+          <template slot="details">
+            <p><strong>Exact code &amp; spec change:</strong></p>
+            <ul>
+              <li>Keep <code>crates/acp-client-runtime/src/approval_presentation.rs</code>&rsquo;s strict allowlist (<code>command</code>, <code>cmd</code>, <code>path</code>, <code>file</code>, <code>file_path</code>, <code>filepath</code>, <code>pattern</code>, <code>query</code>, <code>description</code>, <code>url</code>) and secret/URL redactor (never sending raw request JSON, file contents, or command outputs).</li>
+              <li>Remove <code>tool_call.tool_call_id</code> from <code>crates/acp-client-runtime/src/approval_bridge/translate_permission.rs:58-61</code> so Central&rsquo;s <code>subject</code> carries <code>kind: title</code> only (keeping <code>tool_call_id</code> strictly Mac-local).</li>
+              <li>Supersede agent-authored <code>approvals/D19</code> and tighten <code>R13</code>/<code>V11</code> Case 8 to assert secret redaction + zero raw provider IDs on the Raised wire offer.</li>
+            </ul>
+          </template>
+        </ex-option>
+
+        <ex-option data-option="strict-d19-no-args-no-provider-id">
+          <template slot="summary"><strong>B · Strict <code>D19</code> literal &mdash; send no call arguments and no provider IDs to Central:</strong> Approvers see only tool title, kind, and non-argument text; commands and file paths never leave the Mac.</template>
+          <template slot="details">
+            <p><strong>Exact code &amp; spec change:</strong></p>
+            <ul>
+              <li>Remove <code>safe_arguments</code> forwarding from <code>reviewed_approval_fields_untruncated</code> in <code>crates/acp-client-runtime/src/approval_presentation.rs</code> and remove <code>tool_call_id</code> from <code>translate_permission.rs:58-61</code>.</li>
+              <li>Keep <code>D19</code> and <code>R13</code> unchanged and make <code>V11</code> Case 8 fail if any argument field or <code>tool_call_id</code> appears on the wire.</li>
+            </ul>
+          </template>
+        </ex-option>
+
+        <ex-option data-option="keep-pr519-redacted-preview-and-tool-call-id">
+          <template slot="summary"><strong>C · Keep PR <code>#519</code> as-is &mdash; allow both secret-redacted previews AND raw provider <code>tool_call_id</code> on Central:</strong> Zero Mac code change; relaxes both the argument and provider-ID clauses of <code>R13</code>/<code>D19</code>.</template>
+          <template slot="details">
+            <p><strong>Exact code &amp; spec change:</strong></p>
+            <ul>
+              <li>No changes to <code>approval_presentation.rs</code> or <code>translate_permission.rs</code>.</li>
+              <li>Update <code>R13</code> and supersede <code>D19</code> to permit both allowlisted secret-redacted arguments and provider <code>tool_call_id</code> in Central&rsquo;s <code>subject</code>.</li>
+            </ul>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+  </ex-document>
+</body>
+</html>

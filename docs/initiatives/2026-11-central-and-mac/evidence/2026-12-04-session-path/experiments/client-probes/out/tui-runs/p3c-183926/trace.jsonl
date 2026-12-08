@@ -1,0 +1,69 @@
+{"t":2,"at":1796427567274.1,"kind":"launch","scenario":"p3c","pid":25572}
+{"t":430,"at":1796427567702.6,"kind":"request","method":"GET","path":"/api/fs/list","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1551,"at":1796427568823.1,"kind":"tui-log","level":"info","message":"event stream connecting"}
+{"t":1551,"at":1796427568823.5,"kind":"request","method":"GET","path":"/api/event","query":""}
+{"t":1559,"at":1796427568831.7,"kind":"sse-open","ordinal":1}
+{"t":1560,"at":1796427568831.9,"kind":"tui-log","level":"info","message":"event stream connected"}
+{"t":1572,"at":1796427568844,"kind":"request","method":"GET","path":"/api/session/active","query":""}
+{"t":1572,"at":1796427568844.1,"kind":"request","method":"GET","path":"/api/location","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1572,"at":1796427568844.2,"kind":"request","method":"GET","path":"/api/vcs","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1572,"at":1796427568844.2,"kind":"request","method":"GET","path":"/api/project","query":""}
+{"t":1572,"at":1796427568844.3,"kind":"request","method":"GET","path":"/api/info","query":""}
+{"t":1635,"at":1796427568907.6,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1640,"at":1796427568912.8,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1645,"at":1796427568917.4,"kind":"plugin-prepare","spec":"exp-probe"}
+{"t":1654,"at":1796427568926,"kind":"plugin-route","route":"ses_probeA0001","observedAt":1796427568926.0464}
+{"t":1654,"at":1796427568926.2,"kind":"plugin-call-arrived","body":{"input":{"route":"ses_probeA0001","observedAt":1796427568926.0464}}}
+{"t":1654,"at":1796427568926.3,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1662,"at":1796427568934,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/inbox","query":""}
+{"t":1662,"at":1796427568934.1,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/message","query":"?limit=20&order=desc"}
+{"t":1662,"at":1796427568934.3,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001","query":""}
+{"t":1662,"at":1796427568934.4,"kind":"request","method":"GET","path":"/api/session","query":"?limit=200&order=desc&parentID=ses_probeA0001"}
+{"t":1662,"at":1796427568934.4,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/permission","query":""}
+{"t":1662,"at":1796427568934.5,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/form","query":""}
+{"t":1664,"at":1796427568936.2,"kind":"page","session":"ses_probeA0001","count":2,"newest":"msg_a_0002"}
+{"t":1664,"at":1796427568936.3,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1920,"at":1796427569192.5,"kind":"request","method":"GET","path":"/api/location","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1946,"at":1796427569218.6,"kind":"request","method":"POST","path":"/api/rpc/opencode.goal/get","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd","body":"{\"input\":{\"sessionID\":\"ses_probeA0001\"}}"}
+{"t":1947,"at":1796427569219.2,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.4,"kind":"request","method":"GET","path":"/api/config","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.4,"kind":"request","method":"GET","path":"/api/agent","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.4,"kind":"request","method":"GET","path":"/api/command","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.5,"kind":"request","method":"GET","path":"/api/integration","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.5,"kind":"request","method":"GET","path":"/api/mcp","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.5,"kind":"request","method":"GET","path":"/api/mcp/resource","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.5,"kind":"request","method":"GET","path":"/api/model","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.6,"kind":"request","method":"GET","path":"/api/provider","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.6,"kind":"request","method":"GET","path":"/api/reference","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.6,"kind":"request","method":"GET","path":"/api/skill","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.6,"kind":"request","method":"GET","path":"/api/shell","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1947,"at":1796427569219.7,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":1953,"at":1796427569225.2,"kind":"mark","name":"script-start"}
+{"t":1954,"at":1796427569226.3,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1954,"at":1796427569226.3,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1971,"at":1796427569243.8,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":2454,"at":1796427569726.3,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":2639,"at":1796427569911,"kind":"request","method":"GET","path":"/api/experimental/migration/v1","query":""}
+{"t":3471,"at":1796427570743.2,"kind":"capture","label":"00-opened"}
+{"t":3488,"at":1796427570760.7,"kind":"typed","text":"prompt one p0000001z"}
+{"t":3500,"at":1796427570772,"kind":"keys-sent","keys":["Enter"]}
+{"t":3500,"at":1796427570772.4,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fclient-probes%2Fout%2Ftui%2Fruns%2Fp3c-183926%2Ftmp%2Fagentswitchboard-tui-xqMsjm%2Fcwd"}
+{"t":3547,"at":1796427570818.9,"kind":"request","method":"POST","path":"/api/session/ses_probeA0001/model","query":"","body":"{\"model\":{\"providerID\":\"fixture\",\"id\":\"fixture\"}}"}
+{"t":3549,"at":1796427570820.9,"kind":"request","method":"POST","path":"/api/session/ses_probeA0001/prompt","query":"","body":"{\"id\":\"msg_2436d5e7d001odfh4yxa9Q7eqh\",\"text\":\"prompt one p0000001z\",\"files\":[],\"agents\":[],\"delivery\":\"steer\"}"}
+{"t":3549,"at":1796427570820.9,"kind":"mark","name":"first-prompt-held","id":"msg_2436d5e7d001odfh4yxa9Q7eqh"}
+{"t":4527,"at":1796427571799.4,"kind":"capture","label":"01-t1s"}
+{"t":5521,"at":1796427572793.3,"kind":"typed","text":"prompt two p0000002z"}
+{"t":5564,"at":1796427572836.7,"kind":"keys-sent","keys":["Enter"]}
+{"t":6489,"at":1796427573761.7,"kind":"capture","label":"02-t3s"}
+{"t":6489,"at":1796427573761.7,"kind":"mark","name":"first-prompt-answered-400"}
+{"t":6489,"at":1796427573761.7,"kind":"response","path":"/api/session/ses_probeA0001/prompt","status":400,"intercepted":true}
+{"t":6498,"at":1796427573770.6,"kind":"request","method":"POST","path":"/api/session/ses_probeA0001/model","query":"","body":"{\"model\":{\"providerID\":\"fixture\",\"id\":\"fixture\"}}"}
+{"t":6498,"at":1796427573770.7,"kind":"request","method":"POST","path":"/api/session/ses_probeA0001/prompt","query":"","body":"{\"id\":\"msg_2436d66870010g3jaOe4taI2PG\",\"text\":\"prompt two p0000002z\",\"files\":[],\"agents\":[],\"delivery\":\"steer\"}"}
+{"t":6498,"at":1796427573770.7,"kind":"mark","name":"second-prompt-post-arrived","n":2}
+{"t":6498,"at":1796427573770.8,"kind":"sse-send","listeners":1,"event":{"id":"evt_exp_00000001","created":1796427573770,"type":"session.inbox.enqueued","data":{"sessionID":"ses_probeA0001","inboxID":"msg_2436d66870010g3jaOe4taI2PG","item":{"type":"user","payload":{"text":"prompt two p0000002z"},"delivery":"steer"}}}}
+{"t":6498,"at":1796427573770.8,"kind":"sse-send","listeners":1,"event":{"id":"evt_exp_00000002","created":1796427573770,"type":"session.inbox.delivered","data":{"sessionID":"ses_probeA0001","inboxID":"msg_2436d66870010g3jaOe4taI2PG"}}}
+{"t":6995,"at":1796427574267.3,"kind":"capture","label":"03-t3.5s"}
+{"t":9480,"at":1796427576752.3,"kind":"capture","label":"04-t6s"}
+{"t":9480,"at":1796427576752.3,"kind":"mark","name":"script-done","requests":37}
+{"t":10001,"at":1796427577273.7,"kind":"sse-client-abort","ordinal":1}
+{"t":10010,"at":1796427577282,"kind":"tui-exit"}

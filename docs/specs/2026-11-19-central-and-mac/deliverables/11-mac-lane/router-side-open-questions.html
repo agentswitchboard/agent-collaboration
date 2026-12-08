@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Router side: your answers</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Router side: your answers</h1>
+<p><strong>In one sentence:</strong> you answered all eight questions on 21 November; this page records each answer with your words, and keeps the explanations you asked for under them. The table has nine rows because you also settled what "close" means in a comment, which was on my own list, not among the eight.</p>
+
+<section id="decided">
+<h2>Decided by you, 21 November</h2>
+<ex-markdown id="decided-table" label="Your answers"><script type="text/markdown">
+| Question | Your answer | Your words, where you added any |
+| --- | --- | --- |
+| How many programs of ours run | One session program, with the seam kept clean so the harness side can be lifted out later | "separate crates and clear boundaries please" |
+| Claude over its SDK, and Antigravity | After the structure is in place, with today's harness connections | |
+| What the AgentStudio daemon may do | The same as the CLI: anything your account may do on this Mac | |
+| The installed names | Crates now; the installed command, the Homebrew formula and the signing names in one later release of their own | |
+| "Queue this" on a Codex with no queue (today it is quietly turned into "steer": `collaboration-runtime/src/native_message_dispatch.rs:212`) | Refuse, and say why, listing what the caller can do instead | "later the Router can offer its own memory queue; for now reject and explain options as we discussed, that's valid" |
+| What "close" means for a Codex session | The Router decides what close is | "it's what we tell it. We control through our Router what close is, not through the harness" |
+| Can the deciding crate import the providers crate | No. The deciding crate owns the interface; the providers implement it | |
+| Codex Remote Control on the Router's Codex | Kept on for now | "we can turn it off later, it's useful for me for now" |
+| Who starts our programs, and the Host | launchd starts each program; the Host is a set of commands and does not keep running | "your launchd is good for now then host is a cli" |
+</script></ex-markdown>
+</section>
+
+<section id="q-host">
+<h2>Decided · launchd starts each program; the Host is commands (shape X)</h2>
+<p><strong>Decided by you, 21 November:</strong> shape X below. You asked whether that is the good idea for now. Yes: it is the fewest moving parts that covers boot, crash and stuck, and it ties no program to a starter, so nothing has to change in the programs when Linux or another platform comes. The rest of this section is the explanation as you first read it.</p>
+<p>You ticked "keep a small running Host that watches health", and asked four things beside it: whether the Host starts all the services, whether a health check is worth it, whether it or launchd starts the daemon, and whether a Host that starts everything could give each program a token. You also asked whether this made things more complex. A little, and only because two of those ideas pull against your earlier choice that the system's service manager starts our programs. Below are the three shapes this can take, drawn the same way, so the difference is visible.</p>
+<ex-mermaid id="host-shape-x" label="X, chosen · launchd starts each program. No Host runs" data-width="canvas"><script type="text/plain">
+flowchart TB
+  xl["launchd"]
+  xp["harness provider proxy"]
+  xs["session program"]
+  xl -->|"starts, restarts"| xp
+  xl -->|"starts, restarts"| xs
+</script></ex-mermaid>
+<ex-mermaid id="host-shape-y" label="Y · the same, plus a small Host that only watches" data-width="canvas"><script type="text/plain">
+flowchart TB
+  yl["launchd"]
+  yp["harness provider proxy"]
+  ys["session program"]
+  yh["small Host"]
+  yl --> yp
+  yl --> ys
+  yl --> yh
+  yh -.->|"are you healthy"| yp
+  yh -.->|"are you healthy"| ys
+</script></ex-mermaid>
+<ex-mermaid id="host-shape-z" label="Z · launchd starts only the Host. The Host starts everything" data-width="canvas"><script type="text/plain">
+flowchart TB
+  zl["launchd"]
+  zh["Host"]
+  zp["harness provider proxy"]
+  zs["session program"]
+  zl --> zh
+  zh --> zp
+  zh --> zs
+</script></ex-mermaid>
+<ex-markdown id="host-situations" label="What happens in each situation"><script type="text/markdown">
+| Situation | X · no Host runs | Y · small Host that watches | Z · Host starts everything |
+| --- | --- | --- | --- |
+| The Mac boots | launchd starts both programs | launchd starts all three | launchd starts the Host; the Host starts both |
+| A program crashes | launchd restarts it | launchd restarts it | The Host restarts it, if the Host is up |
+| A program is alive but stuck | The program notices its own main loop has stopped answering and exits; launchd restarts it | The Host notices and reports it | The Host notices |
+| The Host crashes | There is none | launchd restarts it; the programs are untouched | The programs either stop with it, or keep running with nothing watching until the Host is back and has to find them again. This is the hard part of Z |
+| Long-running programs of ours | 2 | 3 | 3 |
+| New code | Registration with launchd; a small self-check in each program | Registration; the Host's watching loop; the rule for what it may do when it sees a fault | A supervisor of our own: start, restart, back off, find programs after its own restart, collect their output. launchd already does all of it |
+| Fits your earlier answers | Yes | Yes | No: you chose the system's service manager to start our programs, and said of the Host "I don't want this to launch subprocess" |
+</script></ex-markdown>
+<h3 id="host-platforms">Which is better on a Mac, on Linux and in a VM, and what avoids a large change later</h3>
+<p>You asked which is better: the system starting a Host that starts the other programs, or the system starting each program itself. The system starting each program itself, on all three. The reason is the same everywhere: something of ours has to be started by the system at boot in either case, so a Host that starts the others does not remove the system's layer; it adds a second one beneath it.</p>
+<ex-markdown id="host-platform-table" label="What the system already does for a program it starts, by platform"><script type="text/markdown">
+| | Mac | Linux | A VM | A container |
+| --- | --- | --- | --- | --- |
+| What starts programs | launchd | systemd | systemd; a VM is a whole Linux machine | Nothing inside it. The container runtime starts one program per container |
+| Starts at boot with nobody logged in | Yes with a system-level registration, which cannot read the login Keychain; a per-user one starts at login | Yes | Yes | Yes |
+| Restarts a program that crashes | Yes | Yes | Yes | The runtime does, per container |
+| Notices a program that is alive but stuck | No | Yes, if the program reports in | Yes, same | No |
+| Collects the program's output | Yes | Yes | Yes | Yes |
+| So the best fit is | Each program registered by itself | Each program registered by itself | Each program registered by itself | Each program in its own container; or, only here, a small starter of our own |
+</script></ex-markdown>
+<p><strong>What actually prevents a large change later</strong> is not which of these we pick. It is two rules that hold under all of them:</p>
+<ol>
+<li><strong>No program knows what started it.</strong> Each takes its settings from files, holds its own lock, answers health on its own socket, and stops when asked. It is given nothing by a parent: no token, no pipe, no setting.</li>
+<li><strong>Registering a program goes through one interface.</strong> launchd is the first implementation, systemd the second. If a container ever needs a starter of our own, that is a third implementation, added without touching any program.</li>
+</ol>
+<p>The large change later comes from breaking the first rule: a Host that hands its programs something at launch, such as a token or a setting. From that day they can only run under that Host, and every other way of starting them needs the programs changed. This is why I would not start with shape Z, and why I would not add the per-launch token.</p>
+<p><strong>The stuck case, handled the same everywhere.</strong> Since launchd cannot see a stuck program and a container cannot either, each program checks itself and exits if its main loop stops answering. Whatever started it then restarts it. That works on all four columns with no extra program.</p>
+<p><strong>Hosted VMs, from what you pasted afterwards.</strong> Fly.io Machines, Sprites, Gondolin and Railway do not offer systemd: each has its own way to start and restart a program (an entry command, process groups, managed services, or its own start call). Only a traditional server such as Hetzner, DigitalOcean or EC2 has systemd. So my "A VM" column is right only for a traditional server. I have not checked those providers myself. It strengthens the two rules rather than changing them: a program that knows nothing about its starter runs under any of these, and what differs per platform is only how its description is handed over, which on some of them is a file written when the image is built and not a call at run time. The registration interface is designed for that when Linux comes.</p>
+<p>What I know from these systems in general and have not tested here: everything in the table. What I will test before the design depends on it: the two Mac points already listed (registering over SSH with nobody logged in; the Keychain at boot).</p>
+<h3 id="host-trust">With shape X, are tokens still possible, do we depend on central, and is the computer a trusted area?</h3>
+<p>You asked these three together. The short answers: tokens are still possible without a Host that starts everything; central is already what we depend on for the one thing that must not be forgeable, a person's decision; and the computer is trusted against other accounts and the network, but not against agents, which run as you.</p>
+<ex-markdown id="trust-table" label="What is protected from whom, today and under shape X"><script type="text/markdown">
+| From | Protected by | Holds? |
+| --- | --- | --- |
+| Other user accounts on the machine | Every socket of ours is owner-only (`private_socket_listener.rs:33`) | Yes |
+| Other machines on the network | Nothing of ours listens beyond this machine except the proxy's local port, which requires a local token (`local_router_token.rs`); remote use comes through central | Yes |
+| An agent reading the Router's provider credentials | They are encrypted with a key in the Keychain, and Keychain access belongs to our signing identity (AGENTS.md), so another program asking for it makes the Mac prompt you | Yes on a Mac. On Linux there is no equivalent; that needs its own answer when Linux comes |
+| An agent answering an approval meant for a person | Your 19 November design: a person answers as a signed-in person, through central. The local door cannot tell a person from an agent, so it is not what decides | Yes once central's approvals exist. Today a managed session refuses instead |
+| An agent claiming to be a different session at the front door | Nothing. The front door's own description: "Agent sender identity is reported by the request's client, not authenticated" | No, today |
+| An agent stopping or restarting our programs | Nothing, and no token can: an agent's shell runs as you, so it can stop any program of yours, with or without a Host | No, under every shape |
+</script></ex-markdown>
+<ex-markdown id="token-kinds" label="The tokens that are possible under shape X"><script type="text/markdown">
+| Token | Who gives it | Needs a Host that starts everything? | Worth doing |
+| --- | --- | --- | --- |
+| Between our own programs, so only they can use a non-public interface | Nobody hands it over. It is kept where only our signed programs can read it: the Keychain | No | Not now. Nothing non-public is exposed beyond owner-only sockets |
+| One per session, so the front door knows which session is calling | The session program, when it starts that session's harness program. It is their parent in every shape | No | Later, and it is the one that closes a real gap: the "claiming to be a different session" row above |
+| One per program, handed over at launch by a Host | A Host that starts everything (shape Z) | Yes | No: it ties every program to that Host, and guards nothing the Keychain version does not |
+</script></ex-markdown>
+<p><strong>Depending on central: does it cause issues?</strong> One, already accepted on your approvals page: while central cannot be reached, nothing that needs a person's identity can be decided, so an approval waits. Ordinary local work, starting sessions and prompting them, does not depend on central.</p>
+<p><strong>Is the computer a trusted area, with agents running in it?</strong> It is one trust area: whatever runs as you can do what you can do. That is your earlier decision that agents have normal system access, and shape X does not change it; today's Host is also just another program running as you. If you later want agents not to have that reach, tokens are the wrong tool. The tool is separation by the operating system: agents running under a different account, in a sandbox, or in their own VM. That is a larger decision and nothing here blocks it.</p>
+<h3 id="host-answers">Your four questions</h3>
+<ex-markdown id="host-answers-table" label="Answers"><script type="text/markdown">
+| You asked | Answer |
+| --- | --- |
+| Does the Host start all the services? | Under your choice of the system's service manager, no: launchd starts each program directly (X and Y). The Host starting them is shape Z, which is a second supervisor inside the first |
+| Does it start the daemon too, or launchd? | Our two programs: launchd. The AgentStudio daemon: AgentStudio starts it; it is not ours to start under any shape |
+| Is a health check worth it? | Worth it for one thing: a program that is alive but stuck, which launchd cannot see. Not worth a third program for it. A stuck program can notice that itself and exit, and launchd then restarts it (X). The caution that applies to any version: restarting the session program cuts every running agent turn on the Mac, so a false alarm is costly, and your standing rule is that nothing restarts the production Router unasked. So the two cases are kept apart. A program that finds its own main loop dead exits: it is serving nothing, so nothing more is lost, and launchd restarts it. An outside watcher never restarts a program that may still be serving, on its opinion alone; it reports |
+| If the Host starts everything, could it give each program a token so only launched programs can talk to it? | It could, and only shape Z can. What it would add is small. Today every socket of ours is already closed to other user accounts (`collaboration-runtime/src/private_socket_listener.rs:33`, owner-only), and the proxy's network port already requires a local token (`codex-router-secret-store/src/local_router_token.rs`). A per-launch token would additionally keep out other programs running as you. But anything running as you can read your files, and agents run as you by your earlier decision that they have normal system access. I would not build it now |
+</script></ex-markdown>
+<p><strong>The one cost of shape X, accepted:</strong> if a program is so stuck that its own self-check is stuck too, nothing notices until you run the status command.</p>
+</section>
+
+<section id="q-line">
+<h2>Decided · Can the code that decides see the code that talks to harness programs? No</h2>
+<p>You said the earlier version of this question did not make the trade-offs clear. It was asked as a question about a name, which hid what is actually at stake. Here it is again as what it is.</p>
+<p><strong>The two crates are the same under both options.</strong> One crate decides what happens in a session: <code>switchboard-harness-controller</code>. One crate talks to the harness programs: call it <code>switchboard-harness-providers</code>. The question is which of them knows about the other.</p>
+<ex-mermaid id="line-pic" label="An arrow means 'imports'. Left: the deciding crate cannot see vendor code. Right: it can" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph A["A · the deciding crate owns the interface"]
+    a1["switchboard-harness-controller<br/>decides · declares the interface it needs"]
+    a2["switchboard-harness-providers<br/>Codex · Claude SDK · ACP"]
+    a3["the program's entry<br/>hands the providers to the controller"]
+    a2 -->|"imports, to implement the interface"| a1
+    a3 --> a1
+    a3 --> a2
+  end
+  subgraph B["B · the deciding crate calls the providers directly"]
+    b1["switchboard-harness-controller<br/>decides"]
+    b2["switchboard-harness-providers<br/>Codex · Claude SDK · ACP"]
+    b1 -->|"imports and calls"| b2
+  end
+</script></ex-mermaid>
+<ex-markdown id="line-tradeoffs" label="What each gives and costs, in concrete cases"><script type="text/markdown">
+| Case | A · the deciding crate owns the interface | B · the deciding crate calls the providers directly |
+| --- | --- | --- |
+| Adding Antigravity | One new implementation in the providers crate. The deciding crate is not touched | The same new file. But the deciding crate can import it, so nothing stops a rule being written "just for Antigravity" inside the deciding code |
+| Keeping vendor formats out of the deciding code | Cargo enforces it: the deciding crate does not have the providers crate to import | A convention, checked by review. This is the arrangement that failed: three collaboration crates import the Codex crates directly today |
+| Testing the deciding code | With a stand-in harness. No vendor code is built for those tests | The tests build every provider, and can come to depend on one |
+| Reading the code | One extra hop: a call goes through an interface, and which implementation answers is chosen where the program starts | Direct: you can click from the call to the provider |
+| Changing what the controller may ask of a harness | One place, the interface; every provider must then follow or fail to build | Each call site |
+</script></ex-markdown>
+<p><strong>Decided by you, 21 November: A.</strong> The deciding crate owns the interface and cannot import the providers crate. The providers implement the interface, and the program's entry hands them over.</p>
+</section>
+
+<section id="q8">
+<h2>Decided · Codex Remote Control on the Router's Codex: kept on for now</h2>
+<p><strong>What is being decided.</strong> You decided the Router's Codex app-server has one client, the Codex provider. There is one more way in that the old doors did not cover. The Router starts its Codex app-server with Codex's own Remote Control switched on (<code>codex-native-integration/src/app_server_launch.rs:27</code> and <code>:75</code>, the <code>--remote-control</code> argument). Through it, a Codex client you paired earlier, such as Codex on your phone or the web, can reach that app-server and act with its own tools and approvals. The Phase 1 Lead found this while revising his proposal.</p>
+<ex-mermaid id="q8-pic" label="The extra way in" data-width="canvas"><script type="text/plain">
+flowchart LR
+  prov["Codex provider<br/>(ours, the intended only client)"]
+  paired["A Codex client you paired earlier<br/>(phone, web)"]
+  codex["The Router's Codex app-server"]
+  prov --> codex
+  paired -.->|"Codex Remote Control"| codex
+</script></ex-mermaid>
+<p><strong>Decided by you, 21 November: keep it on for now.</strong> Your words: "we can turn it off later, it's useful for me for now, it won't cause issues right?"</p>
+<p><strong>Will it cause issues?</strong> Not for you today: it is how the Router's Codex already runs, and nothing about it changes. It costs the design one thing, which I accept: the Codex provider cannot assume it is the only client. So:</p>
+<ex-markdown id="q8-consequences" label="What keeping it on means, concretely"><script type="text/markdown">
+| What can happen | How the design handles it |
+| --- | --- |
+| You start a turn from your phone in a session the Router manages | The Router did not start it, but Codex reports it. The session's controller takes "a turn is running" from what Codex reports, never from what the Router itself sent. A prompt from an agent that arrives meanwhile is steered, queued or refused by the caller's wish, as for any running turn |
+| Codex asks permission and your phone answers | A managed session's request is refused by the Router at once, as today, so the phone rarely gets there first. When it does, Codex reports only that the request was resolved, not by whom. The Router records that it was resolved and that the answer was not its own; it cannot name the phone |
+| Your phone does something the Router's rules would have refused, such as queueing on a Codex with no queue | The Router's rules apply to what goes through the Router. What you do from the phone is between you and Codex; the Router records what Codex reports |
+| "One client per app-server" | Not true while it is on. The three hard cases I said disappeared with the pass-through stay until you switch Remote Control off |
+</script></ex-markdown>
+<p>The handling for a second client is kept in one place inside the Codex provider, written so that switching Remote Control off later deletes it and changes nothing else. The Phase 1 Lead had this written before I asked him to remove it; it goes back in.</p>
+</section>
+
+<section id="mine">
+<h2>Not yours: what I am settling myself</h2>
+<ex-markdown id="mine-settled" label="Settled by me, 21 November, and what would reopen each"><script type="text/markdown">
+| Question | My ruling | Why | What would reopen it |
+| --- | --- | --- | --- |
+| Which kinds of approval Codex supports | None new in the structural cut. A managed session keeps refusing every kind, as it does today | Your 19 November decisions put the record, the list and "first answer wins" in central, and central's side is not built. Supporting one on the Mac alone would make a second place that decides | Central's approvals being built |
+| A rule that blocks one session because of another on the same harness | None. Each session's controller is the only writer of its own requests | The rule that exists today came in with PR 72 with no stated reason and no evidence from a harness | A test with two sessions on one Codex showing Codex cannot take both at once; then it lives inside that provider, never in front of the controller |
+| The Phase 1 Lead's additions to the provider interface: inspect, model list, settle an unknown outcome, answer an approval | Accepted as the working interface, on conditions: inspecting and settling write nothing to the harness; what a harness can do is data, never a provider's name in the controller; the three kinds of input (provider chooses, steer this turn, queue) are never merged | They are what Codex needs and none of them names Codex | Any of the conditions failing in the proof |
+</script></ex-markdown>
+<p>Still to do:</p>
+<ul>
+<li>The Mac side's two contracts for the approvals design set.</li>
+<li>The test of registering programs with launchd over SSH on a Mac with nobody logged in, and the Keychain at boot.</li>
+<li>Whether the start-up setting for the Codex desktop app still does anything; it needs a look at an installed desktop app, and I will arrange that.</li>
+</ul>
+</section>
+</ex-document>
+</body>
+</html>

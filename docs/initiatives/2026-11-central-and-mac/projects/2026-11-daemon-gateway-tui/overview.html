@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Daemon, Gateway, and TUI</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+<h1>Daemon → Gateway → TUI</h1>
+<p><a href="decisions.html#open-decisions">Decisions for your review</a></p>
+<p><a href="delivery-overview.html">Deliverable overview</a></p>
+<p><a href="../2026-11-session-stream/work-log-2026-12-06.html">6 December · M3/M4 work log</a></p>
+<h2 id="current-design">Current M3/M4 design</h2>
+<p>Start with the M3 overview, then read the four parts in order. M4 and the delivery breakdown follow. These eight pages are the current design under review.</p>
+<ol>
+  <li><a href="../2026-11-session-stream/m3-whole.html">M3, whole</a></li>
+  <li><a href="../2026-11-session-stream/m3-part-1-sessions-and-storage.html">Part 1 · Sessions and storage</a></li>
+  <li><a href="m3-part-2-the-link.html">Part 2 · The gateway–daemon link</a></li>
+  <li><a href="m3-part-3-shim-and-plugins.html">Part 3 · The shim and plugins</a></li>
+  <li><a href="../2026-11-session-stream/m3-part-4-fit-and-milestones.html">Part 4 · Fit and milestones</a></li>
+  <li><a href="../2026-11-session-stream/m4-driving.html">M4 · Driving from the TUI</a></li>
+  <li><a href="../2026-11-session-stream/m3-m4-deliverables.html">M3/M4 · Deliverables</a></li>
+  <li><a href="m4-tui-commands.html">M4 · Every TUI command</a></li>
+</ol>
+<h2 id="standard-design-pages">Standard design pages</h2>
+<p>Use these pages for the project's typed records. Where older explanation differs, start with the current design above.</p>
+<ul>
+  <li><a href="requirements.html">Requirements</a></li>
+  <li><a href="specification.html">Specification</a></li>
+  <li><a href="program-design.html">Program design</a></li>
+  <li><a href="verification.html">Verification design</a></li>
+</ul>
+<p><a href="earlier-work.html">Earlier work</a> holds the previous designs, investigations and review notes at their original addresses.</p>
+<ex-project-overview src="./project-overview.generated.json">
+  <a slot="decision-history" href="program-design.html#decisions">Structure decisions</a>
+</ex-project-overview>
+<p>Decision sources: <a href="specification.html">Specification decisions and rules</a> · <a href="program-design.html#decisions">Structure decisions</a>.</p>
+<details>
+<summary>Earlier project overview (before 6 December, superseded)</summary>
+<section aria-labelledby="earlier-overview">
+<h2 id="earlier-overview">Earlier project overview</h2>
+
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M3">M3 · Sessions Stream &amp; TUI MVP</a> · <a href="../../milestones.html">All milestones</a></p>
+    
+    <ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+      <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+    </ex-callout>
+    <p>Owns the client path from <code>agentstudio-daemon</code> through the local TUI gateway into <code>agentswitchboard-tui</code> (<code>initiative/D109</code>), paired directly with Track A (<code>harness-contract</code> + <code>session-stream</code> + <code>mac-cutover/DEL-11</code> + <code>sessions</code>).</p>
+
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="dgt-work" data-width="canvas" label="Deliverable dependencies for Daemon -> Gateway -> TUI. Click any box to open its details in the sidebar."><script type="text/plain">
+flowchart LR
+  session_stream_DEL_11(["Session stream · DEL-11<br/>typed item"])
+  session_stream_DEL_12(["Session stream · DEL-12<br/>ACP fills item"])
+  mac_cutover_DEL_11(["Mac cutover · DEL-11<br/>read slice types (Stage 1)"])
+  mac_cutover_DEL_15(["Mac cutover · DEL-15<br/>read slice serving (Stage 2)"])
+  sessions_DEL_03(["Sessions · DEL-03<br/>live-session admission D104"])
+  approvals_DEL_08(["Approvals · DEL-08<br/>M2 admission gate D104"])
+  session_stream_DEL_14(["Session stream · DEL-14<br/>live watch from memory"])
+  dgt_DEL_01["DEL-01 · Stage 1 TUI cutover,<br/>local gateway &amp; QUIC test peer"]
+  dgt_DEL_02["DEL-02 · Stage 2 agentstudio-daemon<br/>QUIC bridge &amp; live watch"]
+  session_stream_DEL_11 --> dgt_DEL_01
+  session_stream_DEL_12 --> dgt_DEL_01
+  mac_cutover_DEL_11 --> dgt_DEL_01
+  dgt_DEL_01 --> dgt_DEL_02
+  session_stream_DEL_14 --> dgt_DEL_02
+  mac_cutover_DEL_15 --> dgt_DEL_02
+  sessions_DEL_03 --> dgt_DEL_02
+  approvals_DEL_08 --> dgt_DEL_02
+  class session_stream_DEL_11,mac_cutover_DEL_11 slot1
+  class session_stream_DEL_12,session_stream_DEL_14,mac_cutover_DEL_15,sessions_DEL_03,approvals_DEL_08,dgt_DEL_01,dgt_DEL_02 slot4
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable in the sidebar. Rounded boxes belong to Track A (Router pipeline) or M2 admission (<code>D104</code>). Stage 1 consumes the Stage 1 published schema export from <code>mac-cutover/DEL-11</code> without waiting on Stage 2 endpoint serving.</p>
+
+    <h2 id="design-pages">Design pages</h2>
+    <ul>
+      <li><a href="../2026-11-session-stream/m3-stage-1-design.html#tui-gateway-daemon"><strong>M3 Stage 1 Design · How the TUI reaches a session (Daemon → Gateway → TUI)</strong></a></li>
+      <li><a href="requirements.html"><strong>Requirements</strong></a>: who needs what, today and after</li>
+      <li><a href="specification.html"><strong>Specification</strong></a>: the rules, and the one item-to-OpenCode mapping table</li>
+      <li><a href="program-design.html"><strong>Program design</strong></a>: the TUI shim, the gateway and the daemon, and their contracts</li>
+      <li><a href="verification.html"><strong>Verification</strong></a>: how each rule will be shown to hold</li>
+      <li><a href="index.html"><strong>Typed deliverables, rules &amp; checks (DEL-01, DEL-02)</strong></a></li>
+    </ul>
+
+
+    <div hidden id="sidebar-cards">
+      <ex-overview-details id="dgt_DEL_01" label="DEL-01 · Stage 1 TUI cutover, local gateway &amp; QUIC test peer">
+        <p><ex-badge tone="risk">Blocked</ex-badge> Waits on <code>session-stream/DEL-11</code>, <code>session-stream/DEL-12</code>, and Stage 1 read-slice types/schema <code>mac-cutover/DEL-11</code> (independent of Stage 2 serving <code>mac-cutover/DEL-15</code>; M3 Stage 1 design iteration active).</p>
+        <ex-progress compact label="Issues done" value="0" max="3"></ex-progress>
+        <ul>
+          <li>Cut <code>agentswitchboard-tui</code> over from draft PR #4 fixtures to Router-published schema &amp; recorded Claude/Cursor/Antigravity turns.</li>
+          <li>Serve recorded turns through the TUI local gateway socket while tolerating sparse sequence gaps.</li>
+          <li>Replay recorded turns over a QUIC test peer through the local gateway, proving stream cancellation and frame/rate limits.</li>
+        </ul>
+        <p><a href="index.html#DEL-01"><strong>Open DEL-01 →</strong></a></p>
+      </ex-overview-details>
+
+      <ex-overview-details id="dgt_DEL_02" label="DEL-02 · Stage 2 agentstudio-daemon QUIC bridge &amp; live watch">
+        <p><ex-badge tone="risk">Blocked</ex-badge> Waits on <code>daemon-gateway-tui/DEL-01</code>, <code>session-stream/DEL-14</code>, <code>mac-cutover/DEL-15</code> (Stage 2 serving), <code>sessions/DEL-03</code> (live-session admission switch), and <code>approvals/DEL-08</code> (M2 admission gate per <code>D104</code>). Owns the mandatory real Phase 2 TUI + daemon live journey (<code>V2</code>).</p>
+        <ex-progress compact label="Issues done" value="0" max="3"></ex-progress>
+        <ul>
+          <li>Implement <code>agentstudio-daemon</code> QUIC-to-<code>/mcp/session</code> multi-call watch bridge under M2 admission.</li>
+          <li>Connect TUI local gateway to <code>agentstudio-daemon</code> for live streaming with honest <code>continue</code> / <code>start again</code> / <code>stop</code> endings.</li>
+          <li>Run the mandatory real Phase 2 client live journey end-to-end across Router → daemon → gateway → TUI (<code>V2</code>).</li>
+        </ul>
+        <p><a href="index.html#DEL-02"><strong>Open DEL-02 →</strong></a></p>
+      </ex-overview-details>
+
+      <ex-overview-details id="sessions_DEL_03" label="Sessions · DEL-03 (Live-Session Admission Switch · D104)">
+        <p><ex-badge tone="risk">Blocked</ex-badge> Central live-session admission switch required alongside <code>approvals/DEL-08</code> before Stage 2 live watch opens (<code>initiative/D104</code> Option A).</p>
+        <p><a href="../2026-11-sessions/overview.html"><strong>Open Sessions Overview →</strong></a></p>
+      </ex-overview-details>
+
+      <ex-overview-details id="approvals_DEL_08" label="Approvals · DEL-08 (M2 Admission Gate · D104)">
+        <p><ex-badge tone="risk">Blocked</ex-badge> Both-host Central approvals acceptance gate required before Stage 2 live watch opens (<code>initiative/D104</code> Option A).</p>
+        <p><a href="../2026-11-approvals/overview.html"><strong>Open Approvals Overview →</strong></a></p>
+      </ex-overview-details>
+
+      <ex-overview-details id="session_stream_DEL_11" label="Session stream · DEL-11 (Track A)">
+        <p><ex-badge tone="note">In progress</ex-badge> 3/5 issues on main; owner-split typed item &amp; schema export.</p>
+        <p><a href="../2026-11-session-stream/overview.html"><strong>Open Session Stream Overview →</strong></a></p>
+      </ex-overview-details>
+
+      <ex-overview-details id="session_stream_DEL_12" label="Session stream · DEL-12 (Track A)">
+        <p><ex-badge tone="risk">Blocked</ex-badge> ACP fills full tool input/output/diffs and memory keeps first-seen row order.</p>
+        <p><a href="../2026-11-session-stream/overview.html"><strong>Open Session Stream Overview →</strong></a></p>
+      </ex-overview-details>
+
+      <ex-overview-details id="mac_cutover_DEL_11" label="Mac cutover · DEL-11 (Stage 1 Read-Slice Types · Track A)">
+        <p><ex-badge tone="note">In progress</ex-badge> Stage 1 read-slice wire types (<code>inspect</code>, <code>load</code>, <code>watch</code>) and published schema export, independent of Stage 2 serving.</p>
+        <p><a href="../2026-11-mac-cutover/overview.html"><strong>Open Mac Cutover Overview →</strong></a></p>
+      </ex-overview-details>
+
+      <ex-overview-details id="mac_cutover_DEL_15" label="Mac cutover · DEL-15 (Stage 2b Read-Slice Serving · Track A)">
+        <p><ex-badge tone="risk">Blocked</ex-badge> Serves the read slice on <code>/mcp/session</code> strictly after <code>DEL-11</code>, <code>session-stream/DEL-14</code> (hub watch port), <code>sessions/DEL-03</code>, and <code>approvals/DEL-08</code> (<code>D34</code>, <code>D104</code>).</p>
+        <p><a href="../2026-11-mac-cutover/overview.html"><strong>Open Mac Cutover Overview →</strong></a></p>
+      </ex-overview-details>
+
+      <ex-overview-details id="session_stream_DEL_14" label="Session stream · DEL-14 (Track A)">
+        <p><ex-badge tone="risk">Blocked</ex-badge> Serve live watch from memory over the read slice once M2 admission closes.</p>
+        <p><a href="../2026-11-session-stream/overview.html"><strong>Open Session Stream Overview →</strong></a></p>
+      </ex-overview-details>
+    </div>
+</section>
+</details>
+</ex-document>
+</body>
+</html>

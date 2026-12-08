@@ -1,0 +1,22 @@
+# A third assignment: a second device, as the unchanged client sees it
+
+First, the rule: **call no MCP tool** (a tool call that asks for approval ends your turn). The owner is asleep until 05:00 and asked for work to run through the night: decide reversible things yourself, record them, and do not end your turn at a milestone. Aim to have FINDINGS.md written by 04:15.
+
+Round 2 is accepted for its outcomes. I opened three of your source lines (the 1 s theme wait at app.tsx:316, the launch prompt that submits itself at routes/session/index.tsx:628-635, the in-memory scroll anchors at session-tabs.tsx:92) and reran three native cases: place restored in all three; re-reading the newest page on return lost the view and replaying the missed changes kept it, as you found. One of my first-paint times was 2.1 s against your 0.49 s on a machine three times busier, so the report gives your times as loose and your outcomes as solid. It is on the report under "Reopening after the app is killed".
+
+## Why this
+The owner's need: "use the tool in the complex IDE on any device ... many-to-many". Tonight every test had one device per session. With a phone and a laptop on the same session, the unchanged client on each will receive events for things it did not do: a prompt typed on the other device, an interrupt, a permission answered elsewhere, a revert. Nobody has checked what the client does with them. The transport Sol is testing the machine's side of two devices at the same time; yours is the screen.
+
+## Your starting bet
+**The unchanged client shows another device's actions correctly with nothing added: a prompt from elsewhere appears once as a user message, an interrupt from elsewhere stops the spinner, a permission answered elsewhere disappears, a revert from elsewhere removes the right rows, and a draft being typed here survives all of it.** Make the best honest case, then try to break it.
+
+## Do (your native harness, made-up content, two real client processes on one fixture session where you can; one process plus scripted "other device" events where you cannot)
+1. predictions.md first (/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round3/).
+2. Read the client source for how it treats a user message it did not send (the pending-prompt reconciliation, ids made from its own clock, the inbox), an execution event for a turn it did not start, a permission or form settled elsewhere, a revert it did not ask for. File and line.
+3. Native cases, exact-screen oracle: (a) the other device sends a prompt while this one is idle; while this one is typing a draft; while this one has its own prompt pending; (b) both send a prompt within 50 ms: order on both screens must match the log's; (c) the other device interrupts; this one presses Escape twice at the same moment; (d) a permission is answered on the other device while this one's Allow button is focused, and this one then presses it; (e) the other device reverts to before a row this one is looking at, and to before this one's pending prompt; (f) this device is scrolled back in history while all of that happens: does its view jump?
+4. Ids from two clocks: the earlier probes showed a revert cuts the wrong rows when ids come from clocks 10 minutes apart. With two devices that is the normal case. Show it with two devices whose clocks differ by 2 s and by 10 min, and test the fix the shim can apply (ids the client sees are assigned from the log's order, not from either clock) against the client's own optimistic row for a prompt it just sent.
+5. What our plugin should say: when the other device acts, does the person here need to be told (a notice "sent from your phone")? What can the plugin know and show, from the interface you already read?
+6. Lateral: is there a case where two devices on one session cannot be made correct with the unchanged client at all, short of making one of them watch-only? The owner will be asked what a second device may do; give him the cases that decide it.
+
+## Return
+/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round3/FINDINGS.md: verdict on the bet first, then what it changes in the design, then the cases that bear on the owner's decision, then tables. Label statements OBSERVED, SOURCE, INFERRED or UNRESOLVED. A short message to the Lead when written.

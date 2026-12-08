@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "9b · Sessions in central; start one on the other Mac", "href": "index.html", "icon": "folder" },
+    { "id": "sessions", "title": "Sessions in central", "href": "sessions.html", "icon": "users" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Decisions", "description": "Decided and open for sessions.", "icon": "user", "children": [
+      { "title": "Decided", "description": "What central knows about a session.", "icon": "user", "target": { "page": "decisions", "fragment": "decided" } },
+      { "title": "Open", "description": "Open items from the overview.", "icon": "file", "target": { "page": "decisions", "fragment": "open" } }
+    ] },
+    { "title": "Sessions in central", "description": "Requirements and the record sketch.", "icon": "users", "children": [
+      { "title": "What you need", "description": "Session requirements.", "icon": "book-open", "target": { "page": "sessions", "fragment": "requirements" } },
+      { "title": "The idea that makes it small", "description": "The starting idea.", "icon": "stack", "target": { "page": "sessions", "fragment": "idea" } },
+      { "title": "What central records for a session", "description": "The session record.", "icon": "database", "target": { "page": "sessions", "fragment": "record" } },
+      { "title": "Where a session's address is kept", "description": "The session address decision brief.", "icon": "user", "target": { "page": "sessions", "fragment": "decision-address" } },
+      { "title": "How each need is met", "description": "Needs and their design sketch.", "icon": "path", "target": { "page": "sessions", "fragment": "uses" } },
+      { "title": "What is not worked out yet", "description": "Open design work.", "icon": "gear", "target": { "page": "sessions", "fragment": "open" } },
+      { "title": "What needs you", "description": "The owner items on this page.", "icon": "user", "target": { "page": "sessions", "fragment": "decisions" } },
+      { "title": "Proposals from the Lead", "description": "The Lead's proposals.", "icon": "book-open", "target": { "page": "sessions", "fragment": "lead-calls" } },
+      { "title": "Who builds what", "description": "The lanes of work.", "icon": "users", "target": { "page": "sessions", "fragment": "lanes" } }
+    ] }
+  ]
+}

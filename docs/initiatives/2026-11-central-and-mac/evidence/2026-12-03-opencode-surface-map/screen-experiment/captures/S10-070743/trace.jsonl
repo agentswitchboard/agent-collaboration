@@ -1,0 +1,101 @@
+{"t":0,"kind":"launch","scenario":"S10","directory":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd","profile":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA","origin":"http://agentswitchboard.invalid"}
+{"t":280,"kind":"request","method":"GET","path":"/api/fs/list","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1295,"kind":"tui-log","level":"info","message":"event stream connecting","tags":{"component":"client","attempt":0}}
+{"t":1296,"kind":"sse-open","ordinal":1}
+{"t":1296,"kind":"request","method":"GET","path":"/api/event","query":{},"status":200}
+{"t":1301,"kind":"tui-log","level":"info","message":"event stream connected","tags":{"component":"client"}}
+{"t":1307,"kind":"request","method":"GET","path":"/api/plugin","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1312,"kind":"tui-log","level":"info","message":"plugin reconciliation started","tags":{"component":"plugin","id":1}}
+{"t":1313,"kind":"request","method":"GET","path":"/api/session/active","query":{},"status":200}
+{"t":1313,"kind":"request","method":"GET","path":"/api/location","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1313,"kind":"request","method":"GET","path":"/api/vcs","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1313,"kind":"request","method":"GET","path":"/api/project","query":{},"status":200}
+{"t":1313,"kind":"request","method":"GET","path":"/api/info","query":{},"status":200}
+{"t":1313,"kind":"request","method":"GET","path":"/api/plugin","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1319,"kind":"tui-log","level":"info","message":"plugin reconciliation completed","tags":{"component":"plugin","id":1,"durationMs":7,"plugins":14}}
+{"t":1323,"kind":"request","method":"GET","path":"/api/session/ses_exp0001/inbox","query":{},"status":200}
+{"t":1323,"kind":"request","method":"GET","path":"/api/session/ses_exp0001/message","query":{"limit":"20","order":"desc"},"status":200}
+{"t":1323,"kind":"request","method":"GET","path":"/api/session/ses_exp0001","query":{},"status":200}
+{"t":1323,"kind":"request","method":"GET","path":"/api/session","query":{"limit":"200","order":"desc","parentID":"ses_exp0001"},"status":200}
+{"t":1324,"kind":"request","method":"GET","path":"/api/session/ses_exp0001/permission","query":{},"status":200}
+{"t":1324,"kind":"request","method":"GET","path":"/api/session/ses_exp0001/form","query":{},"status":200}
+{"t":1325,"kind":"tui-log","level":"info","message":"plugin reconciliation started","tags":{"component":"plugin","id":2}}
+{"t":1350,"kind":"request","method":"GET","path":"/api/location","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1357,"kind":"request","method":"POST","path":"/api/rpc/opencode.goal/get","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"body":{"input":{"sessionID":"ses_exp0001"}},"status":404}
+{"t":1358,"kind":"request","method":"GET","path":"/api/plugin","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1358,"kind":"request","method":"GET","path":"/api/config","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1358,"kind":"request","method":"GET","path":"/api/agent","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1358,"kind":"request","method":"GET","path":"/api/command","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1358,"kind":"request","method":"GET","path":"/api/integration","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1358,"kind":"request","method":"GET","path":"/api/mcp","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1358,"kind":"request","method":"GET","path":"/api/mcp/resource","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1359,"kind":"request","method":"GET","path":"/api/model","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1359,"kind":"request","method":"GET","path":"/api/provider","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1359,"kind":"request","method":"GET","path":"/api/reference","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1359,"kind":"request","method":"GET","path":"/api/skill","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1359,"kind":"request","method":"GET","path":"/api/shell","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1359,"kind":"request","method":"GET","path":"/api/form","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"status":200}
+{"t":1363,"kind":"script-start","firstPageSeen":true,"listeners":1}
+{"t":1363,"kind":"tui-log","level":"info","message":"plugin reconciliation completed","tags":{"component":"plugin","id":2,"durationMs":38,"plugins":14}}
+{"t":1364,"kind":"tui-log","level":"info","message":"plugin reconciliation started","tags":{"component":"plugin","id":3}}
+{"t":1364,"kind":"tui-log","level":"info","message":"plugin reconciliation completed","tags":{"component":"plugin","id":3,"durationMs":0,"plugins":14}}
+{"t":1364,"kind":"tui-log","level":"info","message":"plugin reconciliation started","tags":{"component":"plugin","id":4}}
+{"t":1371,"kind":"tui-log","level":"info","message":"plugin reconciliation completed","tags":{"component":"plugin","id":4,"durationMs":7,"plugins":14}}
+{"t":2310,"kind":"request","method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200}
+{"t":2864,"kind":"step","index":0,"step":"capture"}
+{"t":3777,"kind":"capture","label":"0-before-typing"}
+{"t":3777,"kind":"step","index":1,"step":"text"}
+{"t":3781,"kind":"typed","text":"echo hello from the prompt"}
+{"t":4383,"kind":"step","index":2,"step":"capture"}
+{"t":4394,"kind":"capture","label":"1-typed"}
+{"t":4394,"kind":"step","index":3,"step":"keys"}
+{"t":4399,"kind":"keys","keys":["Enter"]}
+{"t":4412,"kind":"request","method":"POST","path":"/api/session/ses_exp0001/model","query":{},"body":{"model":{"providerID":"fixture","id":"fixture"}},"status":204}
+{"t":4412,"kind":"request","method":"POST","path":"/api/session/ses_exp0001/prompt","query":{},"body":{"id":"msg_23bcdbb550012YC2EjCVgrNA4e","text":"echo hello from the prompt","files":[],"agents":[],"delivery":"steer"},"status":200}
+{"t":4700,"kind":"step","index":4,"step":"waitForRequest"}
+{"t":9723,"kind":"wait-for-request","spec":{"method":"POST","path":"/prompt$"},"seen":false}
+{"t":10023,"kind":"step","index":5,"step":"capture"}
+{"t":10936,"kind":"capture","label":"2-after-enter-before-echo"}
+{"t":10936,"kind":"step","index":6,"step":"event"}
+{"t":10936,"kind":"sse-send","listeners":1,"event":{"type":"session.inbox.enqueued","data":{"sessionID":"ses_exp0001","inboxID":"msg_23bcdbb550012YC2EjCVgrNA4e","item":{"type":"user","delivery":"steer","payload":{"text":"echo hello from the prompt"}}},"id":"evt_exp_0001","created":1796299674836}}
+{"t":11187,"kind":"step","index":7,"step":"event"}
+{"t":11187,"kind":"sse-send","listeners":1,"event":{"type":"session.inbox.delivered","data":{"sessionID":"ses_exp0001","inboxID":"msg_23bcdbb550012YC2EjCVgrNA4e"},"id":"evt_exp_0002","created":1796299675087}}
+{"t":11438,"kind":"step","index":8,"step":"capture"}
+{"t":12350,"kind":"capture","label":"3-after-enqueued-delivered"}
+{"t":12350,"kind":"step","index":9,"step":"event"}
+{"t":12350,"kind":"sse-send","listeners":1,"event":{"type":"session.execution.started","data":{"sessionID":"ses_exp0001"},"id":"evt_exp_0003","created":1796299676250}}
+{"t":12362,"kind":"request","method":"GET","path":"/api/session/ses_exp0001","query":{},"status":200}
+{"t":12601,"kind":"step","index":10,"step":"event"}
+{"t":12601,"kind":"sse-send","listeners":1,"event":{"type":"session.step.started","data":{"sessionID":"ses_exp0001","assistantMessageID":"msg_0005_asst","agent":"fixture","model":{"id":"fixture","providerID":"fixture"},"started":1796299676501},"id":"evt_exp_0004","created":1796299676501}}
+{"t":12852,"kind":"step","index":11,"step":"event"}
+{"t":12852,"kind":"sse-send","listeners":1,"event":{"type":"session.text.started","data":{"sessionID":"ses_exp0001","assistantMessageID":"msg_0005_asst","ordinal":0},"id":"evt_exp_0005","created":1796299676752}}
+{"t":13103,"kind":"step","index":12,"step":"event"}
+{"t":13103,"kind":"sse-send","listeners":1,"event":{"type":"session.text.delta","data":{"sessionID":"ses_exp0001","assistantMessageID":"msg_0005_asst","ordinal":0,"delta":"Working on the prompt."},"id":"evt_exp_0006","created":1796299677003}}
+{"t":13354,"kind":"step","index":13,"step":"event"}
+{"t":13354,"kind":"sse-send","listeners":1,"event":{"type":"session.text.ended","data":{"sessionID":"ses_exp0001","assistantMessageID":"msg_0005_asst","ordinal":0,"text":"Working on the prompt."},"id":"evt_exp_0007","created":1796299677254}}
+{"t":13606,"kind":"step","index":14,"step":"capture"}
+{"t":14517,"kind":"capture","label":"4-running"}
+{"t":14518,"kind":"step","index":15,"step":"keys"}
+{"t":14522,"kind":"keys","keys":["Escape"]}
+{"t":14544,"kind":"request","method":"POST","path":"/api/rpc/opencode.goal/get","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"body":{"input":{"sessionID":"ses_exp0001"}},"status":404}
+{"t":15124,"kind":"step","index":16,"step":"capture"}
+{"t":15135,"kind":"capture","label":"5-after-first-escape"}
+{"t":15135,"kind":"step","index":17,"step":"keys"}
+{"t":15140,"kind":"keys","keys":["Escape"]}
+{"t":15163,"kind":"request","method":"POST","path":"/api/rpc/opencode.goal/get","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"body":{"input":{"sessionID":"ses_exp0001"}},"status":404}
+{"t":15163,"kind":"request","method":"POST","path":"/api/session/ses_exp0001/interrupt","query":{"resume":"true"},"status":200}
+{"t":15163,"kind":"request","method":"POST","path":"/api/rpc/opencode.goal/get","query":{"location[directory]":"/private/tmp/claude-501/-Users-shravansunder-code-projects-agentswitchboard-tui/b6c5a046-59b2-465e-b566-f57f0f06cf98/scratchpad/exp-screen/runs/S10-070743/tmp/agentswitchboard-tui-8vFReA/cwd"},"body":{"input":{"sessionID":"ses_exp0001"}},"status":404}
+{"t":15442,"kind":"step","index":18,"step":"waitForRequest"}
+{"t":18490,"kind":"wait-for-request","spec":{"method":"POST","path":"/interrupt$"},"seen":false}
+{"t":18792,"kind":"step","index":19,"step":"capture"}
+{"t":19704,"kind":"capture","label":"6-after-second-escape"}
+{"t":19704,"kind":"step","index":20,"step":"event"}
+{"t":19704,"kind":"sse-send","listeners":1,"event":{"type":"session.step.failed","data":{"sessionID":"ses_exp0001","assistantMessageID":"msg_0005_asst","error":{"type":"aborted","message":"Step interrupted"}},"id":"evt_exp_0008","created":1796299683604}}
+{"t":19957,"kind":"step","index":21,"step":"event"}
+{"t":19957,"kind":"sse-send","listeners":1,"event":{"type":"session.execution.interrupted","data":{"sessionID":"ses_exp0001","reason":"user"},"id":"evt_exp_0009","created":1796299683857}}
+{"t":19967,"kind":"request","method":"GET","path":"/api/session/ses_exp0001","query":{},"status":200}
+{"t":20207,"kind":"step","index":22,"step":"capture"}
+{"t":21123,"kind":"capture","label":"7-after-interrupted"}
+{"t":21123,"kind":"script-done"}
+{"t":21931,"kind":"sse-client-abort","ordinal":1}
+{"t":21942,"kind":"tui-exit"}

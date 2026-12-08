@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "9a · Board tools on central", "href": "index.html", "icon": "stack" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Decisions", "description": "Decided and open for board tools.", "icon": "user", "children": [
+      { "title": "Decided", "description": "The work log decision.", "icon": "user", "target": { "page": "decisions", "fragment": "decided" } },
+      { "title": "Open", "description": "Open work log items.", "icon": "file", "target": { "page": "decisions", "fragment": "open" } }
+    ] }
+  ]
+}

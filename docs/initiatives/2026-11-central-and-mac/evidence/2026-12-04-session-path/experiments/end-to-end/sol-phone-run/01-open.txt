@@ -1,0 +1,39 @@
+ ⠙ QUIC session A                +
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0096  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0097  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0098  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0099  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+     LIVE-A-BASE LX0001 LX0002 LX0003 LX0004 LX0005 LX0006
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                                      shift+tab agents  ctrl+p commands
+

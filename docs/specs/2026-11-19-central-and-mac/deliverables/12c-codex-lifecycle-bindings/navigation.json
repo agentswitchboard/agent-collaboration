@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "Home", "href": "index.html", "icon": "folder" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ]
+}

@@ -1,0 +1,679 @@
+[
+  {
+    "round": 1,
+    "mode": "control",
+    "outageMs": 3000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "7000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 250,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "shown",
+    "outageMs": 3000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 20,
+      "final": 21,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000283_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "3500ms GET /api/session/active",
+      "3500ms GET /api/location?location%5Bdirectory%5D=%2Fsynthetic",
+      "3500ms GET /api/vcs?location%5Bdirectory%5D=%2Fsynthetic",
+      "3500ms GET /api/project",
+      "3500ms GET /api/session/ses_exp0001/inbox",
+      "3500ms GET /api/session/ses_exp0001/message?limit=20&order=desc",
+      "7000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [
+      "NotFound: not served: /api/location",
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ],
+    "reply1Tokens": 450,
+    "reply2Tokens": 250,
+    "diffCount": 64,
+    "missingRows": 62,
+    "otherDiffs": [
+      {
+        "path": ".messages[msg_live_asst_02].metadata",
+        "left": "«undefined»",
+        "right": "«absent»"
+      },
+      {
+        "path": ".messages[msg_live_asst_02].snapshot",
+        "left": "«undefined»",
+        "right": "«absent»"
+      }
+    ],
+    "otherDiffCount": 2
+  },
+  {
+    "round": 1,
+    "mode": "hidden-burst",
+    "outageMs": 3000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "7000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 250,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "hidden-whole",
+    "outageMs": 3000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "7000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 250,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "control",
+    "outageMs": 30000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "shown",
+    "outageMs": 30000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 20,
+      "final": 21,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000283_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "30500ms GET /api/session/active",
+      "30500ms GET /api/location?location%5Bdirectory%5D=%2Fsynthetic",
+      "30500ms GET /api/vcs?location%5Bdirectory%5D=%2Fsynthetic",
+      "30500ms GET /api/project",
+      "30500ms GET /api/session/ses_exp0001/inbox",
+      "30500ms GET /api/session/ses_exp0001/message?limit=20&order=desc",
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [
+      "NotFound: not served: /api/location",
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 64,
+    "missingRows": 62,
+    "otherDiffs": [
+      {
+        "path": ".messages[msg_live_asst_02].metadata",
+        "left": "«undefined»",
+        "right": "«absent»"
+      },
+      {
+        "path": ".messages[msg_live_asst_02].snapshot",
+        "left": "«undefined»",
+        "right": "«absent»"
+      }
+    ],
+    "otherDiffCount": 2
+  },
+  {
+    "round": 1,
+    "mode": "hidden-burst",
+    "outageMs": 30000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "hidden-whole",
+    "outageMs": 30000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "control",
+    "outageMs": 120000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "124000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 6100,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "shown",
+    "outageMs": 120000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 20,
+      "final": 21,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000283_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "120500ms GET /api/session/active",
+      "120500ms GET /api/location?location%5Bdirectory%5D=%2Fsynthetic",
+      "120500ms GET /api/vcs?location%5Bdirectory%5D=%2Fsynthetic",
+      "120500ms GET /api/project",
+      "120500ms GET /api/session/ses_exp0001/inbox",
+      "120500ms GET /api/session/ses_exp0001/message?limit=20&order=desc",
+      "124000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [
+      "NotFound: not served: /api/location",
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ],
+    "reply1Tokens": 450,
+    "reply2Tokens": 6100,
+    "diffCount": 64,
+    "missingRows": 62,
+    "otherDiffs": [
+      {
+        "path": ".messages[msg_live_asst_02].metadata",
+        "left": "«undefined»",
+        "right": "«absent»"
+      },
+      {
+        "path": ".messages[msg_live_asst_02].snapshot",
+        "left": "«undefined»",
+        "right": "«absent»"
+      }
+    ],
+    "otherDiffCount": 2
+  },
+  {
+    "round": 1,
+    "mode": "hidden-burst",
+    "outageMs": 120000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "124000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 6100,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "hidden-whole",
+    "outageMs": 120000,
+    "prompt": "none",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 82,
+      "final": 83,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "124000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 6100,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0
+  },
+  {
+    "round": 1,
+    "mode": "control",
+    "outageMs": 30000,
+    "prompt": "P1",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 84,
+      "final": 85,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "2000ms POST /api/session/ses_exp0001/model",
+      "2000ms POST /api/session/ses_exp0001/prompt",
+      "7000ms POST /api/session/ses_exp0001/model",
+      "7000ms POST /api/session/ses_exp0001/prompt",
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0,
+    "finalRows": [
+      "msg_live_user_01:user:Run the live scenario u0000001z",
+      "msg_live_asst_01:assistant:",
+      "msg_live_asst_02:assistant:",
+      "msg_prompt_01:user:prompt 1 p0000001z",
+      "msg_prompt_02:user:prompt 2 p0000002z",
+      "msg_far_002067:idle:"
+    ],
+    "pending": []
+  },
+  {
+    "round": 1,
+    "mode": "shown",
+    "outageMs": 30000,
+    "prompt": "P1",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 22,
+      "final": 23,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000283_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "2000ms POST /api/session/ses_exp0001/model (answered at once, held)",
+      "2000ms POST /api/session/ses_exp0001/prompt (answered at once, held)",
+      "7000ms POST /api/session/ses_exp0001/model (answered at once, held)",
+      "7000ms POST /api/session/ses_exp0001/prompt (answered at once, held)",
+      "30500ms GET /api/session/active",
+      "30500ms GET /api/location?location%5Bdirectory%5D=%2Fsynthetic",
+      "30500ms GET /api/vcs?location%5Bdirectory%5D=%2Fsynthetic",
+      "30500ms GET /api/project",
+      "30500ms GET /api/session/ses_exp0001/inbox",
+      "30500ms GET /api/session/ses_exp0001/message?limit=20&order=desc",
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [
+      "NotFound: not served: /api/location",
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 66,
+    "missingRows": 62,
+    "otherDiffs": [
+      {
+        "path": ".messages[msg_live_asst_02].metadata",
+        "left": "«undefined»",
+        "right": "«absent»"
+      },
+      {
+        "path": ".messages[msg_live_asst_02].snapshot",
+        "left": "«undefined»",
+        "right": "«absent»"
+      },
+      {
+        "path": ".messages[msg_prompt_01].time.created",
+        "left": 1800000011100,
+        "right": 1800000039100
+      },
+      {
+        "path": ".messages[msg_prompt_02].time.created",
+        "left": 1800000016100,
+        "right": 1800000039100
+      }
+    ],
+    "otherDiffCount": 4,
+    "finalRows": [
+      "msg_live_user_01:user:Run the live scenario u0000001z",
+      "msg_live_asst_01:assistant:",
+      "msg_live_asst_02:assistant:",
+      "msg_prompt_01:user:prompt 1 p0000001z",
+      "msg_prompt_02:user:prompt 2 p0000002z",
+      "msg_far_002067:idle:"
+    ],
+    "pending": []
+  },
+  {
+    "round": 1,
+    "mode": "hidden-burst",
+    "outageMs": 30000,
+    "prompt": "P1",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 84,
+      "final": 85,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "2000ms POST /api/session/ses_exp0001/model (answered at once, held)",
+      "2000ms POST /api/session/ses_exp0001/prompt (answered at once, held)",
+      "7000ms POST /api/session/ses_exp0001/model (answered at once, held)",
+      "7000ms POST /api/session/ses_exp0001/prompt (answered at once, held)",
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 2,
+    "missingRows": 0,
+    "otherDiffs": [
+      {
+        "path": ".messages[msg_prompt_01].time.created",
+        "left": 1800000011100,
+        "right": 1800000039100
+      },
+      {
+        "path": ".messages[msg_prompt_02].time.created",
+        "left": 1800000016100,
+        "right": 1800000039100
+      }
+    ],
+    "otherDiffCount": 2,
+    "finalRows": [
+      "msg_live_user_01:user:Run the live scenario u0000001z",
+      "msg_live_asst_01:assistant:",
+      "msg_live_asst_02:assistant:",
+      "msg_prompt_01:user:prompt 1 p0000001z",
+      "msg_prompt_02:user:prompt 2 p0000002z",
+      "msg_far_002067:idle:"
+    ],
+    "pending": []
+  },
+  {
+    "round": 1,
+    "mode": "control",
+    "outageMs": 30000,
+    "prompt": "P2",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 84,
+      "final": 85,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "2000ms POST /api/session/ses_exp0001/model",
+      "2000ms POST /api/session/ses_exp0001/prompt",
+      "7000ms POST /api/session/ses_exp0001/model",
+      "7000ms POST /api/session/ses_exp0001/prompt",
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 0,
+    "missingRows": 0,
+    "otherDiffs": [],
+    "otherDiffCount": 0,
+    "finalRows": [
+      "msg_live_user_01:user:Run the live scenario u0000001z",
+      "msg_live_asst_01:assistant:",
+      "msg_live_asst_02:assistant:",
+      "msg_prompt_01:user:prompt 1 p0000001z",
+      "msg_prompt_02:user:prompt 2 p0000002z",
+      "msg_far_002067:idle:"
+    ],
+    "pending": []
+  },
+  {
+    "round": 1,
+    "mode": "shown",
+    "outageMs": 30000,
+    "prompt": "P2",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 22,
+      "final": 23,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000283_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "2000ms POST /api/session/ses_exp0001/model (unanswered until return)",
+      "30000ms POST /api/session/ses_exp0001/model answered",
+      "30000ms POST /api/session/ses_exp0001/prompt",
+      "30000ms POST /api/session/ses_exp0001/model",
+      "30000ms POST /api/session/ses_exp0001/prompt",
+      "30500ms GET /api/session/active",
+      "30500ms GET /api/location?location%5Bdirectory%5D=%2Fsynthetic",
+      "30500ms GET /api/vcs?location%5Bdirectory%5D=%2Fsynthetic",
+      "30500ms GET /api/project",
+      "30500ms GET /api/session/ses_exp0001/inbox",
+      "30500ms GET /api/session/ses_exp0001/message?limit=20&order=desc",
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [
+      "NotFound: not served: /api/location",
+      "NotFound: not served: /api/vcs",
+      "ClientError: UnexpectedStatus: 404"
+    ],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 66,
+    "missingRows": 62,
+    "otherDiffs": [
+      {
+        "path": ".messages[msg_live_asst_02].metadata",
+        "left": "«undefined»",
+        "right": "«absent»"
+      },
+      {
+        "path": ".messages[msg_live_asst_02].snapshot",
+        "left": "«undefined»",
+        "right": "«absent»"
+      },
+      {
+        "path": ".messages[msg_prompt_01].time.created",
+        "left": 1800000011100,
+        "right": 1800000039100
+      },
+      {
+        "path": ".messages[msg_prompt_02].time.created",
+        "left": 1800000016100,
+        "right": 1800000039100
+      }
+    ],
+    "otherDiffCount": 4,
+    "finalRows": [
+      "msg_live_user_01:user:Run the live scenario u0000001z",
+      "msg_live_asst_01:assistant:",
+      "msg_live_asst_02:assistant:",
+      "msg_prompt_01:user:prompt 1 p0000001z",
+      "msg_prompt_02:user:prompt 2 p0000002z",
+      "msg_far_002067:idle:"
+    ],
+    "pending": []
+  },
+  {
+    "round": 1,
+    "mode": "hidden-burst",
+    "outageMs": 30000,
+    "prompt": "P2",
+    "held": {
+      "opened": 20,
+      "afterScroll": 80,
+      "beforeDrop": 81,
+      "afterReturn1s": 84,
+      "final": 85,
+      "oldestBeforeDrop": "msg_0000221_asst",
+      "oldestFinal": "msg_0000221_asst"
+    },
+    "fetchesFromDropTo10sAfterReturn": [
+      "2000ms POST /api/session/ses_exp0001/model (unanswered until return)",
+      "30000ms POST /api/session/ses_exp0001/model answered",
+      "30000ms POST /api/session/ses_exp0001/prompt",
+      "30000ms POST /api/session/ses_exp0001/model",
+      "30000ms POST /api/session/ses_exp0001/prompt",
+      "34000ms GET /api/session/ses_exp0001"
+    ],
+    "errors": [],
+    "reply1Tokens": 450,
+    "reply2Tokens": 1600,
+    "diffCount": 2,
+    "missingRows": 0,
+    "otherDiffs": [
+      {
+        "path": ".messages[msg_prompt_01].time.created",
+        "left": 1800000011100,
+        "right": 1800000039100
+      },
+      {
+        "path": ".messages[msg_prompt_02].time.created",
+        "left": 1800000016100,
+        "right": 1800000039100
+      }
+    ],
+    "otherDiffCount": 2,
+    "finalRows": [
+      "msg_live_user_01:user:Run the live scenario u0000001z",
+      "msg_live_asst_01:assistant:",
+      "msg_live_asst_02:assistant:",
+      "msg_prompt_01:user:prompt 1 p0000001z",
+      "msg_prompt_02:user:prompt 2 p0000002z",
+      "msg_far_002067:idle:"
+    ],
+    "pending": []
+  }
+]

@@ -1,0 +1,45 @@
+ ⠇ probe p4                      +
+
+  ┃                                                                                                 probe p4
+  ┃  question a0000001z
+  ┃                                                                                                 Context
+                                                                                                    2 tokens
+     answer MARKA a0000002z                                                                         0% used
+
+     Fixture · Fixture model · 1.0s
+
+     turn one streaming t0000001z done
+
+     Fixture · Fixture model · 12.3s
+
+  ┃
+  ┃  turn two from elsewhere u0000002z
+  ┃
+
+     turn two streaming t0000002z
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                      ⬖ Getting started                ✕
+
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+
+                                                                                                        Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                                2 (0%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-e72CvB/cwd
+

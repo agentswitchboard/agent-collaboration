@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "home",
+      "title": "11e · Router side structure",
+      "href": "index.html",
+      "icon": "folder"
+    },
+    {
+      "id": "requirements",
+      "title": "Requirements",
+      "href": "requirements.html",
+      "icon": "user"
+    },
+    {
+      "id": "specification",
+      "title": "Specification",
+      "href": "specification.html",
+      "icon": "book-open"
+    },
+    {
+      "id": "program-design",
+      "title": "Program design",
+      "href": "program-design.html",
+      "icon": "stack"
+    },
+    {
+      "id": "verification",
+      "title": "Verification design",
+      "href": "verification.html",
+      "icon": "test-tube"
+    },
+    {
+      "id": "mac-lane",
+      "title": "Back to the Mac Lead's pages",
+      "href": "../11-mac-lane/index.html",
+      "icon": "hard-drives"
+    },
+    {
+      "id": "overview",
+      "title": "Back to the overview",
+      "href": "../../overview.html",
+      "icon": "path"
+    }
+  ]
+}

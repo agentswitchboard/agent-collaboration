@@ -1,0 +1,173 @@
+[
+  {
+    "case": "repeated delta (same event id twice)",
+    "events": [
+      "session.text.delta#0",
+      "session.text.delta#0",
+      "session.text.delta#0"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aabbbbcc\"]",
+    "want": "U msg_0001 | A msg_0002[\"aabbcc\"]",
+    "ok": false,
+    "toolState": []
+  },
+  {
+    "case": "repeated start",
+    "events": [
+      "session.text.started#1",
+      "session.text.started#1",
+      "session.text.delta#1"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aa\",\"\",\"cc\"]",
+    "want": "U msg_0001 | A msg_0002[\"aa\",\"cc\"]",
+    "ok": false,
+    "toolState": []
+  },
+  {
+    "case": "repeated end",
+    "events": [
+      "session.text.ended#0",
+      "session.text.ended#0"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "want": "U msg_0001 | A msg_0002[\"aabb\"]",
+    "ok": true,
+    "toolState": []
+  },
+  {
+    "case": "end of part 0 after part 1 started",
+    "events": [
+      "session.text.started#1",
+      "session.text.delta#1",
+      "session.text.ended#0"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aa\",\"aabb\"]",
+    "want": "U msg_0001 | A msg_0002[\"aabb\",\"cc\"]",
+    "ok": false,
+    "toolState": []
+  },
+  {
+    "case": "end of part 0 after part 1 started, then part 1 delta",
+    "events": [
+      "session.text.started#1",
+      "session.text.ended#0",
+      "session.text.delta#1"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aa\",\"aabbcc\"]",
+    "want": "U msg_0001 | A msg_0002[\"aabb\",\"cc\"]",
+    "ok": false,
+    "toolState": []
+  },
+  {
+    "case": "delta for part 0 after part 1 started",
+    "events": [
+      "session.text.started#1",
+      "session.text.delta#0",
+      "session.text.delta#1"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aa\",\"bbcc\"]",
+    "want": "U msg_0001 | A msg_0002[\"aabb\",\"cc\"]",
+    "ok": false,
+    "toolState": []
+  },
+  {
+    "case": "tool.called after tool.success",
+    "events": [
+      "session.tool.input.started",
+      "session.tool.called",
+      "session.tool.success",
+      "session.tool.called"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:running)]",
+    "want": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:completed)]",
+    "ok": false,
+    "toolState": [
+      {
+        "status": "running",
+        "input": {
+          "command": "echo x"
+        },
+        "metadata": {}
+      }
+    ]
+  },
+  {
+    "case": "tool.input.started after tool.success",
+    "events": [
+      "session.tool.input.started",
+      "session.tool.called",
+      "session.tool.success",
+      "session.tool.input.started"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:completed),tool(tool_1:streaming)]",
+    "want": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:completed)]",
+    "ok": false,
+    "toolState": [
+      {
+        "status": "completed",
+        "input": {
+          "command": "echo x"
+        },
+        "metadata": {},
+        "content": [
+          {
+            "type": "text",
+            "text": "out"
+          }
+        ]
+      },
+      {
+        "status": "streaming",
+        "input": ""
+      }
+    ]
+  },
+  {
+    "case": "tool.input.delta + progress after success",
+    "events": [
+      "session.tool.input.started",
+      "session.tool.called",
+      "session.tool.success",
+      "session.tool.input.delta",
+      "session.tool.progress"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:completed)]",
+    "want": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:completed)]",
+    "ok": true,
+    "toolState": [
+      {
+        "status": "completed",
+        "input": {
+          "command": "echo x"
+        },
+        "metadata": {},
+        "content": [
+          {
+            "type": "text",
+            "text": "out"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "case": "tool.success before tool.called",
+    "events": [
+      "session.tool.input.started",
+      "session.tool.success",
+      "session.tool.called"
+    ],
+    "got": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:running)]",
+    "want": "U msg_0001 | A msg_0002[\"aa\",tool(tool_1:completed)]",
+    "ok": false,
+    "toolState": [
+      {
+        "status": "running",
+        "input": {
+          "command": "echo x"
+        },
+        "metadata": {}
+      }
+    ]
+  }
+]

@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central and the Mac: data</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Data</h1>
+    <p>The tables, databases and files on central and each Mac, and who owns them.</p>
+    <p><a href="overview.html">Back to the overview</a></p>
+    <h2 id="data">Data: every table, and who owns it</h2>
+    <p>Three places hold data. Central has one store per organization and one store per workspace. Each Mac has its own small set. The table names, keys and lines below are read from the migration files on main. A line is a foreign key declared in the SQL, and nothing else is drawn as a line. The central pictures show every production table, its primary key and every declared foreign key, with selected other columns. They leave out timestamps and the unique indexes, some of which matter for replay: for example one enrolled approval per machine, one notice window per actor, the change position in a workspace, and a read mark per actor and scope. The complete definitions are the migration files under <code>crates/collaboration-central-core/migrations/</code>; an independent reviewer checked every drawn table, key, type and line against them.</p>
+    <h3 id="data-central">Central: the organization store</h3>
+    <p>Seventeen production tables, drawn in four groups. The store declares four foreign keys in all; they are the four lines.</p>
+    <ex-mermaid id="er-central" data-width="canvas" label="Organization store, 1 of 4: machines and messages"><script type="text/plain">
+erDiagram
+  login_machines ||--o{ login_machine_approvals : "enrolled through"
+  login_machines ||--o{ mail_messages : "receives"
+  login_machines {
+    text machine_id PK
+    text label
+    text state
+    text allowed_workspaces
+    int enrollment_generation
+  }
+  login_machine_approvals {
+    text approval_id PK
+    text machine_id FK
+    text state
+    text approved_by_person_id
+  }
+  mail_messages {
+    text message_id PK
+    text sender
+    text target_machine_id FK
+    text target_session
+    text message_kind
+    text state
+    text failure_reason
+    text sender_request_id
+    text cancel_due_at
+    text delivery_window_ends_at
+    text source_change_id
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="er-central-notices" data-width="canvas" label="Organization store, 2 of 4: workspaces, drains and notice windows"><script type="text/plain">
+erDiagram
+  directory_workspaces ||--o| mail_workspace_drains : "notices drained from"
+  mail_notification_windows ||--o{ mail_notification_window_items : "collects"
+  directory_workspaces {
+    text workspace_id PK
+    text name
+    text description
+    text state
+  }
+  mail_workspace_drains {
+    text workspace_id PK, FK
+    int drained_through_position
+    text drain_due_at
+  }
+  mail_notification_windows {
+    text window_id PK
+    text recipient_actor
+    text first_activity_at
+    text due_at
+  }
+  mail_notification_window_items {
+    text window_item_id PK
+    text window_id FK
+    text workspace_id
+    text thread_id
+    text change_id
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="er-central-timed" data-width="canvas" label="Organization store, 3 of 4: timed work, attempts, the request log, actors"><script type="text/plain">
+erDiagram
+  automation_wakes {
+    text wake_id PK
+    text target
+    text due_at
+    text state
+  }
+  automation_schedules {
+    text automation_id PK
+    text target
+    text timing_rule
+    text anchor_at
+    text expires_at
+    text evaluated_through_at
+    text next_due_at
+    text state
+  }
+  engine_work_attempts {
+    text attempt_id PK
+    text machine_kind
+    text subject_key
+    text state
+    int failure_count
+    text next_try_at
+    text last_failure
+    text first_failed_at
+    text last_failed_at
+    text retired_at
+  }
+  runtime_request_log {
+    text request_id PK
+    text caller
+    text content_digest
+    text answer
+  }
+  access_actor_identities {
+    text actor_identity_id PK
+    text identity_kind
+    text identity
+    text notice_cadence
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="er-central-signin" data-width="canvas" label="Organization store, 4 of 4: sign-in authority and admin"><script type="text/plain">
+erDiagram
+  signin_organization_identity {
+    text id PK
+    text organization_statement
+  }
+  signin_change_records {
+    text id PK
+    text kind
+    text actor_person_id
+  }
+  signin_authorization_floors {
+    text id PK
+    int minimum_revision
+  }
+  signin_person_authorization_floors {
+    text id PK
+    text person_id
+    int minimum_revision
+  }
+  admin_used_requests {
+    text id PK
+    text operation_id
+    text actor_person_id
+  }
+</script></ex-mermaid>
+    <ex-markdown id="owners-central" label="Who owns which tables"><script type="text/markdown">
+| Prefix | Whose concern it is in your FleetRuntime design | Tables on main | Who else writes them | Future data, by your decisions |
+| --- | --- | --- | --- | --- |
+| `mail_` | fleet-mail: creates messages, drains workspaces, batches notices | messages, workspace drains, notification windows and their items | fleet-engine applies the timed changes; the link's Ack on main writes a message's state directly, and that writer has no home in the fleet crates yet | Showing a message and its deadline. You decided Shown on 20 Nov. The deadline fields already exist (`cancel_due_at`, `delivery_window_ends_at`, `sender_request_id`); no wire or storage shape is decided |
+| `automation_` | fleet-mail creates and disables the timers; fleet-engine runs them when due | wakes, schedules | Both, as left | Wakes: creator, slot, a recorded firing, delivery and history (your seven sets of 15 Nov). Schedules: runs kept in central, an expiry only if set, three retries, opening a closed session (15 and 19 Nov) |
+| `engine_` | fleet-engine: due execution, effects, attempt recovery | work attempts | Only the engine | None assigned on this page |
+| `runtime_` | fleet-runtime: the request log and turn | request log | Only the runtime | None assigned on this page |
+| `access_` | fleet-workspace-access | actor identities | Access plans every statement. For the notice cadence, mail calls access's `set_notice_cadence` and commits the result in mail's own batch | You questioned this prefix on 20 Nov. PROPOSED: rename to `actor_` and put the session table beside it. See [Actors, sessions and delegates](#data-actors) below |
+| `directory_` | fleet-workspace-directory | workspaces | Only the directory | None assigned on this page |
+| `login_` | fleet-machine-login (designed, not extracted; the old crate still owns it on the branch) | machines, machine approvals | Only login | None assigned on this page |
+| `signin_` | fleet-signin | organization identity, change records, two floor tables | Only sign-in | None assigned on this page |
+| `admin_` | fleet-admin (designed, not extracted) | used requests | Only admin | None assigned on this page |
+| Approvals | Not assigned to a crate | None | | One request table with a kind, plus a destinations table (19 Nov). Exact names and the owning crate are not bound |
+| Sessions | Not assigned to a crate | None | | A registered session: a unique machine and session address, how it was started, its parent, its dates. The delegate record is part of it, by your decision of 19 Nov. PROPOSED: the session row is keyed by its actor identity's id. See [Actors, sessions and delegates](#data-actors) below. Field and cascade questions are open |
+</script></ex-markdown>
+    <p>The prefix says whose concern a table is. On main the SQL belongs to <code>collaboration-central-core</code>. In your design <code>fleet-storage-schema</code> owns the migration files, each host applies them where it opens the store, and each feature plans its own statements. The backend for each store executes its guarded batch. Workspace and central effects have separate commit boundaries. "None assigned on this page" means I have listed no schema addition for that prefix; it does not mean the design is closed, because the link's merged central half still has to be reconciled with the fleet crates. Column names and crate owners in the last column are drafts until a design binds them.</p>
+
+    <h3 id="data-actors">Actors, sessions and delegates</h3>
+    <p>You said on 20 November, looking at this page: "access_actor_identities probablly rename the prefix? this i spart okf the sesison map / which impacts delgate tables to right /" and then "they shokkud all be aled alkong with delgate tables it doesn seem that way". You are right that they are not aligned. Main has the actor identity row. The session row is only proposed, and your delegate decision says central's future session record includes the delegate facts.</p>
+    <ex-markdown id="actors-today" label="Three records about who a session is: one built on main, one sketched, one decided"><script type="text/markdown">
+| Record | Where it is | Built? | What is not aligned |
+| --- | --- | --- | --- |
+| Actor identity | `access_actor_identities` in central's organization store: one row for anything that can act, which is a session, a Router component or a person. For a session, the row is the only record central has of it. Main creates the row when the identity is first resolved, which includes a session that another actor names before it has done anything itself | MAIN | The prefix `access_` names the part that checks whether a machine may reach a workspace. It was chosen in the FleetRuntime design, not by you. Your name for the thing, from the 12 to 13 November record, was `actor_identity` |
+| Session | A table sketched on the [sessions page](deliverables/09b-sessions/sessions.html) for deliverable 9b | Not built | The first sketch had its own key and no link to the actor row, so a session's address would have been written in two tables, and its "started by" and "approver" pointed at nothing defined. The sketch there now is the proposal below |
+| Delegate | Part of central's session record. Yours, 19 November, in the Mac Lead's set, relayed by the Station Chief: "we probably want delegate system stored on central". The Mac keeps no delegate table | Not built | Your decision describes the record, parent, creator, approver, kind and state, and leaves the exact columns open |
+</script></ex-markdown>
+    <ex-mermaid id="er-actors-target" data-width="canvas" label="PROPOSED TARGET, not yet reviewed and not your decision. One group in central, one prefix"><script type="text/plain">
+erDiagram
+  actor_identities ||--o| actor_sessions : "a session is an actor"
+  actor_identities ||--o{ actor_sessions : "creator of, approver for"
+  actor_sessions ||--o{ actor_sessions : "parent of, one layer"
+  actor_identities {
+    text actor_identity_id PK
+    text identity_kind
+    text identity
+    text notice_cadence
+    text created_at
+    text updated_at
+  }
+  actor_sessions {
+    text actor_identity_id PK
+    text machine_id
+    text session_id
+    text provider
+    text name
+    text kind
+    text parent
+    text creator
+    text approver
+    text secret_hash
+    text state
+    text started_at
+    text ended_at
+  }
+</script></ex-mermaid>
+    <p>DECIDED by you: actors live only in central; machine id and session id are unique together; a delegate's parent, creator, approver, kind and state are part of the session record; no delegate table on a Mac. Everything else in the picture is my proposal.</p>
+    <ul>
+      <li><strong>The table on main</strong> is drawn with every column it has; it also keeps the pair of kind and identity unique, which the picture cannot show. PROPOSED: its name changes, from <code>access_actor_identities</code> to <code>actor_identities</code>. Central's access checks stay where they are. Whether the <code>identity</code> column keeps holding a session's address is the open decision below.</li>
+      <li><strong>The session row</strong> is new, built with deliverable 9b. PROPOSED: its key is its actor's id, with a real reference to that row. You approved a central UUIDv7 as the session's key on 19 November; whether the actor's id counts as that key is for you to confirm.</li>
+      <li><strong>Parent, creator and approver</strong> are three separate things, as in your delegate decision. A delegate has one parent, with one layer; other sessions have none. Creator and approver are separate proposed references. The parent line in the sketch is illustrative and does not encode that rule. How a session was started is left out of the picture.</li>
+      <li><strong>The address appears twice in the picture on purpose:</strong> as the <code>identity</code> text and as the two columns. Which one stays is open, and the picture is not a proposal to keep both.</li>
+      <li><strong>No delegate table</strong> is proposed in central, and none is kept on a Mac. A Mac's <code>provider_session_records</code> table stays as what the Mac needs to run a session.</li>
+      <li><strong>Not settled:</strong> which row holds a session's address, described <a href="deliverables/09b-sessions/sessions.html#decision-address">on the sessions page</a> and not yet ready for you to choose; what happens to actor rows central creates on first use before registration exists; and whether a person may be a delegate's parent, which is yours to decide.</li>
+    </ul>
+    <p>The seam this sits on is <a href="seams.html#sessions">Sessions</a>. The design is written in the <a href="deliverables/09b-sessions/index.html">sessions set</a>.</p>
+    <h3 id="data-workspace">Central: one store per workspace</h3>
+    <p>Nineteen tables and thirteen declared foreign keys, drawn in five groups, one level at a time. A table that was drawn in full in an earlier group appears again with only its key, as the parent of the next level.</p>
+    <ex-mermaid id="er-workspace" data-width="canvas" label="Workspace store, 1 of 5: an area holds projects, threads and backlog items"><script type="text/plain">
+erDiagram
+  workspace_areas ||--o{ workspace_projects : contains
+  workspace_areas ||--o{ workspace_threads : contains
+  workspace_areas ||--o{ workspace_backlog_items : contains
+  workspace_areas {
+    text area_id PK
+    text name
+    text description
+    text state
+  }
+  workspace_projects {
+    text project_id PK
+    text area_id FK
+    text title
+    text status
+  }
+  workspace_threads {
+    text thread_id PK
+    text area_id FK
+    text title
+    text creator
+    text state
+  }
+  workspace_backlog_items {
+    text item_id PK
+    text area_id FK
+    text title
+    text creator
+    text status
+    text closing_note
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="er-workspace-projects" data-width="canvas" label="Workspace store, 2 of 5: a project holds deliverables, roles and its work log"><script type="text/plain">
+erDiagram
+  workspace_projects ||--o{ workspace_deliverables : contains
+  workspace_projects ||--o{ workspace_project_roles : "roles on"
+  workspace_projects ||--o{ workspace_work_log_entries : "log of"
+  workspace_projects {
+    text project_id PK
+  }
+  workspace_deliverables {
+    text deliverable_id PK
+    text project_id FK
+    text title
+  }
+  workspace_project_roles {
+    text project_role_id PK
+    text project_id FK
+    text role
+    text holder
+    text granted_at
+    text ended_at
+  }
+  workspace_work_log_entries {
+    text entry_id PK
+    text project_id FK
+    text author
+    text body
+    int redacted
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="er-workspace-deliverables" data-width="canvas" label="Workspace store, 3 of 5: a deliverable holds issues and roles, and can block another"><script type="text/plain">
+erDiagram
+  workspace_deliverables ||--o{ workspace_issues : contains
+  workspace_deliverables ||--o{ workspace_deliverable_roles : "roles on"
+  workspace_deliverables ||--o{ workspace_deliverable_dependencies : blocking
+  workspace_deliverables ||--o{ workspace_deliverable_dependencies : blocked
+  workspace_deliverables {
+    text deliverable_id PK
+  }
+  workspace_issues {
+    text issue_id PK
+    text deliverable_id FK
+    text title
+    text status
+  }
+  workspace_deliverable_roles {
+    text deliverable_role_id PK
+    text deliverable_id FK
+    text role
+    text holder
+    text granted_at
+    text ended_at
+  }
+  workspace_deliverable_dependencies {
+    text dependency_id PK
+    text blocking_deliverable_id FK
+    text blocked_deliverable_id FK
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="er-workspace-threads" data-width="canvas" label="Workspace store, 4 of 5: a thread holds posts and members; a work log entry holds tags"><script type="text/plain">
+erDiagram
+  workspace_threads ||--o{ workspace_posts : contains
+  workspace_threads ||--o{ workspace_thread_members : "members of"
+  workspace_work_log_entries ||--o{ workspace_work_log_tags : tagged
+  workspace_threads {
+    text thread_id PK
+  }
+  workspace_posts {
+    text post_id PK
+    text thread_id FK
+    text author
+    text addressees
+  }
+  workspace_thread_members {
+    text thread_member_id PK
+    text thread_id FK
+    text actor_identity_id
+    text member_role
+    int notifications
+    text left_at
+  }
+  workspace_work_log_entries {
+    text entry_id PK
+  }
+  workspace_work_log_tags {
+    text work_log_tag_id PK
+    text entry_id FK
+    text tag
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="er-workspace-log" data-width="canvas" label="Workspace store, 5 of 5: the change log, read marks, request log, references, links, initiatives"><script type="text/plain">
+erDiagram
+  workspace_changes {
+    text change_id PK
+    int position
+    text change_kind
+    text item_kind
+    text item_id
+    text thread_id
+    text project_id
+    text actor
+  }
+  workspace_read_marks {
+    text read_mark_id PK
+    text actor_identity_id
+    text scope
+    int through_position
+  }
+  workspace_request_log {
+    text request_id PK
+    text caller
+    text content_digest
+    text answer
+  }
+  workspace_item_references {
+    text reference_id PK
+    text source_id
+    text target_id
+  }
+  workspace_links {
+    text link_id PK
+    text source_id
+    text url
+  }
+  workspace_initiatives {
+    text initiative_id PK
+    text name
+    text status
+  }
+</script></ex-mermaid>
+    <p>Who writes the workspace store: the rules in <code>workspace-rules</code> plan each change, and the request path applies it; the runtime plans the two request logs; the store runs the SQL. <code>workspace_changes</code> is appended by requests and read by mail to build notices. Some joins are in code and not in the SQL, so they are not drawn: a change's optional thread and project ids, a read mark's actor, and the kind-plus-id pairs in references and links. The workspace inbox is a scoped read assembled for an authorized actor. Notice delivery has its own path.</p>
+    <p>You asked on 20 November for two changes here, and they are recorded on <a href="map.html">the map</a> for the boards design: the work log gets categories and a status beside its free-form tags, and a work log entry can reference a deliverable. Today an entry references only its project. You added the same day: "category of log decion agent, decion owner, log, for now (not part of the tags)". So the category is its own column on <code>workspace_work_log_entries</code>, not a tag, and those three are the values for now. This is a different table from <code>workspace_request_log</code>, which is the list of request ids central has already answered and which you approved on 12 to 13 November. No deliverable owns building the work log change yet.</p>
+    <h3 id="data-mac">Each Mac</h3>
+    <p>None of the six tables below declares a foreign key, so the picture has no lines. The first three tables are a candidate on a branch, not on main. The columns drawn are real; a few are left out: the outbox and inbox also have <code>created_at</code> and <code>updated_at</code>, provider operations has <code>updated_at_ms</code>, and the preferences table is unique on screen and setting. The migration files are the authority: <code>crates/collaboration-runtime/machine_local_migrations/</code> on pull request 307's branch, and <code>crates/collaboration-runtime/migrations/</code> on main.</p>
+    <ex-mermaid id="er-mac" data-width="canvas" label="The Mac's kept and candidate core tables: keys and main columns"><script type="text/plain">
+erDiagram
+  machine_identity {
+    text machine_id PK
+    int created_at
+    int updated_at
+  }
+  outbox_items {
+    text request_id PK
+    text caller_json
+    text payload_json
+    text item_state
+    int flush_at_ms
+    int expires_at_ms
+    text outcome_json
+  }
+  inbox_messages {
+    text message_id PK
+    text message_json
+    text delivery_state_json
+  }
+  provider_session_records {
+    text target_service_id PK
+    text target_endpoint_id PK
+    text target_session_id PK
+    text working_directory
+    text requested_policy_json
+    text created_by_json
+    text approver_json
+    int updated_at_ms
+  }
+  provider_operations {
+    text operation_id PK
+    text operation_kind
+    text binding_json
+    text target_service_id
+    text target_endpoint_id
+    text target_session_id
+    text stage
+    text effect
+    text reconciliation_state
+    int admitted_at_ms
+    int dispatched_at_ms
+    int terminal_at_ms
+    text terminal_stop_reason
+  }
+  ui_preferences {
+    text preference_id PK
+    text screen
+    text setting
+    text value
+  }
+</script></ex-mermaid>
+    <ex-markdown id="owners-mac" label="Every store on the Mac, today and at the end"><script type="text/markdown">
+| Database | Tables | Owner | State |
+| --- | --- | --- | --- |
+| `machine_local.sqlite` (new) | `machine_identity` (at most one row, enforced by a unique index), `outbox_items`, `inbox_messages` | Mac Lead, by my proposed allocation; the link's contract is mine | A candidate on pull request 307's branch, three migration files. Its state columns are JSON text checked in Rust. It has no Shown evidence, and its typed columns are not settled; both belong to the messages design |
+| `provider-operations.sqlite` (kept) | `provider_session_records`, keyed by service, endpoint and session id together; `provider_operations`, keyed by operation id, with that same triple optional | Mac Lead: session control | On main. An operation is tied to its session by code (a typed binding and reconciliation), not by a foreign key |
+| `provider-proxy.sqlite` (kept) | 18 tables: accounts, quota snapshots and windows, affinities, client leases, session events and rollups, routing and credit policies, credential maintenance, window and credit observations | The model proxy | On main; not part of this work, so its tables are not drawn. It does declare four foreign keys, each from an observation or policy table to `accounts` |
+| Two preference files (kept) | `ui_preferences`, the same one table in each | The screens | On main |
+| `interaction.sqlite` (retired) | 15 tables: interaction history and its revision, Router pushes, subscription and board progress, cancel and retry bookkeeping, message send answers, the peer directory, mail epochs and retirement progress, pending mail, read contexts, approval routes | The old message store | Main no longer opens it at startup. Pull request 314 merged as `9d01bb6bb` on 20 November |
+| `session-registry.sqlite` (retiring) | 5 tables: journal metadata, lifecycle records, thread addresses, the checkpoint and its addresses | The session journal | Main still opens it. Retired by the journal deletion, after pull request 314 |
+</script></ex-markdown>
+
+    <h2 id="files">What is on the Mac, file by file</h2>
+    <ex-markdown id="mac-files" label="The Router's folder on the Mac"><script type="text/markdown">
+| File | What it holds | Fate |
+| --- | --- | --- |
+| `provider-proxy.sqlite` | The model proxy: accounts, allowance, routing | Kept |
+| `agent-communication/provider-operations.sqlite` | A session record for each Claude and Cursor session, and the evidence of each operation for all three providers. Codex has no session record here | Kept. It is not a home for Codex session settings as it stands; that home is the Mac Lead's to design (11b) |
+| `agent-proxy-ui.sqlite`, `agent-sessions-ui.sqlite` | Screen preferences only. One table each, `ui_preferences` (preference_id, screen, setting, value). They hold grouping choices; without the file the screens use their defaults | Kept |
+| `agent-communication/interaction.sqlite` | The old message store: mail, approvals, questions, delivery bookkeeping, Codex session settings | Pull request 314 merged on 20 November as `9d01bb6bb`. Main no longer opens the old store on startup. Codex resume settings need their own durable home before the switch |
+| `agent-communication/session-registry.sqlite` | The session journal | Retired by your decision of 15 Nov, relayed by the MCP Lead: "ok only keep provider-operations and then the second one only keep usefusl stuff an dmvoe it dont make it a chigan cache of stuff. we have ui tabases for that". The MCP Lead's <a href="../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/specification.md">retirement design</a> of that day says move no journal data and keep the readiness and watch consumers working; a candidate build of it exists on their branch. My journal deletion map is to be reconciled with that design and that candidate, not run beside them |
+| `automation.sqlite`, `fleet.sqlite`, `fleet-cache.sqlite`, `fleet-outbox.sqlite`, `board-cursors.sqlite`, the project databases | Old wakes, replication and boards | Main no longer opens them in the normal path (pull requests 312, 313). Production stays on 0.1.125 until the switch. Your comment on this row, 20 November, relayed to me by the Mac Lead: "we gonna mvoe them into backfodler we dont need to migrate them to be clear". So at the switch every old store is moved into one backup folder and nothing is migrated. The Mac Lead designs that step |
+| `settings.jsonc` | Your settings, hand-editable: which providers are on, and similar | Kept |
+| `agent-sessions.jsonc` | The session picker's list of Routers to show. An older name for it, `routers.jsonc`, is refused | Not decided. Once central lists machines and sessions, this hand-kept list is either retired or replaced; it is a separate question from `service.json` |
+| `service-identity.json` | The Router's stable service id: version and serviceId. Main still reads and creates it | To be deleted at the identity cutover, with every reader changed in the same step. You said on 20 Nov: "why is this json? its skupkpsoed to be in the machine data base". Only `machineId`, a fresh UUIDv7 in the machine database, survives as the Router's identity; the old file is not read or imported |
+| `installation-peer.json` | An id from the old replication protocol. Main still reads and creates it | To be deleted in the same step. You said on 20 Nov: "installation peers hsodku be delted". Pull request 314 currently keeps it for one status command; that goes too |
+| `service.json` | A versioned notice the running Host publishes after it starts listening and removes on an orderly exit: how to reach its API and MCP endpoints, the proxy address and schema reference where present, which run this is, and its identity. Readers: the command-line tools, the picker, `whoami`, and MCP forwarding | My proposal, not your decision: keep it as the notice of the running Host, with `machineId` replacing the service id at the identity cutover and every reader updated. You asked what it is; you have not chosen how discovery should work |
+| Files named by a long hash, `.json` | A cached copy of Codex's app-server protocol description | Being handled by another agent, you told me on 20 Nov. Not touched here; the digest that `service.json` carries for it stays a seam with that work |
+| `secrets/` | The model proxy's credentials: encrypted files whose key is held in the Keychain. A plain-text mode exists only when debug asks for it | Kept. The new machine sign-in credential is a different thing with its own rule from Contract 1: Keychain, this device only, replaced on every renewal, and a reused one ends the login |
+| New: `machine_local.sqlite`, the machine database | Core Mac state: the one `machineId`, the outbox, the inbox. Your decision of 15 Nov separates it from the provider database: "no providers database is diffrent from our core database". The file name is from the design record | Not on main. Pull request 307 has a candidate with identity, outbox and inbox tables; it has no Shown path and its typed columns are not settled |
+</script></ex-markdown>
+
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,470 @@
+[
+ {
+  "run": "hidden-burst-30s-plugin-085128",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "load": "start { 18.11 20.33 17.83 } 08:51:28 | end { 18.01 20.30 18.02 } 08:52:26",
+  "dropActualMs": 8001,
+  "returnActualMs": 38000,
+  "hiddenFlush": {
+   "t": 40719,
+   "at": 1796392331185.8,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40718,
+   "at": 1796392331185.6,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38000.448486328125,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 156
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 579,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 0
+  }
+ },
+ {
+  "run": "hidden-burst-30s-plugin-085249",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "load": "start { 15.22 19.51 17.78 } 08:52:49 | end { 22.45 20.83 18.40 } 08:53:46",
+  "dropActualMs": 8004,
+  "returnActualMs": 38005,
+  "hiddenFlush": {
+   "t": 40696,
+   "at": 1796392411197,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40696,
+   "at": 1796392411196.6,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38005.485107421875,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34011 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 161
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 589,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-toast-085128",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "load": "start { 18.11 20.33 17.83 } 08:51:28 | end { 18.01 20.30 18.02 } 08:52:25",
+  "dropActualMs": 8002,
+  "returnActualMs": 38000,
+  "hiddenFlush": {
+   "t": 40702,
+   "at": 1796392330826.1,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40702,
+   "at": 1796392330826,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38000.326904296875,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 157
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 568,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 0
+  }
+ },
+ {
+  "run": "hidden-burst-30s-toast-085249",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "load": "start { 15.22 19.51 17.78 } 08:52:49 | end { 22.45 20.83 18.40 } 08:53:46",
+  "dropActualMs": 8001,
+  "returnActualMs": 38005,
+  "hiddenFlush": {
+   "t": 40699,
+   "at": 1796392411011.1,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40699,
+   "at": 1796392411011,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38004.860595703125,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34017 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 161
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 567,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-toast35s-085128",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "load": "start { 18.11 20.33 17.83 } 08:51:28 | end { 18.01 20.30 18.02 } 08:52:26",
+  "dropActualMs": 8003,
+  "returnActualMs": 38001,
+  "hiddenFlush": {
+   "t": 40697,
+   "at": 1796392330979.7,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40697,
+   "at": 1796392330979.6,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38001.2587890625,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34010 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 156
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 563,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat                   ┃                                  ┃",
+   "same": false,
+   "rowAfterTurnEnd": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat                   ┃                                  ┃",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-toast35s-085249",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "load": "start { 15.22 19.51 17.78 } 08:52:49 | end { 22.45 20.83 18.40 } 08:53:46",
+  "dropActualMs": 8003,
+  "returnActualMs": 38001,
+  "hiddenFlush": {
+   "t": 40683,
+   "at": 1796392410786,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40682,
+   "at": 1796392410785.7,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38001.491455078125,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34013 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 162
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 559,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat                   ┃                                  ┃",
+   "same": false,
+   "rowAfterTurnEnd": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat                   ┃                                  ┃",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ }
+]

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Your decisions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Your decisions</h1>
+    <p>Updated 20 November 2026. Quotes are as recorded in the work log. Several of your 19 November answers were dictated, and the log kept them without apostrophes; they are reproduced that way and not tidied.</p>
+
+    <ex-callout title="What is open" tone="tldr">
+      <p>No choice box is on this page: each one is in its set. That is not the same as nothing being open. These are yours, and each is laid out where it belongs, to be brought to you one at a time with a picture when its topic is reviewed:</p>
+      <ul>
+        <li><a href="deliverables/04-fleetruntime/decisions.html#open">Open items for FleetRuntime</a>.</li>
+        <li><a href="deliverables/05-06-messages-across-the-link/decisions.html#open">Open items for messages across the link</a>.</li>
+        <li><a href="deliverables/09b-sessions/decisions.html#open">Open items for Sessions</a>.</li>
+        <li><a href="deliverables/09a-board-tools/decisions.html#open">Open items for Board tools</a>.</li>
+        <li>Which deliverable goes to which Lead. You decided the lines; the allocation is my proposal: <a href="ownership.html#second-lead">Ownership</a>.</li>
+      </ul>
+      <p>Engineering gaps that need a design and not a decision from you are listed per topic on <a href="map.html">the map</a>.</p>
+    </ex-callout>
+
+    <h2 id="decided-20">Across all sets</h2>
+    <ex-markdown id="across-sets-table" label="Across all sets"><script type="text/markdown">
+| Date | What | Your decision | Page |
+| --- | --- | --- | --- |
+| 20 November | How the design pages are organized | "overview set -> overview documetns -> links to design docuemtns. all the plannign ect" and "each design set -> all deision documetns -> deiciosn for eadch as well and any show me logs". You said it twice that day; the first time: "overview -> all sub pages related to voervew -> links to each delvierable" and "delvieragel -> subages are all delvierable dokcument or back to overview". Each set has its own menu; a decision lives in its set and this page keeps one line for it | [Overview](overview.html) |
+| 20 November | No Turso in the code | "in addiiotn i think we shoud make sure we arent using turso in the code anymroe just sqlx and cloduflare, the boat for turso failed try has pased with teh removal of all teh sync stuff does that maek sense to you?" Main's lock file has had no Turso package since pull request 314 merged. The FleetRuntime branch and the parked link branches still carry it from old bases, and it must not come back when they are carried onto main | [Map, topic 2](map.html#t2) |
+| 20 November | How the Leads are organized | Two lines. The MCP Lead's session is kept, compacted and switched to Fable, and becomes the Mac Lead with a wider lane, starting with committing the switch-over and landing pull request 291. "then we will have schema lead report to mac lead. auth lead report to you. those are the manjor breaks? yoku disign the seams" | [Ownership](ownership.html#owners) |
+| 19 November | Where builds and tests run | "Where test run do whatever works. Sunbook is fine too don t be blocked by this." | |
+| 19 November | Wait for the sessions pull request or go first | "Do whatever is expedient for you." and "If you need to go then do it". I went ahead | |
+| 19 November | Tying a Mac's sign-in to its Secure Enclave | No hardware requirement. Keychain, this device only, plus a new credential on every refresh with reuse ending the login | [Joining central](contract-1-joining-central.html#owner) |
+</script></ex-markdown>
+
+    <h2 id="decided">By deliverable</h2>
+    <ul>
+      <li>20 November · A crate for each job in central · <a href="deliverables/04-fleetruntime/decisions.html#decided">FleetRuntime</a></li>
+      <li>20 November · Where a machine's allowed workspaces are stored · <a href="deliverables/04-fleetruntime/decisions.html#decided">FleetRuntime</a></li>
+      <li>20 November · When FleetRuntime goes onto main · <a href="deliverables/04-fleetruntime/decisions.html#decided">FleetRuntime</a></li>
+      <li>20 November · What the sender hears at the deadline · <a href="deliverables/05-06-messages-across-the-link/decisions.html#decided">Messages across the link</a></li>
+      <li>20 November · How central learns a message was shown · <a href="deliverables/05-06-messages-across-the-link/decisions.html#decided">Messages across the link</a></li>
+      <li>20 November · A Codex session reopened after a Router restart, on main · <a href="deliverables/03-mac-deletions/decisions.html#decided">Mac deletions</a></li>
+      <li>20 November · The work log gets categories, a status and a deliverable reference · <a href="deliverables/09a-board-tools/decisions.html#decided">Board tools</a></li>
+      <li>20 November · The old Mac stores at the switch · <a href="deliverables/10-switch/decisions.html#decided">The switch</a></li>
+      <li>19 November · Approvals while the old Mac store comes out · <a href="deliverables/03-mac-deletions/decisions.html#decided">Mac deletions</a></li>
+      <li>19 November · Where the delegate record lives · <a href="deliverables/09b-sessions/decisions.html#decided">Sessions</a></li>
+      <li>19 November · What central knows about sessions · <a href="deliverables/09b-sessions/decisions.html#decided">Sessions</a></li>
+      <li>19 November · A message for an open, idle session · <a href="deliverables/05-06-messages-across-the-link/decisions.html#decided">Messages across the link</a></li>
+      <li>19 November · A message that cannot be shown · <a href="deliverables/05-06-messages-across-the-link/decisions.html#decided">Messages across the link</a></li>
+      <li>19 November · Schedule retries · <a href="deliverables/08b-schedules/decisions.html#decided">Schedules and runs</a></li>
+      <li>19 November · A schedule and a closed session · <a href="deliverables/08b-schedules/decisions.html#decided">Schedules and runs</a></li>
+      <li>19 November · How long an unanswered approval waits · <a href="deliverables/08c-approvals/decisions.html#decided">Approvals and questions</a></li>
+      <li>19 November · The approval tables in central · <a href="deliverables/08c-approvals/decisions.html#decided">Approvals and questions</a></li>
+      <li>19 November · Questions from Codex sessions · <a href="deliverables/08c-approvals/decisions.html#decided">Approvals and questions</a></li>
+      <li>19 November · What a removed tool answers · <a href="deliverables/03-mac-deletions/decisions.html#decided">Mac deletions</a></li>
+    </ul>
+    <h3 id="asked">Questions about approvals</h3>
+    <p><a href="deliverables/08c-approvals/decisions.html#asked">Two things you asked on the page</a></p>
+  </ex-document>
+</body>
+</html>

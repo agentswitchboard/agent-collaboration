@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Specification · Multi-Person Workspaces (DEL-04 · M2b)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Multi-workspace collaboration</a> &rsaquo; <strong>Specification (DEL-04 · M2b)</strong></p>
+    <h1>Specification — Human Workspace Membership (DEL-04 · M2b)</h1>
+    <p class="lead"><strong>Sign-in proves who a person is and what org actions they may take; Central owns which workspaces they belong to and enforces active membership at every Person-facing seam.</strong></p>
+
+    <ex-callout tone="note" title="Four-document set &amp; settled rulings">
+      <p><a href="requirements.html">Requirements (<code>N3</code>)</a> &middot; <strong>Specification</strong> (this page) &middot; <a href="program-design.html">Program design</a> &middot; <a href="verification.html#del-04">Verification design</a> &middot; <a href="overview.html">Project overview</a>. Governed by settled owner rulings <a href="../../decisions.html#initiative/D92"><code>initiative/D92</code></a> (immediate revocation, even for own sessions) and <a href="../../decisions.html#D116-source"><code>initiative/D116</code></a> (two-level Org &times; Workspace role model; closes <code>D28</code>).</p>
+    </ex-callout>
+
+    <h2 id="flow">1. How Workspaces Work End to End</h2>
+    <ol>
+      <li><strong>Create:</strong> Any person holding org <code>CreateWorkspace</code> + fresh 900s 2FA (Org Owner or Org Manager, regardless of their role in any other workspace) creates Workspace <code>W</code> and is atomically enrolled as its first active <strong>Workspace Manager</strong>.</li>
+      <li><strong>Invite &amp; manage:</strong> Any active <strong>Workspace Manager</strong> of <code>W</code> (with fresh 900s 2FA) adds another org-active person as <code>Workspace Member</code> or <code>Workspace Manager</code>, changes roles, or removes another member.</li>
+      <li><strong>Discover as unjoined Org Owner:</strong> An Org Owner holding <code>JoinAnyWorkspace</code> sees unjoined workspaces in <code>ListOrganizationWorkspaces</code> tagged <code>notMember</code>, but has <strong>zero</strong> content access until explicitly executing an audited <code>JoinWorkspaceAsOwner</code> (fresh 900s 2FA).</li>
+      <li><strong>Leave or get removed:</strong> Any active member can leave voluntarily (no 2FA; blocked only if they are the last org-active Workspace Manager). Removal or departure revokes workspace access immediately &mdash; including the member&rsquo;s own sessions, retained approval/write replays, and unconsumed Person reattachment authorizations.</li>
+    </ol>
+
+    <h2 id="entities">2. Core Domain Entities</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col">Entity</th>
+            <th scope="col">Owning Truth</th>
+            <th scope="col">Key &amp; Invariants</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>E1</strong></td>
+            <td><strong>WorkspaceMembership</strong> (<code>workspace_members</code>)</td>
+            <td>Central (<code>fleet-workspace-access</code> / per-org SQLite &amp; DO)</td>
+            <td>UUIDv7 <code>membership_id</code> PK; <code>UNIQUE (workspace_id, person_id)</code>; FK <code>directory_workspaces</code>; monotonic <code>membership_generation</code> (incremented on every reactivation so remove &rarr; re-add cannot revive old authorizations). Rust-validated <code>role</code> (<code>workspace_manager | workspace_member</code>), <code>state</code> (<code>active | removed</code>), <code>added_via</code> (<code>creator | invite | owner_self_join</code>), and strict removal pair (<code>removed_at</code>/<code>removed_by_person_id</code> both NULL iff <code>active</code>, both non-NULL iff <code>removed</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>E2</strong></td>
+            <td><strong>WorkspaceMemberEvent</strong> (<code>workspace_member_events</code>)</td>
+            <td>Central (<code>fleet-workspace-access</code> / internal audit table)</td>
+            <td>UUIDv7 <code>event_id</code> PK; append-only internal audit log recording <code>action</code> (<code>created | added | role_updated | removed | left | owner_self_joined</code>), <code>actor_person_id</code>, <code>target_person_id</code>, <code>prior_role</code>, <code>new_role</code>, <code>origin</code> (<code>creator | invite | owner_self_join | self_leave | manager_action</code>). Not projected into <code>change_record_projection.rs</code> in <code>DEL-04</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>E3</strong></td>
+            <td><strong>OrgStanding &amp; LiveFloors</strong> (Sign-in &rarr; Central)</td>
+            <td>Sign-in issuer + Central (<code>fleet-signin::PersonSocketAttachment</code> &amp; <code>signin_*_authorization_floors</code>)</td>
+            <td><code>PersonSocketAttachment</code> carries verified org permissions, revisions, expiry, and optional <code>second_factor_verified_at</code>; Central reads live org/person floors separately from <code>signin_authorization_floors</code> (incl. <code>permission_policy_digest</code>) and <code>signin_person_authorization_floors</code>. Fail-closed two-phase rollout activates new non-Owner grants only after all serving Central instances enforce <code>JoinAnyWorkspace</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>E4</strong></td>
+            <td><strong>CallerWorkspaceMembership</strong> (list projection)</td>
+            <td>Central (<code>central-link-protocol::OrganizationWorkspaceListEntry</code>)</td>
+            <td>Closed enum returned only inside <code>ListOrganizationWorkspaces</code>&rsquo;s <code>OrganizationWorkspaceListEntry</code>: <code>activeManager</code>, <code>activeMember</code>, or <code>notMember</code> (only for Org Owners holding <code>JoinAnyWorkspace</code>). <code>CreateOrganizationWorkspace</code> and <code>LookupOrganizationWorkspace</code> keep plain <code>OrganizationWorkspace</code> unchanged; <code>ListOrganizationMachines</code> filters <code>allowedWorkspaces</code> to active workspaces for non-Owners.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="role-matrix">3. Two-Level Role &amp; Capability Matrix (<code>D116</code> + Paired Sign-in Policy)</h2>
+    <p><strong>Prerequisite Sign-in org grants:</strong> <code>owner</code> = all existing org grants + <code>JoinAnyWorkspace</code>; <code>manager</code> = <code>ViewOrganization</code>, <code>CreateWorkspace</code>, <code>DecideApproval</code>, <code>AllowMachine</code>, <code>WithdrawMachine</code>; <code>member</code> = <code>ViewOrganization</code>, <code>DecideApproval</code>. Central enforces the intersection of org permission AND active Central <code>workspace_members</code> role:</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Action</th>
+            <th scope="col">Unjoined Org Owner (<code>JoinAnyWorkspace</code>)</th>
+            <th scope="col">Joined Workspace Manager (any org role)</th>
+            <th scope="col">Joined Workspace Member (any org role)</th>
+            <th scope="col">Unjoined Non-Owner (Manager or Member)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Create workspace</strong> (<code>CreateOrganizationWorkspace</code>)</td>
+            <td><strong>Yes</strong> (org <code>CreateWorkspace</code> + 900s 2FA; auto-enrolled as active Manager)</td>
+            <td><strong>Yes</strong> iff org holds <code>CreateWorkspace</code> + 900s 2FA (independent of role in other workspaces)</td>
+            <td><strong>Yes</strong> iff org holds <code>CreateWorkspace</code> + 900s 2FA (independent of role in other workspaces)</td>
+            <td><strong>Yes</strong> iff org holds <code>CreateWorkspace</code> + 900s 2FA (auto-enrolled as active Manager)</td>
+          </tr>
+          <tr>
+            <td><strong>List workspaces</strong> (<code>ListOrganizationWorkspaces</code>)</td>
+            <td><strong>Sees all org workspaces</strong> (unjoined tagged <code>notMember</code>)</td>
+            <td>Sees joined workspaces (<code>activeManager</code>) + unjoined if also Org Owner</td>
+            <td>Sees joined workspaces (<code>activeMember</code>) + unjoined if also Org Owner</td>
+            <td><strong>Hidden</strong> (never consumes page slots or cursor)</td>
+          </tr>
+          <tr>
+            <td><strong>Lookup workspace</strong> (<code>LookupOrganizationWorkspace</code>)</td>
+            <td>Returns <code>Found</code> (directory metadata only; zero content access)</td>
+            <td>Returns <code>Found</code></td>
+            <td>Returns <code>Found</code></td>
+            <td>Returns <strong><code>Absent</code></strong> (indistinguishable from non-existent)</td>
+          </tr>
+          <tr>
+            <td><strong>Self-join workspace</strong> (<code>JoinWorkspaceAsOwner</code>)</td>
+            <td><strong>Yes</strong> (<code>JoinAnyWorkspace</code> + 900s 2FA &rarr; active Manager, audited)</td>
+            <td>Idempotent no-op if Org Owner; <code>NotPermitted</code> otherwise</td>
+            <td>Promotes to active Manager if Org Owner + 900s 2FA; <code>NotPermitted</code> otherwise</td>
+            <td><strong>Refused</strong> (<code>NotPermitted</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>Add / update / remove other member</strong></td>
+            <td><strong>Refused</strong> (<code>NotMember</code>; must self-join first)</td>
+            <td><strong>Yes</strong> (fresh 900s 2FA; target must have active org floor; blocks leaving 0 org-active Managers)</td>
+            <td><strong>Refused</strong> (<code>NotWorkspaceManager</code>)</td>
+            <td><strong>Refused</strong> (<code>NotMember</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>Leave workspace voluntarily</strong> (<code>LeaveWorkspace</code>)</td>
+            <td><strong>Refused</strong> (<code>NotMember</code>)</td>
+            <td><strong>Yes</strong> (no 2FA; refused <code>LastWorkspaceManager</code> if last org-active Manager)</td>
+            <td><strong>Yes</strong> (no 2FA)</td>
+            <td><strong>Refused</strong> (<code>NotMember</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>Read bots &amp; bot approvals / read collaborations</strong></td>
+            <td><strong>Refused / Hidden</strong> (must self-join first)</td>
+            <td><strong>Yes</strong> (<code>ViewOrganization</code> + active member)</td>
+            <td><strong>Yes</strong> (<code>ViewOrganization</code> + active member)</td>
+            <td><strong>Refused / Hidden</strong> (bot lookup returns <code>NotFound</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>Mutate bots, collaborations, machine allowances</strong></td>
+            <td><strong>Refused</strong> (must self-join first)</td>
+            <td><strong>Yes</strong> (fresh 900s 2FA; machine allowance also requires org <code>AllowMachine</code>/<code>WithdrawMachine</code>)</td>
+            <td><strong>Refused</strong> (<code>NotWorkspaceManager</code>)</td>
+            <td><strong>Refused</strong> (<code>NotMember</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>Workspace approvals</strong> (validated provider approvals/questions via <code>machine_session</code> provenance)</td>
+            <td><strong>Hidden / Refused</strong> (must self-join first)</td>
+            <td><strong>Yes</strong> iff org holds <code>DecideApproval</code> (no 2FA on ordinary decisions)</td>
+            <td><strong>Yes</strong> iff org holds <code>DecideApproval</code> (no 2FA on ordinary decisions)</td>
+            <td><strong>Hidden / Refused</strong> (even on retained replay)</td>
+          </tr>
+          <tr>
+            <td><strong>Org-level parked <code>unproven_call</code> approvals</strong> (<code>holder_session_id IS NULL</code>, zero provenance)</td>
+            <td><strong>Yes</strong> (<code>JoinAnyWorkspace</code> + <code>DecideApproval</code>)</td>
+            <td><strong>Yes</strong> iff also Org Owner (<code>JoinAnyWorkspace</code> + <code>DecideApproval</code>)</td>
+            <td><strong>Yes</strong> iff also Org Owner (<code>JoinAnyWorkspace</code> + <code>DecideApproval</code>)</td>
+            <td><strong>Hidden / Refused</strong></td>
+          </tr>
+          <tr>
+            <td><strong>Owner-only session/decision paths</strong> (<code>AuthorizeSessionReattachment</code>, Person <code>CreateSession</code>, <code>RecordOwnerDecision</code>)</td>
+            <td><strong>Refused</strong> (must self-join target workspace first)</td>
+            <td><strong>Yes</strong> iff also Org Owner (<code>JoinAnyWorkspace</code> + active member; 900s 2FA where required)</td>
+            <td><strong>Yes</strong> iff also Org Owner (<code>JoinAnyWorkspace</code> + active member; 900s 2FA where required)</td>
+            <td><strong>Refused</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="rules">4. Binding Rules (<code>R4</code>&ndash;<code>R9</code>)</h2>
+    <p data-design-record="R4"></p>
+    <p data-design-record="R5"></p>
+    <p data-design-record="R6"></p>
+    <p data-design-record="R7"></p>
+    <p data-design-record="R8"></p>
+    <p data-design-record="R9"></p>
+  </ex-document>
+</body>
+</html>

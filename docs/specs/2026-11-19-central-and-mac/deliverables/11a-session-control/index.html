@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control and delegates</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../overview.html">Back to the overview</a></p>
+<h1>Session control and delegates</h1>
+<ex-callout title="Review and split status" tone="note">
+<p>This set failed independent review on 20 November 2026 with 6 blockers and 5 major findings. The design still awaits revision.</p>
+<p>Ten rulings made during the build still live outside these pages. The material for 11c (summary and differences) and 11d (delegates) remains here until those designs are split out.</p>
+<p>Review report in the Mac Lead's worktree <code>/Users/shravansunder/code/projects/codex-router.feat-acp-cli-actions/tmp/2026-11-20-mac-lane-review/report-a-session-control.md</code>.</p>
+</ex-callout>
+<p>What's left of the CLI and MCP lane after your 19 Nov reset: session control and delegates only. Restore never blocks, and every answer tells the truth about what the harness did. Cleanup is part of the design.</p>
+<ul>
+<li><a href="requirements.html">Requirements</a>: written.</li>
+<li><a href="specification.html">Specification</a>: written, from the code inventory (<code>codex-router.feat-sessions/tmp/d1/inventory/report.md</code>).</li>
+<li><a href="program-design.html">Program Design</a>: written. Delegate storage moves to central (your evening comment on D8); the Mac keeps no delegate table. D9 is withdrawn: wakes are automation.</li>
+<li><a href="verification.html">Verification Design</a>: written.</li>
+</ul>
+<p><strong><a href="decisions.html">Decisions</a>:</strong> nothing is open for you; D8 and D16 are kept there as records, followed by your recorded decisions and my calls.</p>
+<h2 id="overview">What this builds</h2>
+<ex-mermaid id="overview-pic" label="Needs, pieces of work, status" data-width="canvas"><script type="text/plain">
+flowchart LR
+  U14["U14 · restore never blocks,<br/>never fails mysteriously"] --> A["(a) PR 291: one owner per session<br/>BUILDING"]:::slot2
+  U16["U16 · remove what was added<br/>without need"] --> A
+  U15["U15 · every answer: summary + differences<br/>(asked vs actually did, and why)"] --> B["(b) answer format on every<br/>MCP tool and CLI command · NEXT"]:::slot3
+  DG["DG · one layer of delegates"] --> C["(c) delegates, record in central<br/>AFTER (b)"]:::slot3
+</script></ex-mermaid>
+<p><strong>A difference</strong> is one line of an answer: "you asked for X, the harness is running Y, because Z". There's one per setting that came out differently. See <a href="requirements.html#U15">U15</a> for examples. <strong>The design</strong> for (a) is <a href="session-owner.html">One owner per session</a>.</p>
+
+<h2 id="pr291">(1) PR 291: what it accomplishes, compared with main</h2>
+<p>PR 291 is the one piece fully in this lane's hands. Everything in it is local to the Router; nothing needs central. Merge it when this table is what you want. The left column is what <strong>main</strong> does today, read from main's source (<code>acp-client-runtime/src/agent_session_client/provider_session_restore.rs</code>). Rows I haven't checked against main say so.</p>
+<ex-markdown id="pr291-table" label="Main vs PR 291"><script type="text/markdown">
+| Situation (Claude or Cursor session) | Main today | After PR 291 |
+| --- | --- | --- |
+| What a session was started with (mode, work folders, scratch folder) | not recorded | recorded as the session's **saved setup**; it changes only on a confirmed change |
+| Router restarts and the session is reopened | comes back in whatever mode the harness defaults to, and nobody is told | the saved mode is put back. If the harness doesn't offer it, refuses it, or doesn't answer, the session still works and the answer says so |
+| The harness never answers a reopen | no time limit on the reopen | ends after 30 s with "no answer" and a next step; other sessions keep working |
+| The harness lost the session, refused, or errored | a lost session maps to a typed "resource not found" error (provider_acp_error_mapping.rs:94); I haven't checked whether a next step is given | each gets its own sentence and next step ("start a new session" for lost) |
+| A close the harness never answers | no time limit on the close reply (close_session in provider_client_operations.rs has none) | released locally after 30 s, with a "may or may not have reached the harness" answer, and the session can be restored |
+| A setting change the harness doesn't confirm | not checked against main | only a truly unknown outcome holds input; a refusal or "not offered" is reported and input continues |
+</script></ex-markdown>
+<ex-callout title="What's honest to say about the redesign" tone="note">
+<p>The 15 race conditions and the mode hold were in <strong>this PR's own earlier versions</strong>, not on main. Main has a simpler restore path without most of this machinery. The one-owner redesign is what makes PR 291's new restore behaviour safe to merge; it doesn't fix a race users hit on main today. PR 291 is large: against main it's about 380 files and 47,700 added lines, including a new crate of state machines.</p>
+</ex-callout>
+<p><strong>What it doesn't do yet:</strong> the full asked-vs-actual report on every command (that's (2)), delegates (3), Codex settings on cold reopen (my gate, after M3), and anything with central.</p>
+<p><strong>Status:</strong> the new design is built, and the switch-over commit (which moves callers to it) is in progress. Still to come before merge: the full test gate, CI, live runs on Claude and Cursor, and an independent review.</p>
+
+<h2 id="b">(2) Summary + differences: what it would add</h2>
+<p>After PR 291, answers say "restored with differences" in a sentence. (2) makes <em>every</em> session command (start, send, steer, restore, change a setting, close, status) return the same structured answer through both MCP and the CLI:</p>
+<ex-mermaid id="b-pic" label="One answer shape everywhere"><script type="text/plain">
+flowchart LR
+  ASK["what the agent asked"] --> D["compare"]
+  DID["what the harness did"] --> D
+  D --> S["summary: one plain sentence"]
+  D --> X["differences: one line per setting that differs<br/>{setting, asked, actual, reason}"]
+</script></ex-mermaid>
+<p>It's local work. It only needs the shared answer type from the Schema Lead, not central. It starts after PR 291 merges.</p>
+
+<h2 id="items">Design items, ranked</h2>
+<ol>
+<li><a href="decisions.html#d8">D8</a> · decision · owner-words: delegates are stored in central; the Mac keeps no delegate table.</li>
+<li><a href="decisions.html#d16">D16</a> · decision · owner-words: only the approval part of D2 is blocked.</li>
+<li><a href="specification.html#D15">D15</a> · decision · owner-words: automation, including wakes, is not this lane; D9 is withdrawn.</li>
+<li><a href="requirements.html#A3">A3</a> · decision · owner-words: a lost session isn't replaced; the message recommends the agent start a new one.</li>
+<li><a href="requirements.html#A1">A1</a> · assumption · author: "d2 is blocked" means only the delegate-approval part.</li>
+<li><a href="requirements.html#A2">A2</a> · assumption · author: OpenCode is out.</li>
+<li><a href="requirements.html#D1">D1</a> · decision · owner-words: scope is session control and delegates.</li>
+<li><a href="requirements.html#D2">D2</a> · decision · owner-words: the board MCP is blocked; cleanup is in the design.</li>
+<li><a href="requirements.html#D3">D3</a>, <a href="requirements.html#D4">D4</a>, <a href="requirements.html#D5">D5</a> · decisions · owner-words: no mode hold; fault tolerant; Claude, Codex, Cursor.</li>
+<li><a href="requirements.html#D6">D6</a> · decision · owner-words: summary and difference.</li>
+<li><a href="requirements.html#D7">D7</a> · decision · owner-words: cleanup.</li>
+<li><a href="requirements.html#D14">D14</a> · decision · owner-words: no magic behaviour; report and nudge, and the agent decides.</li>
+</ol>
+</ex-document>
+</body>
+</html>

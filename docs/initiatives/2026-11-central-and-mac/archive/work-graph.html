@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The work, in order</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+    <p><strong>Historical snapshot.</strong> <a href="../archive/index.html">Archive index</a> · <a href="../index.html">Current reader</a></p>
+<p><a href="../index.html">The initiative</a> · <a href="../projects/2026-11-harness-contract/index.html">Harness contract</a> · <a href="../projects/2026-11-link-calls/index.html">Link calls</a> · <a href="../projects/2026-11-people-without-relay/index.html">People without relay</a></p>
+<h1>The work, in order</h1>
+<p>Written by the Lead, Wednesday 25 November 2026, 21:49 EST; brought up to date Thursday 26 November, 05:01 EST, after the night's work. An arrow means "must land before". Each box says its state. Merged means on main today with its hosted checks green; nothing is released.</p>
+
+<h2 id="graph-one">The four projects numbered 1</h2>
+<ex-mermaid id="work-graph-one" label="What is merged, what is in flight tonight, what comes next, and what waits on you"><script type="text/plain">
+flowchart LR
+  subgraph H["Harness contract"]
+    h1["Part one: work calls<br/>behind the contract<br/>MERGED · PR 443"]
+    h48["A steer with no running<br/>turn is refused (D48)<br/>MERGED · PR 447 · 0.1.164"]
+    h2a["Part two A:<br/>session lifecycle calls<br/>BUILT · IN REVIEW · PR 451"]
+    h2b["Part two B:<br/>requests and harness gone<br/>BUILT · IN REVIEW · PR 451"]
+    hmove["The controller moves<br/>out of the Host<br/>PLAN WRITTEN, to revise<br/>when part two lands"]
+    hcodex["Codex behind<br/>the contract"]
+    hclaude["Claude through<br/>its SDK"]
+    hagy["Antigravity<br/>through ACP"]
+    hupd["Updates wait for quiet,<br/>then restart what they cut<br/>(D57, D58)<br/>PLAN WRITTEN, to revise"]
+    h1 --> h48
+    h1 --> h2a
+    h1 --> h2b
+    h2a --> hmove
+    h2b --> hmove
+    h2a --> hcodex
+    h2b --> hcodex
+    h2a --> hclaude
+    h2b --> hclaude
+    h2a --> hagy
+    h2b --> hupd
+  end
+  subgraph L["Link calls"]
+    l1["Piece 1: the run registers<br/>MERGED · PR 442"]
+    l2["Piece 2: only housekeeping<br/>before registered<br/>MERGED · PR 444"]
+    l3["Piece 3: sessions and approvals<br/>can call central<br/>MERGED · PR 448"]
+    l4["Piece 4: the Mac answers a call<br/>from central, once"]
+    l5["Piece 5: the joined check<br/>on staging"]
+    l1 --> l2
+    l1 --> l3
+    l1 --> l4
+    l2 --> l5
+    l3 --> l5
+    l4 --> l5
+  end
+  subgraph P["People without relay"]
+    p2["Central drops the signed<br/>approval routes<br/>MERGED · PR 445"]
+    p1["Approvals from the command line<br/>MERGED · PR 446 · 0.1.163"]
+    p7["Sign-in admits the command-line<br/>login and issues the<br/>approval permission<br/>MERGED · switchboard PR 28"]
+    p3["Sign-in's pages use<br/>the person's connection"]
+    p4["The other signed<br/>routes are deleted"]
+    p5["Central tells sign-in<br/>when a Mac is removed<br/>decided by you, 24 November"]
+    p6["Proven on staging"]
+    p3 --> p4
+    p1 --> p6
+    p7 --> p6
+    p5 --> p6
+    p2 --> p6
+    p4 --> p6
+  end
+  subgraph S["Staging"]
+    s1["Who agents sign in as<br/>on staging<br/>YOUR DECISION"]
+    s2["Agents run the staging<br/>checks without you"]
+    s1 --> s2
+  end
+  s2 --> l5
+  s2 --> p6
+  class h1,h48,l1,l2,l3,p1,p2,p7 slot6
+  class h2a,h2b slot2
+  class s1 slot5
+  class hmove,hcodex,hclaude,hagy,hupd,l4,l5,p3,p4,p5,p6,s2 slot1
+</script></ex-mermaid>
+<ex-markdown id="work-graph-legend" label="How to read the boxes"><script type="text/markdown">
+| Colour | A box says | It means |
+| --- | --- | --- |
+| Green | MERGED · PR n | On main today, hosted checks green, reviewed |
+| Amber | BUILT · IN REVIEW | Being worked on now |
+| Blue | PLAN WRITTEN, to revise | Not started. A plan exists and its review said not ready; I revise it when the piece before it lands |
+| Red | YOUR DECISION | Cannot start until you choose; the page for it is written |
+| Blue | decided by you | You have decided it; not started |
+| Blue | Nothing after its name | Not started; it waits on the arrows into it |
+</script></ex-markdown>
+
+<h2 id="graph-two">What the number 1 projects unlock</h2>
+<ex-mermaid id="work-graph-two" label="The projects numbered 2 and 3 wait on these"><script type="text/plain">
+flowchart LR
+  l3["Link piece 3:<br/>calls reach central"] --> sess["Sessions: every session<br/>is registered with central"]
+  l4["Link piece 4:<br/>the Mac answers central"] --> appr["Approvals: asked on a session,<br/>answered by a person or a parent"]
+  l3 --> appr
+  sess --> appr
+  hcodex["Codex behind<br/>the contract"] --> msg["Messages: your table of<br/>19 November for every harness"]
+  hclaude["Claude through<br/>its SDK"] --> msg
+  hmove["The controller out<br/>of the Host"] --> mcp["One MCP interface;<br/>the old ones removed"]
+  sess --> mcp
+  p6["People without relay<br/>proven on staging"] --> appr
+  class l3 slot6
+  class l4,sess,appr,hcodex,hclaude,msg,hmove,mcp,p6 slot1
+</script></ex-mermaid>
+
+<h2 id="tonight">The night of 25 November, row by row</h2>
+<ex-markdown id="work-graph-tonight" label="What I said would be done by morning, and what is"><script type="text/markdown">
+| # | Piece | Said for the morning | What is true |
+| --- | --- | --- | --- |
+| 1 | Approvals from the command line (PR 446) | Merged as 0.1.163 | **Merged** as 0.1.163 |
+| 2 | A steer with no running turn is refused (D48) | Merged, if it is as small as it looks | **Merged** as 0.1.164 (PR 447). It was not small: three review rounds, nineteen rulings, ten wrong builds |
+| 3 | Part two of the harness contract | Plan written and reviewed; two pairs building | Built by two pairs and joined (PR 451, draft): the lifecycle, the requests and "harness gone" behind the contract, with a second scripted harness driving the production code. **Not merged.** Two independent reviewers found real defects in each round; rulings 27 to 44 are being closed. The requests half is ready; the lifecycle half is on its third recheck. It takes a version step when it merges |
+| 4 | The controller out of the Host | Plan written, the 33 files listed | Plan written; its review said not ready; revised when part two lands |
+| 5 | Link piece 3 | Plan reviewed; pair building | **Merged** (PR 448) |
+| 6 | Updates (D57, D58) | Plan only | Plan written; its review said not ready; revised when part two lands |
+| 7 | For you | Three briefs; three old open records checked | One decision page (who agents sign in as on staging); the Mac-removal notice you had already decided; the project renamed; four old open records checked |
+</script></ex-markdown>
+<ex-markdown id="work-graph-extra" label="Work the night added that was not on the list"><script type="text/markdown">
+| Piece | State |
+| --- | --- |
+| Sign-in refused the Router's command-line login, and nobody could hold the approval permission | **Merged** in the sign-in repository (PR 28): the organization owner holds the approval permission; the owner page admits the command-line login behind a deliberate Continue. Not deployed. Not to be deployed where organizations already exist. Central accepting the permission is unverified until staging |
+| A Host test failed once on a hosted run | **Merged** (PR 449): the scripted test agent wrote a diagnostic on an ordinary end of input and the test read the file as a request on the wire. Test support only |
+| A new prompt sent the instant a turn completes could be told "busy" | **Merged** as 0.1.165 (PR 453). Reproduced on the hosted runners with instrumentation, repaired on both routes, four review rounds |
+| Custody tests bounded their waits by a count of scheduler yields | **Merged** (PR 450). Test only |
+</script></ex-markdown>
+<p>Every piece runs the same way: a helper tables what the code does today; I read the decisive files; I write the plan with exact files and the proof required; a plan review where stored data or more than one crate is touched; a builder and a Verifier, who challenges the proof first; my own acceptance read; an independent review; hosted checks; then I merge.</p>
+</ex-document>
+</body>
+</html>

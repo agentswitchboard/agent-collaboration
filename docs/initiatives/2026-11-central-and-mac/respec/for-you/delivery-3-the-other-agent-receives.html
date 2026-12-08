@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivery 3 · The other agent receives</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="map.html">The map</a> · <a href="delivery-2-an-agent-sends.html">Delivery 2</a> · <a href="delivery-1-a-mac-joins.html">Delivery 1</a></p>
+<h1>Delivery 3 · The other agent receives</h1>
+<p>Written by the Lead, Tuesday 24 November 2026, 00:31 Eastern. It also covers the local form of delivery 4, the first message.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p><strong>A message has now gone from one message system to another through central, in a test on this machine.</strong> Mac A sent, central accepted it, Mac B kept it, B's session was told once, and A read "seen". It is not staging and not two physical Macs, and it starts just below the tool (see "what the test does not join"). It is the first time the pieces ran together. Joining them found a gap that would have meant no notice was ever written, and the checker then found a second fault in the inbox tool that is being fixed before this merges.</p>
+</ex-callout>
+
+<h2 id="watch">What you watch</h2>
+<ol>
+<li>A session on the second Router gets one line: "You have 1 new message. Read them with message_inbox."</li>
+<li>It calls the inbox tool and sees the message.</li>
+<li>The sender's status tool says "Seen: the recipient session was told."</li>
+<li>You restart the second Router while a notice is being written. There is no second notice.</li>
+</ol>
+
+<h2 id="path">The whole path, as the test runs it</h2>
+<ex-mermaid id="path-pic" label="One message from a session on Mac A to a session on Mac B, with what the sender reads at each step"><script type="text/plain">
+sequenceDiagram
+  participant SA as Session on Mac A
+  participant A as Mac A outbox
+  participant C as Central
+  participant B as Mac B inbox
+  participant SB as Session on Mac B
+  SA->>A: send tool
+  A-->>SA: In outbox. Leaves at 17:47.
+  A->>C: at the minute, the write
+  C-->>A: accepted, message id
+  Note over SA: status: Accepted by central
+  C->>B: offers the message
+  B-->>C: kept
+  Note over SA: status: Delivered to the recipient's Mac
+  B->>SB: at B's minute, one notice
+  B-->>C: seen
+  Note over SA: status: Seen
+  SB->>B: inbox tool, then acknowledge
+</script></ex-mermaid>
+
+<h2 id="row">One inbox row, as a state machine</h2>
+<ex-mermaid id="row-pic" label="A message this Mac is keeping for a session: five stored states, as the transition table in the code declares them"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Waiting: kept from central
+  Waiting --> Writing: at the minute, session open and idle
+  Waiting --> NotSeen: its cutoff passed
+  Writing --> Waiting: session was busy, try next minute
+  Writing --> Seen: the writer took the notice
+  Writing --> NotSeen: the write was refused
+  Writing --> NotKnown: outcome unknown, or a restart
+  NotKnown --> Seen: acknowledged in the inbox
+  Seen --> [*]
+  NotSeen --> [*]
+</script></ex-mermaid>
+<p>"Writing" is saved before anything is sent, so a restart can never write a second notice: it finds "writing" and turns it into "not known". This is your rule that a notice is never written twice.</p>
+
+<h2 id="gap">What joining the pieces found</h2>
+<ex-markdown id="gap-table" label="Two faults that only showed where two pieces met"><script type="text/markdown">
+| Found | Why no single piece's tests saw it | Now |
+| --- | --- | --- |
+| The piece that starts the message system did not give the inbox its way to write a notice. No notice would ever have been offered | the notice's tests supplied it themselves; the start-up's tests did not look for it | the Router passes it in, with the same machine identity and clock |
+| The tools had been built on a branch that carried the session-proof wire field, which the plan puts in delivery 8 | the branch was right by an earlier order of mine | rebuilt without it |
+</script></ex-markdown>
+
+<h2 id="checker">What the checker found in this delivery</h2>
+<ex-markdown id="checker-table" label="One fault, one missing transition, and an honest list of what the test shares"><script type="text/markdown">
+| Found | What it meant | Ruling |
+| --- | --- | --- |
+| The inbox tool listed a message only while its delivery window was open | a notice written near the end of the window, read a few minutes later by a busy session, gave an empty inbox: the message was kept, the sender read "seen", and the recipient could never read it. The mistake started in my own ruling, which said "kept, unexpired" | the inbox lists every kept message whatever the window. The window decides when a notice may be written and what the sender is told, nothing else. A test now reads after the window |
+| A session that reads and acknowledges a message before its notice was written got "unchanged", and was later sent a notice for a message it had already read | the sender waited for that notice before reading "seen" | an acknowledgement from "waiting" now goes to "seen". Reading it is better evidence than being told about it |
+</script></ex-markdown>
+
+<h3 id="not-joined">What the two-system test does not join</h3>
+<ul>
+<li>It enters just below the tool: the test itself says which session is calling. The tool's own check of who is calling, and the tool's transport, are not in it.</li>
+<li>One controlled clock is shared by both Macs and central.</li>
+<li>Each Mac's enrollment is written straight into its store. No sign-in is involved.</li>
+<li>Central is the self-hosted one, not Cloudflare.</li>
+<li>The list of sessions on Mac B and the hand-over of the notice are stand-ins.</li>
+</ul>
+<p>None of that is wrong for a local test. It is the list of what your watched run is the first proof of.</p>
+
+<h2 id="inbox">The inbox tool</h2>
+<ul>
+<li>It returns this session's kept messages, newest first, 20 unless asked for more, whether or not their delivery window is still open.</li>
+<li>Returning a page changes nothing. The session acknowledges that exact page in its next call, and only then is a "not known" message marked "seen".</li>
+<li>The tool cannot prove its reply reached the session, which is why reading and acknowledging are two steps.</li>
+</ul>
+
+<h2 id="decide">Two things for you</h2>
+<ex-choice id="M2" title="Decision M2 · Should a message leave the inbox once the session has acknowledged reading it?">
+<ex-option id="M2-leave" title="**A · Yes: store one new fact on the inbox row, &quot;read at&quot;, and stop listing it** (recommended)">
+<template slot="summary">
+- **Gain:** the inbox shows what is new. Today an acknowledged message is listed again on every read until it expires.
+- **Cost:** one new stored fact inside the inbox row's existing state field; no new column. The message body is still kept for its 60 days unless you also decide otherwise.
+</template>
+</ex-option>
+<ex-option id="M2-keep" title="**B · No: keep listing everything until it expires**">
+<template slot="summary">
+- **Gain:** nothing new is stored.
+- **Cost:** an agent re-reads old messages on every call and has to tell new from old itself.
+</template>
+</ex-option>
+</ex-choice>
+<p>Tonight's version is B, because stored data is yours and you were asleep. If you defer, nothing breaks; inbox reads just get longer.</p>
+<p><strong>Words:</strong> the notice says "Read them with message_inbox" even when there is one message. Say if you want "Read it".</p>
+
+<h2 id="stands">Where it stands</h2>
+<ex-markdown id="stands-table" label="State at 00:31 on 24 November"><script type="text/markdown">
+| Piece | State |
+| --- | --- |
+| The notice, never twice; "seen" back to the sender | merged (411) |
+| Send and status on the real link | merged (417) |
+| The notice wired in, the inbox tool, and the two-system test | built; pull request 418, **not merged: the checker found the inbox-window fault above and it is being fixed**. The builder's runs: 36 passed on the real-central suite, 729 on the wider one, each two-system case 20 times. My run before it moved onto the latest main: 35 passed |
+</script></ex-markdown>
+
+<h2 id="unverified">Not proven until you watch it</h2>
+<ul>
+<li>The last step into a real Claude session. The two-system test stops where the notice is handed over; that step has its own tests, and it is what you watch.</li>
+<li>Two physical Macs, and central on staging.</li>
+<li>Notices for Codex, Cursor and Claude in a terminal. Only a Claude session the Router runs gets one in this delivery.</li>
+</ul>
+</ex-document>
+</body>
+</html>

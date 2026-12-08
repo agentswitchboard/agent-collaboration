@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Board and work-log tools · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>Board and work-log tools · Verification design</h1>
+    <p><strong>Milestone:</strong> M2 · Autonomous Agents (<code>DEL-01</code>–<code>DEL-05</code>) · <strong>5-Tier Verification Design (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> agents read, search, post, create, join, resolve, leave, manage inbox cursors, and execute all remaining Central workspace board and work-log writes through strictly isolated <code>/mcp/workspace</code> and unified CLI commands backed by <code>CentralToolPort</code> / <code>switchboard-workspace-ports</code>, with honest <code>R9</code> pending-overlay visibility on both <code>post_list</code> and <code>thread_show</code> while writes are in flight, exact pre-/post-image crash continuity across both hosts, and zero local board state or legacy flag drift.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Honest current reality (1 / 5 deliverables accepted):</strong> <code>DEL-01</code> (<code>thread_show</code>) is formally <strong>accepted</strong> on <code>codex-router</code> <code>origin/main</code> at <code>58c1f45fe</code> (PR #477). Additional implementation and bounded local proof sources have shipped on <code>origin/main</code>: <code>28d8344ea</code> (PR #480: three isolated MCP endpoints + thin domain ports + board/inbox/work-log tools, <strong>plus</strong> bounded local Tokio joined overlay source in <code>crates/codex-router-host/tests/integration/joined_board_stack/outbox_overlay_case.rs</code> &amp; <code>stack_fixture.rs</code> covering author-only pending overlay and peer <code>NotFound</code> on both <code>post_list</code> and <code>thread_show</code>, eventual exact list contents &amp; overlay clearing, and separate offline/refused/unsent-write cases), <code>e502d5e51</code> (PR #483: workspace/area/project create), and <code>710d0a60d</code> (PR #494: <code>DEL-05</code> slice 1 area/project/deliverable/issue write tools on <code>/mcp/workspace</code>). Execution/acceptance receipts for <code>DEL-02</code>–<code>DEL-05</code>, full wrong-build suites, <code>Turmoil</code> link simulation, Workerd/dual-host crash parity, and two-Mac staging remain <strong>open</strong> (<code>1/5</code> accepted).</p>
+      <p><strong>5-Tier Verification Plan (Planned Uplift — Not Yet Executed for Unbuilt Layers):</strong> Covers all 1 Need (<code>N1</code>), 5 Rules (<code>R1</code>–<code>R5</code>), 5 Realizations (<code>M1</code>–<code>M5</code>), and 5 Checks (<code>V1</code>–<code>V5</code>; 5 exact local check-to-rule pairs) across five tiers: (1) Tier 1 core Rust DTO/refusal/readiness/CLI unit tests (counting both caller lookups and port submissions at the actual lookup boundary) and dependency-graph boundary checks, (2) Tier 2 pure Rust <code>Hegel</code> state-machine PBT over board tool DTOs, <code>R9</code> pending-overlay merge/deduplication/settlement rules across <code>post_list</code> and <code>thread_show</code>, and <code>request_status</code> transitions against an independent pure spec oracle (zero production helper imports), (3) Tier 3 <code>Turmoil</code> deterministic link-drop/reconnect/duplicate-submission/out-of-order settlement simulation driving the real <code>MessageFront</code> / outbox custody / <code>R9</code> overlay path (<code>V3</code>) plus live dual-host (<code>Tokio+SQLite</code> and <code>Workerd DO/SQLite</code>) write atomicity with explicit per-cell floors, separate mid-write faults, and exact pre-image / post-image unclean <code>SIGKILL</code> reopen readbacks across all <code>/mcp/workspace</code> writes (<code>V4</code>, <code>V5</code>), (4) Tier 4 real compiled <code>/mcp/workspace</code> &amp; CLI E2E plus two-Mac (<code>Mac A ↔ Mac B</code>) staging readback, and (5) Tier 5 a planned cold-start <code>verify-codex-router</code> M2 <code>board-tools</code> journey.</p>
+      <p><strong>Explicit N/A boundaries:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>board-tools</code> is a pure Rust MCP (<code>/mcp/workspace</code>) and CLI backend surface with no browser UI.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>board-tools</code> owns the Mac MCP (<code>/mcp/workspace</code>) and unified CLI surface for Central workspace boards, Option 2A Workspace+Thread inbox tools, aligned work logs, and <code>R9</code> in-flight outbox pending overlays. Every tier is declared explicitly below.</p>
+
+    <ex-mermaid id="bt-tiers-diagram" data-width="canvas" label="Five-tier verification map for Board and work-log tools"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust Unit &amp; Crate Graph<br/>CentralToolPort DTOs, zero caller-lookup check,<br/>RemovedInput, port isolation (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel)<br/>Board DTOs, R9 overlay on post_list+thread_show,<br/>compound races vs independent pure oracle"]
+  t3["Tier 3: Turmoil &amp; Dual-Host Storage PBT<br/>Per-cell floors: MessageFront/R9 Turmoil sim +<br/>exact pre/post-image SIGKILL on Tokio &amp; Workerd"]
+  t4["Tier 4: Compiled MCP/CLI &amp; Two-Mac E2E<br/>Real /mcp/workspace + unified CLI journeys &amp;<br/>Mac A to Mac B staging readback (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>Planned cold-start M2 board-tools journey<br/>over /mcp/workspace and unified CLI"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Boundary Checks</td>
+            <td>Rust <code>cargo test</code> + <code>cargo metadata</code> / dependency-graph boundary checks.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — pure Rust <code>/mcp/workspace</code> and CLI tool surface with no browser UI.</em></td>
+            <td>Exact <code>CentralToolPort</code> request mapping, <code>RouterNotReady</code> precedence asserting <strong>both</strong> <code>caller_lookups == 0</code> at the actual lookup boundary AND <code>port_submissions == 0</code>, typed <code>RemovedInput</code> refusals (<code>includeRedacted</code>, <code>projectId</code>, <code>project</code>, <code>protocolVersion</code>), UUIDv7 minting from injected clock, CLI-to-MCP rendering parity, and strict crate isolation keeping board tools behind <code>switchboard-workspace-ports</code> without <code>collaboration-protocol</code> or mounts on <code>/mcp/session</code> / <code>/mcp/coordination</code>.</td>
+            <td><strong>Shipped (partial):</strong> <code>DEL-01</code> accepted at <code>58c1f45fe</code> (PR #477); port/endpoint and write slices shipped in <code>28d8344ea</code> (PR #480), <code>e502d5e51</code> (PR #483), and <code>710d0a60d</code> (PR #494). Remaining <code>DEL-05</code> write families and formal <code>DEL-02</code>–<code>DEL-05</code> acceptance remain open.</td>
+            <td><ex-badge tone="note">Partial (1/5 DEL accepted)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> pure in-memory domain &amp; overlay state machine</td>
+            <td>Generates arbitrary compound sequences of board tool DTOs, <code>thread_post</code> submissions, caller-supplied vs clock-minted UUIDv7 request IDs, duplicate/conflicting request IDs, <code>R9</code> pending-overlay merges/deduplication/settlement clearing across both <code>post_list</code> and <code>thread_show</code>, inbox cursor advances (Workspace + Thread scopes), and all <code>request_status</code> transitions against an <strong>independently written pure spec oracle</strong> (zero production helper or SQL-view imports), recording generator seeds and independently tabulated expected responses, exact effects, and state at every step.</td>
+            <td><strong>Partial / Planned Uplift:</strong> <code>DEL-01</code> included scoped Hegel tests for <code>thread_show</code>; full cross-tool <code>R9</code> overlay compound-race pure Hegel campaign remains unbuilt/planned.</td>
+            <td><ex-badge tone="risk">Partial (Full R9 overlay Hegel planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br><code>Turmoil</code> &amp; Dual-Host Stateful Integration</td>
+            <td>Rust <code>hegeltest</code> + <strong><code>Turmoil</code></strong> deterministic network/link simulator (driving the production <code>MessageFront</code> / outbox custody / <code>R9</code> overlay read path) + live dual-host <strong><code>Tokio+SQLite</code></strong> &amp; <strong><code>Workerd DO/SQLite</code></strong> persistence tests (with independent simulator vs real-host per-cell denominators)</td>
+            <td>(1) <strong><code>Turmoil</code> deterministic link simulation (<code>V3</code>):</strong> link drop, reconnect, duplicate submission, and out-of-order settlement proving <code>R9</code> pending overlay appears for author only on both <code>post_list</code> and <code>thread_show</code> (peer gets <code>NotFound</code> and zero pending row), settles cleanly with zero duplicate posts on confirmation, and surfaces exact typed refusal/expiry reasons on failure.<br>(2) <strong>Valid owned-writer write atomicity &amp; exact pre-/post-image crash recovery (<code>V3</code>, <code>V4</code>, <code>V5</code>):</strong> strictly scoped by canonical store ownership — <code>V3</code> covers Mac Router local outbox / <code>R9</code> overlay writes (Mac SQLite store) plus Central <code>thread_post</code> settlement writes (both Central hosts); <code>V4</code> covers Central <code>thread_create</code>, <code>thread_join</code>, Workspace+Thread <code>inbox_acknowledge</code>, and aligned work-log writes (both Central hosts); <code>V5</code> covers all 8 remaining <code>/mcp/workspace</code> Central write families (both Central hosts). Recording which local <code>workerd</code> process owns the persistent local DO store and reporting hosted-eviction limits separately (since simulated DO restart is not real <code>workerd</code> process death), each valid tuple runs (a) separate mid-write fault, (b) explicit barrier after dependent write &amp; before commit + unclean <code>SIGKILL</code> with independent OS exit evidence (not orderly shutdown or surviving child writer), asserting exact <strong>pre-image</strong> on first read-only same-root reopen BEFORE retry or recovery, and (c) durable commit barrier with reply withheld + unclean <code>SIGKILL</code>, asserting exact complete <strong>post-image</strong> (rows, identities, debts) on first read-only same-root reopen BEFORE retry, then asserting retry converges once.</td>
+            <td><strong>Bounded local source on <code>origin/main</code> + Planned Uplift:</strong> PR #480 (<code>28d8344ea</code>) includes bounded local Tokio joined overlay source (<code>outbox_overlay_case.rs</code> &amp; <code>stack_fixture.rs</code> covering author-only overlay on <code>post_list</code> &amp; <code>thread_show</code>, peer <code>NotFound</code>, clearing on settle, and separate offline/refused/unsent-write cases), awaiting formal execution receipt. <code>Turmoil</code> simulation, full wrong-build suite, and dual-host exact pre-/post-image <code>SIGKILL</code> per-cell matrix remain unbuilt/planned.</td>
+            <td><ex-badge tone="note">Partial (Bounded Tokio source in PR #480; Turmoil &amp; dual-host SIGKILL planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real-Entry Compiled E2E &amp; Two-Mac Staging</td>
+            <td>Real compiled Router serving <code>/mcp/workspace</code> + compiled unified CLI + two-Mac (<code>Mac A ↔ Mac B</code>) staging readback.<br><em><code>Bombadil</code> browser UI E2E PBT: <strong>N/A</strong> — backend MCP/CLI tool surface with no browser UI.</em></td>
+            <td>End-to-end journeys exercising real served <code>/mcp/workspace</code> and compiled CLI against live Central across <code>Mac A ↔ Mac B</code>: area listing, thread create/join/post/resolve/leave, <code>post_list</code> + <code>thread_show</code> overlay/settlement parity, Workspace+Thread inbox fetch/ack, aligned work-log write/read, remaining write families, cross-Mac visibility readback, and negative endpoint isolation confirming <code>/mcp/session</code> and <code>/mcp/coordination</code> refuse workspace tools.</td>
+            <td><strong>Partial / Open:</strong> Served-seam tests passed for <code>DEL-01</code> (<code>58c1f45fe</code>) and bounded local Tokio fixture source exists in PR #480 (<code>28d8344ea</code>); formal receipt and joined live Host + real link + two-Mac (<code>Mac A ↔ Mac B</code>) staging E2E for <code>DEL-02</code>–<code>DEL-05</code> remain open.</td>
+            <td><ex-badge tone="risk">Open (Receipts &amp; two-Mac staging E2E open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>A planned lasting cold-start M2 <code>board-tools</code> journey driving compiled <code>/mcp/workspace</code> and unified CLI against real Central with readiness probes, cross-surface parity checks, and exact owned cleanup.</td>
+            <td><strong>Needed / Planned:</strong> Only baseline local <code>board_cli.rs</code> / <code>board_records_e2e</code> wire/storage references exist today; no cold-start M2 <code>/mcp/workspace</code> <code>board-tools</code> journey script exists yet.</td>
+            <td><ex-badge>Needed · Planned</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Strict Tier 2 Pure Hegel vs Tier 3 Per-Cell Turmoil &amp; Exact Pre-/Post-Image Crash Separation)</summary>
+      <ul>
+        <li><strong>Pure Tier 2 generators &amp; oracle logging (strictly in-memory):</strong> Multi-caller, multi-workspace command generator producing <code>thread_show</code>, all nine <code>R2</code> tools, <code>thread_post</code>, <code>request_status</code>, <code>thread_create</code>, <code>thread_join</code>, <code>area_list</code>, Workspace+Thread <code>inbox_fetch</code>/<code>inbox_acknowledge</code>, work-log entries, and all <code>R5</code> write families, interleaved with removed legacy inputs, caller-supplied vs omitted request IDs, conflicting payloads, and <code>RouterNotReady</code> states. Runs strictly against an in-memory domain model and an <strong>independently written pure spec oracle (zero production helper or SQL-view imports)</strong>, recording generator seeds and independently tabulated expected response, exact effects, and state at every step.</li>
+        <li><strong>Structural compound rules (zero <code>assume()</code> starvation):</strong> High-value compound races are built structurally from oracle state: (a) <code>thread_post</code> queued in outbox while author and peer both read <code>post_list</code> AND <code>thread_show</code> (author sees exact <code>R9</code> pending entry on both; peer gets <code>NotFound</code> on <code>request_status</code> and zero pending row on both reads), (b) same request ID submitted twice vs with changed body (<code>Conflict</code>), (c) settlement arriving while a newer outbox post for the same thread is still pending (settled post clears on both <code>post_list</code> and <code>thread_show</code>; newer pending post remains visible once with exact ID), (d) Workspace+Thread inbox ack through position <code>P</code> racing concurrent arrival at <code>P+1</code>.</li>
+        <li><strong>Pure Tier 2 run-level coverage floors (in-memory only):</strong> Minimum <code>&gt;= 300</code> sequences with nonzero per-cell assertion floors requiring every <code>R1</code>–<code>R5</code> tool to execute both accepted and refused paths AND requiring nonzero decisive compound-race hits (outbox-visible + peer-hidden across both <code>post_list</code> &amp; <code>thread_show</code>, settlement-while-newer-pending, <code>P</code>-ack racing <code>P+1</code>, <code>RouterNotReady</code> with <code>caller_lookups == 0</code> and <code>port_submissions == 0</code>). Zero SQLite/DO/network faults are placed in Tier 2.</li>
+        <li><strong>Tier 3 independent per-cell floors &amp; exact pre-/post-image crash discipline (strictly separated from Tier 2):</strong> Simulator and real-host denominators are strictly independent, and a scenario is counted <strong>only after its planned barrier and deciding assertion have executed</strong>: (a) <strong><code>Turmoil</code> simulator cells</strong> (driving the real production <code>MessageFront</code> / outbox custody / <code>R9</code> overlay path): <code>&gt;= 5</code> assertion-bearing hits per cell across <code>{link_drop_before_send, reply_lost_after_commit, duplicate_submit, out_of_order_settle, central_refusal, 15m_expiry}</code> for <code>V3</code>; (b) <strong>Real-host storage/crash cells (explicit valid <code>(check, operation_family, store_owner, participating_central_host, fault_cut)</code> tuples — zero invalid cross-check Cartesian cells):</strong> <code>&gt;= 3</code> assertion-bearing hits per valid tuple across <code>fault_cut ∈ {mid_write_fault, pre_commit_SIGKILL, post_commit_reply_withheld_SIGKILL}</code> (recording which local <code>workerd</code> process owns the persistent DO store and explicitly reporting hosted-eviction limits separately, since simulated DO restart is not real <code>workerd</code> process death): <strong><code>V3</code></strong> → <code>outbox_enqueue_and_R9_overlay</code> (store owner: Mac Router local SQLite outbox writer; participating Central host: N/A Mac-local for enqueue, both <code>Tokio+SQLite</code> and persistent local <code>Workerd DO/SQLite</code> for settlement clearing) AND <code>thread_post_settlement</code> (store owner: Central workspace store writer; participating Central host ∈ <code>{Tokio+SQLite, persistent local Workerd DO/SQLite}</code>); <strong><code>V4</code></strong> → <code>thread_create</code>, <code>thread_join</code>, <code>inbox_acknowledge</code> (Workspace + Thread scopes), and aligned <code>work_log</code> write (store owner: Central workspace store writer; participating Central host ∈ <code>{Tokio+SQLite, persistent local Workerd DO/SQLite}</code>); <strong><code>V5</code></strong> → all 8 remaining <code>/mcp/workspace</code> write families (<code>area_*</code>, <code>project_*</code>, <code>deliverable_*</code>, <code>issue_*</code>, <code>role_*</code>, <code>dependency_*</code>, <code>backlog_*</code>, <code>reference_*</code>; store owner: Central workspace store writer; participating Central host ∈ <code>{Tokio+SQLite, persistent local Workerd DO/SQLite}</code>). Pre-commit <code>SIGKILL</code> stops at an explicit barrier after a dependent write and before commit, proves independent OS exit of the actual owning writer process (no orderly shutdown, no surviving child writer), performs a <strong>first read-only same-root reopen BEFORE retry or recovery</strong> asserting exact <strong>pre-image</strong> rows/identities/debts, then verifies retry converges once; post-commit <code>SIGKILL</code> stops at a durable commit barrier with reply withheld, proves independent OS exit of the actual owning writer process, asserts exact complete <strong>post-image</strong> rows/identities/debts on first read-only same-root reopen BEFORE retry, then verifies retry returns the settled outcome once with zero duplication.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate in isolated scratch: (1) perform an early caller lookup while still returning <code>RouterNotReady</code> and <code>0</code> port submissions (<code>V1</code>), (2) silently ignore a removed legacy flag instead of returning <code>RemovedInput</code> (<code>V1</code>, <code>V2</code>), (3) expose another session's <code>R9</code> pending overlay on <code>post_list</code> or <code>thread_show</code>, or emit duplicate post after settlement (<code>V3</code>), (4) advance inbox ack cursor past newer unread items or drop work-log tag validation (<code>V4</code>), (5) mount a board write tool on <code>/mcp/session</code> or split a multi-row write across non-atomic commits caught by Tier 3 mid-write / pre-commit <code>SIGKILL</code> exact pre-image check, or drop durable commit caught by post-commit <code>SIGKILL</code> exact post-image check (<code>V4</code>, <code>V5</code>); verify each named check turns red and restores green on revert.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N1</code>), rule (<code>R1</code>–<code>R5</code>), realization (<code>M1</code>–<code>M5</code>), and planned check (<code>V1</code>–<code>V5</code>) from <code>board-tools/design.ts</code> (<strong>5 exact local check-to-rule pairs, 0 extras</strong>) is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule, Need &amp; Realization</th>
+            <th scope="col">Planned Check &amp; Deliverable</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>N1</strong>; realized by <strong>M1</strong>; governed by <code>initiative/D87</code>)<br><code>thread_show</code> routes MCP and CLI reads through <code>CentralToolPort</code></td>
+            <td><strong>V1</strong> (<code>DEL-01</code>)</td>
+            <td>T1, T2, T4, T5</td>
+            <td><code>CentralToolPort</code> contract + readiness-before-caller-lookup precedence (counting both lookup calls and port submissions at their actual boundaries) + removed-input literal list (<code>includeRedacted</code>, <code>projectId</code>, <code>project</code>, <code>protocolVersion</code>).</td>
+            <td>Admitted <code>thread_show</code> on served <code>/mcp/workspace</code> and compiled CLI submits one identical <code>Workspace Show</code> request with <code>workspaceId</code> and renders identical thread text and entity IDs; when Router reports <code>RouterNotReady</code> before an unknown caller calls <code>thread_show</code>, service returns <code>RouterNotReady</code> with <strong>both counters verified zero at the actual lookup and port boundaries</strong> (<code>caller_lookups == 0</code> AND <code>port_submissions == 0</code>); removed legacy inputs return typed <code>RemovedInput</code> on MCP and fail CLI parsing with zero requests sent.</td>
+            <td>Perform an early caller lookup while still returning <code>RouterNotReady</code> and <code>0</code> port submissions, silently ignore a removed legacy input instead of returning <code>RemovedInput</code>, or diverge MCP vs CLI rendered thread content: <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="done">DEL-01 Accepted (58c1f45fe · PR #477)</ex-badge> Joined live Host + real link + two-Mac journey remains open in Tier 4/5.</td>
+          </tr>
+          <tr>
+            <td><strong>R2</strong> (serves <strong>N1</strong>; realized by <strong>M2</strong>; governed by <code>initiative/D79</code>, <code>initiative/D87</code>)<br>Nine read, list, search, resolve, leave, work-trail, and workspace tools reuse <code>CentralToolPort</code></td>
+            <td><strong>V2</strong> (<code>DEL-02</code>)</td>
+            <td>T1, T2, T4, T5</td>
+            <td>Independent pure 9-tool request/pagination/renderer oracle (<code>project_show</code>, <code>post_show</code>, <code>thread_list</code>, <code>post_list</code>, <code>post_search</code>, <code>work_trail_show</code>, <code>workspace_list</code>, <code>thread_resolve</code>, <code>thread_leave</code>) + injected-clock UUIDv7 minting spec.</td>
+            <td>All seven read/list/search tools submit exact <code>WorkspaceOperation</code> payloads and format exact item IDs, contents, and pagination cursors identically across served MCP and compiled CLI; <code>thread_resolve</code> and <code>thread_leave</code> pass caller-supplied request IDs unchanged and mint clock-driven UUIDv7 IDs when omitted; removed legacy flags emit identical <code>RemovedInput</code> with zero Central calls.</td>
+            <td>Drop pagination cursor or item fields between MCP and CLI, overwrite caller-supplied request ID, mint wall-clock instead of injected-clock UUIDv7, or pass a removed flag through to Central: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Shipped slice (PR #480); DEL-02 ACC open</ex-badge> Independent Verifier/Reviewer gate and live link E2E remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>R3</strong> (serves <strong>N1</strong>; realized by <strong>M3</strong>; governed by <code>initiative/D87</code>)<br><code>thread_post</code>, <code>request_status</code>, and <code>R9</code> pending overlay expose in-flight board writes</td>
+            <td><strong>V3</strong> (<code>DEL-03</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Independent pure <code>R9</code> overlay &amp; <code>request_status</code> state-machine oracle (covering both <code>post_list</code> and <code>thread_show</code> for author vs peer) + <code>Turmoil</code> link-drop/out-of-order settlement contract + exact pre-/post-image crash oracle.</td>
+            <td>While link is down, accepted <code>thread_post</code> returns pending receipt, <code>request_status</code> reports exact pending outbox state for authoring session only (peer receives <code>RequestStatus::NotFound</code>), and author's reads on <strong>BOTH <code>post_list</code> AND <code>thread_show</code></strong> display exact <code>R9</code> pending overlay entry (absent from peer's <code>post_list</code> and <code>thread_show</code>); after reconnect and Central confirmation (including duplicate submissions and out-of-order confirmations in Tier 3 <code>Turmoil</code> driving <code>MessageFront</code> / outbox custody), <code>request_status</code> settles to exact Central answer payload and overlay clears on both <code>post_list</code> and <code>thread_show</code> with exact settled list contents and zero duplicate posts; offline/expired/refused writes report exact typed refusal/expiry reason with zero silent drop; pre-/post-commit <code>SIGKILL</code> checks on the Mac local outbox writer (for outbox enqueue/overlay) and on both Central hosts (for <code>thread_post</code> settlement) confirm exact pre-image vs exact post-image on first read-only reopen before retry.</td>
+            <td>Leak pending overlay on <code>post_list</code> or <code>thread_show</code> or leak <code>request_status</code> to another session, omit pending entry from <code>thread_show</code>, emit duplicate post after settlement, omit refusal/expiry payload on failed write, or lose/corrupt outbox state across pre-/post-commit <code>SIGKILL</code>: Tier 2 Hegel / Tier 3 Turmoil / real-host <code>V3</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Bounded local Tokio source on main (28d8344ea · PR #480); DEL-03 receipt &amp; ACC open</ex-badge> PR #480 ships <code>outbox_overlay_case.rs</code> &amp; <code>stack_fixture.rs</code> (real Tokio Central fixture, author-only overlay on <code>post_list</code> &amp; <code>thread_show</code>, peer <code>NotFound</code>, clearing on settle, plus offline/refused/unsent-write sources); formal Verifier receipt, <code>Turmoil</code>, full wrong-build suite, Workerd/dual-host crash parity, and two-Mac staging stay open.</td>
+          </tr>
+          <tr>
+            <td><strong>R4</strong> (serves <strong>N1</strong>; realized by <strong>M4</strong>; governed by <code>D1</code>, <code>D2</code>, <code>initiative/D87</code>)<br><code>thread_create</code>, <code>thread_join</code>, <code>area_list</code>, Workspace+Thread inbox tools on <code>/mcp/workspace</code>, and work-log alignment</td>
+            <td><strong>V4</strong> (<code>DEL-04</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Option 2A Workspace+Thread inbox cursor contract + 20 November work-log tag/schema spec + dual-host exact pre-/post-image crash-recovery oracle.</td>
+            <td>Agent lists areas, creates a thread, joins it via <code>/mcp/workspace</code> and CLI, and immediately succeeds on <code>thread_post</code> with matching entity IDs; <code>inbox_fetch</code>/<code>inbox_acknowledge</code> on both Workspace and Thread scopes page unread items cleanly and advance cursor strictly through position <code>P</code> without hiding items after <code>P</code>; aligned work-log writes validate tags and read back identically on MCP and CLI; Tier 3 per-cell mid-write fault, pre-commit <code>SIGKILL</code> (exact pre-image on first read-only reopen before retry), and post-commit reply-withheld <code>SIGKILL</code> (exact complete post-image on first read-only reopen before retry, then single-effect retry convergence) pass on both Tokio+SQLite and persistent local Workerd DO/SQLite.</td>
+            <td>Acknowledge through <code>P</code> and drop unread item <code>P+1</code>, accept invalid work-log tag, diverge MCP vs CLI readback, commit partial thread-without-membership on pre-commit <code>SIGKILL</code>, or lose a committed write on post-commit <code>SIGKILL</code>: <code>V4</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Partial code on main (PR #480, #483); DEL-04 ACC open</ex-badge> Dual-host exact pre-/post-image crash/reopen and formal <code>V4</code> acceptance remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>R5</strong> (serves <strong>N1</strong>; realized by <strong>M5</strong>; governed by <code>D2</code>, <code>mac-cutover/D35</code>)<br>Remaining Central board write operations wire through <code>/mcp/workspace</code> and <code>switchboard-workspace-ports</code></td>
+            <td><strong>V5</strong> (<code>DEL-05</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Central <code>WorkspaceOperation</code> schema &amp; validation oracle for all 8 write families (<code>area_*</code>, <code>project_*</code>, <code>deliverable_*</code>, <code>issue_*</code>, <code>role_*</code>, <code>dependency_*</code>, <code>backlog_*</code>, <code>reference_*</code>) + acyclic crate-graph rule + per-family exact pre-/post-image crash oracle.</td>
+            <td>All 8 write families submit typed <code>WorkspaceOperation</code> through <code>switchboard-workspace-ports</code> over <code>/mcp/workspace</code> and unified CLI, return identical structured payloads (exact IDs, fields) and typed refusals on invalid writes across MCP and CLI, satisfy per-family Tier 3 mid-write fault, pre-commit <code>SIGKILL</code> (exact pre-image on first read-only reopen before retry), and post-commit reply-withheld <code>SIGKILL</code> (exact complete post-image on first read-only reopen before retry, then single-effect retry) on both Tokio+SQLite and persistent local Workerd DO/SQLite, and pass dependency/endpoint checks confirming zero dependency on <code>collaboration-protocol</code> and zero exposure on <code>/mcp/session</code> or <code>/mcp/coordination</code>.</td>
+            <td>Expose any board write tool on <code>/mcp/session</code> or <code>/mcp/coordination</code>, add a dependency edge to <code>collaboration-protocol</code>, bypass Central validation on one write family, leave partial rows on pre-commit <code>SIGKILL</code>, or lose committed rows on post-commit <code>SIGKILL</code>: <code>V5</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Slice 1 shipped (710d0a60d · PR #494); DEL-05 ACC open</ex-badge> Remaining families (<code>role_*</code>, <code>dependency_*</code>, <code>backlog_*</code>, <code>reference_*</code>), per-family dual-host crash PBT, and acceptance remain open.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped against <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>. Unbuilt journeys are explicitly marked <strong>Needed · Planned</strong>.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Board journey wire setup &amp; Board records stop/reopen</strong></td>
+            <td><code>crates/agent-collaboration/tests/integration/board_cli.rs</code>, <code>board_records_e2e</code> (<code>references/board-storage.md</code>)</td>
+            <td>Existing local wire/storage baseline; does not yet cover M2 <code>/mcp/workspace</code> split tools, <code>R9</code> pending overlay, or all 8 <code>DEL-05</code> write families.</td>
+            <td>Stops owned local processes and removes owned temp roots.</td>
+            <td><ex-badge tone="note">Existing baseline (pre-M2 scope)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>M2 <code>board-tools</code> cold-start journey</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing cold-start script with <code>--help</code>; readiness via Router <code>/mcp/workspace</code> ServiceManifest v4 health + Central Tokio/Workerd health check</td>
+            <td>Drives real compiled <code>/mcp/workspace</code> and unified CLI cold across <code>R1</code>–<code>R5</code> (<code>thread_show</code>, 9 read/list/resolve/leave tools, <code>thread_post</code> + <code>R9</code> overlay on both <code>post_list</code> &amp; <code>thread_show</code> + <code>request_status</code> across link drop/reconnect, Workspace+Thread inbox fetch/ack, work logs, and <code>DEL-05</code> writes), verifies negative 404/refusal on <code>/mcp/session</code> &amp; <code>/mcp/coordination</code>, and confirms two-Mac (<code>Mac A ↔ Mac B</code>) staging readback.</td>
+            <td>Stops owned Router &amp; Central processes, removes temp SQLite/DO roots, leaves existing production Router untouched (recording qualified executable path, <code>--router-root</code>, <strong>PID + process start time</strong> — never PID alone — paired with a <strong>same-PID / different-birth-time negative control</strong> where a mutated PID-only checker falsely reports unchanged identity and is failed by the negative-control harness while the healthy PID + start-time checker detects replacement), and writes evidence outside Git.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Complete remaining <code>DEL-05</code> write families (<code>role_*</code>, <code>dependency_*</code>, <code>backlog_*</code>, <code>reference_*</code>) + crate-graph, lookup-counter (<code>V1</code>), and endpoint-isolation unit/architecture gates</td>
+            <td>Tier 1</td>
+            <td><code>R1</code>, <code>R5</code> · <code>V1</code>, <code>V5</code></td>
+            <td>Lasting</td>
+            <td>M2 / Mac Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build pure Rust <code>hegeltest</code> suite covering all <code>R1</code>–<code>R5</code> board DTOs, <code>R9</code> pending-overlay merge/dedup/settlement on both <code>post_list</code> &amp; <code>thread_show</code>, inbox cursors, and <code>request_status</code> compound races against an independent pure oracle</td>
+            <td>Tier 2</td>
+            <td><code>R1</code>–<code>R5</code> · <code>V1</code>–<code>V5</code></td>
+            <td>Lasting</td>
+            <td>M2 / Mac Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Collect formal Verifier receipt on PR #480's bounded Tokio overlay tests (<code>outbox_overlay_case.rs</code>), build Tier 3 <code>Turmoil</code> link-drop/reconnect/out-of-order settlement suite driving <code>MessageFront</code> / <code>R9</code> overlay (<code>V3</code>), AND build valid owned-writer per-cell mid-write + exact pre-/post-image <code>SIGKILL</code> reopen proofs (<code>V3</code> Mac outbox + Central <code>thread_post</code> settlement; <code>V4</code> &amp; <code>V5</code> Central dual-host <code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code> write families)</td>
+            <td>Tier 3</td>
+            <td><code>R3</code>, <code>R4</code>, <code>R5</code> · <code>V3</code>, <code>V4</code>, <code>V5</code></td>
+            <td>Lasting</td>
+            <td>M2 / Central &amp; Mac Leads / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Run real compiled <code>/mcp/workspace</code> + unified CLI E2E and two-Mac (<code>Mac A ↔ Mac B</code>) staging readback + register lasting cold-start M2 <code>board-tools</code> journey in <code>verify-codex-router/SKILL.md</code></td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>N1</code>, <code>R1</code>–<code>R5</code> · <code>V1</code>–<code>V5</code></td>
+            <td>Lasting</td>
+            <td>Cross-Family Verifier + M2 Lead / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>4 / 5</code> deliverables unaccepted (<code>DEL-02</code>–<code>DEL-05</code>)</td>
+            <td>Only <code>DEL-01</code> (<code>58c1f45fe</code>, PR #477) has formal Lead acceptance; slices shipped in PRs #480, #483, and #494 still await full <code>DEL-02</code>–<code>DEL-05</code> completion, independent Verifier/Reviewer receipts, and acceptance.</td>
+            <td>M2 Lead + Cross-Family Verifier</td>
+          </tr>
+          <tr>
+            <td><code>DEL-03</code> <code>R9</code> pending overlay: formal receipt, <code>Turmoil</code> faults, Workerd/dual-host, and two-Mac staging</td>
+            <td>PR #480 (<code>28d8344ea</code>) shipped bounded local Tokio joined overlay source (<code>outbox_overlay_case.rs</code> &amp; <code>stack_fixture.rs</code> covering <code>post_list</code> &amp; <code>thread_show</code>), but formal Verifier execution receipt, <code>Turmoil</code> link-fault simulation, full wrong-build suite, Workerd/dual-host parity, and two-Mac staging remain open.</td>
+            <td>Mac &amp; Central Leads (<code>DEL-03</code>)</td>
+          </tr>
+          <tr>
+            <td>Valid owned-writer per-cell exact pre-/post-image <code>SIGKILL</code> reopen coverage &amp; hosted DO eviction limits</td>
+            <td>No valid owned-writer crash-and-reopen per-cell suite has run across <code>DEL-03</code> (Mac outbox + Central <code>thread_post</code> settlement), <code>DEL-04</code>, and <code>DEL-05</code> write families on Tokio+SQLite and persistent local Workerd DO/SQLite; local Workerd process kill does not itself prove Cloudflare hosted DO eviction behavior, which stays a separately reported hosted limit.</td>
+            <td>Central &amp; Mac Leads (<code>DEL-03</code>, <code>DEL-04</code>, <code>DEL-05</code>)</td>
+          </tr>
+          <tr>
+            <td>No cold-start Tier 5 <code>verify-codex-router</code> M2 <code>board-tools</code> script or two-Mac staging receipt</td>
+            <td>Planned journey has not been authored or driven cold against compiled <code>/mcp/workspace</code> and staging Central yet.</td>
+            <td>Verifier + M2 Lead</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

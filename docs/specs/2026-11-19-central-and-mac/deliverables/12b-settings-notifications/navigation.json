@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "Home", "href": "index.html", "icon": "folder" },
+    { "id": "verification", "title": "Verification design", "href": "verification-design.html", "icon": "test-tube" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Apply a settings snapshot", "description": "Planned Hegel and Turmoil checks for the settings machine.", "icon": "test-tube", "target": { "page": "verification", "fragment": "state-machines" } }
+  ]
+}

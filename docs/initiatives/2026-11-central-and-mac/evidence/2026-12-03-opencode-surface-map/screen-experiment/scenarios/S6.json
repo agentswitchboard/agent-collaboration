@@ -1,0 +1,243 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "I need to run a command."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "I need to run a command."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_perm",
+          "name": "shell"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_perm",
+          "input": {
+            "command": "echo hello > src/example.txt",
+            "description": "Write a file"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "permission.asked",
+        "data": {
+          "id": "per_exp0001",
+          "sessionID": "ses_exp0001",
+          "action": "shell",
+          "resources": [
+            "echo hello > src/example.txt"
+          ],
+          "save": [
+            "echo *"
+          ],
+          "source": {
+            "type": "tool",
+            "messageID": "msg_0002_asst",
+            "id": "call_shell_perm"
+          }
+        }
+      }
+    },
+    {
+      "capture": "1-permission-prompt"
+    },
+    {
+      "keys": [
+        "Enter"
+      ]
+    },
+    {
+      "waitForRequest": {
+        "method": "POST",
+        "path": "/permission/.*/reply$"
+      },
+      "timeout": 5000
+    },
+    {
+      "capture": "2-after-enter"
+    },
+    {
+      "event": {
+        "type": "permission.replied",
+        "data": {
+          "sessionID": "ses_exp0001",
+          "requestID": "per_exp0001",
+          "reply": "once"
+        }
+      }
+    },
+    {
+      "capture": "3-after-permission-replied"
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_perm",
+          "content": [
+            {
+              "type": "text",
+              "text": "(no output)"
+            }
+          ],
+          "metadata": {
+            "status": "exited",
+            "truncated": false,
+            "exit": 0
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "form.created",
+        "location": "$LOCATION",
+        "data": {
+          "form": {
+            "id": "frm_exp0001",
+            "sessionID": "ses_exp0001",
+            "title": "Choose a target",
+            "fields": [
+              {
+                "key": "target",
+                "type": "string",
+                "title": "Which folder should I check?",
+                "required": true,
+                "options": [
+                  {
+                    "value": "src",
+                    "label": "src",
+                    "description": "Source folder"
+                  },
+                  {
+                    "value": "test",
+                    "label": "test",
+                    "description": "Test folder"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "capture": "4-form-prompt"
+    },
+    {
+      "keys": [
+        "Enter"
+      ]
+    },
+    {
+      "waitForRequest": {
+        "method": "POST",
+        "path": "/form/.*/reply$"
+      },
+      "timeout": 3000
+    },
+    {
+      "capture": "5-after-first-enter"
+    },
+    {
+      "keys": [
+        "Enter"
+      ]
+    },
+    {
+      "waitForRequest": {
+        "method": "POST",
+        "path": "/form/.*/reply$"
+      },
+      "timeout": 3000
+    },
+    {
+      "capture": "6-after-second-enter"
+    },
+    {
+      "event": {
+        "type": "form.replied",
+        "data": {
+          "id": "frm_exp0001",
+          "sessionID": "ses_exp0001",
+          "answer": {
+            "target": "src"
+          }
+        }
+      }
+    },
+    {
+      "capture": "7-after-form-replied"
+    }
+  ],
+  "name": "S6",
+  "sessionID": "ses_exp0001"
+}

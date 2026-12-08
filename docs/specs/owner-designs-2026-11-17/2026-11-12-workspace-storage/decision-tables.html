@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Decision: approve the tables · Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Decided: the tables</h1>
+<p><strong>The decision:</strong> may B build these tables as written? Your rule is that new databases and tables need your approval, and B's rules slice can't start without them. Everything you decided today is now in them. This page shows what's there, what changed today, and the few details I chose myself.</p>
+
+<h2 id="t-workspace">The workspace store (one per workspace)</h2>
+<p>This holds all of a workspace's work. Central writes it; the store only stores (R23).</p>
+<ex-mermaid id="t-ws-er" label="Workspace store: how the work tables relate"><script type="text/plain">
+erDiagram
+  AREAS ||--o{ PROJECTS : has
+  AREAS ||--o{ THREADS : has
+  AREAS ||--o{ BACKLOG_ITEMS : has
+  PROJECTS ||--o{ PROJECT_ROLES : "lead, advisor"
+  PROJECTS ||--o{ DELIVERABLES : has
+  PROJECTS ||--o{ WORK_LOG_ENTRIES : has
+  DELIVERABLES ||--o{ ISSUES : has
+  DELIVERABLES ||--o{ DELIVERABLE_ROLES : "implementer, verifier, reviewer"
+  DELIVERABLES ||--o{ DELIVERABLE_DEPENDENCIES : "blocks"
+  THREADS ||--o{ THREAD_MEMBERS : "participants, observers"
+  THREADS ||--o{ POSTS : has
+  INITIATIVES }o--o{ PROJECTS : "via item_references"
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Table</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td><code>areas</code></td><td>the areas of the workspace (they replace boards)</td></tr>
+<tr><td><code>projects</code></td><td>a project in one area, with <code>status</code></td></tr>
+<tr><td><code>initiatives</code></td><td>name, description, <code>status</code>; its projects are linked through references</td></tr>
+<tr><td><code>project_roles</code></td><td>who holds lead (exactly one) and advisor (at most one)</td></tr>
+<tr><td><code>deliverables</code></td><td>a deliverable in one project. <strong>No status column</strong>: its status is computed from its issues.</td></tr>
+<tr><td><code>deliverable_roles</code></td><td>who holds implementer, verifier, reviewer</td></tr>
+<tr><td><code>deliverable_dependencies</code></td><td>deliverable A blocks deliverable B (its own table, as you chose)</td></tr>
+<tr><td><code>issues</code></td><td>title and <code>status</code>, in exactly one deliverable; no issue links</td></tr>
+<tr><td><code>threads</code>, <code>thread_members</code>, <code>posts</code></td><td>conversations in an area; participants post, observers only follow</td></tr>
+<tr><td><code>work_log_entries</code>, <code>work_log_tags</code></td><td>a project's work log</td></tr>
+<tr><td><code>backlog_items</code></td><td>an area's backlog: title, description; anyone edits</td></tr>
+<tr><td><code>item_references</code>, <code>links</code></td><td>references between items inside the workspace, and external URLs, kept apart</td></tr>
+<tr><td><code>changes</code>, <code>read_marks</code></td><td>the ordered change log and each reader's place in it (the inbox)</td></tr>
+<tr><td><code>request_log</code></td><td><strong>Stops double writes.</strong> An agent posts, the connection drops before it hears back, and it sends the same request again. Central finds the request id here and returns the first answer instead of posting twice. Rows are kept 24 hours. The same id with different content is refused (R31).</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="t-central">The central database (one per organization)</h2>
+<p>This holds who and what is connected, plus messages and timers.</p>
+<ex-mermaid id="t-c-er" label="Central database: machines, workspaces, messages and timers"><script type="text/plain">
+erDiagram
+  MACHINES ||--o{ MACHINE_CREDENTIALS : has
+  MACHINES ||--o{ MACHINE_APPROVALS : approved_by
+  MACHINES ||--o{ MESSAGES : "target of"
+  WORKSPACES ||--|| WORKSPACE_DRAINS : "notification drain"
+  NOTIFICATION_WINDOWS ||--o{ NOTIFICATION_WINDOW_ITEMS : collects
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Table</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td><code>organization_*</code> (five tables)</td><td>sign-in and authorization records, carried over unchanged from B2's organization layer</td></tr>
+<tr><td><code>machines</code>, <code>machine_credentials</code>, <code>machine_approvals</code></td><td>each Mac, its credential, and which workspaces it may use</td></tr>
+<tr><td><code>actor_identities</code></td><td>who did something, an agent session, a Router part or you: one row per identity for the whole organization. Workspace rows hold its id. <strong>You decided this today: central only.</strong></td></tr>
+<tr><td><code>workspaces</code></td><td><strong>The list of workspaces</strong>: id, name, active or archived. Central uses it to know which workspaces exist and which store to send a request to; <code>machines.allowed_workspaces</code> refers to it.</td></tr>
+<tr><td><code>workspace_drains</code></td><td><strong>A bookmark for notifications.</strong> Every write in a workspace adds a row to that workspace's change log, numbered in order. Central reads new changes from the log and turns them into notices for the agents following that thread. This row records how far it got (<code>drained_through_position</code>) and when it's due to read again (<code>drain_due_at</code>). Without it, after a restart central wouldn't know which changes already became notices, so it would send them again or skip some.</td></tr>
+<tr><td><code>messages</code></td><td>every message, written once, queued until the target Mac acknowledges it (R9)</td></tr>
+<tr><td><code>notification_windows</code>, <code>notification_window_items</code></td><td>batched notices (15-minute windows)</td></tr>
+<tr><td><code>wakes</code>, <code>automations</code></td><td>scheduled wakes and recurring automations, all run by central</td></tr>
+<tr><td><code>request_log</code></td><td>the replay record for central's own writes</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="t-changes">What changed today, from your answers</h2>
+<ul>
+<li><code>tasks</code> are now <code>issues</code>; the issue-links table is gone; <code>dropped_reason</code> is gone.</li>
+<li><code>status</code> on issues, projects and initiatives holds backlog, open, on hold or closed. The deliverable's state column is gone, because its status is computed.</li>
+<li>Initiatives gain <code>status</code>; they have no "goal" or "done-when".</li>
+<li>Role columns hold only the fixed role names.</li>
+</ul>
+
+<h2 id="t-mine">Details I chose (tell me if any are wrong)</h2>
+<ul>
+<li>Status and role values are stored as text and checked by Rust enums, both when written and when read. There are no CHECK constraints, per your rule that CHECK is only for booleans, so adding a value later needs no table rebuild.</li>
+<li>Every table has a UUIDv7 primary key and <code>created_at</code>/<code>updated_at</code>, per AGENTS.md.</li>
+<li>The column is named <code>status</code> on all three tables, to match the one <code>WorkStatus</code> type.</li>
+</ul>
+<p><strong>My recommendation:</strong> approve. <strong>If you wait:</strong> B's rules slice can't start; nothing else is blocked.</p>
+<p>The full table definitions are in <a href="program-design.html#schemas">Program Design: the tables</a>.</p>
+
+<h2 id="t-actors">Decided: where actor identities live</h2>
+<p><strong>Your question:</strong> why is <code>actor_identities</code> in the workspace store instead of central? Your decision 30 was only the rename ("call it actor_identity to make it more clear"). Putting a copy in each workspace was my design choice, and you never decided it.</p>
+<p><strong>Who someone is</strong> (an agent session, a Router part or you) <strong>is already central's truth</strong>: sign-in, machines and people live there. The workspace table is a local handle so that rows like <code>posts.author</code> and <code>project_roles.holder</code> can have a real foreign key inside the workspace's own database.</p>
+<ex-mermaid id="t-actor-today" label="Today's design: identity in central, plus a copy per workspace"><script type="text/plain">
+flowchart LR
+  subgraph Central["central database"]
+    Who[identities: sessions, Router parts, people]
+  end
+  subgraph WS1["workspace store A"]
+    A1[actor_identities row] --> P1[posts.author, roles.holder ...]
+  end
+  subgraph WS2["workspace store B"]
+    A2[another actor_identities row, same session] --> P2[posts.author ...]
+  end
+  Who -. copied on first action .-> A1
+  Who -. copied on first action .-> A2
+</script></ex-mermaid>
+<ex-compare label="Where actor identities live" data-width="canvas">
+  <section id="act-a" label="(a) Keep a copy per workspace" icon="database">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p><p>As above.</p></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Every author, holder and creator column is a real foreign key inside the store. A workspace is self-contained: export it, and its actors come with it.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>The same session is copied into every workspace it touches. Core has to create that row on first action. Who someone is ends up stored twice.</p></section>
+  </section>
+  <section id="act-b" label="(b) Central only; workspaces store the id" icon="key">
+    <section data-compare-row="picture"><p><strong>Picture</strong></p>
+<ex-mermaid id="t-actor-b" label="Option b: one identity in central; workspace rows just hold its id"><script type="text/plain">
+flowchart LR
+  subgraph Central["central database"]
+    Who[identities]
+  end
+  subgraph WS["each workspace store"]
+    P[posts.author, roles.holder ... hold the identity id]
+  end
+  P -. id .-> Who
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>Gains</strong></p><p>One owner for who someone is, and nothing to keep in sync. The workspace store loses a table. Central core already reads central when it runs a rule, so it can check the id there.</p></section>
+    <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Those columns have no foreign key inside the store; core checks the id when it writes. Showing a name means looking the id up in central (core does this when it builds a response). An identity removed from central shows as "unknown" in old posts.</p></section>
+  </section>
+</ex-compare>
+<p><strong>My recommendation: (b).</strong> Who someone is is an organization fact, central already owns it, and one owner per truth beats a foreign key. <strong>If you wait:</strong> the rules slice waits, because this changes several tables.</p>
+<ex-callout title="Decided by you (2026-11-13): (b) central only" tone="note"><p><code>actor_identities</code> moves to the central database. Workspace columns such as <code>posts.author</code> and <code>project_roles.holder</code> hold its id, and core checks the id when it writes. The specification (E7) and the Program Design tables are updated.</p></ex-callout>
+
+<h2 id="t-replay">Decided: how central recognises a retried write</h2>
+<p><strong>The question:</strong> an agent asks for a write, the answer gets lost, and its tool sends the same request again. How does central know not to do it twice? Your idea: we already use UUIDv7, so the caller (the CLI or MCP tool) mints the new entity's id, and that id <em>is</em> the request id.</p>
+<ex-mermaid id="t-replay-flow" label="A retry after a lost answer, with the entity id as the request id"><script type="text/plain">
+sequenceDiagram
+  participant T as CLI / MCP tool
+  participant C as central
+  T->>C: create post, post_id P (minted by the tool)
+  C->>C: insert post P
+  C--xT: answer lost
+  T->>C: same create, same post_id P
+  C->>C: P already exists from this caller with the same content
+  C-->>T: return post P (no second post)
+</script></ex-mermaid>
+<ex-compare label="How retries are recognised" data-width="canvas">
+  <section id="rp-entity" label="Your idea: the entity id is the request id" icon="key">
+    <section data-compare-row="how"><p><strong>How</strong></p><p>The tool mints the new row's UUIDv7. A retry inserts the same primary key, and central returns the existing row after checking that the caller and content match.</p></section>
+    <section data-compare-row="pros"><p><strong>Pros</strong></p>
+      <ul>
+        <li>No extra table and nothing to prune.</li>
+        <li>One id instead of two.</li>
+        <li>The agent knows its post's id even if the answer is lost.</li>
+        <li>Easy to explain.</li>
+      </ul></section>
+    <section data-compare-row="cons"><p><strong>Cons</strong></p>
+      <ul>
+        <li>Updates and deletes get no id to collide with, so every one must be repeat-safe ("set to X", "remove if present"). That's a rule for every future write.</li>
+        <li>A retry returns the row as it is now, which could differ from the first answer if it was edited in between. That's rare.</li>
+        <li>Central must check every caller-minted id: is it v7, is it unused or the same request, and does it come from the same caller.</li>
+        <li>Ids come from many Macs' clocks, so nothing may sort by id. Order comes from the change log.</li>
+      </ul></section>
+  </section>
+  <section id="rp-ledger" label="A ledger table (the design before)" icon="database">
+    <section data-compare-row="how"><p><strong>How</strong></p><p>Each write saves <code>(request_id, answer)</code> in <code>request_log</code>; rows are pruned after 24 hours.</p></section>
+    <section data-compare-row="pros"><p><strong>Pros</strong></p><p>One mechanism for every kind of write, which returns the exact first answer. Rules never think about retries.</p></section>
+    <section data-compare-row="cons"><p><strong>Cons</strong></p><p>An extra table in each database, a prune, and two ids per create.</p></section>
+  </section>
+</ex-compare>
+<ex-callout title="Decided by you (2026-11-13): keep the request-id table, cleaned up" tone="note"><p>Your words: "i think separate request id table that's cleaned up is good". <code>request_log</code> stays in the workspace store and in central. The caller mints a request id (UUIDv7) for each write and reuses it only to retry that write. Central returns the stored first answer for a retry and prunes rows after 24 hours. Entity ids stay central-minted, and updates need no special repeat rule. The specification (R31) and the Program Design already describe this, so nothing changes in them.</p></ex-callout>
+
+<h2 id="t-approve">Approved: the tables</h2>
+<ex-callout title="Approved by you (2026-11-13)" tone="note"><p>Your words: "applied_requests → request_log … other than that approved". The tables are approved as written, with the ledger renamed <code>request_log</code> in both databases. Each <code>request_log</code> row holds the request id, the caller, a hash of what was asked (not the request itself), the short answer that was returned, and its timestamps. B's rules slice can build them.</p></ex-callout>
+</ex-document>
+</body>
+</html>

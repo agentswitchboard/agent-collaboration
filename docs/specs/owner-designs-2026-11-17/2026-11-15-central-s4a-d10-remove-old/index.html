@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S4a-d10 · home</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="ex-design-collection" content="1:7d58deadbbd760e3948027b30cc1cdff98c4cdc143746fabf13083ea810273ba"></head>
+<body>
+<ex-nav for="doc">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Home</a>
+    <a href="audit.html">1 · Audit</a>
+    <a href="requirements.html">2 · Requirements</a>
+    <a href="specification.html">3 · Specification</a>
+    <a href="program-design.html">4 · Program Design</a>
+    <a href="verification.html">5 · Verification Design</a>
+    <a href="plan.html">6 · Plan</a>
+    <a href="decisions.html">7 · Decisions</a>
+    <a href="inventory.html">8 · Inventory</a>
+  </nav>
+</ex-nav>
+<ex-document id="doc">
+<h1>S4a-d10 · Remove what central replaces: home</h1>
+<p><strong>What it delivers:</strong> Remove central's old <code>wakes</code> table, the wake code in <code>on_alarm</code>/<code>central_timers.rs</code> and <code>StepDriver</code>. The Mac's wake tables, local worker and remote-wake fleet mail are removed later, only once S2 and S3 deliver wakes live.</p>
+<p><strong>Size:</strong> about 2 hours for the Implementer and Verifier pair. <strong>Gate:</strong> Every check from d1–d9 is still green on both hosts, and nothing refers to the removed code.</p>
+<ex-mermaid data-width="canvas" id="roles-pic" label="Who does what in this deliverable"><script type="text/plain">
+flowchart TB
+  I["Implementer builds<br/>(2–4 hours)"] --> V["Verifier runs the gate<br/>on both hosts"]
+  V --> G{"Gate passes?"}
+  G -- "no" --> I
+  G -- "yes" --> L["Lead accepts against the map"]
+  L --> R["Independent reviewer checks<br/>your words and design"]
+  R -- "differences" --> I
+  R -- "none" --> N["Next deliverable may start"]
+  classDef go fill:#1f6f43,stroke:#2e9e60,color:#ffffff
+  class N go
+</script></ex-mermaid>
+<p>Part of <a href="../2026-11-15-central-s4a-wakes/index.html">S4a · Wakes</a>; its order is in <a href="../2026-11-15-central-s4a-wakes/plan.html#build-order">the build order</a>. Start with the <a href="audit.html">Audit</a>.</p>
+</ex-document>
+<script type="application/json" data-ex-design-collection>
+{"version":1,"identity":"7d58deadbbd760e3948027b30cc1cdff98c4cdc143746fabf13083ea810273ba","records":[{"record":{"kind":"need","id":"U18","title":"Wakes deliver ordinary messages, once or repeating","capability":"wakes","bodyRef":"u18-body","summaryRef":"u18-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u18\">U18 · Wakes deliver ordinary messages, once or repeating\u003c/h3>\u003cp id=\"u18-summary\">A wake delivers an ordinary message to an existing session, once or on repeat, such as every ten minutes for two hours, using the normal message content, sender, recipient and auto, steer or queue behaviour.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>S24\u003c/td>\u003ctd>\"Wake-up calls deliver ordinary messages to existing threads, once or repeatedly, including bounded monitoring such as every ten minutes for two hours …\"\u003c/td>\u003ctd>2026-09-07-scheduled-agent-workflows-requirements.md S24\u003c/td>\u003c/tr>\u003ctr>\u003ctd>U15\u003c/td>\u003ctd>\"central has to send automated messages; we do not have to chase to the machine for cancel\"\u003c/td>\u003ctd>2026-11-02 automations.md:12\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"A wake delivers an ordinary message to an existing session, once or on repeat, such as every ten minutes for two hours, using the normal message content, sender, recipient and auto, steer or queue behaviour."},{"record":{"kind":"specification","id":"R14","title":"Central only, the same on both hosts","needs":["U18"],"bodyRef":"r14-body","summaryRef":"r14-summary"},"page":"specification.html","bodyHtml":"\u003ch3 id=\"r14\">R14 · Central only, the same on both hosts\u003c/h3>\u003cp id=\"r14-summary\" data-ex-part=\"rule\">Wakes MUST exist only in central. No Mac keeps a wake store or fires wakes. Every obligation above MUST hold the same on the Cloudflare and the self-hosted Tokio central. Nothing from the old per-Mac store is migrated.\u003c/p>\u003cp>\u003cstrong>Reference:\u003c/strong> owner U14 (\"move automation to central only no migration at all, wakes too\"). \u003cstrong>Serves:\u003c/strong> U18.\u003c/p>","summary":"Wakes MUST exist only in central. No Mac keeps a wake store or fires wakes. Every obligation above MUST hold the same on the Cloudflare and the self-hosted Tokio central. Nothing from the old per-Mac store is migrated."},{"record":{"kind":"program-design","id":"P10","title":"Moving from the Mac, and removing what central replaces","specifications":["R14"],"bodyRef":"p10-body","summaryRef":"p10-summary"},"page":"program-design.html","bodyHtml":"\u003ch3 id=\"p10\">P10 · Moving from the Mac, and removing what central replaces\u003c/h3>\u003cp id=\"p10-summary\">Moving from the Mac, and removing what central replaces.\u003c/p>\u003cp>\u003cstrong>Order:\u003c/strong> (1) your wake tests run against \u003ccode>automation-rules\u003c/code> and against both hosts and fail; (2) the code moves until they pass; (3) the Router sends wakes to central; (4) then the Mac's wake tables, local timing worker, remote-wake fleet mail (\u003ccode>remote_wakes.rs\u003c/code>, \u003ccode>remote_wake_requests\u003c/code>) and central's old \u003ccode>wakes\u003c/code> table are removed. Nothing is migrated (U14): agents set their wakes again. Production is never touched.\u003c/p>","summary":"Moving from the Mac, and removing what central replaces."},{"record":{"kind":"scenario","id":"V14","title":"Central only, both hosts","specifications":["R14"],"bodyRef":"v14-body","summaryRef":"v14-summary"},"page":"verification.html","bodyHtml":"\u003ch3 id=\"v14\">V14 · Central only, both hosts\u003c/h3>\u003cp id=\"v14-summary\">Proven by every check above, run on Cloudflare and on self-hosted Tokio; a schema listing.\u003c/p>\u003cp>\u003cstrong>Passes when:\u003c/strong> Every check passes on both hosts. The schema shows only \u003ccode>automation_\u003c/code> wake tables. No Mac has a wake store.\u003c/p>","summary":"Proven by every check above, run on Cloudflare and on self-hosted Tokio; a schema listing."}]}
+</script></body>
+</html>

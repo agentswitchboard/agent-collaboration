@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Messages: the design and your decisions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>Messages: the design and your decisions</h1>
+    <p>One feature on this page: an agent sends a message to another agent, on the same Mac or the other one. It shows how a message travels, what you have already decided, and the one thing that still needs you. Written by hand on 19 November 2026.</p>
+
+    <ex-callout title="The feature in one paragraph" tone="tldr">
+      <p>Agent A writes a message to Agent B. A's Router holds it for up to a minute, then sends it to central. Central is the only judge: it stores the message and passes it to B's Router. B's Router saves it in its inbox and tells B, in one short line, that a message is waiting. B reads the message from the inbox. If the message cannot reach B's Router within 15 minutes, A is told.</p>
+    </ex-callout>
+
+    <h2 id="trip">The whole trip</h2>
+    <ex-mermaid id="trip-diagram" label="One message from Agent A to Agent B"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent A
+  participant RA as Router on Mac 1
+  participant C as Central
+  participant RB as Router on Mac 2
+  participant B as Agent B
+  A->>RA: send a message to B
+  RA-->>A: it is in the outbox
+  Note over RA: waits for the next minute mark
+  RA->>C: sends it
+  C-->>RA: accepted
+  C->>RB: passes it on at once if Mac 2 is connected
+  RB->>RB: saves it in the inbox
+  RB-->>C: I have it
+  Note over RB: once a minute
+  RB->>B: one short line, you have a message from A
+  B->>RB: read it
+  RB-->>B: the full text
+</script></ex-mermaid>
+    <p>There are three places a message rests on the way: the <strong>outbox</strong> on the sender's Mac, <strong>central</strong>, and the <strong>inbox</strong> on the receiver's Mac. Each hands the message on only after it has saved it.</p>
+
+    <h2 id="decided">What you have already decided</h2>
+    <ex-markdown id="decided-table" label="Decided"><script type="text/markdown">
+| What | Your words | When |
+| --- | --- | --- |
+| Every message goes through central, even between two agents on one Mac | "all messages go through central"; "ok no shortcircuit then. but we need outbox" | 12 and 15 Nov |
+| The sender's Router holds messages in an outbox and sends them together on the minute | "yes i think flushing is an important piece of this"; "'in outbox' is fine" | 15 Nov |
+| Central passes a message on at once; it does not wait for a clock | Option B, "right rough batches is good ... b sounds better" | 14 Nov |
+| The receiver's Router always takes the message into its inbox | "no, it goes to b's inbox" | 15 Nov |
+| If central cannot reach the receiver's Router, it tries again only when that Router reconnects | "a is fine, lets move on" | 15 Nov |
+| After 15 minutes undelivered, the send is cancelled and the sender is told | "15 minutes you can't send in central or machine then tell the sender and cancel send" | 17 Nov |
+| The agent gets a short notice and reads the text from the inbox, not from central | You picked the short notice and wrote "why central isnt this why we have inbox??" | 19 Nov |
+| A message is addressed by machine and session, nothing else | "why we need endpoint with central" | 18 Nov |
+</script></ex-markdown>
+
+    <h2 id="arrival">The last step, where the open decisions are</h2>
+    <p>Everything up to "Router on Mac 2 saves it in the inbox" is settled. You answered two decisions about this step on 19 November: a message never starts a session, and the inbox is cleaned up at 60 days. One smaller decision is open, 1b, about a session that is open but idle.</p>
+    <ex-mermaid id="arrival-diagram" label="From the inbox to the agent"><script type="text/plain">
+flowchart TB
+  inbox[Inbox on Mac 2<br/>has the message] --> open{Is Agent B's<br/>session open?}
+  open -- open and in a turn --> notice[One short line to B,<br/>once a minute]
+  open -- open and idle --> d1[DECISION 1b: does the<br/>notice begin a turn?]
+  open -- not open --> wait[Waits. A message<br/>never starts a session]
+  d1 --> notice
+  wait --> later[Someone else starts B:<br/>a person, a wake,<br/>a schedule]
+  later --> notice
+  notice --> read[B reads the text<br/>from the inbox]
+  read --> clean[Cleaned up 60 days<br/>after it arrived]
+  wait --> clean
+  class d1 slot5
+  class inbox,notice,read,clean,wait slot6
+</script></ex-mermaid>
+
+    <h3 id="decision-1">Decided: a message never starts a session</h3>
+    <ex-callout title="Your answer, 19 November" tone="decision">
+      <p>You selected "B. Never start a session for a message", and asked: "theres a difference between start session and session idle what are your signals and whats the state machine?" You also said: "we have our state machine system in rust for pure state transitions we use that".</p>
+      <p>So the Router never loads a session that is not open in order to show it a message. The sections below answer your question: the states a session can be in, what the Router does with a waiting message in each, and the state machine.</p>
+    </ex-callout>
+
+    <h2 id="session-states">The states a session can be in</h2>
+    <p>The Router already has one type for this, <code>SessionState</code>, in the session event model on main. These are its six values, in plain words.</p>
+    <ex-markdown id="session-state-table" label="Session states and what happens to a waiting message"><script type="text/markdown">
+| Session state | What it means | What the Router does with a message waiting in the inbox |
+| --- | --- | --- |
+| Unloaded | The session exists but is not open in its provider. Showing it anything would mean starting it | Nothing. The message waits, up to 15 minutes from when it was sent. If anything opens the session in that time, the notice is shown |
+| Idle | The session is open and between turns | The notice is shown, and that begins a turn |
+| Running | The session is open and in the middle of a turn | Shows the notice inside the running turn if the provider allows that; otherwise right after the turn ends |
+| Requires action | The session is open and stopped on an approval or a question | Nothing yet. The message waits, up to the 15 minutes, until the session leaves this state |
+| Authentication required | The provider needs a sign-in | Nothing. The message waits, up to the 15 minutes, and the Router's health page shows the session is blocked |
+| Closed | The session has ended for good, by its provider or by the Router | The message is refused at once and the sender is told |
+</script></ex-markdown>
+    <p>"Start a session" means taking it from Unloaded to open. "Idle" is already open. An Unloaded session is never opened by a message.</p>
+
+    <h3 id="decision-1b">An idle session, and a message that cannot be shown: you decided</h3>
+    <ex-callout title="You decided on 19 November, in conversation" tone="decision">
+      <p>Three things, in this order. First, the notice begins a turn in an open, idle session, and you asked for this to be a state machine with a mapping per provider and a closed state of the Router's own. Second, after we talked it through, any Idle session gets the notice: you asked "should we allow any idle then?" and confirmed it. This replaces "active in the last day", because a lead waiting a day and a half for its delegate would otherwise never hear back. Third, you asked "and we reject messages after x seconds and tell the agent who sent it?" and confirmed: one limit of 15 minutes for the whole trip, from sending to the receiving session being shown the notice. A message not shown by then is expired for good, the sender is told why, and it is never delivered later.</p>
+    </ex-callout>
+
+    <h3 id="sender-told">What the sender is told</h3>
+    <p>You said on 19 November: "if the agent state based we should return to caller agent what happened. They can use open or something if they need". So the sender gets back what the receiving Router did, by the receiver's state. A message goes on the minute, so this comes back a moment later as a status the sender can read.</p>
+    <ex-markdown id="sender-table" label="What the sender is told, by the receiver's state"><script type="text/markdown">
+| The receiving session was | The sender is told |
+| --- | --- |
+| Running | Delivered into its current turn |
+| Idle | Delivered; it began a turn |
+| Stopped on an approval or a question, or needing a sign-in | Waiting, and which of these |
+| Not open (Unloaded) | Waiting; the session is not open |
+| Closed, by its provider or by the Router | Refused; the session is closed |
+| Still not shown 15 minutes after it was sent | Expired, not delivered, and the reason: not open, stopped on an approval, needs a sign-in, or its Mac could not be reached |
+</script></ex-markdown>
+    <p>The sender then decides. If it needs an answer from a session that is not open, it opens that session itself with the session-control tool, inside the 15 minutes, or sends again afterwards. A message still never opens a session; an agent choosing to open one is a deliberate act. An expired message is never delivered later, so the receiver cannot get a stale instruction or the same one twice. What this gives up: a message cannot be left for a session that is closed for the night; it expires and the sender is told. The state list, the Router's own "closed" state and the mapping from each provider are the MCP Lead's design and were sent to them as a contract on 19 November.</p>
+
+    <h2 id="signals">The signals: how the Router knows a session's state</h2>
+    <ex-markdown id="signal-table" label="Signals"><script type="text/markdown">
+| Question the Router asks | Where the answer comes from today | Read by the Lead in code? |
+| --- | --- | --- |
+| Which state is this session in? | `SessionState`, kept up to date from the events each provider sends (Codex app-server, the ACP providers, Claude Code) | The type, yes. How each provider's events set each value, not yet |
+| Can this session be reached, and is it open? | The delivery routes answer "running", "could be started", "not running" or "unreachable" for a target | Yes, the contract |
+| Did the session get the notice? | The delivery route answers "started a turn", "added to the running turn", "queued", "written", "not sent", "refused" or "unknown" | Yes, the contract |
+| What happened to a notice that was in flight when the Router restarted? | The route can be asked afterwards and answers "accepted", "known not sent" or "still unknown" | Yes, the contract |
+| Has the session become open or idle since last time? | The Router's host raises a "session ready" signal from provider events | No; reported by the code researcher, to be read before the design set is written |
+</script></ex-markdown>
+    <p>The Router does not poll sessions. It looks at the session's state once a minute for sessions that have a message waiting, and again when a "session ready" signal arrives.</p>
+
+    <h2 id="state-machine">The state machine for a message in the inbox</h2>
+    <p>A state machine is a fixed list of the states a thing can be in and the only moves allowed between them. Each message in the inbox has one. It is written the same way as the ones in central's engine: a single function is given the message's current state and what just happened, and answers with the new state and what should be done about it. The function itself touches nothing: no database, no network. That makes every move testable. The session's state is handed to it as part of "what just happened".</p>
+    <ex-mermaid id="inbox-machine" label="A message in the inbox"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Waiting: saved in the inbox
+  [*] --> Refused: session is Closed
+  Waiting --> Waiting: session Unloaded, Requires action or Authentication required
+  Waiting --> Showing: session Idle or Running
+  Showing --> Shown: route says the session got it
+  Showing --> Waiting: route says not sent, or cannot tell
+  Waiting --> Expired: 15 minutes since it was sent
+  Waiting --> Read: agent reads it from the inbox
+  Shown --> Read: agent reads it from the inbox
+  Shown --> CleanedUp: 60 days since it arrived
+  Read --> CleanedUp: 60 days since it arrived
+  Expired --> CleanedUp: 60 days since it arrived
+  Refused --> CleanedUp: 60 days since it arrived
+  CleanedUp --> [*]
+</script></ex-mermaid>
+    <ex-markdown id="machine-table" label="States, events and effects"><script type="text/markdown">
+| Part | Values |
+| --- | --- |
+| States | Waiting; Showing (a notice attempt is recorded and in flight); Shown; Read; Expired; Refused; Cleaned up |
+| Events | Message saved; minute mark; the session's state changed (the machine decides again on each of these three, with the session's state as a fact); route answered (got it, not sent, cannot tell); Router restarted; agent read it; 15 minutes since it was sent; 60 days reached |
+| Effects | Show the notice (begin a turn, or add to the running turn); record the attempt before showing; tell the sender the outcome; mark read; remove the row |
+| What is never allowed | Showing a notice to an Unloaded or Closed session; showing a notice for an Expired or Refused message; moving from Read back to any earlier state; any transition after Cleaned up |
+</script></ex-markdown>
+    <ul>
+      <li><strong>Showing again is safe.</strong> If the Router cannot tell whether the session got the notice, the message goes back to Waiting and the notice is shown again at the next minute mark. The notice is one line; the text is read once, by its id.</li>
+      <li><strong>All of a session's waiting messages move together.</strong> At a minute mark every Waiting message for one session goes into one notice.</li>
+      <li><strong>Telling central "I have it" is separate.</strong> That answer is owed as soon as the message is saved and does not depend on this state machine.</li>
+      <li><strong>Tests.</strong> The transition function gets property tests that generate every sequence of events and check it against this diagram, as the engine's state machines have.</li>
+    </ul>
+
+    <h3 id="decision-2">Decided: the inbox is cleaned up at 60 days</h3>
+    <ex-callout title="Your answer, 19 November" tone="decision">
+      <p>"yeah clean up is once in 60 days i think is it not? make sure uuidv7 respected and date information there"</p>
+      <p>So a message stays in the inbox for 60 days from the day it arrived, read or unread, and is then removed. This matches the rest of the system: today's Router keeps stored messages for two months, and the new outbox keeps answered writes for 60 days.</p>
+    </ex-callout>
+    <p>The Lead's additions to that, for you to overturn: a message removed while still unread is counted on the Router's health page as "cleaned up unread", with its sender and the session it was for. The sender is not told; central told the sender "delivered" when the receiver's Router saved it.</p>
+    <p>One thing in the code changes because of this: the inbox built on the branch keeps a message for 24 hours. It becomes 60 days.</p>
+
+    <h2 id="rows">What each Mac keeps for a message</h2>
+    <p>Every row is keyed by a UUIDv7 and carries its dates, as you asked. The ids are never made on the spot by the Mac except the machine id itself.</p>
+    <ex-markdown id="rows-table" label="Rows"><script type="text/markdown">
+| Where | Key (UUIDv7) | Who makes the key | Dates on the row | What else |
+| --- | --- | --- | --- | --- |
+| Outbox, on the sender's Mac | Request id | The sending tool, when the agent sends | Created; leaves on (the minute mark); gives up at (created plus 15 minutes); last changed | Who sent it; the message until central answers; central's answer |
+| Central | Message id | Central, when it accepts the message | Created; delivery window ends; cancel due; last changed | Sender; target machine and session; text; state (queued, delivered, cancelled, failed) |
+| Inbox, on the receiver's Mac | The same message id central made | Central | Arrived; "I have it" sent; notice shown; read; last changed | Sender; target session; text |
+| Machine identity, on each Mac | Machine id | The Router, once, on its first start | Created; last changed | Nothing else |
+</script></ex-markdown>
+    <p>Two dates in the inbox row do not exist in the branch's table yet and are added: when the notice was shown and when the message was read. Cleanup uses "arrived".</p>
+
+    <h3 id="who-reads">Who can read what</h3>
+    <ul>
+      <li><strong>Outbox:</strong> only the session that sent a message can see it there, marked "in outbox". No other session on the Mac sees it, and another session asking about it is told "not found". You decided this on 15 November ("show as pending or in outbox"), and the branch's outbox already checks the sender on every read.</li>
+      <li><strong>Inbox:</strong> only the session a message is addressed to can read it.</li>
+      <li><strong>Central:</strong> only the sender can ask what happened to a message it sent.</li>
+    </ul>
+
+    <h2 id="lead-calls">Smaller choices the Lead made (overturn any)</h2>
+    <ex-markdown id="lead-table" label="Lead choices"><script type="text/markdown">
+| Choice | Why |
+| --- | --- |
+| Several messages for one session in the same minute arrive as one line ("3 new messages from A and C") | You asked for the receiver's Router to batch per minute |
+| If the Router restarts while showing a notice and cannot tell whether the session got it, it shows the notice again | A repeated line is harmless; the text is read once |
+| "Delivered", as the sender sees it, means the receiver's Router has saved the message | Your "it goes to b's inbox"; what happens after is the Router's job |
+</script></ex-markdown>
+
+    <h2 id="today">Where the code is today</h2>
+    <ul>
+      <li><strong>Sender's outbox:</strong> built and tested on a branch.</li>
+      <li><strong>Central:</strong> built and tested on a branch: accepts, passes on, cancels at 15 minutes, tells the sender.</li>
+      <li><strong>Receiver's inbox:</strong> built and tested on a branch: saves, answers central, ignores repeats.</li>
+      <li><strong>Inbox to agent:</strong> not built. This is the step the two decisions shape.</li>
+      <li><strong>Tools for an agent to send, read and ask status through this path:</strong> not built.</li>
+    </ul>
+    <p>Which deliverables build each piece is on the <a href="../../superseded/plan.html">Plan page</a> (C2, M5, M6). The detailed design set for this feature will be rewritten by hand once you have answered decision 1b.</p>
+  </ex-document>
+</body>
+</html>

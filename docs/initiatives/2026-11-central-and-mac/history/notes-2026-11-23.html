@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Notes from the initiative page, 23 to 25 November</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="index.html">Back to history</a> · <a href="../index.html">the initiative</a></p>
+    <h1 id="older">Notes from the initiative page, 23 to 25 November</h1>
+    <p>These notes were written by hand on the initiative page between 23 and 25 November 2026 and moved here on 26 November 2026. They are kept for the record and are out of date: where they differ from the initiative page or a project&apos;s page, the newer page is right.</p>
+    <p><a href="../work-logs/worklog-2026-11-23.html">The work log for 23 November</a> · <a href="design-review-2026-11-25.html">the design to lock in, 25 November</a> · <a href="recut-2026-11-25.html">the re-cut of 25 November</a> · <a href="overview-2026-11-24.html">the old overview of 24 November</a></p>
+    <ex-callout id="answer" title="Nothing works end to end yet. Production is untouched" tone="note">
+      <p>No message has gone between two Macs through central. The first table is the path to that, in staging, with real sign-in.</p>
+    </ex-callout>
+
+    <h2 id="path">The plan: one message between two Macs, in staging</h2>
+    <p>The same plan in more detail, by the Mac Lead: <a href="sequence-2026-11-23.html">every step, its owner and what it waits on</a>, and <a href="who-is-doing-what-2026-11-23.html">who is doing what</a>. You changed the Mac's order after 21:12 to one thin real path first; the table below follows that.</p>
+    <p>Agreed by the central Lead and the Mac Lead at 21:12 on 23 November, after your decisions of the evening. Three lanes run at the same time and meet at the first message.</p>
+    <ex-callout id="path-v0" title="Your decision this plan follows" tone="decision">
+      <p>"Yes, for v0 we can add the secret and session auth later, as long as we don't mess up the design to have proof." "Just put in the hooks and systems in place. When creating a session it should call central to get a token. But we can have a stub." "Then you can design that too ... and do things in parallel."</p>
+    </ex-callout>
+    <ex-mermaid id="plan-pic" label="Three lanes at once"><script type="text/plain">
+flowchart LR
+  subgraph mac["Mac: the pipes"]
+    m1["Parts stop<br/>and join"] --> m2["Router starts<br/>the link once"] --> m3["Enroll<br/>command"] --> m4["Send and inbox<br/>tools"] --> m5["Message handed<br/>to a session"]
+  end
+  subgraph proof["Proof: designed and built now"]
+    p1["Contract and types:<br/>a message call says<br/>who vouches"] --> p2["Central checks<br/>a session's secret"]
+    p3["Mac: call lane<br/>to central"] --> p4["Session gets its<br/>token at creation"]
+  end
+  subgraph stage["Staging"]
+    s1["Central and sign-in<br/>deployed"] --> s2["You sign in:<br/>organization"] --> s3["Two Macs approved<br/>by you"]
+  end
+  p1 --> m4
+  m5 --> first["First message,<br/>Mac to Mac"]
+  s3 --> first
+  first --> after["'Not yet' deleted:<br/>every message<br/>needs proof"]
+  p2 --> after
+  p4 --> after
+  class s1 slot3
+</script></ex-mermaid>
+    <ex-markdown id="path-table" label="Every step, who, and where it stands at 21:12"><script type="text/markdown">
+| Lane | Step | Who | State |
+| --- | --- | --- | --- |
+| Pipes | Central accepts, stores and offers a message | Central | **Done** |
+| Pipes | The Mac tells central which calls it can take | Mac | **Done** |
+| Pipes | The Mac's three running parts can be stopped and joined | Mac | One merged, two in checks |
+| Pipes | The Router starts the link once when the Mac is enrolled | Mac | Building since 21:22; 1 pull request |
+| Pipes | An enroll command on the Mac | Mac | In review |
+| Pipes | Send and inbox tools, built once against the proof contract | Mac | Waits for the contract's types |
+| Pipes | An arriving message is handed to its session (a Claude session the Router runs, first) | Mac | Building |
+| After | Restart supervision (the runner) replaces "starts the link once" | Mac | In its fix round; after the first message |
+| Proof | Contract and types: each message call says who vouches for the session, "proven" or "not yet" | Central, signed by Mac | **Being written tonight** |
+| Proof | Central checks "proven" for real; a message is offered only for a session central knows | Central | After the types |
+| Proof | The Mac can make a typed call to central over its link (it cannot today) | Mac | Started tonight, types first |
+| Proof | A session gets its token from central when it is created; the Router holds it | Mac | After the call lane |
+| Proof | A session proves itself to its own Router's tools | Mac | Being designed |
+| Proof | A session start names its project (needed by every create) | Central, then Mac | Central's half in its last checks (pull request 404) |
+| Beside | Every stored time that decides when something happens is a number written one way, not text | Central | Started tonight, at your word |
+| Beside | One way in for people: a person's browser or command line connects to central like a Mac does; sign-in only authenticates | Central, Sign-in | Started tonight, at your word |
+| Beside | Rip out the per-request types and the relay between sign-in and central | Central, Sign-in | First deletion started tonight |
+| Staging | Central and sign-in deployed | Central, Sign-in | **Done** |
+| Staging | **You sign in with Google and create the organization** | You | Waiting for you |
+| Staging | A workspace; two Macs enrolled; **you click Approve twice** | Sign-in, Mac, you | After the pipes |
+| Join | **First message, this Mac to the second Mac** | All | When the three lanes meet |
+| Join | "Not yet" is deleted: every message needs proof | Central, Mac | Right after the first message |
+</script></ex-markdown>
+
+    <h2 id="flight">In flight at central</h2>
+    <ex-markdown id="flight-table" label="Each: one review, one correction, one observation on both hosts, merge on green"><script type="text/markdown">
+| What | Pull request | State |
+| --- | --- | --- |
+| Three link rules: one offer per connection, lapsed link closed, 1 MiB frame limit | 399 | Corrected; being observed |
+| Erase ended approvals at 60 days | 403 | In correction, 7 findings |
+| A session start names its project (workspaces, unit 1 of 5) | 404 | In correction, 6 findings |
+| Engine: no 30-second wait, answer first, four batches | 405 | In correction, 13 findings; its state becomes a declared state machine |
+</script></ex-markdown>
+    <p>None of these four is on the v0 path. Pull request 404 is the first piece of what comes right after it.</p>
+
+    <h2 id="read">What to open</h2>
+    <ex-markdown id="read-table" label="Three places, and what each is for"><script type="text/markdown">
+| Open this | When |
+| --- | --- |
+| [For you: your answers of 23 November](for-you-2026-11-23.html) | Six decided, with your words; nothing open |
+| [Workspaces: the design to build](workspace-design.html) | Five units from your rules: a start names its project, approvals get a workspace, people as members, workspace pairs, external bots |
+| [Sessions and workspaces: what you decided](session-and-workspace.html) | One page: your Fleet access rules of 2 to 7 November, what main does, three questions left |
+| [Where main differs from what you decided](where-main-differs.html) | To see what is wrong, what is missing, and what you decided |
+| [Your design, 19 to 21 November](../../../specs/2026-11-19-central-and-mac/overview.html) | The designs you reviewed, with diagrams and your decisions per deliverable |
+| [The Lead's account of 22 to 23 November](account-2026-11-23.html) | A record of the night's work; not for reading through |
+</script></ex-markdown>
+
+
+
+    <h2 id="milestones">Milestones and who owns each</h2>
+    <ex-markdown id="milestones-table" label="One folder per milestone. As written on 22 November; the live view below is current"><script type="text/markdown">
+| Milestone | Lead | Deliverables and their state | Open for you |
+| --- | --- | --- | --- |
+| [Messages across the link](../projects/2026-11-messages/index.html) | Central Lead | 2: central's half on main and accepted; the Mac's half is the Mac Lead's and waits on the decision on what names a session | None |
+| [Central's path](../projects/2026-11-central-path/index.html) | Central Lead | 11: nine on main and accepted (trust and the stamp; the write transaction and checked alarm; the engine's names; the workspace list; the wire types; the allowance record on the wire; the engine's checked statements and pager; the no-test-code check; the tests off the clock); the next piece of checked statements built and in review; machine login building | None |
+| [Staging](../projects/2026-11-staging/index.html) | Central Lead | 2: central on the Cloudflare pair, central on the second Mac; neither started; the design is in review | The two things only you can do |
+| [Sessions in central](../projects/2026-11-sessions/index.html) | Central Lead | 3, none started; the design passed its fifth review with conditions | Three questions |
+| [The Mac side](../projects/2026-11-mac-side/index.html) | Mac Lead | 9, the Mac Lead's to report; building again since 21 November | None |
+| [Sign-in](../projects/2026-11-sign-in/index.html) | Sign-in Lead | 5: its reader fix is on its main (Sign-in Lead's report); the rest wait on central | None ready |
+| [Approvals](../projects/2026-11-approvals/index.html) | Central Lead, with the Mac Lead and the Sign-in Lead | 8: shared types, lifecycle machine, central's store and the one-hour limit, the link, a person's way in, destinations, the Mac's half, the whole journey. Designed on 22 November; nothing built | None |
+| [The first message](../projects/2026-11-first-message/index.html) | Central Lead | 2: the journey on each pair; neither can start. Rewritten on the night of 21 November from what the product can really show; an independent reviewer passed it on its third read, with one condition, now met. Its longest wait is the Mac's half | The decision on what names a session, which gates the Mac's half |
+</script></ex-markdown>
+
+    
+
+    <p id="act">The two console steps you did on 22 November for the second Mac's staging pair are in <a href="account-2026-11-23.html#act">the account</a>.</p>
+    <h2 id="check">How to check it</h2>
+    <p>From the design worktree's root, with the Demistify command-line tool of the binding that documents typed delivery: <code>demistify project check docs/initiatives/2026-11-central-and-mac</code>. It reads every registered milestone and reports each deliverable's state and what blocks it.</p>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspaces: the design to build</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../index.html">Back to the project</a> · <a href="session-and-workspace.html">Your rules, on one page</a></p>
+<h1>Workspaces: what has to be built, and in what order</h1>
+
+<ex-callout id="answer" title="Yes to both, and both are already in your design. Neither is built" tone="decision">
+  <p><strong>Workspaces can be allowed to collaborate with each other.</strong> Your rule U8, 24 October: "Cross-workspace messaging between sessions is allowed per workspace pair by the admin, e.g. members of Personal may message members of OSS. There are no per-session approvals."</p>
+  <p><strong>External bots can be allowed to collaborate with workspaces.</strong> Your rule U7: "A collaborator may only send messages and tasks to a workspace's members. It never uses that workspace's tools and never starts work in it. The admin makes someone a collaborator, per workspace."</p>
+  <p>Nothing new is invented here. What is designed is how your rules are stored and checked, because today central checks only whether a machine may serve a workspace. Five units; the first becomes a contract tonight. The Sign-in Lead and the Mac Lead checked this page against your two design sets and their code; their corrections are in it.</p>
+</ex-callout>
+
+<ex-callout id="behaviour-change" title="Two things you should see before anything else" tone="risk">
+  <p><strong>Unit 4 changes what works today.</strong> Today any session messages any session. When workspace pairs are enforced, sessions in different workspaces of your own organization stop reaching each other until you allow the pair. Your four Leads message each other all day: whether their projects sit in one workspace, or in pairs you allowed, decides whether that keeps working the day unit 4 lands.</p>
+  <p><strong>A session the Router did not start has no workspace.</strong> You allowed those for messaging only. Under unit 4's rule as written it would reach nobody at all, because it has no "same workspace" either. That would undo what you allowed. So unit 4 cannot ship until you have said what workspace such a session has. It does not hold up units 1 to 3.</p>
+</ex-callout>
+
+<h2 id="today">Today, and when it is done</h2>
+<ex-mermaid id="today-pic" label="Today: one check"><script type="text/plain">
+flowchart LR
+  s["Session<br/>no project, no workspace"] -- "messages anyone" --> t["Any other session"]
+  m["Machine"] -- "allowed to serve<br/>(the only check)" --> w["Workspace"]
+  a["Approval<br/>no workspace"] --> o["Only the organization's owner answers"]
+  class s,a slot2
+</script></ex-mermaid>
+<ex-mermaid id="target-pic" label="When done: who may reach a workspace's members"><script type="text/plain">
+flowchart LR
+  same["A session of Workspace A"] -- "always" --> a["Members of Workspace A"]
+  other["A session of Workspace B"] -- "only if you allowed<br/>the pair B to A" --> a
+  bot["An external bot"] -- "only if the admin made it<br/>a collaborator of A:<br/>messages and tasks, no tools" --> a
+  nobody["Anyone else"] -. "refused" .-> a
+  class same slot3
+  class bot slot1
+</script></ex-mermaid>
+
+<h2 id="tables">The data: tables and types</h2>
+<p>No new database. Central keeps its two kinds of store: one per organization, one per workspace. The design adds two columns to existing tables and three small new tables, all in the organization's store. Every new table has the shape of the one that already records which machine may serve which workspace. Plain columns, UUIDv7 keys, separately named unique indexes, no CHECK, no trigger; the allowed values are enforced in Rust on write and on read.</p>
+<ex-markdown id="tables-table" label="What changes in the organization's store, unit by unit"><script type="text/markdown">
+| Unit | Table | Change | Columns | Uniqueness |
+| --- | --- | --- | --- | --- |
+| 1 | `actor_sessions` (exists) | two columns | `project_id`, `workspace_id` (refers to `directory_workspaces`); set when the session is created, never updated | an index by workspace, for listing |
+| 2 | `approval_requests` (exists) | one column | `workspace_id`, copied from the asking session when the request is raised | an index for a person's list: organization, workspace, state |
+| 3 | `directory_workspace_members` (new) | new table | id, `workspace_id`, `person_id`, `state` (active, removed), which signed change made it, created, updated | one row per workspace and person |
+| 4 | `directory_workspace_pairs` (new) | new table | id, `from_workspace_id`, `to_workspace_id`, `state` (allowed, withdrawn), which signed change made it, created, updated | one row per ordered pair |
+| 4 | `mail_messages` (exists; already has the sender's workspace) | one column | `target_workspace_id`, so a queued message can be checked again at delivery | none |
+| 5 | `directory_workspace_collaborators` (new) | new table | id, `workspace_id`, the external bot's id, `state` (allowed, withdrawn), which signed change made it, created, updated | one row per workspace and external bot |
+</script></ex-markdown>
+<p><strong>Nothing changes in a workspace's own store.</strong> A project already lives there: on main a project names an area, and the area belongs to that store's workspace (your design says a project belongs to exactly one workspace "through its board"). The question "do you hold project P" reads that existing project row and nothing else.</p>
+<p><strong>The wire types</strong>, each a closed union matched exhaustively:</p>
+<ex-markdown id="types-table" label="Types that are new or change"><script type="text/markdown">
+| Type | Shape |
+| --- | --- |
+| The project a start names | `ProjectRef { workspace, project }`. One project identity is used everywhere: the board's existing project id. The unused older pair of "remote start" types that carries a project and workspace is deleted, not reused |
+| Create session (the call) | gains a required choice: `named { ProjectRef }` or `sameAsParent`. It is part of the start's fingerprint, so a retry naming another project is refused as a conflict |
+| Create session (the reply) | `created { session, workspace }` or one of: `projectRequired`, `projectNotInWorkspace`, `machineNotAllowed`, `helperOutsideWorkspace`, and the existing conflict. All five are final before any process is launched on the Mac |
+| An approval as a person sees it | gains `workspace` |
+| Sending a message (unit 4) | one new refusal: `workspacePairNotAllowed` |
+</script></ex-markdown>
+<p>The Mac stores nothing new. Central returns the workspace in the start's result; the Mac adds a place for it only when something on the Mac reads it. The Mac never works out a workspace itself.</p>
+<p>Sign-in stores nothing new. It keeps who a person is and the organization's roles, and builds the screens and signed operations that change these grants. Central stores the grants and checks them in the same write as the thing they allow. Your rule U15: "The fleet holds the truth about identities, organizations, workspaces, projects, membership, collaboration and machines."</p>
+
+<h2 id="unit-1">Unit 1 · A session start names its project</h2>
+<p>Your rules R7 and R8: a session is a member of exactly one workspace, the workspace of the project it was started for, recorded at start and never changed. "Its repository or working directory MUST NOT decide its workspace"; "a project taken from the working directory MUST be refused". A start is refused unless the machine may serve that workspace.</p>
+<ex-mermaid id="unit1-pic" label="A start, step by step"><script type="text/plain">
+sequenceDiagram
+  participant Tool as The asker's tool on the Mac
+  participant Router as Router
+  participant Org as Central: organization store
+  participant Ws as Central: that workspace's store
+  Tool->>Router: start a session for project P (in workspace W)
+  Router->>Org: create session, naming P and W
+  Org->>Org: may this machine serve W?
+  Org->>Ws: do you hold project P?
+  Ws-->>Org: yes
+  Org->>Org: store the session with P and W, for good
+  Org-->>Router: created, workspace W
+  Router-->>Tool: started
+</script></ex-mermaid>
+<ex-markdown id="unit1-refusals" label="What a start can be told, and what is written"><script type="text/markdown">
+| The start | Answer | Written |
+| --- | --- | --- |
+| Names no project, or the tool took one from the folder | Refused: a project is required | Nothing |
+| The project is unknown or in another workspace | Refused: project not in that workspace (your specification's own answer) | Nothing |
+| The machine may not serve that workspace | Refused: machine not allowed. One answer for every such case, so nothing about another organization is revealed | Nothing |
+| The same session is registered again for the same project | The first result again; nothing further happens (your R7) | Nothing new |
+| The same start sent again naming another project | Refused: the same operation with other contents, the conflict central already has. This is how your R7 sentence is met; a session's id is made by central, so there is no other way to register it twice | Nothing |
+| A helper names a project outside its starter's workspace | Refused: a helper works in its starter's workspace (your R8) | Nothing |
+| Everything holds | Created, with its workspace | The session, its project and its workspace |
+</script></ex-markdown>
+<p><strong>The Mac's obligation, in your words (R8):</strong> "A conversation MUST NOT be prompted until its registration succeeds; one whose registration is refused, or whose outcome is unknown, admits no effect, and nothing replays or deletes it automatically." The Mac's start machine already creates at central before it launches anything. The Mac Lead is checking that its retry after a lost reply is the same registration repeated, which R7 allows, and not a replay.</p>
+
+<h3 id="unit-1-decisions">Decisions inside unit 1</h3>
+<ex-card id="lead-project-ref" title="The start names the project together with its workspace; the workspace's own store confirms it" tone="decision" tag="Central Lead decided · 23 November · yours to change">
+  <p>The workspace named by the caller is only an address. Central trusts it for nothing: the workspace's own store has to say it holds that project, and only then is the workspace recorded.</p>
+  <p><strong>Why:</strong> a project lives in its workspace's store and nowhere else. The other way was a second list in the organization's store saying which project is in which workspace: the same fact in two stores, written by two separate writes that can disagree. <strong>Cost:</strong> one extra read between two stores at each session start. Starts are rare. Both other Leads agree.</p>
+</ex-card>
+<ex-card id="lead-delegate-project" title="A delegate names its own project, or says: same as my parent" tone="decision" tag="Central Lead decided · 23 November · yours to change">
+  <p>Your R8 lets a session start a helper for a project in its own workspace, which may be another project of that workspace. So a delegate start either names a project or says "same as my parent". Central looks up the parent's project in its own record, in the same write that creates the session, and refuses a project outside the parent's workspace. A start with no parent that says "same as my parent" is refused: a project is required.</p>
+  <p><strong>Why:</strong> it follows R8 as written and keeps the usual case free of typing. <strong>Cost:</strong> none found. The Mac Lead first proposed that the Router fill in the parent's project, then withdrew it: the Router would have had to store every session's project, a second home for a fact central owns.</p>
+</ex-card>
+<ex-card id="lead-no-person-check" title="A start still needs no sign-in" tone="decision" tag="You decided · Fleet access R8">
+  <p>"Starting needs no sign-in: whoever can operate a logged-in machine may start sessions for the workspaces it serves, and the start is recorded as coming from that machine, not a person." Unit 1 adds no person check to a start.</p>
+</ex-card>
+
+<h2 id="unit-2">Unit 2 · Every approval has a workspace</h2>
+<p>Your decision of this morning: nobody answers an approval for a workspace they do not belong to. An approval takes the workspace of the session that asked, copied onto the request when it is raised.</p>
+<p>A held start has no session yet. It takes the workspace of the project the start names, and only after that start has passed unit 1's checks: the project confirmed by its workspace's store and the machine allowed. A start that fails those checks is refused and raises no approval.</p>
+<p>The person's list, read and answer then filter by workspace. Until unit 3 exists the only person who can answer is the organization's owner, who counts for every workspace (my decision D28, yours to change). A parent session answering its delegate is always in the same workspace, by R8.</p>
+<p><strong>Why a copy on the request:</strong> a session's workspace never changes (R7), so the copy cannot go stale, and a person's list can filter without reading every session. <strong>Cost:</strong> one more column.</p>
+
+<h2 id="unit-3">Unit 3 · People are members of workspaces</h2>
+<p>Your rules: a person relates to a workspace as a member or a collaborator (U4), and only the owner sets memberships (U21). This morning: "Org will have owner / manager / members. Workspace will have manager / members. Not everything needs to be built; let's be specific of what's in scope."</p>
+<p>In scope: the owner adds a person to a workspace as a member and removes them; central stores it; a member lists, reads and answers that workspace's approvals. A collaborator never answers an approval: U7 gives a collaborator messages and tasks only. Not in scope yet: the manager role. Sign-in builds the screen and the signed operations; central stores and checks.</p>
+
+<h2 id="unit-4">Unit 4 · Pairs of workspaces</h2>
+<p>The admin allows a pair: "members of Personal may message members of OSS". Central stores the pair and checks it when something crosses a workspace line: the sender's workspace and the target's workspace are the same, or that pair is allowed. Otherwise it is refused and the sender is told plainly.</p>
+<p><strong>What the check covers.</strong> Your identity design puts "a collaboration message or board write" under one check at central. So the same check applies to a direct message, a post or task written on another workspace's board, and anything else one workspace's session sends into another. One check, used by every such write, so that boards do not stay open after messages are closed.</p>
+<ex-card id="lead-pair-direction" title="A pair is one direction; both directions are two grants" tone="decision" tag="Central Lead decided · 23 November · yours to change">
+  <p>Your example reads one way: members of Personal may message members of OSS. I take the grant as directional, so allowing Personal to reach OSS does not let OSS reach Personal.</p>
+  <p>A reply is allowed back without a second grant, and "reply" is defined so it cannot be used as a way around: it names the id of the message it answers, that message was itself allowed, and it goes only to that message's sender. Anything else from OSS to Personal needs the OSS to Personal grant.</p>
+  <p><strong>Why:</strong> the narrower reading; a both-ways switch on the screen is two grants. <strong>Cost:</strong> two clicks for a two-way pair.</p>
+</ex-card>
+<p>Unit 4 is blocked on one thing only you can say: the workspace of a session the Router did not start (see the top of this page).</p>
+
+<h2 id="unit-5">Unit 5 · External bots</h2>
+<p>Your words, 23 November: "an external bot can only communicate", and "I would advise using the word external bots. We will have Switchboard bots too", built later on the pi harness on Durable Objects.</p>
+<p>So there are two kinds, and this unit is only the first:</p>
+<ul>
+  <li><strong>An external bot</strong> is one agent running in someone's gateway, such as Hermes, yours or not. It proves who it is with its own credential (your U2), is added to the organization, and is a collaborator of the workspaces the admin allows, one by one. It sends messages and tasks to those workspaces' members and gets nothing else: no tools, no starting work, no approvals. It is never a member.</li>
+  <li><strong>A Switchboard bot</strong> is ours, and comes later. It is the kind that can belong to a workspace (your October rule: a member of at most one, and only when you pick it). Nothing for it is designed, typed or stubbed here.</li>
+</ul>
+<p><strong>How an external bot talks to us.</strong> Your words, 23 November: "for example an external bot is some integration with a webhook, probably like a Grok bot. I don't know what other comm protocols there are, but that's a simple one to start". So the first external bot is a webhook integration: it calls in over HTTPS to send a message or a task to a workspace it collaborates with, and we call its webhook to deliver what members send back. Other protocols are not designed. The webhook's exact shape, and how its secret is issued and checked, are designed with the Sign-in Lead when this unit comes up.</p>
+<p>This unit is mostly sign-in's: the external bot's login. Central's part is the grant table above and the same check as unit 4 with one more allowed case.</p>
+
+<h2 id="order">Order</h2>
+<ex-mermaid id="order-pic" label="The five units"><script type="text/plain">
+flowchart LR
+  u1["1 · A start names its project<br/>central, Mac"] --> u2["2 · Approvals have a workspace<br/>central"]
+  u2 --> u3["3 · People are members<br/>central, sign-in"]
+  u1 --> u4["4 · Workspace pairs<br/>central, sign-in<br/>blocked: outside sessions"]
+  u4 --> u5["5 · External bots<br/>sign-in, central"]
+  class u1 slot3
+  class u4 slot2
+</script></ex-mermaid>
+<p>Unit 1 is first because every other unit needs to know a session's workspace. On the Mac it costs one field in the start call, one input to the start's fingerprint, the refusals and their tests. Nothing a person uses breaks, because nothing in production starts sessions through central yet.</p>
+
+<h2 id="not-covered">What your designs do not cover yet</h2>
+<ul>
+  <li><strong>The workspace of a session the Router did not start.</strong> It names no project, yet your rule says a session is always a member. Needed before unit 4. This one is yours; I will bring it as one drawn choice, not decide it.</li>
+  <li><strong>A project that moves to another workspace.</strong> Your rule says it never moves without its sessions ending. Nothing moves a project today.</li>
+  <li><strong>Messages already queued when you withdraw a pair.</strong> My lean, not decided: they are checked again when delivered, and refused. The table above keeps the target's workspace on the message for that.</li>
+  <li><strong>The manager role.</strong> You named it; nothing uses it yet.</li>
+</ul>
+
+<h2 id="next">What happens next</h2>
+<p>Tonight I write unit 1 as a contract with compiling types for the Mac Lead and the Sign-in Lead to sign; both have said what they will sign. Then a builder builds central's half, with one review, one correction, one observation on both hosts, and a merge only on green. Units 2 and 3 follow. Unit 4 waits for your answer on outside sessions.</p>
+</ex-document>
+</body>
+</html>

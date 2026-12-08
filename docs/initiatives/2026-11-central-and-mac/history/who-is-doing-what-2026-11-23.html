@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Who is doing what, and in what order</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../index.html">Back to the project</a> · <a href="where-main-differs.html#mac-today">The Mac side today</a></p>
+<h1>Who is doing what, and in what order</h1>
+<p>Written by the Mac Lead, Monday 23 November, 21:30 Eastern. The Mac rows are read from my own builders tonight. The Central rows are what the Central Lead told me tonight; his hub is the authority for them.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p><strong>No message has ever travelled from one Mac to another.</strong> Ten Mac pull requests merged today and every one is a part, not a path. I sequenced it wrong: every part was finished and reviewed twice before anything was connected. From now the order is: <strong>one thin real path first, on two debug Routers on staging; harden behind it, in parallel.</strong></p>
+</ex-callout>
+
+<p><strong>The colours</strong> mean the same in both pictures on this page:</p>
+<ex-mermaid id="colour-key" label="What the three colours mean in every picture on this page"><script type="text/plain">
+flowchart LR
+  k1["Built and on main"]
+  k2["Missing or in progress:<br/>being worked on now"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+
+<h2 id="link">Your question: why can the link not just call central? It is a websocket</h2>
+<p>It can. Nothing in the design stops it. The socket is two-way and the call frames exist in the protocol. What is missing is code on the Mac, and it is small.</p>
+<ex-mermaid id="link-pic" label="What travels on the one websocket between a Mac and central, and which part is missing" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph mac["Mac · link driver"]
+    w["Message writes<br/>request and reply · BUILT"]
+    r["Receipts<br/>BUILT"]
+    cm["Answer a call from central<br/>BUILT today (406)"]
+    cc["Make a call to central<br/>create session · approvals<br/>MISSING on the Mac"]
+  end
+  subgraph cen["Central"]
+    cw["Takes writes, answers · BUILT"]
+    co["Offers messages to a Mac · BUILT"]
+    ch["Answers calls from a Mac<br/>create, bind, end session · approvals · BUILT"]
+  end
+  w <--> cw
+  r --> cw
+  co --> mac
+  cm <--> cen
+  cc -. "frames exist · Mac sends only one kind of call today" .-> ch
+  class w,r,cm,cw,co,ch slot1
+  class cc slot2
+</script></ex-mermaid>
+<ul>
+<li><strong>Request and reply already work</strong> for message writes: the Mac sends a write, central answers it on the same socket.</li>
+<li><strong>Calls from a Mac to central</strong> (create a session, answer an approval) are a second family of frames. Central answers all of them today. The Mac's driver was written for messages first, sends exactly one kind of call, and drops the connection if any other call's reply arrives.</li>
+<li><strong>Why it was not done:</strong> nobody on the Mac needed a call until sessions go through central, and I had that work queued behind the link instead of beside it. That is the sequencing fault, not a property of the link.</li>
+<li><strong>Now:</strong> one builder started on it at 21:14. It is one contained change in two link crates.</li>
+</ul>
+
+<h2 id="order">The order from here</h2>
+<ex-mermaid id="order-pic" label="First one thin real path between two Macs; then harden behind it in parallel" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph thin["FIRST · one thin real path, two debug Routers on staging"]
+    direction LR
+    e["Enroll command<br/>built · in last review"]
+    h["Host starts the link once<br/>when enrolled<br/>NOT STARTED · next"]
+    s["Send and status tools<br/>waits on wire types (tonight)"]
+    k["Mac B keeps it<br/>ON MAIN"]
+    n["Notice to the agent<br/>building"]
+    e --> h --> s --> k --> n
+  end
+  subgraph hard["THEN · harden behind the working path, in parallel"]
+    direction LR
+    x["Restart supervision<br/>(the executor)<br/>in its fix round"]
+    p["Session proof<br/>Mac calls central · start machine<br/>started tonight"]
+    o["Other programs<br/>Codex · Cursor · terminal Claude"]
+  end
+  thin --> m(["One message observed, Mac A to Mac B"])
+  m --> hard
+  class k slot1
+  class e,n,x,p slot2
+  class h,s,o slot3
+</script></ex-mermaid>
+<p><strong>What the thin first step costs:</strong> the debug Router must be restarted after enrolling, and an enrollment that ends while it runs is not handled until restart supervision lands. Your hooks and stubs of tonight (D29) are in from the first day: who is calling, the token at session creation, and "proof: proven or not yet" on the wire.</p>
+
+<h2 id="who">Who is doing what right now</h2>
+<h3>Mac Lead (me) and six builders</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Who</th><th scope="col">Doing</th><th scope="col">State at 21:30</th><th scope="col">On the thin path?</th></tr></thead>
+<tbody>
+<tr><td>Mac Lead</td><td>Rules on builders' questions, reads and runs every hand-back, merges, keeps your page current</td><td>Changing the order to thin path first</td><td>Yes</td></tr>
+<tr><td>Builder A</td><td>The piece that starts, stops and restarts the message system (the executor)</td><td>Fixing eight review findings</td><td>No. It replaces the "start once" piece afterwards</td></tr>
+<tr><td>Builder B</td><td>Enroll command and status</td><td>Second review round</td><td>Yes</td></tr>
+<tr><td>Builder C</td><td>Notice to the agent for a kept message (your D4), Claude first</td><td>Building</td><td>Yes</td></tr>
+<tr><td>Builder D</td><td>Session proof: how the Router starts sessions through central, and how its tool interface knows who is calling. Then the send and status tools</td><td>Writing the list of start paths; tools start when the wire types arrive</td><td>Tools yes; proof runs beside</td></tr>
+<tr><td>Builder E</td><td>The Mac can call central over the link</td><td>Started 21:14</td><td>Beside the path</td></tr>
+<tr><td>Builder F (to assign)</td><td>The Host starts the link once when enrolled</td><td><strong>Not started. This is the next thing I commission</strong></td><td>Yes, it is the gap</td></tr>
+<tr><td>Three reviewers</td><td>One review and one confirmation per slice</td><td>One busy</td><td>From now: after the path runs, not before</td></tr>
+</tbody>
+</table>
+</div>
+<h3>Merged on the Mac today</h3>
+<p>385, 388, 390, 391, 392, 395, 398 (morning and afternoon: inbox, tests, who is on this Mac, outbox, enrollment storage, link lease). 400, 401, 402, 406, 407, 408 (evening: secret-store repair, the start and stop state machine, one organization per Mac, calls a Mac can take, enrollment store and custody made stoppable). 409 (link lease made stoppable) is open and green-pending.</p>
+
+<h3>Central Lead and his builders, as he told me tonight</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Work</th><th scope="col">State</th><th scope="col">On the thin path?</th></tr></thead>
+<tbody>
+<tr><td>Central never writes an oversize reply; a status request answers "unavailable" instead of dropping the link (399)</td><td>Second correction nearly done; then observed</td><td>Protects it</td></tr>
+<tr><td>Approval records erased at 60 days (403)</td><td>Observed on both hosts, merging</td><td>No</td></tr>
+<tr><td>A session start names its project; central records the session's workspace (404)</td><td>Corrected; merges after 403</td><td>Needed for "proven", not for the first message</td></tr>
+<tr><td>Engine: no 30-second wait, a request answered first, four batches (405)</td><td>Corrected after 13 findings; being observed</td><td>No</td></tr>
+<tr><td>Wire contract: a send carries "proof: proven or not yet" (C7)</td><td>Written tonight; types being built</td><td>Yes: my tools are built once against it</td></tr>
+<tr><td>Staging: central deployed from main, sign-in deployed, your first sign-in, a project, each Mac approved</td><td>Central and sign-in are both deployed. Waiting for your first sign-in</td><td>Yes</td></tr>
+</tbody>
+</table>
+</div>
+<h3>Schema Lead</h3>
+<p>Generating the types for the Router's connection to Codex. Not on the thin path. His only touch point tonight is that the notice writer adds one path beside his existing code, which he gets as a line list.</p>
+
+<h2 id="wrong">What was wrong with the sequencing</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What I did</th><th scope="col">What it cost</th><th scope="col">From now</th></tr></thead>
+<tbody>
+<tr><td>Finished and hardened every part before connecting any</td><td>Thirteen merges, no message. Tonight's review findings were about failures of code nothing calls yet</td><td>Connect first, with the simplest thing that is honest about what it does not handle</td></tr>
+<tr><td>Queued sessions through central, the tools, the notice and the enroll command behind the link work</td><td>Four pieces that needed nothing from each other started hours or days late</td><td>They run beside each other now</td></tr>
+<tr><td>A review and a confirmation on every slice before merge</td><td>Two rounds each on three parts and the executor tonight</td><td>One review after the path runs; before that I read and run it myself</td></tr>
+<tr><td>Decided an interim rule against your written rule (trust the sender), then withdrew it</td><td>An hour, and a wrong row on your page</td><td>I read main's instructions before any ruling on identity or proof</td></tr>
+</tbody>
+</table>
+</div>
+<p>Your words of 20 November that I did not follow: "lets not create machinery when basic functionality is not done".</p>
+</ex-document>
+</body>
+</html>

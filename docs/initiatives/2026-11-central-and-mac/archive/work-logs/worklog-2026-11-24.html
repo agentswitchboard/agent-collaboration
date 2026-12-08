@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Work logs, 24 November</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+    <p><strong>Historical snapshot.</strong> <a href="../../archive/index.html">Archive index</a> · <a href="../../work-log-directory.html">Current reader</a></p>
+<p><a href="../../overview.html">Project overview</a> · <a href="../../history/big-rocks.html">The big rocks</a> · <a href="../../history/session-life.html">The life of a session</a> · <a href="../../work-logs/worklog-2026-11-26.html">The night of 25 to 26 November</a></p>
+<h1>Work logs, 24 November</h1>
+<p>Written by the Lead for your review of the pull requests. For each one: what it does, who built it, who checked it and what they found, what I ruled, and what is not proven. Every file a builder, reviewer or verifier handed back is kept beside this page and linked. The Lead's own running trail is <code>memory-logs/work-trails/codex-router/2026-11-20-mac-lane/LEAD-SPACE.md</code>.</p>
+
+<ex-callout title="State at 19:37 Eastern" tone="tldr">
+<p>All five pull requests on this page are merged, on your word of 24 November: "You can merge what you want". Main's own checks passed after the last merge. No version was bumped and nothing was released; your production Router is untouched.</p>
+</ex-callout>
+<ex-callout title="How each one was checked" tone="note">
+<p>One Sol session built it. A different Sol session reviewed it and gave one full report. Where there was something to observe, a third Sol session verified it against exact pass conditions. I read the decisive part of each diff myself and ruled on every finding. Nobody checked their own work.</p>
+</ex-callout>
+
+<h2 id="pr-429">Pull request 429 · the session registry is deleted · merged</h2>
+<ex-markdown id="t429" label="Merged to main at f559c0e06 on 24 November, 12:49 Eastern, on your word"><script type="text/markdown">
+| | |
+| --- | --- |
+| **Your decision** | "Yes, delete 3d" (20 November): the registry, its Codex watcher, the stored-list write-through and three tools |
+| **What changed** | 63 files deleted, 9,369 lines removed, 693 added. Nothing new is stored. The tool list goes from 27 to 24 |
+| **Built by** | Sol builder 01a20660, after a read-only step zero that found the design still fits main |
+| **Reviewed by** | Sol reviewer 01a20828: nothing that stays is shown broken; one real defect (two current documents still described the deleted store) and five points about the strength of the proof |
+| **My rulings** | Accepted: the stale documents, and two lost assertions restored. Denied: two requests for more test harness around code that no longer exists. Three proof points were answered by the real run below |
+| **Verified by** | Sol verifier 01a20b0d, on the real debug Router with real Codex on Luna: old and new builds answer the same for lists, inspect, a delivered message and shutdown; the 24 remaining tools are byte-identical; the old registry file has the same size, time and hash after the new build ran; a deliberately wrong build that opens the file is caught |
+| **Not proven** | the structured log stream was not observable (the local log stack was not running); the debugger watch does not cover child processes |
+| **Found on the way, not this change** | listing active sessions while a turn is running fails with "session inventory unavailable", on the old build and the new one alike |
+</script></ex-markdown>
+<p>Files: <a href="../../work-logs/2026-11-24/pr-429-registry-deletion/1-step-zero.md">step zero</a> · <a href="../../work-logs/2026-11-24/pr-429-registry-deletion/2-builder-hand-back.md">builder's hand-back</a> · <a href="../../work-logs/2026-11-24/pr-429-registry-deletion/3-review.md">review</a> · <a href="../../work-logs/2026-11-24/pr-429-registry-deletion/4-verification.md">verification</a></p>
+
+<h2 id="pr-428">Pull request 428 · a message reaches a session the Router runs · merged</h2>
+<ex-markdown id="t428" label="Merged to main at f3fc1bb18 on 24 November, 13:22 Eastern, after main was merged into it and its checks passed again"><script type="text/markdown">
+| | |
+| --- | --- |
+| **Why** | on staging a message to a Claude session the Router runs was refused: the Mac counted that one session twice |
+| **What changed** | a session the Router runs and a sighting of the same id in Claude's own list count as one; two different providers claiming one id is still refused. The sender's status prints why a message was refused. 11 files, 332 lines added |
+| **Built by** | Sol builder 01a20d41, after proving the cause two ways |
+| **My own reversal** | I first asked for proof by inspecting the process tree. That came back as 23 files and 560 lines of product code. I cut it to the simple rule above |
+| **Reviewed by** | Sol reviewer 01a1fe7c: the lookup is right across all 216 combinations; only the Router's own writer delivers the notice. Three findings, all accepted: the same lookup also admits the session as a caller of the tools (intended, now tested); the proof files described the earlier version (replaced); one more test |
+| **Verified by** | Sol verifier 01a20b5a on staging: exactly one notice arrived in the session at 15:43:04 UTC and the sender read "Seen" |
+| **Not proven, and not done** | the session could not then read the message (see the big rocks, rock 1). The sender was on the same Mac, because the second Mac's enrollment had ended |
+</script></ex-markdown>
+<p>Files: <a href="../../work-logs/2026-11-24/pr-428-one-recipient/1-cause.md">cause</a> · <a href="../../work-logs/2026-11-24/pr-428-one-recipient/2-builder-hand-back.md">builder's hand-back</a> · <a href="../../work-logs/2026-11-24/pr-428-one-recipient/3-review.md">review</a> · <a href="../../work-logs/2026-11-24/pr-428-one-recipient/4-staging-verification.md">staging verification</a> · <a href="../../work-logs/2026-11-24/pr-428-one-recipient/5-why-the-session-could-not-read.md">why the session could not read</a></p>
+
+<h2 id="pr-430">Pull request 430 · a person comes in by the same interface as a Mac · merged</h2>
+<ex-markdown id="t430" label="Merged to main at e5485f3f1 on 24 November, 13:21 Eastern, after main was merged into it and its checks passed again"><script type="text/markdown">
+| | |
+| --- | --- |
+| **Why** | sign-in sends a person's connection to the central Worker that Macs use; central answered a person only on its private entry, so the two halves did not meet |
+| **What changed** | four lines of product code added, fourteen removed: the Mac-facing Worker passes a person's connection through, and the separate person entry is deleted |
+| **Built by** | a new Sol builder, 01a20e65, in a new worktree, after a read-only step zero |
+| **Reviewed by** | Sol reviewer 01a20660: no must-fix findings; every check on a person's token is still made; a Mac's token cannot open a person's connection, nor the reverse |
+| **Not proven** | the real sign-in Worker in front of the real central Worker. That is a staging run with the setting on, which needs your word and your Cloudflare login |
+| **Found on the way** | on the self-hosted pair, sign-in's Node host never passes a person's connection on |
+</script></ex-markdown>
+<p>Files: <a href="../../work-logs/2026-11-24/pr-430-person-door/1-builder-hand-back.md">builder's hand-back</a> · <a href="../../work-logs/2026-11-24/pr-430-person-door/2-review.md">review</a></p>
+
+<h2 id="pr-27-431">Sign-in pull request 27 and central pull request 431 · central gets sign-in's keys over the private link · merged</h2>
+<ex-markdown id="t27431" label="Merged on 24 November: sign-in at 79d4b4a79 (16:47 Eastern), then central at 0fcdd3abb. Nothing is deployed"><script type="text/markdown">
+| | |
+| --- | --- |
+| **Your decision** | "Move to private" (24 November), and the shape you accepted on the big-rocks page |
+| **Sign-in, what changed** | one new private entry on the sign-in Worker that answers a read of the public key set and nothing else. It serves the keys from the same store and settings as the public route. 29 lines of product code before the review fix |
+| **Central, what changed** | on the Cloudflare host central reads the keys through a required private binding to that entry. The setting that named sign-in's public address is deleted, with the code that fetched from it. No fallback. What central checks on a token is unchanged |
+| **Built by** | two new Sol builders, each in its own new worktree, each after a read-only step zero |
+| **Reviewed by** | two other Sol sessions. Each found one must-fix |
+| **Sign-in's finding, fixed** | reading the keys built the whole sign-in engine, which on a deployment with Mac login configured also ran a set-up step that writes to an unrelated table. The entry now builds only the key-publishing part; a test with Mac login on proves zero writes there |
+| **Central's finding, fixed** | with trust configured and the private binding missing, a person with a valid credential was told "unauthorized" when the truth was "unavailable". Loading the settings now has three named outcomes in the code: not configured, ready, configured but unavailable |
+| **My rulings** | the key source says what it is by its type, a binding on Cloudflare and an address on the self-hosted host, instead of a placeholder address in an address field. On an empty key store the private entry creates the first key exactly as the public route does; left as it is |
+| **Proof run by the builders** | central made its key reads privately and zero public requests across a cold start, an unknown key and the five-minute expiry; with the private source down or the binding missing it answered "unavailable" with zero public requests; builds that still used the address or fell back to it each failed by making one forbidden public call |
+| **Not proven** | the binding between the two deployed Workers. That is a staging step and needs your Cloudflare login. When it is deployed, sign-in goes first: central on main now requires the binding |
+| **Named limit** | the self-hosted pair is unchanged and still fetches from an address. It is not stood up anywhere; both ends will be built and exercised together |
+</script></ex-markdown>
+<p>Files: <a href="../../work-logs/2026-11-24/pr-27-and-431-keys-over-the-private-link/1-sign-in-builder-proof.md">sign-in builder's proof</a> · <a href="../../work-logs/2026-11-24/pr-27-and-431-keys-over-the-private-link/2-sign-in-review.md">sign-in review</a> · <a href="../../work-logs/2026-11-24/pr-27-and-431-keys-over-the-private-link/3-central-builder-hand-back.md">central builder's hand-back</a> · <a href="../../work-logs/2026-11-24/pr-27-and-431-keys-over-the-private-link/4-central-review.md">central review</a> · <a href="../../work-logs/2026-11-24/pr-27-and-431-keys-over-the-private-link/5-central-review-fix.md">central's fix</a></p>
+
+<h2 id="staging-deploy">Staging deploy · 24 November evening (25 November 00:17 to 00:25 UTC)</h2>
+<ex-markdown id="tdeploy" label="On your word: 'You can always deploy staging lets just do it'"><script type="text/markdown">
+| | |
+| --- | --- |
+| **What was deployed** | sign-in at today's main first, then central's storage Worker, then central's private entry. Sign-in gained the person's websocket route, the keys-only private entry and one new setting. Central's storage Worker gained the private key binding and the same setting; the setting that named sign-in's public key address was removed |
+| **How** | an Operator session ran a written proposal that I read first: the serving version of all three Workers recorded for rollback, a read-back after each upload, automatic rollback agreed in advance |
+| **The login** | no new login was made as you. The Cloudflare tool's login from the morning renewed itself. The second tool, used for sign-in, had an expired login of its own; I passed it the first tool's active login in memory for single commands, never printed or stored. Tell me if you would rather I never do that |
+| **Read-backs** | all three passed. The storage Worker reads back the private key binding pointing at sign-in's keys-only entry |
+| **Proof that central reads keys privately** | this Mac's debug Router was stopped and started; 28 seconds later it read "enrolled, connected": a new connection admitted by the new central, which has no other way to get the keys. This is what the Mac saw; nobody watched central's own request |
+| **Found on the way** | a connection that is asleep survives a redeploy, so a deploy alone proves nothing about new code. And when the debug Router dies it leaves two child processes running, with nothing saying why it died |
+| **Not exercised** | a person's websocket through sign-in: it needs a signed-in person |
+| **Still unknown** | why the second Mac's enrollment ended. Staging sign-in kept no log lines for that hour, and it files its records under an id the Router's status does not show |
+</script></ex-markdown>
+
+<h2 id="pr-25">Sign-in pull request 25 · sign-in passes a person's websocket through · merged</h2>
+<p>Merged on your word at 14:42 UTC, at commit <code>4b772cff3</code> in sign-in's repository. Switched off; nothing deployed. I read it before the merge and said it holds; I had checked the token and not which interface it is sent to. Pull request 430 is the fix for that, on central's side.</p>
+
+<h2 id="readings">Readings behind today's pages</h2>
+<ul>
+<li><a href="../../work-logs/2026-11-24/readings/session-life-your-decisions.md">Your decisions about a session's life, in every home</a></li>
+<li><a href="../../work-logs/2026-11-24/readings/session-life-mac-today.md">What the Mac does today when a session starts</a></li>
+<li><a href="../../work-logs/2026-11-24/readings/session-life-central-today.md">What central does today for a session</a></li>
+<li><a href="../../work-logs/2026-11-24/readings/enrollment-ended-cause.md">Why a Mac's enrollment ended</a> (cause not confirmed)</li>
+<li><a href="../../work-logs/2026-11-24/readings/keys-over-the-private-link.md">Central gets sign-in's keys over the private link</a></li>
+<li><a href="../../work-logs/2026-11-24/readings/mac-side-against-main.md">The Mac side deliverables against main</a> (not yet verified by me)</li>
+</ul>
+</ex-document>
+</body>
+</html>

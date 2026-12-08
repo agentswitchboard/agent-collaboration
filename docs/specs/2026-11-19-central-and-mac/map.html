@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The map: your design, what is built, where it broke</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>The map: your design, what is built, where it broke</h1>
+    <p>Written by the Lead, 20 November 2026. Revision 3. Two independent Sol reviews have each called this page "not usable" and given corrections sentence by sentence; revision 2 applied the first, this one applies the second. Four scoped audits informed the map: your decisions, central's design, the Mac and link design, and the code on eight named branches. Each audit lists what it did not read. All eight topics are written. Four independent reviews have run: the third covered topics 1 to 3, the fourth all eight. Every one returned "not usable"; none of this page has passed.</p>
+
+    <ex-callout title="How to read it" tone="tldr">
+      <p>The <a href="overview.html">Overview</a> is the one index: deliverables, crates, tables, seams, order, and who owns what. This page goes one level down, topic by topic, and is what we review together. Each topic has the same parts. <strong>Your design</strong>: what stands today, later decisions winning. <strong>Built</strong>: on main, and on which branch. <strong>Designed, not built</strong>. <strong>To settle</strong>: where two standing sources disagree or nothing decides. <strong>Where it broke</strong>. Each line is marked as yours (your words or your recorded selection), a design (written by a Lead; approved where it says so), or a Lead's call. Topics 1 and 2 have governing decisions of yours; what is open in them is behaviour binding, composition, ownership and proof, not the direction.</p>
+    </ex-callout>
+
+    <ex-markdown id="topics" label="Topics and their state"><script type="text/markdown">
+| No. | Topic | On this page | Reviewed |
+| --- | --- | --- | --- |
+| 1 | How central runs, and the engine | Written, revision 3 | Two reviews; the second's corrections applied; third review owed |
+| 2 | FleetRuntime | Written, revision 3 | Same |
+| 3 | Messages and the link | Written | Not yet reviewed |
+| 4 | The Mac's storage and identity | Written | Not yet reviewed |
+| 5 | Sessions | Written | Not yet reviewed |
+| 6 | Wakes and schedules | Written | Not yet reviewed |
+| 7 | Approvals and questions | Written | Not yet reviewed |
+| 8 | Boards, tools and notices | Written | Not yet reviewed |
+</script></ex-markdown>
+
+    <h2 id="designs">Your designs, by topic</h2>
+    <p>The design sets this map is built from, linked. This is a baseline, not every set that exists: the last row lists the predecessor and neighbouring sets that are not yet indexed topic by topic. They are in the repository under <code>docs/specs/</code> on the design branch; before 20 November most of the November ones were loose files in a worktree. Each link opens the named document at this revision. "Yours" means it records your decisions or was written with you by the previous Lead; the set's own pages say which lines you approved.</p>
+    <ex-markdown id="design-links" label="Design sets by topic"><script type="text/markdown">
+| Topic | Design sets | What each is |
+| --- | --- | --- |
+| Your decisions, all topics | [Decision record](../owner-designs-2026-11-17/2026-11-12-workspace-storage/owner-decisions.md) · [approved decision tables](../owner-designs-2026-11-17/2026-11-12-workspace-storage/decision-tables.html) | 386 lines, 12 to 18 November, later entries win. The workspace design around it was withdrawn on 15 November; only the decisions survive |
+| 1. How central runs, and the engine | [Central execution model, 6 Nov](../owner-designs-2026-11-17/2026-11-06-central-execution-model/index.html) · [Engine, 15 Nov](../owner-designs-2026-11-17/2026-11-15-central-f1-engine/audit.html) ([decisions](../owner-designs-2026-11-17/2026-11-15-central-f1-engine/decisions.html), [program design](../owner-designs-2026-11-17/2026-11-15-central-f1-engine/program-design.html)) · [State machine core](../owner-designs-2026-11-17/2026-11-15-central-s8-d1-state-machine-core/index.html) · [Work attempts](../owner-designs-2026-11-17/2026-11-15-central-s8-d2-work-attempts/index.html) · [Alarm cadence](../owner-designs-2026-11-17/2026-11-15-central-s8-d3-alarm-cadence/index.html) · [Driver](../owner-designs-2026-11-17/2026-11-15-central-s8-d4-driver/index.html) | The 6 November model is the origin. The 15 November engine set governs the engine that shipped, together with behaviour and proof changes you accepted later. The four prerequisite sets go deeper than what was built |
+| 2. FleetRuntime | [Your decisions](../owner-designs-2026-11-17/2026-11-17-fleet-runtime/owner-decisions.html) · [Requirements](../owner-designs-2026-11-17/2026-11-17-fleet-runtime/requirements.html) · [Specification](../owner-designs-2026-11-17/2026-11-17-fleet-runtime/specification.html) · [Program design, revision 3](../owner-designs-2026-11-17/2026-11-17-fleet-runtime/program-design.html) · [Verification design](../owner-designs-2026-11-17/2026-11-17-fleet-runtime/verification-design.html) · [Lead calls](../owner-designs-2026-11-17/2026-11-17-fleet-runtime/lead-calls.html) · earlier: [Crate split](../owner-designs-2026-11-17/2026-11-17-central-crate-split/program-design.html) · [Old central removal](../owner-designs-2026-11-17/2026-11-17-central-rip-out/owner-decisions.html) | Revision 3 governs the extraction, subject to your newer rulings and to the link's central half, which merged after it was written. The crate split set is its predecessor and partly superseded. The removal is merged |
+| 3. Messages and the link | [The frozen seam, 17 Nov](../owner-designs-2026-11-17/2026-11-17-link-and-router-retrofit/seam.html) · [its verification design](../owner-designs-2026-11-17/2026-11-17-link-and-router-retrofit/verification-design.html) · mine: [Link and Mac core, 19 Nov](deliverables/05-06-messages-across-the-link/link-and-mac-core/index.html), [Messages](deliverables/05-06-messages-across-the-link/messages.html), [Message states](deliverables/05-06-messages-across-the-link/message-shown.html) | The seam's governing section is draft 4, of 18 November. The parked link branches use parts of it: pull request 300 ignores an incoming delivery, and 307 differs from the seam in places and predates your Saved and Shown decision. So the seam has to be compared with the branch code and your later decisions, not assumed. Mine came after and are not yet reconciled with it |
+| 4. The Mac's storage and identity | [Mac crate layers, 26 Oct](../2026-10-26-rust-crate-dag/program-design.md) · [Session registry retirement, 15 Nov](../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/specification.md) · mine: [Mac deletion](deliverables/03-mac-deletions/mac-deletion.html) | October's three layers landed on main. The retirement set is four documents, written by the MCP Lead on 15 November, with a nine-commit candidate on local branch `feat/retire-session-registry`; it predates my deletion map. Not yet linked here: the 6 November local-storage and 7 November polling baselines |
+| 5. Sessions | [CLI and MCP sessions, 13 Nov](../2026-11-13-cli-mcp-sessions/index.html) · mine: [Sessions](deliverables/09b-sessions/sessions.html) | The Mac Lead's lane (the MCP Lead until 20 November). Their newer work, session control slice 2 and delegates, is on local branches and in their worktree, listed in their inventory of 20 November |
+| 6. Wakes and schedules | [Wakes, umbrella](../owner-designs-2026-11-17/2026-11-15-central-s4a-wakes/index.html) · [Wake model](../owner-designs-2026-11-17/2026-11-15-central-s4a-d5-wake-model/index.html) · [Wake machine](../owner-designs-2026-11-17/2026-11-15-central-s4a-d6-wake-machine/index.html) · [Delivery machine](../owner-designs-2026-11-17/2026-11-15-central-s4a-d7-delivery-machine/index.html) · [Central wakes](../owner-designs-2026-11-17/2026-11-15-central-s4a-d8-central-wakes/index.html) · [Inspection and history](../owner-designs-2026-11-17/2026-11-15-central-s4a-d9-inspection-history/index.html) · [Remove old](../owner-designs-2026-11-17/2026-11-15-central-s4a-d10-remove-old/index.html) · [Schedules and runs](../owner-designs-2026-11-17/2026-11-15-central-s4b-schedules-runs/index.html) · mine: [Schedules](deliverables/08b-schedules/schedules.html) | Wakes: seven sets. Schedules and runs has requirements, audit, decisions, plan and inventory; its specification, program design and verification design are not written. Your 19 November choices and my draft run model sit on top |
+| 7. Approvals and questions | mine: [Approvals](deliverables/08c-approvals/approvals.html) · earlier, the protocol side: [D4 approvals, 13 Nov](../2026-11-13-protocol-contracts/d4-approvals.html) | Two layers. Mine holds your 19 November decisions and a draft lifecycle for central. D4 is the earlier design of how a provider's prompt crosses the protocol |
+| 8. Boards and tools | The decision record above (areas, projects, threads, roles, descriptions, work log) · earlier: [Board design, 4 Oct](../2026-10-04-board-orchestration-design/2026-10-04-board-orchestration-design.md) | Central's board rules are on main. The tools that reach central have an earlier approved baseline of 15 tools and no current set; what remains of it, the scoped inbox and contract slice 2 are unresolved |
+| Not yet indexed by topic | [Protocol contracts, 13 Nov](../2026-11-13-protocol-contracts/index.html) · [In-place migration, 9 Nov](../owner-designs-2026-11-17/2026-11-09-d1-in-place-migration/index.html) · [Storage reset, 2 Nov](../2026-11-02-central-storage-reset/index.md) · [Message board, 11 Sep](../2026-09-11-project-message-board/2026-09-11-project-message-board-requirements.md) · [Contract 1](contract-1-joining-central.html) | Storage and schema, sign-in, and predecessor sets. Each still needs marking as governing, superseded, parked or unknown |
+</script></ex-markdown>
+
+    <h2 id="work">What exists, and what happens to it</h2>
+    <p>Designed or built work, where it is, and what happens to it. The last column says whose word it is: "settled" is your decision or a merged fact; "my route" is a Lead's call you can overturn; "open" has no decision. The branch inventory (236 branches) is a snapshot with its own exclusions and unknown rows; a row it marks unknown is not an approved deletion.</p>
+    <ex-markdown id="work-table" label="Existing work and what happens to it"><script type="text/markdown">
+| Work | Where it is | State | What happens, and whose word |
+| --- | --- | --- | --- |
+| Central's foundation: organization and workspace storage, who may act, request replay and status, the workspace directory, boards with read marks and the change log, notice windows and drains, sign-in checking, machine enrollment and admin, engine health and repair | Main, in the one crate `collaboration-central-core` | Merged. Wider than the engine and the socket | Settled: keep. Owed: a list of each capability with its source, its fleet crate, the exact assertions it keeps, and which writers the link's merge changed |
+| Engine, due batch, alarm, attempts and admin repair; four production state machines (wake timer, schedule timer, direct message, system-message expiry); two more used only by tests (probe, owed reply) | Main: pull requests 289, 298 (a stateful model on the Tokio store), 303 (a retry fix), 311 | Merged, on both hosts. Cloudflare has scenario tests and no stateful model yet | Settled: keep. The branch has only the pre-link machines, so direct message and expiry, with their host wiring, move into `fleet-engine` explicitly |
+| Link, central half | Main, pull request 311 | Merged. You required the link as one deliverable; landing the central half separately was my departure from that | Settled: keep, and carry all of it: scoped status, the request log, the fresh schema, live admission and revocation, offers after commit, the same behaviour on both hosts. Two proofs from it are still owed and are carried, not dropped: the issuer's test vectors run in a deployed Worker (at staging), and a dropped committed reply recovered by an authenticated Mac after re-admission (with the Mac core). The combined link acceptance you required still stands |
+| FleetRuntime through slice S4b: twelve new crates | Branch `feat/fleet-runtime`: 47 commits from the shared base, no pull request. `feat/fleet-runtime-on-main` holds a slice map and no code | Built to your design before the link merged; each slice has its builder's receipt and its own stated limits | Settled: onto main now (20 Nov). My route: re-apply on main with the branch as the reference. Packaging is yours: your record says one pull request per stack layer, item 2.8 |
+| Mac half of the link | Draft pull request 300, parked | The link overlay and status, a driver, the renewal interface, minute flushing, outbox, immediate calls, and simulated-network tests. It does not handle an incoming message | Open. Carry only after reconciling it with the final removal of the old ids, the lost sender, the recipient's read and status, a real token source, and the hand-off to a provider. Topic 3 |
+| Mac inbox | Draft pull request 307, on top of 300, parked | Adds injected driver and Host setup, identity in a database, accepted and refused custody with an acknowledgement, and settling the sender's outbox. The production path drops the sender from stored messages, has no normal token source, hands nothing to a session, and has no Shown step | Open, same conditions. Topic 3 |
+| The Mac's token source | Local branches, never pushed: `feat/b3-machine-token-source` at `acde7c34d` (127 commits ahead of main, on pull request 307's lineage, last commit 19 Nov) and `feat/b3-credential-store` at `6607298ae` (4 commits). Central side, pushed on 8 Nov: `item2/b3-central`, `item2/b3-central-storage`. Design: the Sign-in Lead's fleet-access set in their repository | Built by the Sign-in Lead before the 20 November lines. Supplies machine tokens to the link driver; a Keychain credential store behind an injected trait. Two checks still need a signed desktop session on the second Mac | Mac-side branches to the Mac Lead as material for deliverable 6. Central-side branches compared with main on 20 Nov by a Sol helper: superseded by Contract 1 and main's admission code, except one behaviour still wanted and not on main, a live check at connect and at renewal that a machine has not been idle for 30 days. That is carried as a central item, not from the branch. My call, told to both Leads |
+| Contract slice 2 | Pull request 306, head `287ceefd7`, open against 300 but not descended from today's 300 | Reopen by the creator, partial updates, workspace description on create, description search; test code for both hosts exists. Whether it was verified and accepted is not recorded | Open. Keep it at its pin; decide carry command by command against the merged link, including the inbox contract that link kept. Topic 8 |
+| The earlier link and tool work beside these | The frozen seam; contract slice 1 (in the parked stack as pull request 302, `feat/link-contract-additions`); the scoped area inbox left out of the central half; a link draft and several local checkpoints; the 15-tool branch you approved as "PR 4" (`feat/router-tools-central`, 207 commits, paused 19 Nov) | Parked. For seven of the local checkpoints nobody has separated a usable candidate from its proof | Open. The 15-tool scope is your approved baseline: each tool is kept or its deferral is named, not dropped by omission. Topics 3 and 8 |
+| Time zones on jiff | Branch `chore/agent-automation-jiff`, 2 commits | Built there: jiff 1, with the cron library behind a small bridge, explicit zones and daylight-saving cases, and the old time type kept on the outside. Integration and proof remain | Settled: the library choice is yours and stands. Callers are adapted when wakes and schedules are bound. Topic 6 |
+| Timed work: the designs | 15 November sets: state machine core, one attempts list, alarm cadence and driver (four sets); the engine set; wakes (seven sets); schedules and runs | Wakes are full designs. Schedules has requirements, audit, decisions, plan and inventory, and lacks its specification, program design and verification design | Settled: the wake sets are the baseline. Open: which earlier code, if any, is reused. Several older branches hold predecessor attempts at custody, remote create, timers, run history and package import; their behaviour and proof are carried, their code is not chosen. Topic 6 |
+| Timed work: the code | Main has Set and Cancel for wake timers, set and disable for schedule timers, and their due reducers. The link's offer query excludes the timer message kinds. The old Mac implementation was deleted | Timers only | Topic 6 |
+| State machine core crate | On the lineage of pull request 291 only; absent on main. On 291, central's machine trait imports its vocabulary; on main and on the fleet branch central defines those tags locally | Built there | Open: bind how central's reducer interface and the 15 November driver design fit it, on paper, before 291 lands |
+| Session registry retirement | The 15 November design and a nine-commit candidate, `feat/retire-session-registry` at `6673f58c3`, local only, 21 commits behind main; my separate table-and-reader map on `refactor/mac-delete-journal` | Decided by you on 15 November; built that day; never merged. Main still opens the file | The Mac Lead's, after 291: rebuilt on main from both, keeping the readiness and watch behaviour, with a new home for the Host's live Codex-thread observer. Topic 4 |
+| Old message store deletion | Main, `9d01bb6bb` (pull request 314) | Merged 20 November: verified at each head, final review mergeable with two limits accepted by ruling, checks green | Done. Its recorded gaps are each owned and closed in the Mac lane |
+| Deleted and merged: old central (301), wakes (312), boards (313) | Main | Merged. Of seven proofs carried forward from them: five are still owed and carried, one was retired with its reason, one is recorded as done at its debug head. The boards merge had no final reviewer check after my last ruling | Settled as merged. The five owed proofs stay on the list with their owners |
+| The Mac lane's other work | Pull request 291's switch-over is committed locally at `9c6fb389c` and has not been pushed. The Mac Lead's 20 November inventory also names session-control slice 2 (23 commits, 72 uncommitted files), Codex work roots (one commit on an old base), delegates (designed, waits for central's session record), protocol and schema work, and two older drafts (251, 194) | Theirs | Each named with its pin and what happens to it in their inventory; none is mine to drop |
+| My pages of 19 November | Design folder | Written without the 15 and 17 November sets | Where they conflict with your later words, yours stand. An earlier Lead's mechanism inside one of your sets can be superseded only by a later governing design or a recorded Lead change, named row by row |
+</script></ex-markdown>
+
+    <h2 id="seams">The seams: where one lane meets another</h2>
+    <p>The seam table has one home: <a href="components.html#components">Components</a>, after the crate pictures. It gives each of the twelve seams its defining crate, who owns each side, what exists, and what is not written down yet. Keeping a second copy here is how the two pages came to disagree.</p>
+    <p>On 20 November you divided the Leads into two lines and said "yoku disign the seams". <a href="ownership.html#owners">Ownership</a> lists three contract areas. The link and the Mac's token-source binding cross the reporting lines. Joining central sits within the Central Lead's line and is covered in part by the agreed <a href="contract-1-joining-central.html">Contract 1</a> and the admission code on main. New link operations and the Mac binding still need design.</p>
+    <p>Both reviewers made the same point about every seam, and it still stands: a name is not a contract. A contract says who supplies and who consumes each typed value, who is trusted, which clock and identity each side uses, every failure answer, who owns the stored state and the effect, and the evidence that closes it. None of the three is written to that standard yet. They are written inside the designs that need them: the link's inside the messages design first.</p>
+
+    <h2 id="t1">1. How central runs, and the engine</h2>
+    <ex-mermaid id="t1-flow" data-width="canvas" label="One event in central, and the alarm"><script type="text/plain">
+flowchart TB
+  ev[An event arrives:<br/>a request, a frame,<br/>a receipt]
+  al[The alarm fires:<br/>it has no work of its own]
+  s[Settle the event:<br/>reads, refusals, errors;<br/>first write answer and<br/>mutation commit in<br/>the owning store]
+  c[Completion, outside<br/>the turn: try to claim<br/>a due batch]
+  nb[No claim<br/>under 30 seconds since<br/>the last batch began,<br/>or one is running]
+  run[Run eligible work<br/>each subject on its own,<br/>up to eight at once]
+  f[A counted failure goes<br/>in the one attempts<br/>table; a success writes<br/>no failure row; the next<br/>subject still runs]
+  a[Decide the alarm:<br/>clear, continue, or the<br/>earliest due time.<br/>Publish it]
+  ev --> s
+  s --> c
+  al --> c
+  c --> nb
+  c --> run
+  run --> f
+  f --> a
+  nb --> a
+  class ev,al slot1
+  class s,c slot2
+  class nb,run,f slot5
+  class a slot3
+</script></ex-mermaid>
+    <p>Completion runs after every result, including a read, a refusal and an error, and outside the turn that did the event's work. The first write answer and mutation commit in the owning store. The workspace drain is ordered separately. On the normal completion path, central attempts to publish the alarm even when it did not claim a due batch. Clock, claim and host failures can prevent publication. An unprovisioned organization has its own path to clear the alarm.</p>
+    <h3 id="t1-design">Your design, as it stands</h3>
+    <ul>
+      <li><strong>Yours.</strong> Batch then alarm: "yes, if there was a batch we push out the alarm" (7 November, confirmed 15 November). Look-ahead and cap: "actually changed my mind lets do 50s early for y" and "ok do 250 then" (15 November). So: at most one batch per 30 seconds, up to 250 eligible subjects per kind due by the batch's start plus 50 seconds.</li>
+      <li><strong>Design, on your timing.</strong> Settled: the 30-second floor between batches, the 50-second look-ahead for what is eligible, the cap of 250 per kind. Up to eight in flight. Central works on traffic as it arrives, with due work run in completion, outside the operation's turn. The alarm after an event is cleared, or continues for capped work, or is the earliest due time. The older drains and notice windows that are off the five-minute grid, and work continuing past a cap, have their own alarm rules; system expiry runs on real time. Cloudflare publishes the alarm inside the transaction; Tokio commits first, can report a failed publication without undoing the commit, and schedules the repair. No Worker cron without your approval.</li>
+      <li><strong>Design.</strong> Work is isolated per subject. The older drains and windows run as whole units against the real time. On a version race the unit is reloaded and reapplied once, then reported as superseded. When the central store fails, no new unit starts, started units finish, and their true outcomes are kept; no failure row is invented.</li>
+      <li><strong>Yours.</strong> Routers batch frequent outbound writes and receipts on common minute marks, "jitter i was thinking +-3s" (15 November). Interactive operations go at once. Central offers to a connected Mac at once and offers again only on reconnect.</li>
+      <li><strong>Yours.</strong> State machines: "righ ok let smake srue we use hegel then an dpure transiton fucitons with exatsutiveness in enukms or helpers and make good plans on hegel then" (15 November). Time, ids and facts are inputs; effects do the I/O. On 16 November you assigned the pure machinery to its own crate.</li>
+      <li><strong>Yours.</strong> One attempts table: "then we only have to maintain one table and its failures or repeated failures to retire and stop them from making things stuck" (7 November). The generic engine policy retires after two counted failures. The older notice windows and workspace drains run as whole units against actual time and retire after 60 days of continuous failure: "you mean rtire they shodul be reired afer 60 days with normal clean up". Wake and schedule delivery have separate retry rules. Retiring removes the work from what is due and keeps its reason, its counts and its oldest failure visible in health; work that is pending with no published alarm is visible too. An authorised retry or discard exists and may refuse; you approved both, and the alarm's robustness, for the engine. Isolating one bad notice item is owed later. Whether "with normal clean up" asks for an extra prune is not written.</li>
+    </ul>
+    <h3 id="t1-built">Built</h3>
+    <ex-markdown id="t1-built-table" label="Built for topic 1"><script type="text/markdown">
+| What | Where | Tests |
+| --- | --- | --- |
+| The event path, the due batch, the alarm decision and its publication | Main, both hosts: pull request 289, with fixes in 303 | Engine scenarios on both hosts. Generated-sequence tests on the alarm decision. A stateful model on the real Tokio store (298). Cloudflare has alarm scenarios but no stateful model |
+| Four production machines: wake timer, schedule timer, direct message, system-message expiry | Main | Generated-sequence tests on each |
+| Two machines used only by tests: probe, owed reply | Main | Their own tests |
+| The attempts table and policy, health, admin retry and discard | Main | Generated failure-policy cases in the shared model; attempt scenarios on both hosts |
+| The same, moved into `fleet-engine` and `fleet-runtime` | Branch `feat/fleet-runtime`: the timers and both test machines, without direct message and expiry, which merged after it was cut | Moved with the code. The two newer machines and their host wiring have to be brought over |
+</script></ex-markdown>
+    <h3 id="t1-notbuilt">Designed, not built</h3>
+    <ul>
+      <li>The full wake machine and the separate wake-delivery machine: both are fully designed in the seven wake sets and parked. Main creates and cancels timers with plain guarded writes.</li>
+      <li>Schedules and runs, and approvals and questions each have agreed obligations and a draft lifecycle. Main has the schedule timer reducer. It has no full schedule-run reducer or agent interaction reducer.</li>
+      <li>The core as its own crate: built on the lineage of pull request 291; main imports none of it. Central's reducer interface is a different one. How the two and the 15 November driver design fit needs an explicit binding.</li>
+      <li>Isolating one bad notice item (your decision O2). Whole-unit health cannot prove it.</li>
+    </ul>
+    <h3 id="t1-conflicts">To settle</h3>
+    <ex-markdown id="t1-conflict-table" label="Topic 1: to settle"><script type="text/markdown">
+| No. | What | Detail |
+| --- | --- | --- |
+| 1.1 | Early firing: a residue, not a redecision | Settled: a batch takes what is due within the next 50 seconds, and the wake design already separates central's recorded firing from the delivery. Still to write: whether, and how early, that occurrence may be recorded, offered and shown against the five-minute product grid. Notices and system expiry keep their own time rules |
+| 1.2 | Attempt rows: two purposes | The engine design deletes a failure row on success. The wake design keeps a successful delivery attempt as evidence with its delivery. These are two things: one failure-and-retry authority, which you require, and durable delivery evidence beside it. Their ids, retention and proof have to be bound. Main does not have the full wake delivery model |
+| 1.3 | What a receipt names | Two different systems must not be confused: the older owed-reply design names an attempt per send, and the merged link acknowledges by message id. You have now chosen a Shown receipt on the minute; its shape is not decided. Before the wire is chosen: keep message, attempt and generation distinct, say who and which device may send a receipt, and specify a replayed Shown, missing or late evidence, and the order of refusals |
+| 1.4 | Retry counting | One retry authority stands. A run's history may record the attempts it observed; that is not a second counter. The extra counter in my draft run table is a proposal that conflicts with that and has no approval from you |
+| 1.5 | Rules my first revision left out | The alarm is published per event, with exceptions that differ between an event and an alarm; the wake design's "re-arm once in the last batch" is superseded. One bad notice item must be isolated (O2). Wake delivery evidence is separate from evaluating the timer. A schedule keeps its run slot occupied while an earlier outcome is unknown, pending your ruling. "Never late" cannot hold through overflow, retry and a store outage |
+| 1.6 | Outcome mail, backlog, and late evidence | The link code expires sender-outcome mail after 24 hours, on a quote of yours that was about notices; outcome expiry and a bounded backlog need their own rule, apart from notice retention. Also unwritten: what the sender is told when the recipient met the deadline but central got no evidence of it in time |
+</script></ex-markdown>
+    <h3 id="t1-broke">Where it broke</h3>
+    <ul>
+      <li><strong>Mine:</strong> my overview dropped the governing numbers and rules; my plan listed the wake and delivery machines as new design work when the sets exist; I miscounted the machines twice.</li>
+      <li><strong>Mine, revisions 1 and 2 of this page:</strong> I drew the event flow wrongly twice. First as "answer, then batch after 30 seconds"; then as one line in which every event ends in a failure row, with no path for the alarm, a read, or a batch that is not claimed. I also misdated two of your quotes.</li>
+      <li><strong>Earlier, corrected by you on 15 November:</strong> a proposal for failure tables per kind, superseded by the one table.</li>
+    </ul>
+
+    <h2 id="t2">2. FleetRuntime</h2>
+    <p>The crate pictures have one home, <a href="components.html#components">Components</a>: central on main today, the branch as built from its manifests, and your target from the program design's section 2. They are three different states, and my earlier single picture here mixed them. The rules that matter for this topic: the runtime depends on no feature and not on access; no feature depends on another, except that machine login and admin use sign-in directly; the old crate is the interim wrapper until slice 6 and nothing in the fleet crates may depend on it; test support is a test-only dependency.</p>
+    <h3 id="t2-design">Your design, as it stands</h3>
+    <ul>
+      <li><strong>Yours, 17 November.</strong> "Make sure there's a new runtime called fleet runtime and that is what the rest of the crates do." "I asked you to use proper dependency injection because the runtime has to be not tied to Tokyo or Cloudflare durable objects." "seperate crates for seprate jobs allowed drawe bokudnarries clearly". Hosts supply organization and workspace storage, the clock and ids, observation, issuer key lookup, signature checking, and the physical alarm.</li>
+      <li><strong>Yours.</strong> One organization runtime per activation over the stored organization and workspace stores. Workspace stores execute SQL they are given; central owns the policy; SQLx is the only migration path. One UUIDv7 <code>machineId</code> and one session address; no machine credentials table, no private installation ids, no old schemas, no project migration.</li>
+      <li><strong>Design, revision 3, which governs where the earlier text differs.</strong> The six port files are frozen at their pin; the carry analysis found no change the link needs there. Completion is borrowed per call and runs after every result, outside the workspace turn. Slice 2 moves only the schema registry; opening and applying migrations stay where each host runs them today, and who owns opening is settled at slice 6. Outcomes are today's types: rolled back, answer lost, and committed with the alarm unpublished. Test support is its own crate, used only by tests; proving it is absent from both shipped builds is owed at slice 6.</li>
+      <li><strong>Design: what the move must preserve.</strong> The order of turns on each path, fresh and on an exact replay; completion after a read; an unprovisioned store clearing its alarm on a cold start; the typed rollback, lost-answer and failed-publication outcomes; the removal map from the old central as proof input; and the native generated-sequence test. From the link's merge, which the design predates: the admission refusals when a machine is replaced, and the same effect when a frame arrives twice.</li>
+      <li><strong>Design: who writes what.</strong> Mail creates and disables timers, plans message and notice inserts, and applies queued-notice, window and drain edits in one batch. When mail disables a timer it also deletes that timer's attempt rows, with statements it gets from the engine. The engine runs due work, applies each machine's effects, emits windows and recovers attempts. Access plans the actor's notice-cadence statement and mail applies it. The runtime plans the request-log statements and requests compose the batch.</li>
+      <li><strong>Yours on tests.</strong> Property-based testing is the default; simulated-network tests run on injected simulated time; state machines are exhaustive. <strong>Design:</strong> every surviving test keeps its assertions, selector, ignored status, isolation and observable effect, shown case by case; the removals you authorised with the old central are named. The last slice still owes a stateful model on the Cloudflare runtime, a third test-only host, the cycle check and the shipped-dependency check. The link's simulated-network tests belong to the link's own pull request, and a frame arriving twice is one of their inputs.</li>
+      <li><strong>Yours, 18 November.</strong> The seats: FleetRuntime is built and verified by Sol high and reviewed by Sol extra-high. That is the assignment; it does not show who reviewed each slice.</li>
+      <li><strong>Yours, 20 November.</strong> "A. Now, beside the Mac deletions", and "shortest path does not mean take shortcuts! i thoguht you meant delvierables!" The option you selected read, on the page you chose from: "The message state change is then built once, in the fleet crates." Still yours and not re-opened by that: your recorded packaging of one pull request per layer (item 2.8), your review of each deliverable's design before it is built, and the page format you said you would come back on.</li>
+    </ul>
+    <h3 id="t2-built">Built</h3>
+    <ex-markdown id="t2-built-table" label="FleetRuntime slices on the branch"><script type="text/markdown">
+| Slice | What it moves | On the branch | Still open on the branch |
+| --- | --- | --- | --- |
+| S1 | Ports and contracts | Built | The independent run at `9a89dadf5` passed the core and Tokio suites and the ratchet. Later corrections have separate S2 evidence |
+| S2 | Runtime, schema registry, native executor, test support | Built; builder receipts on both hosts | At `665fb1d1e` the independent check observed native reopen and workerd warm Show. Formal Rust execution and the ratchet stopped at discovery with exit 104 |
+| S3 | Workspace access | Built | Paired with S4 in the workerd cadence probes at `5c3ac4093` |
+| S4 | Requests, directory, mail | Built and integrated | The independent report recorded workerd rollback and recovery probes and an affected-crate cycle check. Signed Rust and the full ratchet were held |
+| S4b | Engine and sign-in | Built and integrated | The receipt at `d82ee7381` records format and native and Wasm Clippy passes. Signed Rust suites, the workspace architecture gate and the full TypeScript suite remained open |
+| S5 | Machine login, admin | Not extracted; still in the old crate | All of it |
+| S6 | Application, final host wiring, old crate deleted | Not started | All of it |
+</script></ex-markdown>
+    <p>Twelve new crates exist on the branch, counting test support; three designed crates are not extracted. None is on main. Each slice has its own builder's receipt, for that branch's head and with its own stated limits; none is a proof for main. The old crate is still the wrapper that composes the fleet crates there, and still owns machine login and admin. The branch includes its own lineage of the old-central removal and predates the merged link. No audited branch combines the extraction with today's main. Comparing only the split against the link merge, 214 file paths were changed by both, 71 of them deleted on one side and modified on the other.</p>
+    <h3 id="t2-notbuilt">Designed, not built</h3>
+    <ul>
+      <li>Slices S5 and S6.</li>
+      <li>A simulated-network suite for central inside the fleet crates. What exists: the parked link branches simulate writes and restart against a stand-in ledger, and pull request 307 replays against a real authenticated Tokio central over simulated transport. The Mac Lead's pull request has simulated races for providers.</li>
+      <li>The stateful model on the Cloudflare runtime; the third test host.</li>
+    </ul>
+    <h3 id="t2-conflicts">To settle</h3>
+    <ex-markdown id="t2-conflict-table" label="Topic 2: to settle"><script type="text/markdown">
+| No. | What | Detail |
+| --- | --- | --- |
+| 2.1 | A home for the link's frame dispatcher and its after-commit offer | A real gap left by the link's merge. The host keeps the socket, the handshake and attachment, and connection fencing. The typed dispatcher that both hosts now carry a copy of, and the observer that offers a message after commit, need one shared home, chosen in the addendum that places the link in FleetRuntime |
+| 2.2 | One internal result no longer fits | On the branch, window planning returns statements and a count. On main it also yields the messages ready to deliver, offered only after commit. The internal result has to keep both the count with its proof and the ids and effects seen after commit. That it "must carry both" in one type is my proposed binding, to be reviewed. The six frozen port files show no needed change |
+| 2.3 | Three paths in the link code have unclear owners | An ownership tension, not three new planners. Cadence planning moves to access, as the design already says. Also to place, each with who guards, who commits, who sets the alarm and who offers: the notice edits and timer cleanup; a system message's acknowledgement, which writes state directly, against a direct message's, which goes through its machine; and ending a message whose sender cannot be resolved |
+| 2.4 | Fitting the link's completion points to the rule | Settled: the hook is borrowed per call and completion runs after every result, outside a held turn. To specify for the link: completion before Welcome, on an acknowledgement applied or lost, and on a scoped status read, with exactly one completion on each path |
+| 2.5 | Two comparisons to make | Work to assign, not ownership to reopen. The Schema lane's actual adapter outputs against the host ports. And who performs the extraction of the machine-login and sign-in code into fleet crates; the external issuer, the carrier and central's effects already have owners. On the Overview I propose: I move the code, the Sign-in Lead owns its meaning and reviews |
+| 2.6 | The Mac | A placement gap, not two of your designs in conflict. Your October layering stands. Which modules the deletions and the Mac core touch, and where new Mac code is placed, is now the Mac Lead's to state |
+| 2.7 | Conformance out of the shipped dependencies | Settled by you; what remains is proof work. Showing the conformance crate and its fixtures are absent from both shipped dependency graphs; being optional in a manifest proves nothing |
+| 2.8 | Packaging: I got this wrong | Your recorded baseline is one pull request per stack layer, the two worked at the same time. I told you this morning that each slice would be its own pull request and called that my call. It is not mine to change. Proposed: one FleetRuntime pull request with a reviewable commit per slice, unless you choose otherwise |
+| 2.10 | No crate for wakes, schedules, approvals or notices | You asked on 20 November: "fleet rutime supose dto have crates for moduels like wake wehre is taht?" The design's crate table has none. On the branch a wake is split: creating and disabling it is in `fleet-mail`, its timer state machine is in `fleet-engine`. Your rule in the same design is that each job is its own crate, and your decision allows any further job its own crate. The 15 November wake design planned a pure crate for the wake types; revision 3 notes it does not exist. Proposed: one feature crate per job (wakes, schedules, approvals, notices), each owning its types, state machines and plans, registered with the engine; `fleet-engine` keeps the generic due driver, attempts and registry; `fleet-mail` keeps messages. Decided on 20 November: "no i wnat b". See <a href="deliverables/04-fleetruntime/decisions.html#decided">FleetRuntime's decisions</a>. |
+| 2.9 | What must not come back | The branch's access code is from the credential era. Re-applying it must not restore the dropped credential or installation schema, or bypass the link's scoping. Still missing and owed in the addendum: the list of migrations as they stand after the link, how each proof transfers, and a trace of each effect across access, login, sign-in and the application |
+| 2.12 | Machine login: where main may differ from what the design means | From the Sign-in Lead on 20 November, as the owner of what these mean; I have not yet checked each against main or against your record. A repeated approval with a changed body should be refused as a conflict, where main returns the first answer. A machine id is claimed across all organizations. An idle expiry should bump the enrollment generation as a revoke does. A malformed published key set should be answered as retryable, where main rejects the token. A live idle check at connect and renewal is not on main. And one that touches two decisions of yours that disagree. On 9 November, in the sign-in design's storage review, you chose a separate allowance table, one row per machine and workspace, each with its own state; that page records it as decided by you. On 13 November you approved central's tables, where the allowed workspaces are a column on the machine row, and that is what main has. Your own rule is that the later entry wins, which would make the column right; but the 9 November page was not withdrawn, and the same review's other choice, a former-id column, was withdrawn by your identity decision of 18 November. I have read both sources. Settled on 20 November, as relayed to me by the Sign-in Lead from their session with you, in your words: "we want allwoance talbes". So the allowed workspaces move out of the column on the machine row into their own table, one row per machine and workspace, active or withdrawn, and admission reads the table. It will carry the `login_` prefix like the other machine-login tables. I did not hear this from you directly; correct it here if the relay is wrong |
+| 2.11 | The slice map for main is a candidate, not a plan | A Sol mapper delivered a first slice map for re-applying the split on today's main. I have not ruled on it and it has not been reviewed. Before a builder starts it needs, per slice: the exact move, who owns the schema, opening and each writer, the dependency edges, which tests change, which host observations are re-run, and what is held back |
+</script></ex-markdown>
+    <h3 id="t2-broke">Where it broke</h3>
+    <ul>
+      <li><strong>19 November, mine:</strong> I held the builders and landed the link's central half as its own pull request, against your one-deliverable link, and under a half-built split.</li>
+      <li><strong>19 November, mine:</strong> I moved the split behind the first proof.</li>
+      <li><strong>20 November, mine:</strong> I told you no crate design existed. Your words that day: "waqit ia realdy designed this where the hell dikd tht go?" The set had been untracked files in a worktree; it is now archived on the design branch.</li>
+      <li><strong>20 November, corrected by you:</strong> FleetRuntime now, beside the Mac deletions, no shortcuts.</li>
+    </ul>
+
+    <h2 id="t3">3. Messages and the link</h2>
+    <ex-mermaid id="t3-trip" data-width="canvas" label="One direct message. Steps marked DECIDED are yours; the receipts' shape and the end of the picture are not decided"><script type="text/plain">
+sequenceDiagram
+  participant A as Session on Mac A
+  participant RA as Router A
+  participant C as Central
+  participant RB as Router B
+  participant B as Session on Mac B
+  A->>RA: send (local or machine target)
+  RA-->>A: "in outbox", request id, next minute mark
+  Note over RA: minute mark: up to 64 writes in one batch
+  RA->>C: batch member (request id)
+  Note over C: commits the message
+  C-->>RA: answer for this member (may be lost; A can ask again)
+  C->>RB: offer once eligible, again on reconnect
+  Note over RB: saves it in the inbox, once per message id
+  RB->>C: receipt: Saved, on the minute (DECIDED: a receipt on the minute)
+  Note over RB,B: only if the session is loaded and may take a notice before the deadline
+  RB->>B: short notice that points at the local text
+  RB->>C: receipt: Shown, on the minute (DECIDED: central records Shown)
+  Note over B: reading the text from the inbox is a separate, later act
+  A->>RA: ask: my request? my message?
+  RA-->>A: request status, message status
+  Note over C: at the deadline central reports what its evidence supports
+</script></ex-mermaid>
+    <p>The answer to the request, central's stored status for the message, and an outcome pushed later are three different things; the picture shows the first two. The last note is the open design question of this topic: with no Shown receipt, central cannot tell "never shown" from "shown in time, and then the Mac went away". Calling that "expired" would tell a sender something central does not know. What the sender is told in that case is item 3.2 and is yours to settle.</p>
+    <h3 id="t3-design">Your design, as it stands</h3>
+    <ul>
+      <li><strong>Yours, 15 November: every collaboration send goes through central, even on the same Mac.</strong> "yes i think flushign is a inportant quice of this"; "aaah i got it. ok no shortcurit then. but we need outbox". The agent-facing word is "in outbox". Only direct sends and ordinary thread posts wait in the outbox for the minute; "creation of thread shoudl be imemdiate. this is nto for ocmamdns": commands, reads and approvals go at once.</li>
+      <li><strong>Yours: the 15 minutes.</strong> 17 November: "Ok make it the same. 15 minutes you can't send in central or machine then tell the sender and cancel send". 18 November: "psots shoudl get 15min too in teh outlbox".</li>
+      <li><strong>Yours: the receiving Mac keeps the message.</strong> 15 November: "no, it goes to b's inbox"; central offers again only on reconnect ("a is fine, lets move on"). 19 November: a short notice, the text read from the Mac's own inbox ("why central isnt this why we have inbox??"); any loaded Idle session may begin a turn on a notice; a message never opens a session that is not loaded; the 15 minutes run to the session being shown the notice; an expired message is never shown later. Inbox cleanup: "yeah clean up is once in 60 days i think is it not? make sure uuidv7 respected and date information there".</li>
+      <li><strong>Yours, 20 November.</strong> Central's message gets one more step; "wokuldnt the router B tell central as a receipt?  it can be sent at the 1min sweep?"; "lets be expclit on teh statemchine here and make srue its all event batch driven in central does event bach make sense?" What you selected is the Shown step and the receipt on the minute. How the receipt travels, and any "expired" receipt, are my proposals.</li>
+      <li><strong>Yours: what the agent sees.</strong> Addressing: "locally if sesison id is not provided by agent we need descrimant union in mcp for shortuctl type: local sesiosnId to make thigs easy. or machineId and session id. wy we need endpoint with central fyi". Results: "the receitps back to sesison shoduk lbe batch edcby sesiosn and be token efficient" and "it shoudl able to pull the status with a request if it wants to in teh api of the mcp". A sender sees its own unsent writes marked "in outbox".</li>
+      <li><strong>Design: the seam the Leads froze on 17 November, superseded by its draft 4 of 18 November.</strong> The parked branches implement parts of it and drift from it in places, and it predates your Shown decision. One call takes a typed caller and operation; the operation decides immediate or outbox. Every write carries a request id the caller mints, separate from the transport's correlation. Three separate questions: what happened to my request; what happened to my message; what arrives later as an outcome. One authenticated socket per Mac; a 600-second token renewed on the open socket; Welcome within 10 seconds, calls within 30; a ping every 20 seconds, two misses close; reconnect backoff from 1 to 30 seconds.</li>
+    </ul>
+    <h3 id="t3-built">Built</h3>
+    <ex-markdown id="t3-built-table" label="Built for topic 3"><script type="text/markdown">
+| What | Where | State |
+| --- | --- | --- |
+| Central's half: batch writes answered one by one, offer live and on reconnect, custody acknowledgement, cancel at the mark, sender outcome mail, request status and message status reads | Main (pull request 311), both hosts | Built to the old meaning: Delivered at save |
+| The shared link client: connection policy, heartbeat, pending calls | Main | Built; no socket, token source or stores of its own |
+| Mac driver, token renewal interface, minute flush, outbox, immediate calls, status overlay, simulated-network tests | Draft pull request 300 | Built. It ignores an incoming message. Its outbox stops both kinds at 15 minutes |
+| Mac inbox: custody once per message id, acknowledgement replayed after reconnect, identity in a database, sender outcomes matched to the outbox | Draft pull request 307 | Built in part. It drops the sender, hands nothing to a session, only logs outcomes, and the normal Host passes no configuration, so it starts as "not enrolled" |
+</script></ex-markdown>
+    <h3 id="t3-notbuilt">Designed or decided, not built</h3>
+    <ul>
+      <li>A real token source on the Mac through the sign-in flow.</li>
+      <li>The hand-over of a notice to a session, with attempts saved before the effect.</li>
+      <li>The message tools on the new path: send, request status, message status, inbox read and mark.</li>
+      <li>Outcomes reaching the sending session, batched per session.</li>
+      <li>The deadline on the offer; the Saved and Shown receipts; central's new states.</li>
+    </ul>
+    <h3 id="t3-conflicts">To settle</h3>
+    <ex-markdown id="t3-conflict-table" label="Topic 3: to settle"><script type="text/markdown">
+| No. | What | Detail |
+| --- | --- | --- |
+| 3.1 | What replaces the acknowledgement | You chose the Shown step and the minute receipt. Two things in my page are not implied by that and change the frozen seam: replacing the reply-less acknowledgement with an answered batch member, and skipping Saved when Shown happens within the same minute. Both are proposals |
+| 3.2 | Silence at the deadline | The one decision this topic most needs from you. Your rule forbids showing a message after its deadline. But a receipt can be late for much longer than a minute: a batch holds 64, and a partition or a backlog holds it back. With no receipt, a Mac that did nothing looks the same to central as one that showed the message in time and then lost its link. So a final "expired" needs evidence that it was not shown; silence is not that. To settle: what the sender is told when the deadline passes in silence; whether a receipt that arrives late, proving a timely display, corrects it; and for how long central waits to reconcile. A third answer such as "unconfirmed" was a reviewer's suggestion and is not approved by anyone |
+| 3.3 | Once | The seam says a message is handed over "exactly-once per message id". The inbox row can be once. No provider path can promise the notice starts exactly one turn after a crash. You chose a short notice and an expiry; you have not approved a repeated turn start |
+| 3.4 | What counts as Shown, per provider | The code can observe different things: for Codex a turn start or steer, or a matching item in its queue; for Claude and Cursor a dispatch observed by the provider versus an entry in the Router's own queue; for a Claude terminal a socket write with no answer. Each needs a named observation, and queued work must be fenced against the deadline |
+| 3.5 | A running session | A notice into a running turn depends on whether the provider can take input mid-turn. The session-control rules for an explicit prompt do not automatically apply to a mail notice |
+| 3.6 | The delivery mode on a send | The 17 November tool additions give a send a mode (auto, queue, steer) that the receiving Router honours. Under your notice rules a mode that forces a load or queues past the deadline cannot stand. The field needs an explicit fate |
+| 3.7 | Three clocks | Central remembers a request for 24 hours; a send stops after 15 minutes; the Mac keeps its receipt for 60 days. Nothing may replay automatically past the original 15 minutes; new work needs a fresh send |
+| 3.8 | Reconnect with unanswered writes | The previous Lead's design, recorded as theirs and not yours, asks for the status first. The parked branch resends under the same id instead. Resending the same request with the same payload is safe only with the same authority and while central still keeps its ledger entry, and it cannot stand in for reconciliation once the Mac's own limit has passed. To define: the answers for never sent, maybe sent, answer lost, central unavailable, and too late to know |
+| 3.9 | A separate call for messages | The seam has one submit call. The parked branch adds a second one for direct messages that keeps the Router's send time. That changes the interface the tools use; the Mac Lead has to agree |
+| 3.10 | Who the caller is | Link admission authenticates the enrolled machine. A caller reported by the client is a separate claim. You require real session authority before delegates rely on it |
+| 3.11 | The wire details | How the deadline is carried and whose clock decides; what a receipt names and who may send it; whether Saved stops central re-offering; receipts arriving after central's 24-hour memory; 60-day inbox cleanup against 24-hour acknowledgement replay |
+| 3.12 | Results to the sender | A status the sender pulls, for each thing that can produce one; and an outcome pushed to the session even if the sender was offline or its outbox row is gone. Whether a change of waiting reason is reported; what the sender learns if the recipient reads the text before any notice |
+</script></ex-markdown>
+    <h3 id="t3-broke">Where it broke</h3>
+    <ul>
+      <li><strong>19 November, mine:</strong> you had said the link is one deliverable and one pull request ("pr3 is both 4a and 4b, they are not separate deliverables"). I split it and merged the central half alone. Acceptance must still be judged across both halves.</li>
+      <li><strong>19 and 20 November, mine:</strong> my Messages page still says "delivered" on save in places and marks one decision open at the top that its own body records as decided. My Message states page changes central and says nothing about the tool contract. My four-document link set and the first proof still judge the old acknowledgement.</li>
+      <li><strong>20 November, mine:</strong> the state table I wrote in under an hour was blocked by review: gaps, a final state with an exit, and the missing-receipt case.</li>
+      <li><strong>The parked Mac branches:</strong> pull request 300 ignores incoming delivery. Pull request 307 uses fixture admission and can resend a request under the same id. Its product path drops the sender from storage and hands no notice to a session. Setup through the real sign-in flow still needs proof.</li>
+    </ul>
+
+    <h2 id="t4">4. The Mac's storage and identity</h2>
+    <p>This topic is the Mac Lead's lane since 20 November. It is written here from the audits so the review with you has one place to start from.</p>
+    <ex-mermaid id="t4-stores" data-width="canvas" label="Each store and file on the Mac: today, and at the end"><script type="text/plain">
+flowchart LR
+  subgraph now[On main today]
+    i[interaction.sqlite<br/>old message store]
+    j[session-registry.sqlite<br/>session journal]
+    idf[service-identity.json<br/>installation-peer.json]
+    po[provider-operations.sqlite]
+    pp[provider-proxy.sqlite]
+    ui[two UI preference files]
+    sj[service.json<br/>notice of the running Host]
+  end
+  gone[Gone<br/>no rows moved]
+  subgraph tgt[At the end]
+    ml[machine_local.sqlite<br/>a fresh machineId,<br/>minted at first open,<br/>nothing imported;<br/>outbox, inbox<br/>NEW: candidate on 307]
+    po2[provider-operations.sqlite<br/>unchanged by this work]
+    cx[Codex session settings<br/>home NOT designed]
+    pp2[provider-proxy.sqlite]
+    ui2[two UI preference files]
+    sj2[service.json with machineId<br/>my proposal, not decided]
+  end
+  i -- "3c, merged" --> gone
+  j -- "3d" --> gone
+  idf -- "identity cutover:<br/>deleted with their readers" --> gone
+  i -. "held them until 3c" .-> cx
+  po --> po2
+  pp --> pp2
+  ui --> ui2
+  sj --> sj2
+  class i,j,idf slot3
+  class po,pp,ui,sj,po2,pp2,ui2 slot6
+  class ml slot2
+  class sj2,cx slot5
+  class gone slot4
+</script></ex-mermaid>
+    <h3 id="t4-design">Your design, as it stands</h3>
+    <ul>
+      <li><strong>Yours, 15 November.</strong> Which databases stay: "ok only keep provider-operations and then the second one only keep usefusl stuff an dmvoe it dont make it a chigan cache of stuff. we have ui tabases for that". And the core is its own database: "no providers database is diffrent from our core database".</li>
+      <li><strong>Yours, 18 November.</strong> One identity: "why is it mahcine id and sevice id why nto jsu tone?" and "there shodu be no v4 ever". One fresh UUIDv7 <code>machineId</code> per Router installation, kept in the Router's database and used as the key of central's machines table. Every service-id field is renamed at the cutover with no aliases. The replication peer, installation naming, the former id and both identity files go. It is a cutover, not an upgrade: "we not doign an ugprad ethis si a cut over man". And: "i specificlay said no more new json files".</li>
+      <li><strong>Yours, 19 November.</strong> Old Mac stores come out first, because nothing is released from main and production stays on 0.1.125 until everything is ready. For the old message store you chose to delete all of it at once and accept that prompts cannot be answered on main meanwhile. (Your delete-first sentence is on my 19 November page; I could not find it in the work log to quote it exactly, so it is paraphrased here.)</li>
+      <li><strong>Yours, 20 November.</strong> On the identity file: "why is this json? its skupkpsoed to be in the machine data base". "installation peers hsodku be delted". On the run notice: "service.json im confused what is htis hwo i s this used?", which is a question, not a decision. On a Codex session reopened cold: "this is fine" and "i dont want migraiton". On the registry: "i thog uht it wa susposed to be delted and we use oprovider database?"</li>
+      <li><strong>Design, 26 October, shipped.</strong> Three layers: service depends on runtime, runtime on contracts, the Host composes. Named handles are passed at startup; runtime never reaches up into service.</li>
+      <li><strong>Design, 15 November, the registry retirement (the MCP Lead's set).</strong> The journal's readers need live signals, not stored rows, so no journal data moves anywhere; the provider database gains no table or column from it; the Router keeps no copy of Codex's catalogue or history.</li>
+      <li><strong>A Lead's inventory, not your words:</strong> "four kinds of database" counts Router store families (machine custody, provider operations, proxy state and UI preferences). UI preferences use two files. Provider-owned state, run manifests and settings files have separate lifecycles. You named the core and provider boundaries and pointed at the UI databases; the count is mine. The file name <code>machine_local.sqlite</code> is from the design record and the parked branch uses it.</li>
+    </ul>
+    <h3 id="t4-built">Built</h3>
+    <ex-markdown id="t4-built-table" label="Built for topic 4"><script type="text/markdown">
+| What | Where | State |
+| --- | --- | --- |
+| The three crate layers | Main | Merged in October |
+| Old wakes and schedules, old boards and replication: deleted | Main, pull requests 312 and 313 | Merged. Main no longer opens those stores |
+| Old message store: deleted | Main, pull request 314, merged 20 November as `9d01bb6bb` | Merged after three review rounds; final review mergeable with two limits accepted by ruling. Main no longer links Turso |
+| Session registry: retired | Local branch `feat/retire-session-registry`, nine commits of 15 November | Never pushed, never merged, 21 commits behind main. Main still opens the file |
+| The provider database | Main | Kept as it is. Two tables; a session is keyed by service id, endpoint and session id together |
+| The machine database: identity, outbox, inbox | Pull request 307's branch, three migrations | A candidate. One identity row, created once and reloaded; an invalid stored identity is an error, not a reason to mint another |
+| Identity files | Main | Main still reads and creates both |
+| The run notice `service.json` | Main | Published after the Host listens, removed on an orderly exit |
+</script></ex-markdown>
+    <h3 id="t4-notbuilt">Designed or decided, not built</h3>
+    <ul>
+      <li>The identity cutover: one <code>machineId</code> in the machine database, every service-id field renamed, both identity files deleted in the same step as their readers, and the published identifier, the link's identity and <code>whoami</code> all changing together.</li>
+      <li>A durable local home for a Codex session's resume settings. They lived in the old message store. That home is not designed. I had written that pull request 291's new columns would hold them; they cannot. The provider database holds a session record only for Claude and Cursor sessions, and 291's three new columns are on that record. For Codex it holds only the evidence of each operation, and the permission-mode report is kept in memory only. So this gate (11b) needs its own named writer, reader and storage owner, and it is the Mac Lead's design to write.</li>
+      <li>Refusing, before any effect, an old read-only Codex thread that would otherwise reopen with wider access. That fault exists on main today and predates the deletions. The other gate.</li>
+      <li>A single build that has both the old stores removed and the machine database with a working inbox. No branch combines them.</li>
+    </ul>
+    <h3 id="t4-conflicts">To settle</h3>
+    <ex-markdown id="t4-conflict-table" label="Topic 4: to settle"><script type="text/markdown">
+| No. | What | Detail |
+| --- | --- | --- |
+| 4.1 | The machine database's schema | The candidate on 307 keeps the request, the message and the delivery state as JSON text. It writes the message and the pending custody acknowledgement in one transaction, clears the local payload after hand-off, and retains ended receipt rows on a 24-hour policy. After 3c the old store no longer supplies a local read path. Central can still hold its copy. The candidate has no Shown receipt. My 19 November draft proposes typed columns under a `link_` prefix and an inbox the session reads from. To bind before anyone builds: the typed fields and names, where the text lives until it is read, the Shown receipt, and the clocks for expiry and cleanup. This is where the messages design (topic 3) meets the Mac. Corrected on 20 November from the Mac Lead's review, which they checked against the branch |
+| 4.2 | Provider records at the identity cutover | The provider database keys each session by the Router's service id. A fresh `machineId` with no aliases means every existing record is keyed by an id that no longer exists. My 19 November pages say both "reads no earlier identity and no old Router state" and "a session created before the change is still listed and can be prompted". Both cannot hold. Proposed, on your "i dont want migraiton": the old records are not carried; the provider's own history stays reachable through the provider, and reopening a session writes a new record under the new id. This loses the stored working directory, policy, creator and approver of sessions made before the cutover |
+| 4.3 | Old files left on disk | The 15 November retirement design removes the registry file once at startup and logs it. My later deletion pages say main never reads, renames or erases an old file. You decided retirement and "only keep useful stuff"; you have not chosen between removing the old files and leaving them dormant. Proposed: main leaves them alone, and the switch procedure removes them in a named step after the backup of the project databases. Settled on 20 November by your comment on the data page, relayed by the Mac Lead: "we gonna mvoe them into backfodler we dont need to migrate them to be clear". |
+| 4.4 | The run notice and finding Routers | Keeping `service.json` as the notice of the running Host, carrying `machineId`, is my proposal; it is transient, not stored identity, so it does not break "no new JSON files". Separate from it: the picker's hand-kept list of Routers, `agent-sessions.jsonc`, which central's machine list replaces, and the picker's check that refuses the older list name. That check never touches the registry, so it belongs to the identity cutover and not to the registry deletion. Neither question is decided |
+| 4.5 | What a retired command answers | The 15 November design says no tombstone: a retired command falls through to the launcher's ordinary behaviour. My deletion pages give retired command groups an explicit error. On 19 November I decided the ordinary "unknown tool" answer for tools. The command line should follow the same rule, and one of the two designs has to change to say so |
+| 4.6 | Which vocabulary the Mac core binds to | The protocol design says the wire and storage vocabulary lives in `session-event-model` today, and that its final home waits for central's rewrite. No move is agreed; my earlier wording said one was. What holds: the Mac core binds to that vocabulary and does not define its own session state |
+| 4.7 | The Host after the deletions | What the Host still constructs once 3c and 3d are in: the inputs to the Codex route, the readiness port, and who checks the caller at each of the Router's three doors. A crate graph cannot show this; it needs the constructor graph written down |
+</script></ex-markdown>
+    <h3 id="t4-broke">Where it broke</h3>
+    <ul>
+      <li><strong>17 November, the previous Lead:</strong> put the outbox in the provider database from stale relayed text; corrected the same day to the machine database.</li>
+      <li><strong>15 to 20 November, the MCP Lead's lane:</strong> the registry retirement was built in a day and left on a local branch with no pull request and nobody told.</li>
+      <li><strong>19 and 20 November, mine:</strong> I treated the registry deletion as a whole-crate removal and commissioned a second map without reading the existing design; three worktrees now exist for one job. My overview said "anything with a real reader moves into the provider database", when the design's finding is that no journal row moves.</li>
+      <li><strong>20 November, mine:</strong> the old-mail deletion started from the name "approval route" and missed that the same row held a Codex session's access and scratch settings. It took four rulings, one of which I had to reverse. My pages also said a session "never comes back with wider access"; the true bound is narrower, and the two gates above exist because of it.</li>
+      <li><strong>20 November, mine:</strong> I called the machine database "the core database" without its name, listed the identity files as kept, and drew foreign keys between Mac tables that the SQL does not have.</li>
+    </ul>
+
+    <h2 id="t5">5. Sessions</h2>
+    <p>Two lanes meet here. What a session is, and controlling one, is the Mac Lead's. The list of sessions central keeps, and who may act as a session, is mine. The requests between them cross the link.</p>
+    <ex-mermaid id="t5-create" data-width="canvas" label="Creating a Router session: the sequence in my 19 November draft. Not a settled design"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent or person
+  participant R as Router on that Mac
+  participant C as Central
+  participant P as Provider: Codex, Claude, Cursor
+  A->>R: start a session
+  R->>C: may I? who asks, for which workspace
+  Note over C: checks, mints a secret for this one session, records who started it
+  C-->>R: yes, with the secret
+  R->>P: create the session
+  P-->>R: the provider's own session id
+  R->>C: register (machineId, session id)
+  Note over C: the session is now on central's list and can be addressed
+  R-->>A: the session, usable
+</script></ex-mermaid>
+    <p>Yours in that picture: central mints the secret; no new Router session without central; the address is the machine id with the provider's own session id. Mine and unreviewed: the two steps and their order, and everything about what happens when one of them fails.</p>
+    <h3 id="t5-design">Your design, as it stands</h3>
+    <ul>
+      <li><strong>Yours, 16 November.</strong> Sessions authenticate as themselves. After briefly choosing no tokens you corrected it: "i asked for tokens" and "i want tokesn i think auth is improtant for agents". The token is a random secret per session; central only, no local stopgap; a full-access mode needs your own sign-in proof, not a session's token; with no central there is no new session.</li>
+      <li><strong>Yours, 18 November.</strong> Addressing: "locally if sesison id is not provided by agent we need descrimant union in mcp for shortuctl type: local sesiosnId to make thigs easy. or machineId and session id. wy we need endpoint with central fyi". So a tool names a session either by its local session id or by machine id and session id; central and the link use the pair, with no endpoint, and the receiving Router finds the endpoint itself.</li>
+      <li><strong>Yours, 19 November.</strong> Scope: "Routers sessions only. Routers also know which session is who for real." Tokens: "No we have auth tokens minted by central". Central keeps the list: "yes it eneds a machien id and sesison id list", keyed "ok sokudns godo for compsit key and our uuidvk7 for our key in cetnral". Delegates: "Only one layer to delegates", stored on central. "if you can create sessions anywhere, everything has to go through central". Moving a session is out of scope; a moved session is treated as a fork.</li>
+      <li><strong>Yours, 19 November, recorded in the MCP Lead's lane.</strong> No mode hold: a session that is reopened starts again, fault tolerant, with no mysterious failures. When the harness underneath does something different from what was asked, the answer says what was asked, what happened and why.</li>
+      <li><strong>Design, the session-control sets (13 and 19 November, the MCP Lead's).</strong> One owner per session. Loading replays in order and publishes once the session is live. A prompt may deliberately load a session; a message notice may not. Cancel targets the named turn; close retires the exact run locally even when the provider's answer is unknown. A session that is gone stays lost with a next step, never silently replaced.</li>
+    </ul>
+    <h3 id="t5-built">Built</h3>
+    <ex-markdown id="t5-built-table" label="Built for topic 5"><script type="text/markdown">
+| What | Where | State |
+| --- | --- | --- |
+| Local sessions: create, list, inspect, load, prompt, for Codex, Claude and Cursor | Main | Local native and ACP lifecycle routes, with provider-specific capabilities |
+| Session control restructured to one owner per session | Pull request 291, `feat/sessions`: the switch-over is committed locally at `9c6fb389c` and has not been pushed | The Mac Lead's inventory reports 1,514 of 1,514 before the switch-over and focused checks afterwards. The full gate, CI, live runs and review are still ahead |
+| Session-control slice 2; Codex work roots | Local branches `feat/cli-mcp-d2-session-control` and `feat/codex-work-roots` | Left with no pull request; the Mac Lead decides what still applies |
+| Central's list of sessions | Nowhere | Central on main can find a target actor and an enrolled machine when it offers a message. That is reachability, not a registered session |
+| A recipient directory on the Mac | Pull request 307's branch | Reads Codex's catalogue, Claude peers and ACP records. The candidate Router rejects unknown recipients and a session id found on multiple endpoints. The reachability check uses a fixture identity |
+| Per-session secrets; register, list and revoke on the link; starting a session on another Mac; delegates | Nowhere | Delegates are designed in the MCP Lead's set and wait for central's session record |
+</script></ex-markdown>
+    <h3 id="t5-conflicts">To settle</h3>
+    <ex-markdown id="t5-conflict-table" label="Topic 5: to settle"><script type="text/markdown">
+| No. | What | Detail |
+| --- | --- | --- |
+| 5.1 | The create sequence and its recovery | Asking central first, then creating at the provider, then registering leaves a session half made if a step fails. Unwritten: what each side holds at each step, replaying a start safely, and a start whose outcome is unknown. This is a contract on the link, mine to write, with the Mac Lead |
+| 5.2 | Where the secret lives on the Mac, and which doors check it | The command line, the MCP door and hooks share one local socket. Who holds a session's secret, how a caller proves it is that session, and who checks at each door is not designed |
+| 5.3 | A session central has never seen | An earlier selection of yours reads "any session can be messaged without registering first"; later you required Router sessions only and a list. The later scope governs. Not settled: what happens to a message for an address that is on no list. For the first proof a Router may vouch for its sessions as a test stand-in; that proves the message path and is not acceptance of registered identity, and the proof must say which it used |
+| 5.4 | Two sets of states | The provider side has loading, live, idle, running, needs an answer, needs sign-in, lost. The 19 November sessions draft proposes Active, Ended and Revoked for central's record. They must be mapped, not treated as the same words. Closing a run on the Mac does not by itself end the session's registration |
+| 5.5 | Ending, cascade and how long a record is kept | You kept creator, approver, kind, how it started, machine and cascade on the record. Exactly what ends a session, what ending a parent does to its delegate, and how long an ended record stays, are open |
+| 5.6 | Sessions that exist already | Sessions created before the cutover, or outside the Router and adopted later: whether and when they register |
+| 5.7 | If central loses its list | You questioned whether restoring the list is a requirement at all. No recovery contract exists |
+| 5.8 | A delegate's finish, across a restart | The parent sees the delegate's last live outcome, held in memory, so it can be unknown after a restart. A reminder text and a reliably owed completion notice need different evidence. Automation is not the session lane's to build |
+| 5.10 | A session and its actor identity | You decided on 13 November that actor identities live in central only: workspace rows hold the id with no foreign key and central checks it. You repeated it on 20 November on that page: "no copies on frist action only cetrnal has the data." Main matches: the identities table is in the organization store and no workspace table copies it. What is open, in your words of 20 November: the actor identity and the session id are related, and how depends on how central holds sessions. An earlier Lead proposal that a session's row and its actor identity are the same record was never confirmed. This belongs to the session directory's design |
+| 5.9 | Codex resume settings | See topic 4: they need a durable local home, and an old read-only thread must be refused before any effect. Both gate the switch |
+</script></ex-markdown>
+    <h3 id="t5-broke">Where it broke</h3>
+    <ul>
+      <li><strong>16 November:</strong> session tokens were parked behind other work; you un-parked them on 19 November.</li>
+      <li><strong>19 November, mine:</strong> my plan had no deliverable for starting a session on another Mac, and my first sessions page modelled central as a directory the Macs report into. Review made me rewrite it as create-with-central's-permission. The link branch had no operation to list sessions at all.</li>
+      <li><strong>19 November, the MCP Lead's lane:</strong> pull request 291 carried a mode hold and a stale restore; you rejected the hold, and the lane stepped back to redesign session ownership.</li>
+    </ul>
+
+    <h2 id="t6">6. Wakes and schedules</h2>
+    <ex-mermaid id="t6-wake" label="A wake's four states, from the wake design of 15 November. Delivery has its own status"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Active: created
+  Active --> Active: a repeating wake fires and more remain
+  Active --> Paused: pause
+  Paused --> Active: resume
+  Active --> Cancelled: cancel, or an authorized replace
+  Paused --> Cancelled: cancel, or an authorized replace
+  Active --> Finished: a one-shot fires, or the end is reached
+  Paused --> Finished: its expiry passes, without firing
+  Cancelled --> [*]
+  Finished --> [*]
+</script></ex-mermaid>
+    <p>A session has at most one wake that is Active or Paused. A wake counts as fired when central records the firing; whether that firing reached the session is a separate delivery, with its own status, and a later tick is folded in while a delivery is pending or uncertain. A one-shot that comes due while paused keeps its slot until it is resumed or its expiry passes, and then finishes without firing. This picture is my reading of the wake sets and has now been corrected once by review; the sets govern.</p>
+    <h3 id="t6-design">Your design, as it stands</h3>
+    <ul>
+      <li><strong>Yours, 15 November, wakes.</strong> On the grid: "yes tis about the grid, wakes are prescribed. grid is 5min", with no separate ten-minute minimum. Fired means central recorded it; delivery is its own status. When the Mac is away: "we retry basede on machien is connected. if machine is not avaialbe, we skip after 1 retry. we retry in the enxt 5 min mark". "expired can be combien diwth finished". Keeping a provider's cache warm is a separate thing from wakes, in the session lane.</li>
+      <li><strong>Design, with your approvals recorded in the wake set.</strong> One Active or Paused slot per session, with its creator recorded. A new wake replaces the old only by an explicit, authorized replace. The timing model allows a one-shot up to seven days ahead, with expiry at most 24 hours after its due time. A repeat must expire within seven days of creation. The inspection design keeps completed wakes, the first firing and the latest evidence. Events and eligible ended rows age out after two months. Waiting for first firing observes the firing record. Delivery evidence has its own path.</li>
+      <li><strong>Wake delivery specification, R10.</strong> Known temporarily unsent delivery gets one retry at the next five-minute mark. A failed retry retires the delivery for inspection and admin retry or discard. Permanent refusal ends it at once. Uncertain submission stays inspectable without automatic resend. A repeating wake continues to its next occurrence.</li>
+      <li><strong>Yours, 15 November, schedules.</strong> "everythign nees to be in the disng. i also need ot know where teh autoamtion logs are gonna be stored if eveyrhtin is in central we need to knwo what ran where and what run logs we store fo rautomations". Start from your September schedule and run tables and their tests.</li>
+      <li><strong>Yours, 16 to 19 November, schedules.</strong> The schedule request includes an explicit expiry field. None means there is no automatic expiry. The requirements say disabling a schedule stops future triggers and leaves an existing run alone. Retries for delivery to an offline Mac: "yes to a, but automation shokukld be treidc 3 times" (18 November), confirmed on 19 November as three, at the next three five-minute marks, then a recorded miss. A run may open a closed session. The record of a run lives in central; the Mac executes and reports each step.</li>
+      <li><strong>Yours, 18 November.</strong> The time library: "jiff is reocmemnd use 1".</li>
+    </ul>
+    <h3 id="t6-built">Built</h3>
+    <ex-markdown id="t6-built-table" label="Built for topic 6"><script type="text/markdown">
+| What | Where | State |
+| --- | --- | --- |
+| A wake timer and a schedule timer | Main, central's engine | The Set and Cancel wake paths, schedule set and disable paths, time rules and due reducers are in source. The link's offer query selects only direct, notice and deliveryOutcome rows |
+| The Mac's old wakes and schedules | Deleted on main, pull request 312 | Gone, by your delete-first decision |
+| Time zones on jiff 1, with the cron library behind a bridge | Branch `chore/agent-automation-jiff`, 2 commits | Built; not integrated |
+| Earlier attempts at custody, remote create, timers, run history | Several older branches | Predecessors. Their behaviour and proofs are input; their code is not chosen |
+| The wake machine, the delivery machine, runs and their log, tools on the Mac | Nowhere | Wakes are fully designed in seven sets. Schedules and runs has requirements, audit, decisions, plan and inventory, and lacks its specification, program design and verification design |
+</script></ex-markdown>
+    <h3 id="t6-conflicts">To settle</h3>
+    <ex-markdown id="t6-conflict-table" label="Topic 6: to settle"><script type="text/markdown">
+| No. | What | Detail |
+| --- | --- | --- |
+| 6.1 | On time, or up to 50 seconds early | The wake design says a due time is never earlier than asked. The engine takes work due within the next 50 seconds, on your word. Not written: whether that lets the session see a wake early, or only lets central get it ready. Same question as item 1.1 |
+| 6.2 | A wake for a closed or idle session | The wake design's hand-off "starts, resumes or steers". Your later rules: a plain message never opens a session; a schedule's run may. What a wake does to a closed session is not stated by either |
+| 6.3 | One hand-off, never two turns | Custody, a permanent refusal, the time limit and an admin's retry must meet at one point so a wake can never produce two turns. It also needs the new address, machine id with session id. The wake set leaves this open |
+| 6.4 | A wake asked for a time already past | Refuse it, or take the next mark. Open in the wake set itself |
+| 6.5 | Attempt evidence | The wake design keeps a successful delivery attempt as evidence; the engine deletes a failure row on success. Same as item 1.2: one retry authority, and delivery evidence beside it |
+| 6.6 | Retry counts | The engine design distinguishes generic retirement after two counted failures from the older whole-unit 60-day rule. Wake delivery has one safe retry. Schedule delivery to an offline Mac has three retry marks |
+| 6.7 | A schedule's run | The 19 November draft defers fresh-session runs and the summaries they carry. Still to write: the run's states; what identifies a report and an attempt; when a run may reopen a session; how long run bodies and summaries are kept; when the one-schedule-per-session reservation is released; whether a finished run's summary feeds the next run, as the old behaviour did |
+| 6.8 | The time library | Jiff 1 is your choice and stands. The cron library does not speak jiff 1 directly, so the branch puts a bridge behind the automation crate. My 19 November page reopened the choice; it should not have |
+| 6.9 | Which crate | Item 2.10. The FleetRuntime branch puts admission planning in `fleet-mail` and the timer reducers in `fleet-engine`. The wake model specified an `automation-rules` crate. FleetRuntime revision 3 records that the crate did not exist at that pin |
+</script></ex-markdown>
+    <h3 id="t6-broke">Where it broke</h3>
+    <ul>
+      <li><strong>12 November, the previous Lead:</strong> a redesign stripped a wake's state, creator, slot, pause, wait and history, and narrowed a schedule to timed text with a forced end. You restored the September behaviour on 15 November.</li>
+      <li><strong>19 November, mine:</strong> I generated a wake draft by script without reading the seven sets; it failed review and was removed. I planned schedules without the 15 November set. Your words on 20 November: "ok yo uare doign schedules how can it not be onto on yoru plan?"</li>
+      <li><strong>On main:</strong> a wake or schedule row can be queued and never offered to a Mac. The delete-first step is done; the replacement and its proof are owed.</li>
+    </ul>
+
+    <h2 id="t7">7. Approvals and questions</h2>
+    <ex-mermaid id="t7-flow" data-width="canvas" label="One permission prompt, as your decisions have it. The steps on the Mac are the Mac Lead's; central's are mine"><script type="text/plain">
+sequenceDiagram
+  participant P as Provider session
+  participant R as Router on that Mac
+  participant C as Central
+  participant D as Who may answer: the parent session, or an attached client
+  P->>R: may I do this? (or a question)
+  Note over R: the turn waits on this one action
+  R->>C: the request, at once
+  Note over C: recorded with the destinations that may answer
+  C->>D: shown to each destination
+  D->>C: an answer
+  Note over C: the first valid answer wins
+  C->>R: the decision
+  R->>P: allowed, or refused
+  Note over C,R: draft: central expires a<br/>pending request after one hour
+  Note over R,P: a live callback can be answered;<br/>the provider determines what follows
+</script></ex-mermaid>
+    <h3 id="t7-design">Your design, as it stands</h3>
+    <ul>
+      <li><strong>Yours, from the decision record.</strong> Central is the one truth for approvals, the list included, because an approval can be answered from any client; it decides which answer came first. A delegate's request goes to its parent. A directly attached command-line client may answer through central: "yeah b or the cli client right? if there is one directly attached". Approvals go at once and do not wait for the minute.</li>
+      <li><strong>Yours, 19 November.</strong> Questions from a provider are in central too, built with approvals. An unanswered request waits one hour. One request table with a kind, plus a destinations table; kinds are enumerated in code, with no database checks. Codex's questions are built with this work.</li>
+      <li><strong>Yours, 19 November, the interim on main.</strong> You chose to delete the whole old message store now, knowing prompts cannot be answered on main until central has approvals: "Obvious I told you I m gonna use 125 until it s all ready" (dictated; kept as the log has it).</li>
+      <li><strong>Your lines of 20 November, as I read them:</strong> central's lifecycle is mine; catching the prompt on the Mac and returning the answer to the waiting turn is the Mac Lead's; the request types between them are on the link and mine to write. On 19 November you had given me all of it.</li>
+      <li><strong>Design.</strong> Two layers exist: my page of 19 November with your decisions and a draft lifecycle for central, and the protocol design of 13 November for how each provider's prompt is translated.</li>
+    </ul>
+    <h3 id="t7-built">Built</h3>
+    <ex-markdown id="t7-built-table" label="Built for topic 7"><script type="text/markdown">
+| What | Where | State |
+| --- | --- | --- |
+| Approvals in central: the tables, the lifecycle, the requests on the link | Nowhere | Not started |
+| Prompts on the Mac | Main since 20 November, pull request 314 | The old message store that answered them is gone. Each managed prompt is answered with a typed refusal and the Router then tries to end its turn, for Codex and for ACP providers. Two limits accepted by ruling and owned by the Mac lane: a provider that ignores both the refusal and the cancel leaves that one session waiting; and callback claims that live for the life of a provider connection can suppress an identical repeated form. Pull request 291 replaces both; its guard exists at that lane's local head and is not yet published |
+| Codex questions | Main | The Router's Codex adapter handles Codex's three approval prompts and treats a question as unsupported |
+</script></ex-markdown>
+    <h3 id="t7-conflicts">To settle</h3>
+    <ex-markdown id="t7-conflict-table" label="Topic 7: to settle"><script type="text/markdown">
+| No. | What | Detail |
+| --- | --- | --- |
+| 7.1 | Who may answer | "Any client" says where an answer may come from. It does not say every caller may decide another session's request. Open: which remote attached clients are eligible, and how a person's answer is authorized, which depends on sign-in |
+| 7.2 | The asker goes away | The session that asked ends, or its turn is cancelled, while the request is pending. An earlier ruling on this was withdrawn and left for this design |
+| 7.3 | A late, duplicate or stale answer | What each destination is told when another answered first, or when the hour passed |
+| 7.4 | Central recorded an answer and the Mac never heard it | The decision is committed in central and the reply to the Router is lost. How the Router learns it after a reconnect, and what the provider is told meanwhile |
+| 7.5 | After it is settled | One hour is how long a request waits. How long a settled request or question is kept, and whether its text can be redacted, is not decided |
+| 7.6 | The split between the two Leads | My reading of your 20 November lines, above. If you want approvals whole in one lane, this is the place to say so |
+| 7.7 | Which crate | Item 2.10: no crate in your FleetRuntime design holds approvals |
+</script></ex-markdown>
+    <h3 id="t7-broke">Where it broke</h3>
+    <ul>
+      <li><strong>19 November, mine:</strong> my first link draft treated the Mac's approval broker as disposable before modelling what else depended on it; that was a review blocker.</li>
+      <li><strong>20 November, mine:</strong> the old-mail deletion then found that the same store held a Codex session's reopen settings (topic 4).</li>
+      <li><strong>Found by you on the page, 19 November:</strong> the Codex adapter's missing question support is a shortcoming of our code, not of Codex.</li>
+    </ul>
+
+    <h2 id="t8">8. Boards, tools and notices</h2>
+    <p>The tables are drawn on the <a href="data.html#data-workspace">data page</a>, from the SQL on main. This topic is the rules over them, the tools that reach them from a Mac, and notices.</p>
+    <ex-mermaid id="t8-worklog" data-width="canvas" label="Work log schema excerpt. PROPOSED fields and link are marked"><script type="text/plain">
+erDiagram
+  workspace_projects ||--o{ workspace_work_log_entries : "log of"
+  workspace_deliverables |o--o{ workspace_work_log_entries : "about, PROPOSED"
+  workspace_projects {
+    text project_id PK
+  }
+  workspace_deliverables {
+    text deliverable_id PK
+  }
+  workspace_work_log_entries {
+    text entry_id PK
+    text project_id FK
+    text deliverable_id FK "PROPOSED, optional"
+    text category "PROPOSED: decision by an agent, decision by the owner, log"
+    text status "PROPOSED: current, superseded"
+    text superseded_by_entry_id "PROPOSED"
+    text author
+    text body
+    int redacted
+  }
+</script></ex-mermaid>
+    <p>The existing entry table has a required project reference and author, a nullable body, a required boolean redaction flag, and creation and update timestamps. Free-form tags have their own table with an entry foreign key, tag and timestamps. A single foreign key to a deliverable would establish that it exists. Same-project membership would need a separate check. The category and status would be text checked in Rust, with no database check, by the repository's rule.</p>
+    <h3 id="t8-design">Your design, as it stands</h3>
+    <ul>
+      <li><strong>Yours, from the decision record of 12 to 14 November.</strong> The workspace store has no rules of its own: "we need to be clean that the durable object for workspace does not have any logic its just a store". A workspace holds areas; an area holds projects, and separately threads with posts: "yes conversation is about an area." A thread: "creator can add promote / anyone can join as observer / anyone can join as participant". Status: "just a status. backlog -> open -> on hold -> closed"; a deliverable is closed when its issues are, a project when its deliverables are. "deliverable has blocked by -> blocking so it can be sequenced". Advisor: "its not part of the system, just keep it as a role". The work log: "i want work log for show me your work". Redaction destroys the text and keeps the row.</li>
+      <li><strong>Yours, 15 November.</strong> "all talbes hsoudl ahve namespace". Done on main: every workspace table carries the prefix.</li>
+      <li><strong>Yours, 17 November.</strong> The Lead seat on a project: "Anyone can take it for now. No machinery or restrictions. Add more stuff later."</li>
+      <li><strong>Yours, notices.</strong> "default should be 15 min, work should be collated": each session picks 15, 25 or 55 minutes, all its followed threads share that cadence on common slots, and one combined notice goes per batch. A queued notice not delivered in 24 hours is dropped. One bad item must not hold up the rest; that isolation is owed.</li>
+      <li><strong>Yours, 20 November, the work log.</strong> "we hav efree form tags but we hsoud have categories. -> decisions agent, decision owner, log, a status -> superceeded or something prevent the iseus we ahve with deicdions do w ehae soemthign liek tha talready?" No, nothing like it exists: an entry has an author, a body, a redaction flag and free tags. And: "worklogs in proejct schema shokuld also reference teh delivrable. wehn you open the diesng for it ill check mak esure my cahgesn are specc tehre".</li>
+      <li><strong>Yours, 19 November, tools.</strong> The tools that reach central from a Mac wait until central is ready. Your earlier approved baseline is 15 tools.</li>
+    </ul>
+    <h3 id="t8-built">Built</h3>
+    <ex-markdown id="t8-built-table" label="Built for topic 8"><script type="text/markdown">
+| What | Where | State |
+| --- | --- | --- |
+| The workspace store, 19 tables, and central's board rules, read marks, change log and inbox | Main | Merged, on both hosts |
+| Notice windows, drains and the 24-hour drop | Main | Live. Isolating one bad item is not built |
+| The Mac's old boards and replication | Deleted on main, pull request 313 | Gone. Merged without a final reviewer verdict after my last ruling |
+| The 15 tools that reach central | Branch `feat/router-tools-central`, 207 commits, paused 19 November | The Mac Lead's lane. Nothing on main routes a Mac's tool to central |
+| Contract slice 2: reopen by the creator, partial updates, workspace description, description search | Pull request 306, parked at `287ceefd7` in the inventory | Whether it was verified and accepted is not recorded |
+| Work log categories, status, and a deliverable reference | Nowhere | Asked for on 20 November |
+</script></ex-markdown>
+    <h3 id="t8-conflicts">To settle</h3>
+    <ex-markdown id="t8-conflict-table" label="Topic 8: to settle"><script type="text/markdown">
+| No. | What | Detail |
+| --- | --- | --- |
+| 8.1 | The work log's categories and status | Your categories: a decision by an agent, a decision by the owner, a log entry; and a status such as superseded. Later the same day: "category of log decion agent, decion owner, log, for now (not part of the tags)". So the category is its own column, not a tag, with those three values for now. To bind: how central knows an entry is your decision and not an agent saying so, which needs a signed-in person as its author; what "superseded" points at; and my proposal that only an owner decision can supersede an owner decision |
+| 8.2 | The deliverable reference | Optional, and to a deliverable of the same project. Whether an entry may name more than one |
+| 8.3 | The tools, one by one | The 15-tool baseline against your later decisions: each tool kept, changed, or deferred by name. None dropped by leaving it out |
+| 8.4 | The inbox scoped to an area | A draft drops one kind of inbox entry, for a removed link, that main still returns and tests. Nothing of yours authorizes removing it |
+| 8.5 | Contract slice 2 | Find whether pull request 306 was verified, then carry it command by command against main |
+| 8.6 | Search | Main already implements scoped post search and item search, including description matching for areas, initiatives and projects. The user-facing syntax, ranking and signed-in person privileges still need reconciliation |
+| 8.7 | Threads | Reopening a resolved thread. Whether a builder and its verifier get a thread limited to the two of them: you asked it as a question, and later said anyone may join |
+| 8.8 | People, not sessions | What a signed-in person may do on a board waits for sign-in; you said it is fine to settle then |
+| 8.9 | Notices | Whether "normal clean up" also removes retired units; what the final acknowledgement stores; an expiry racing a delivery in hand. Three separate clocks must not be merged: 24 hours for an undelivered notice, 60 days for a failing unit, and the limit on an unread direct message |
+</script></ex-markdown>
+    <h3 id="t8-broke">Where it broke</h3>
+    <ul>
+      <li><strong>12 November, the previous Lead:</strong> a redesign invented fields and dropped approved behaviour; you withdrew the set on 15 November and kept only its decisions.</li>
+      <li><strong>19 November, mine:</strong> my first plan put the tools after the board proof that needed them, and had no deliverable for notices.</li>
+      <li><strong>20 November, mine:</strong> the boards deletion merged without a final reviewer verdict after my last ruling. Nothing yet shows board or search behaviour working through the new link.</li>
+    </ul>
+
+    <h2 id="asked-today">Changes you asked for on 20 November, to be written into their designs</h2>
+    <ul>
+      <li><strong>Work log (topic 8).</strong> Free-form tags stay; add categories: "decisions agent, decision owner, log"; add a status, "superceeded or something", to prevent the trouble with decisions. And: "worklogs in proejct schema shokuld also reference teh delivrable". Later the same day: "category of log decion agent, decion owner, log, for now (not part of the tags)". So the category is its own column, not a tag, with those three values for now. My proposal on top: only an owner decision can supersede an owner decision. You will check the design for these.</li>
+      <li><strong>Crates per job in central (topic 2, item 2.10).</strong> "fleet rutime supose dto have crates for moduels like wake".</li>
+      <li><strong>Identity files (topic 4).</strong> The Router's id belongs in the machine database, not in JSON; the installation peer file is deleted.</li>
+      <li><strong>The session registry (topic 4).</strong> "i thog uht it wa susposed to be delted and we use oprovider database?" It was decided and built on 15 November and never merged. It is now the Mac Lead's, after pull request 291.</li>
+      <li><strong>The Leads (all topics).</strong> Two lines: the MCP Lead's session becomes the Mac Lead on Fable; "then we will have schema lead report to mac lead. auth lead report to you. those are the manjor breaks? yoku disign the seams". Recorded on <a href="ownership.html#owners">Ownership</a>.</li>
+      <li><strong>Coherence.</strong> "we need to be coherent in the way we plan teh dielviery so you dont loose your memories and we can do high quality work". The rules are on <a href="overview.html#coherent">the Overview</a>.</li>
+    </ul>
+
+    <h2 id="owed">What this page still lacks</h2>
+    <p>Both independent reviews end on the same three things a builder or another Lead cannot yet do from these pages. They are still true:</p>
+    <ul>
+      <li><strong>A reviewed slice map for FleetRuntime on today's main.</strong> For each slice: the exact move, who owns the schema, opening and each writer and dispatcher the link added, the dependency edges, the tests that change, the host observations re-run, and what is held. A first version exists as a working file on branch <code>feat/fleet-runtime-on-main</code>; it is a candidate, neither reviewed nor ruled on (item 2.11).</li>
+      <li><strong>A written contract for each seam</strong>, not a name: typed payloads, scope and trust checks, clock and identity, every failure answer, who owns custody and the effect, and how it is observed. For the link that includes which states and what evidence count as Shown, and what a late, duplicate or replayed one does.</li>
+      <li><strong>An index of dependencies and proofs.</strong> The Overview's three delivery pictures now label each arrow as design, lands in, same code or proof needs, and name the local proof, the hosted proof, staging acceptance and the switch separately. What they still lack per box: its proof's owner and the accepted result, tied to a branch and a head.</li>
+    </ul>
+    <p>All eight topics are written and all have been reviewed at least once, topics 4 to 8 only once. The fourth review found real errors in them, of which the ones marked wrong are corrected here and the rest are not yet. None of this page is ready for our topic-by-topic review until a reviewer returns it usable. After four reviews I do not expect that from more rewording: what remains is the three missing designs above.</p>
+  </ex-document>
+</body>
+</html>

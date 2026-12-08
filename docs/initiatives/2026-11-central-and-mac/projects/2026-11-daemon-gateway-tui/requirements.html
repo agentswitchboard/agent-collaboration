@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daemon, Gateway, and TUI · Requirements</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a> · <a href="../2026-11-session-stream/specification.html">Session stream</a></p>
+<h1>Daemon, Gateway, and TUI · Requirements</h1>
+<ex-callout id="superseded-2026-12-06" title="This page's prose is older than its records" tone="risk">
+<p>The rules, checks and decisions shown on this page by their ids are current: the typed records were brought up to the M3 and M4 design on 6 December. The prose and pictures around them on this page are older and have not been rewritten yet. For the current explanation read <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>, its four parts, <a href="../2026-11-session-stream/m4-driving.html">M4 · Driving</a> and <a href="../2026-11-session-stream/m3-m4-deliverables.html">the deliverables</a>.</p>
+</ex-callout>
+
+<p>Written on 1 December 2026; the link rewritten on 6 December 2026. This project owns the client path from the Router to your screen: the TUI, its local gateway, and the daemon that reaches a session's Mac (initiative decision <a href="../../decisions.html#D109">D109</a>). What the Router publishes is the <a href="../2026-11-session-stream/requirements.html">session stream project's</a> job.</p>
+<ex-callout title="In short" tone="tldr">
+  <p>You open the TUI on one Mac and watch a live session on another: its newest page first, live text as it is written, older history when you scroll up, and the session you switch to first. A bad connection loses nothing and says so. The link that does this has no credit ledger of ours and is a few state machines we can test.</p>
+</ex-callout>
+
+<ex-mermaid id="req-capabilities" data-width="canvas" label="What you get: four capabilities and the needs inside them"><script type="text/plain">
+flowchart TB
+  you["You, at the TUI"]
+  you --> g1["Real turns<br/>on the screen"]
+  you --> g2["Watching from<br/>another Mac"]
+  you --> g3["Staying right on<br/>a bad connection"]
+  you --> g4["A link we<br/>can maintain"]
+  g1 --> n1["N1 · every tool's<br/>full detail"]
+  g2 --> n234["N2 · live, here or<br/>on another Mac<br/>N3 · the session<br/>you look at first<br/>N4 · scrolling back<br/>brings history"]
+  g3 --> n5["N5 · nothing lost,<br/>and it says so"]
+  g4 --> n6["N6 · state machines<br/>we can test"]
+  class you slot6
+  class g1,n1 slot1
+  class g2,n234 slot2
+  class g3,n5 slot3
+  class g4,n6 slot4
+</script></ex-mermaid>
+<p>The second row is what you get; under each, the needs written out <a href="#needs">below</a>.</p>
+
+<h2 id="today">What it is like today</h2>
+<ex-mermaid id="req-journey" label="What you do, today and after this project"><script type="text/plain">
+flowchart TB
+  subgraph today["Today"]
+    direction TB
+    t1["Open the TUI"] --> t2["See text lines<br/>from a sample"]
+    t2 --> t3["No tool detail,<br/>nothing live"]
+  end
+  subgraph after["After Stage 1, then Stage 2"]
+    direction TB
+    a1["Open the TUI"] --> a2["Stage 1: real recorded turns<br/>with full tool rows"]
+    a2 --> a3["Stage 2: watch a live session<br/>on this Mac or another"]
+  end
+  class t1,a1 slot6
+  class t2,t3 slot1
+  class a2,a3 slot3
+</script></ex-mermaid>
+<p>The TUI's most complete draft shows text only: user, agent and notice lines, no tool calls. It reads a hand-written sample, not what the Router publishes, and its number reader rewrites numbers inside a tool's own input. The <a href="../2026-11-session-stream/m3-stage-1-design.html#tui-gateway-daemon">M3 Stage 1 page</a> walks the four hops.</p>
+<p>For watching from another Mac, this is what exists on disk today:</p>
+<ul>
+  <li>The TUI repository has no QUIC code on disk; a quinn proof exists only on the branch <code>origin/phase-2b/fixture-transport</code>. No daemon exists anywhere.</li>
+  <li>The shim loads a session's whole history when it opens (<code>apps/agentswitchboard-tui/gateway-attachment.ts:32</code>) and answers the screen's page requests from memory (<code>open-code-shim.ts:243</code>).</li>
+  <li>It shows one session per launch; another session is refused (<code>open-code-shim.ts:152</code>).</li>
+  <li>The unchanged OpenCode screen already asks for a page at a time: the 20 newest messages on opening, 20 older ones on scrolling to the top (<code>vendors/opencode/packages/client/src/solid/data.ts:93</code>, <code>:1880</code>; <code>packages/tui/src/routes/session/index.tsx:1552</code>).</li>
+</ul>
+
+<h2 id="journey">The journey</h2>
+<ex-mermaid id="req-live-journey" data-width="canvas" label="Watching a live session on another Mac, from opening to a pulled cable"><script type="text/plain">
+sequenceDiagram
+  participant You
+  participant TUI
+  participant Other as Other Mac
+  You->>TUI: open a session
+  TUI->>Other: ask for its newest page
+  Other-->>TUI: newest page
+  TUI-->>You: newest page on the screen
+  Other-->>TUI: live text, as it is written
+  You->>TUI: scroll up
+  TUI->>Other: ask for an older page
+  Other-->>TUI: older page
+  You->>TUI: switch session
+  Other-->>TUI: the new session comes first
+  Note over TUI,Other: cable pulled
+  TUI-->>You: "connection lost"
+  Note over TUI,Other: cable back
+  Other-->>TUI: continues, nothing repeated
+</script></ex-mermaid>
+<p>Each step of that picture, against what happens today:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Today</th><th>What you need</th></tr></thead>
+<tbody>
+<tr><td>The whole history is loaded when the session opens</td><td>Open a session and its newest page arrives first</td></tr>
+<tr><td>No link to another Mac, so nothing live arrives</td><td>Live text arrives as it is written</td></tr>
+<tr><td>Older pages are answered from the whole history already loaded at open</td><td>Scroll up and the older page you reached arrives</td></tr>
+<tr><td>One session per launch; another is refused</td><td>Switch session and the new one comes first</td></tr>
+<tr><td>No link to another Mac</td><td>Cable pulled: "connection lost" is shown</td></tr>
+<tr><td>No link to another Mac</td><td>Cable back: it continues with nothing repeated</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="needs">What you need</h2>
+<p>The six needs, under the four boxes of the picture at the top.</p>
+
+<h3 id="needs-turns">Real turns on the screen</h3>
+<p data-design-record="N1"></p>
+<p>Stage 1 meets this from turns recorded on a debug Router, through the TUI's real gateway, before anything is served live.</p>
+
+<h3 id="needs-watching">Watching from another Mac</h3>
+<p data-design-record="N2"></p>
+<p>This waits for M2's sessions and approvals, as you decided on 30 November: no shortcuts on live serving.</p>
+<p data-design-record="N3"></p>
+<p>Switching is how you move between your agents, so the session you pick must never wait behind the one you left. How soon counts as immediate is the bar you are asked to set <a href="#bar">below</a>.</p>
+<p data-design-record="N4"></p>
+<p>You said history you scroll to is wanted (<a href="#D7">D7</a>), so it cannot simply wait behind live text. Which history counts as wanted is my reading, <a href="#A3">A3</a>.</p>
+
+<h3 id="needs-bad-connection">Staying right on a bad connection</h3>
+<p data-design-record="N5"></p>
+<p>A pulled cable or a slow network must never leave half a page or a silent hole on the screen. You see everything once, or you are told what is missing.</p>
+
+<h3 id="needs-maintain">A link we can maintain</h3>
+<p data-design-record="N6"></p>
+<p>This is what your "no credits" (<a href="#D4">D4</a>) and "state machines testable with Hegel" (<a href="#D6">D6</a>) ask for: behaviour we can draw and test, not bookkeeping two sides must keep in step.</p>
+
+<h3 id="needs-met">How each need is met</h3>
+<p>Each line is one promise the link makes; the link on the right goes to where it is spelled out with its cases.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What you need</th><th>What will be true</th><th>Spelled out in</th></tr></thead>
+<tbody>
+<tr><td rowspan="4"><strong>The session you look at comes first</strong></td><td>Live text arrives without being asked for, whatever history is moving</td><td><a href="specification.html#R7">R7</a></td></tr>
+<tr><td>History moves only when the screen asks for it</td><td><a href="specification.html#R8">R8</a></td></tr>
+<tr><td>After a switch, the new session is sent first</td><td><a href="specification.html#R10">R10</a></td></tr>
+<tr><td>A stuck page can never block control messages or live text</td><td><a href="specification.html#R13">R13</a></td></tr>
+<tr><td rowspan="3"><strong>Scrolling back brings the history</strong></td><td>A page comes when you scroll to it, and only then</td><td><a href="specification.html#R8">R8</a></td></tr>
+<tr><td>A request you leave behind lets go of everything it held</td><td><a href="specification.html#R9">R9</a></td></tr>
+<tr><td>Every request ends: shown, failed with a reason, or dropped</td><td><a href="specification.html#R18">R18</a></td></tr>
+<tr><td rowspan="6"><strong>A bad connection loses nothing</strong></td><td>A page is shown whole, and once</td><td><a href="specification.html#R11">R11</a></td></tr>
+<tr><td>Live text has no silent hole</td><td><a href="specification.html#R12">R12</a></td></tr>
+<tr><td>Only one connection shows text at a time, and a lost one says so</td><td><a href="specification.html#R15">R15</a></td></tr>
+<tr><td>Each side holds a bounded amount of memory</td><td><a href="specification.html#R14">R14</a></td></tr>
+<tr><td>The largest item still gets through</td><td><a href="specification.html#R16">R16</a></td></tr>
+<tr><td>Every message says what it belongs to, and every request has a named ending</td><td><a href="specification.html#R17">R17</a></td></tr>
+<tr><td rowspan="3"><strong>A link we can maintain</strong></td><td>No message grants or repays an allowance: no credit ledger</td><td><a href="specification.html#R19">R19</a></td></tr>
+<tr><td>The limits are fixed numbers, written once</td><td><a href="specification.html#R14">R14</a></td></tr>
+<tr><td>Stopping a request is one action that every part obeys</td><td><a href="specification.html#R9">R9</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="decided">What you decided, in your words</h2>
+<ex-mermaid id="req-decided" data-width="canvas" label="Your five decisions about the link"><script type="text/plain">
+flowchart TB
+  d2["Built on tokio-quiche"] --- link["The link between<br/>your two Macs"]
+  d4["No credits of ours"] --- link
+  d5["A mix: live text pushed,<br/>history asked for"] --- link
+  link --- d6["State machines<br/>tested with Hegel"]
+  link --- d7["History you scroll to<br/>is wanted"]
+  class link slot6
+  class d2,d4,d5,d6,d7 slot3
+</script></ex-mermaid>
+<p>Each card below carries your words; under them, what the decision rules in and what it rules out.</p>
+<ex-section id="settled" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D2">
+  <p>Rules in tokio-quiche for the connection between the gateway and the daemon. Rules out keeping the draft gateway's quinn proof; how it is used is <a href="program-design.html#D3">D3</a>.</p>
+</ex-section-item>
+<ex-section-item record="D4">
+  <p>Rules out a credit ledger: the scheme where the device grants bytes and both sides keep count, which stalled in our own tests. What limits the link instead is the transport's own windows and each side's memory limit (<a href="specification.html#R19">R19</a>).</p>
+</ex-section-item>
+<ex-section-item record="D5">
+  <ex-choice>
+    <template data-record-body>
+      <p>Rules in live text pushed and history asked for a page at a time. Rules out one joined stream per watch and pushing everything under credits. The picture is on the <a href="specification.html#mix">specification</a>.</p>
+      <ex-mermaid id="req-d5-options" label="The three ways live text and history could share the link"><script type="text/plain">
+flowchart TB
+  q["Live text and history<br/>on one connection"]
+  q --> mix["A mix"]
+  q --> joined["One joined stream"]
+  q --> credits["Push everything<br/>with credits"]
+  mix --> m1["Live text:<br/>pushed"]
+  mix --> m2["A page: only<br/>when asked"]
+  joined --> j1["Whole history,<br/>a marker,<br/>then live text"]
+  credits --> c1["Everything pushed,<br/>credits granted<br/>and repaid"]
+  class q slot6
+  class mix,m1,m2 slot3
+  class joined,j1 slot2
+  class credits,c1 slot5
+</script></ex-mermaid>
+    </template>
+    <ex-option data-option="mix-push-live-pull-pages">
+      <template slot="summary">
+- **Gain:** only what someone is waiting for is in flight, and the transport does the limiting.
+- **Cost:** the Router must be able to answer one page; it has no such read today (see [the decision on the specification page](specification.html#D11)).
+      </template>
+    </ex-option>
+    <ex-option data-option="one-joined-stream-per-watch">
+      <template slot="summary">
+- **Gain:** simplest for the Router; it is what the read calls do today.
+- **Cost:** the whole history crosses before live text, and a switch waits behind it.
+      </template>
+    </ex-option>
+    <ex-option data-option="push-everything-with-credits">
+      <template slot="summary">
+- **Gain:** full control of every byte's turn.
+- **Cost:** a ledger both sides must keep in step, which stalled in our own tests and is what you had trouble with before.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D6">
+  <p>Rules in a link whose behaviour is a few named machines, driven by generated events in any order. Rules out logic spread through socket code; how it is split is <a href="program-design.html#D16">D16</a>.</p>
+</ex-section-item>
+<ex-section-item record="D7">
+  <p>Rules out treating all history as second to live text: what you scroll to is something you are waiting for. Which history counts is my reading, <a href="#A3">A3</a>.</p>
+</ex-section-item>
+
+<h2 id="readings">How I read two of your sentences</h2>
+<ex-mermaid id="req-readings" label="Your words and how I read them"><script type="text/plain">
+flowchart TB
+  words["Your words"]
+  words --> w2["A mix is<br/>what we want"]
+  words --> w3["Scrolled-to history<br/>is wanted"]
+  words --> w4["Mac to Mac, my own<br/>network is M3"]
+  w2 --> r2["A2 · live pushed,<br/>pages pulled,<br/>quiche limits"]
+  w3 --> r3["A3 · scrolled-to and<br/>newest page prompt,<br/>other tabs later"]
+  w4 --> r4["A4 · first link is<br/>two Macs, watch only"]
+  class words,w2,w3,w4 slot6
+  class r2,r3,r4 slot2
+</script></ex-mermaid>
+<ex-section id="assumed" title="My readings, for you to correct" holds="assumed"></ex-section>
+<ex-section-item record="A2">
+  <p>This is my reading of "a mix", not your words; correct it here if you meant something else.</p>
+</ex-section-item>
+<ex-section-item record="A3">
+  <p>This is my reading of what you said about scrolling up, not your words; correct it here if another tab's history should be as prompt as the session on the screen.</p>
+</ex-section-item>
+<ex-section-item record="A4">
+  <p>This is my reading of your words of 6 December, not yet recorded as an initiative decision; correct it here if the first link should reach further.</p>
+</ex-section-item>
+
+<h2 id="bar">For you to decide: the bar</h2>
+<ex-mermaid id="req-bar" label="Where the bar is measured"><script type="text/plain">
+flowchart TB
+  press["Keypress or scroll<br/>on the TUI's Mac"] --> other["Across your network<br/>to the session's Mac<br/>and back"]
+  other --> text["Text on the screen"]
+  class press,text slot6
+  class other slot1
+</script></ex-mermaid>
+<p>The three numbers are ceilings for the first link on a home network, generous on purpose. Each is measured from the keypress or scroll to the text on the screen, two Macs on your network:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>When</th><th>Proposed ceiling</th></tr></thead>
+<tbody>
+<tr><td>After a switch: the session's current text</td><td>Within 1 second</td></tr>
+<tr><td>A page you scrolled to</td><td>Within 2 seconds</td></tr>
+<tr><td>Live text</td><td>Within half a second for 99 pieces in 100</td></tr>
+</tbody>
+</table>
+</div>
+<p>On a fast network a wrong build can still be quick, so the checks also read the order of what the daemon sent (<a href="verification.html#V9">V9</a>). <a href="specification.html#R7">R7</a>, <a href="specification.html#R8">R8</a> and <a href="specification.html#R10">R10</a> are measured against the bar chosen here.</p>
+<ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section-item record="D8">
+  <ex-choice>
+    <template data-record-body>
+      <p>I recommend numbers now.</p>
+    </template>
+    <ex-option data-option="numbers-now">
+      <template slot="summary">
+- **Gain:** "working" has a pass or fail from the first run, and a slow build cannot be called done.
+- **Cost:** the three ceilings are my proposal for a home network, generous on purpose but not measured there yet, and may need one correction after the first runs.
+      </template>
+    </ex-option>
+    <ex-option data-option="correct-first-numbers-after">
+      <template slot="summary">
+- **Gain:** no guessed numbers.
+- **Cost:** the first link can be accepted while feeling slow, and the bar is argued after the fact.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="not-here">Not in this project</h2>
+<ul>
+  <li><strong>What the Router publishes</strong> and how it records turns: the session stream project.</li>
+  <li><strong>Driving a session from the TUI</strong> (prompt, steer, interrupt, answer approvals): M4, later in this project as DEL-05 on the <a href="index.html">project page</a>.</li>
+  <li><strong>Codex and Claude's SDK harness</strong>: their own milestones after M4. The TUI draws their items the same way when they arrive.</li>
+  <li><strong>Phones and the iPhone client.</strong></li>
+  <li><strong>Poor and changing networks</strong>: later, as DEL-06 on the <a href="index.html">project page</a>.</li>
+  <li><strong>More than one machine at a time.</strong></li>
+  <li><strong>Search.</strong></li>
+</ul>
+<p id="D8-answer">Decision daemon-gateway-tui/D8. Your words, 2026-12-06, in review d0ef19bd-2be6-4da6-b07d-03f552387c94: "1 second seems very longf."</p>
+</ex-document>
+</body>
+</html>

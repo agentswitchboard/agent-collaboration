@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Staging: verification design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to staging</a></p>
+<h1>Staging: verification design</h1>
+<p>Written by the Staging Lead on 2 December 2026, under the initiative's <a href="../../verification-standard.md">verification standard</a>. It declares the five tiers for every staging deliverable: what proves each tier, where its receipt is, and what is still open. A tier that does not apply says why. Where a deliverable stands up infrastructure rather than code, its code tiers live in the deliverable that wrote the code, and this page names that deliverable.</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p>Both staging pairs run from main.</p>
+  <ul>
+    <li><strong>Cloudflare pair (a03-p1):</strong> its two-Mac proof passed, agent-only.</li>
+    <li><strong>Second-Mac pair (a02-p1):</strong> Turnstile is off there (DEL-09, merged and live), but Google itself refused the agents' automated sign-in ("This browser or app may not be secure"). The run stopped without any bypass. Its two-Mac proof waits on the owner's decision about allowing the staging verification entry on the tailnet host.</li>
+    <li><strong>Lasting journeys:</strong> the self-hosted pair command has its <code>verify-auth</code> journey. "Staging sign-in" closes once the second Mac has an agent path in.</li>
+  </ul>
+</ex-callout>
+
+<h2 id="matrix">Tiers by deliverable</h2>
+<ex-markdown id="tier-matrix" label="Five tiers per staging deliverable" data-width="canvas"><script type="text/markdown">
+| Deliverable | T1 Core unit | T2 Pure PBT | T3 Integration and faults | T4 Real-entry E2E | T5 Living verify-* journey |
+| --- | --- | --- | --- | --- | --- |
+| DEL-01 Central on Cloudflare | Not applicable: infrastructure; the code tiers are in central-foundation | Not applicable, as for T1 | Not applicable, as for T1 | **Done for a03-p1:** V1 (the account, guard refusals, before/after listings), V3 (no way in but the gate; link Worker without an address), V6 (served version equals upload; bundle hashes). **Open:** V7, the take-down of the 29–30 Nov rehearsal | **Gap:** `verify-codex-router`'s "Central staging" journey is marked unavailable. To close it: a journey that reads back a Cloudflare pair from its private record |
+| DEL-02 Central on the second Mac | Not applicable: infrastructure | Not applicable | Not applicable | **Done:** T1–T4 receipts; the WebSocket through tailnet HTTPS; production PIDs unchanged at every step; R4 restored by a `-p codex-router-cli` rebuild | Covered by DEL-08's journey for the same stack. The a02 attempt's own receipts are in the private record |
+| DEL-03 Both pairs accepted | Not applicable | Not applicable | Not applicable | **a03:** the two-Mac proof passed (enroll both Macs, the negative control, cross-Mac message and board post). **a02:** waits on DEL-07's run | Closes with "Staging sign-in" (DEL-07) |
+| DEL-04 Node sign-in host | Done in switchboard #36 | Done (Hegel in sign-in-core) | Done: real Tokio pair over loopback | **Pending:** V8 on a02 (DEL-07's run) | `verify-auth`; "Staging sign-in" closes with DEL-07 |
+| DEL-05 Per-pair values | Not applicable: a private record, no code | Not applicable | Not applicable | Checked when each pair's configuration is parsed by its own build before upload or start | Not applicable |
+| DEL-06 Sign-in on Cloudflare | Code tiers in sign-in-core | As T1 | As T1 | **Done:** deploy read-backs; the staging entry enabled and refused with a wrong bearer and a foreign Origin. **Open:** V9 case 1, a browser or passkey sign-in under the host's rpID | "Staging sign-in" (DEL-07) |
+| DEL-07 Agent-run checks | Not applicable: no code (DEL-09 holds it) | Not applicable | Not applicable | **a03:** done through the adopted entry. **a02:** blocked at B1. Google refused the agents' sign-in in real Chrome (`/v3/signin/rejected`, "This browser or app may not be secure"). The run stopped with no bypass, and the owner has been briefed | Close "Staging sign-in" in `verify-auth`, driven cold against the live pairs |
+| DEL-08 Self-hosted pair, one command | **Done:** 49 unit tests | **Done:** Hegel properties for derivation, serve ownership and the lifecycle model, each seen red | **Done:** 61 integration tests with a real central | **Done:** live on the first Mac, and health against the second Mac's pair | **Done:** `verify-auth` "Self-hosted pair, one command", driven cold 10/10 |
+| DEL-09 Staging Turnstile off | **Done:** predicate, schema, provider and page cases | **Done:** Hegel hostname property with independent generators | **Done:** both hosts in both modes, CSP, real Chrome including a passkey sign-in | Through DEL-07's a02 run | Through DEL-07 |
+</script></ex-markdown>
+
+<h2 id="independence">Independence</h2>
+<p>Every code deliverable here was built by an OpenAI Implementer, verified by a Gemini Verifier, and reviewed by a fresh Gemini Reviewer with no authoring history. Each verification ran against the exact commit it names, and each review rechecked every delta.</p>
+<p>Load-bearing guards were proven by mutation:</p>
+<ul>
+  <li>DEL-08: the protected root, foreign serve mappings, derived audiences, re-init refusal, and the upgrade check;</li>
+  <li>DEL-09: the label count, the captcha branch, the widget branch, the page guard, and the island mode.</li>
+</ul>
+<p>Every infrastructure step ran from a written procedure, with read-backs and production processes recorded before and after.</p>
+
+<h2 id="open">What is open, and who closes it</h2>
+<ul>
+  <li><strong>a02 two-Mac proof and V8/V10 on the second Mac:</strong> blocked by Google's own anti-bot gate at B1. It waits on the owner's decision about option (ii), allowing the staging verification entry on the two-label <code>*.ts.net</code> host (brief: <code>tmp/2026-12-02-owner-brief-staging-entry-tailnet.md</code>). After that decision: DEL-07's run (Verifier), then "Staging sign-in" in <code>verify-auth</code> is closed, driven cold.</li>
+  <li><strong>V9 case 1</strong> (a browser or passkey sign-in on the Cloudflare pair's own host): a Google sign-in would meet the same refusal. The route without Google: after an entry session, register a passkey, then sign in with it in a real browser under the host's rpID.</li>
+  <li><strong>V7</strong> (the take-down of the 29–30 November rehearsal on a03): its Workers are still live. The two unbound databases stay untouched by the Initiative Lead's ruling. A take-down needs a written list, and that list waits on the Initiative Lead.</li>
+  <li><strong>The "Central staging" journey in <code>verify-codex-router</code></strong>: marked unavailable in that skill. A read-back journey for a Cloudflare pair is follow-up work for the central project.</li>
+</ul>
+</ex-document>
+</body>
+</html>

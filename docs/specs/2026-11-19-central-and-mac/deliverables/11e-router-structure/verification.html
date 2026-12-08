@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Router side structure: verification design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<style>
+aside.design-item { padding-inline-start: 1.2rem; margin-block: 1rem; }
+aside.design-item::before { content: "[ " attr(id) " · " attr(data-design-item) " · from: " attr(data-authority) " ]"; display: block; }
+</style>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Verification design</h1>
+<p><strong>In one sentence:</strong> each of the 24 needs is shown to hold by one or more of seven observations, made on a debug install and never on the Router you are running; this page is the plan for those observations, and nothing on it has been observed yet.</p>
+
+<section id="how">
+<h2>How you will know it works</h2>
+<p>Seven observations cover everything. Each is described once here; the table further down says which needs each one decides.</p>
+<ex-mermaid id="obs-pic" label="The seven observations and what each looks at" data-width="canvas"><script type="text/plain">
+flowchart TB
+  O1["O1 · Install and run<br/>install on a debug root, end processes, put a newer version in place"]
+  O2["O2 · One door<br/>list what listens; drive one session from each kind of caller"]
+  O3["O3 · Controller rules<br/>generated tests over the declared state machines"]
+  O4["O4 · Faults and order<br/>simulated loss, delay and exit between controller and provider"]
+  O5["O5 · Real agent programs<br/>Claude, Cursor and Codex on the debug Router"]
+  O6["O6 · Build rules<br/>the dependency graph, with deliberate violations that must fail"]
+  O7["O7 · Vendor formats<br/>the schema generator's own check"]
+  run["RUN needs"] --> O1
+  door["DOOR needs"] --> O2
+  ctrl["CTRL needs"] --> O3
+  ctrl --> O4
+  ctrl --> O5
+  harn["HARN needs"] --> O5
+  harn --> O6
+  harn --> O7
+  keep["KEEP needs"] --> O6
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Observation</th><th scope="col">What is done</th><th scope="col">What is seen</th><th scope="col">Where</th><th scope="col">Kept or one-time</th></tr></thead>
+<tbody>
+<tr id="O1"><td><strong>O1 · Install and run</strong></td><td>On a debug install root of its own: run install; end each program's process from outside; start each by hand alone; put a newer version in place and end a process again; run status after each step; run the switch and restart commands without the agreed words on an install marked production</td><td>Each program's health and version from its own socket; our process list; the service manager's listing</td><td>A debug build, signed through the repository's runner, on this Mac; registration under debug-only names so the released Router is untouched</td><td>Needed; kept as a journey in the project's verification skill</td></tr>
+<tr id="O2"><td><strong>O2 · One door</strong></td><td>List every socket and address our programs listen on. Drive one session with the same calls from an MCP client and from the CLI. Run the two retired commands. Try the front door from a second account</td><td>One owner-only socket and the proxy's local port, nothing else; the same results from both callers; "not a command"; a refused connection</td><td>The same debug install</td><td>Needed; kept</td></tr>
+<tr id="O3"><td><strong>O3 · Controller rules</strong></td><td>Generated tests (Hegel) over the four declared machines: random orders of requests and facts against the controller and request machines; random orders of commands and process events against the registration and version machines</td><td>Every request has exactly one outcome; no way of sending is changed; a closed session takes nothing; "active" is reached only by the switch</td><td>The rules unit and the Host's unit, with no input or output</td><td>Product tests; kept. Not a journey</td></tr>
+<tr id="O4"><td><strong>O4 · Faults and order</strong></td><td>Simulated network and time (Turmoil) between the controller and a scripted provider: the agent program exits, stops answering, sends a malformed message, or the connection drops after a possible send, at each point in a turn. Time is the injected clock</td><td>Every held request is answered; "unknown" where it cannot be known; no second send; later requests are still served</td><td>The controller unit with a scripted provider standing in for an agent program</td><td>Product tests; kept</td></tr>
+<tr id="O5"><td><strong>O5 · Real agent programs</strong></td><td>On the debug Router, for Claude, Cursor and Codex: start a session, prompt, steer, ask to queue, watch, close, then have the agent program report activity after close; have an agent ask permission</td><td>At the front door: the outcomes and events. At the agent program's side: what it actually received</td><td>The debug Router only: Claude on its smallest model, Cursor on Grok, Codex on Luna, with the accounts already signed in</td><td>Existing journeys reused where they drive the same calls; new ones needed for queue-refusal and close-then-activity; kept</td></tr>
+<tr id="O6"><td><strong>O6 · Build rules</strong></td><td>Read the dependency graph from the build tool. For each "may not" in the seam table and each rule in R23, R24, R27: a small fixture that breaks it</td><td>The graph has no forbidden edge; each fixture fails to build, or fails the architecture check, for the stated reason</td><td>The workspace</td><td>Product checks; kept</td></tr>
+<tr id="O7"><td><strong>O7 · Vendor formats</strong></td><td>Run the schema generator against the pinned Codex export; change a field we use in a copy of the export</td><td>Generated code matches what is committed; the changed copy stops the build</td><td>The workspace</td><td>Existing generator checks, extended; kept</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="which-kind">
+<h2>Which kind of check is used for which kind of claim</h2>
+<p>There are four kinds of check. Which one is used is decided by what the claim is about, not by convenience.</p>
+<ex-markdown id="kinds" label="The four kinds, when each is used, and where it runs"><script type="text/markdown">
+| Kind of check | Used when the claim is about | Runs | Observations |
+| --- | --- | --- | --- |
+| **Generated tests (Hegel)** | A set of states and allowed moves: "every request gets exactly one outcome", "a closed session takes nothing", "only the switch makes a version active". The tool invents thousands of orders of events and looks for one that breaks the rule | With the ordinary test suite, on every change. No program is started | O3 |
+| **Simulation tests (Turmoil)** | What happens when messages are delayed, lost or reordered, or the other side dies: "never sent twice", "answered unknown when it cannot be known" | With the ordinary test suite. Network and time are simulated; the agent program is scripted | O4 |
+| **Build checks** | What code may use what: "the Host's crate cannot use a session crate", "only the providers use vendor formats", "a changed vendor field stops the build" | With the build, on every change | O6, O7 |
+| **Verification scripts** | What a person or caller actually gets from the real programs: "after install both are up", "one door", "close stays closed on a real Codex". These start the real programs and real agent programs | By a Verifier, on a debug install, before a milestone is accepted. Not on every change | O1, O2, O5 |
+</script></ex-markdown>
+<p>The first three are product tests: they live with the code, run automatically, and are what stops a later change from breaking a rule. The fourth is the only one that proves the thing works for real, and it is the only one that needs a debug Router and agent accounts. A rule about states gets a generated test even when a script also exercises it, because a script tries one order and the generated test tries many.</p>
+</section>
+
+<section id="coverage">
+<h2>Every need, and what proves it</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Need and rules</th><th scope="col">Proven by</th><th scope="col">Judged against</th><th scope="col">Passes when, and the wrong build that fails</th><th scope="col">Reuses</th><th scope="col">Left unproven</th></tr></thead>
+<tbody>
+<tr><td>U1 · R1</td><td>O1: install, then see both programs healthy with no further command</td><td>R1</td><td>Both answer healthy after install. A build that needs a terminal left open leaves one or both down</td><td>None</td><td>The Mac actually restarting and you logging in: it needs a logout or restart, which I will not do without asking. Until then, only "the service manager lists both as starting at login" is seen</td></tr>
+<tr><td>U2 · R1, R2, R4, R7</td><td>O1: end each process; list our processes; compare status with what is there</td><td>R2, R4, R7</td><td>The ended program is healthy again with nothing else of ours running; only two long-running processes; status matches. A build with a Host watching fails the process list</td><td>None</td><td>None</td></tr>
+<tr><td>U3 · R3, R8</td><td>O1: each program started by hand, alone. O6: no program's unit uses the registration unit</td><td>R3, R8</td><td>Each runs alone from its settings file. A build that takes a setting from its starter fails to start by hand</td><td>None</td><td>Linux and hosted machines: not built in this work</td></tr>
+<tr><td>U4 · R3, R4, R27</td><td>O6: the Host's unit uses no session unit; a fixture adding a session type to it fails. O1: the process list</td><td>R27</td><td>The fixture fails for the stated reason. A build where the Host can hold session logic lets the fixture compile</td><td>The existing module-cycle check's harness</td><td>None</td></tr>
+<tr><td>U5 · R5, R6</td><td>O1: the switch and restart commands without the agreed words on an install marked production</td><td>R6; AGENTS.md</td><td>No process id or version changes. A build that restarts on upgrade changes a process id</td><td>None</td><td>The released Router itself is never used for this; "marked production" on a debug root stands in for it</td></tr>
+<tr><td>U23 · R5</td><td>O1: put a newer version in place, end a process, ask its version. O3: the version machine</td><td>R5</td><td>The version reported is the earlier one. A build that starts whatever is newest reports the newer one</td><td>None</td><td>None</td></tr>
+<tr><td>U6 · R9, R13</td><td>O2: one socket; the same calls from two kinds of caller. O5: watching a session on each harness kind</td><td>R9, R13</td><td>The same results from both callers; events arrive for all three harness kinds through the front door. A build that still reaches Codex through an old door shows a second socket</td><td>The existing CLI and MCP session journeys</td><td>The AgentStudio daemon itself: it is another project. An MCP client stands in for it</td></tr>
+<tr><td>U7 · R11</td><td>O2: the same call from each caller; a second account</td><td>R11</td><td>Equal results; the second account is refused by the socket</td><td>None</td><td>None</td></tr>
+<tr><td>U8 · R9, R10</td><td>O2: the retired commands; the socket list</td><td>R10</td><td>"Not a command"; no old socket. A build that keeps a door shows it in the list</td><td>None</td><td>Whether anything installed outside this repository still expects an old door</td></tr>
+<tr><td>U9 · R12</td><td>O2: listening addresses; the command list</td><td>R12</td><td>Only local addresses; no exposure command</td><td>None</td><td>That central is the only thing exposed on a tailnet: central's to show</td></tr>
+<tr><td>U10 · R14, R15, R19</td><td>O3 for one outcome per request and one order. O4 for every fault. O5 for the saved records matching the answers on a real session</td><td>R14, R15, R19; the session-control set's rules</td><td>Every generated order gives each request one outcome. A build with two deciders loses or doubles one under some order</td><td>The generated properties written for the earlier work, moved with the machines</td><td>None</td></tr>
+<tr><td>U11 · R16</td><td>O5: close, then the agent program reports activity. O3: the closed state takes nothing</td><td>R16</td><td>The session stays closed and requests are refused. A build that follows the agent program reopens it</td><td>None</td><td>None</td></tr>
+<tr><td>U12 · R17, R18</td><td>O5: ask to queue on a Codex without a queue, and compare what the agent program received. O3: no way of sending becomes another</td><td>R17, R18</td><td>Refused, naming steer and wait, and nothing received. Today's build sends a steer</td><td>None</td><td>A Codex version that offers a queue and one that does not are both needed; which is installed decides which half is seen</td></tr>
+<tr><td>U13 · R21</td><td>O3: the four machines exist as declared machines with generated tests, each in the unit that drives it</td><td>R21</td><td>All four are listed by the state machine library's own listing with their tests. A build with one left as scattered conditions lists three</td><td>The existing machines' tests</td><td>None</td></tr>
+<tr><td>U14 · R20</td><td>O5: an agent asks permission</td><td>R20; the approvals page</td><td>Refused at once; nothing listed on this machine</td><td>The existing managed-refusal journey</td><td>Approvals through central: not built</td></tr>
+<tr><td>U15 · R22, R24</td><td>O5: the same requests on three harness kinds. O6: the deciding unit cannot use the providers unit</td><td>R22, R24</td><td>Outcomes of the same forms; the fixture import fails. A build where the controller names a provider lets the fixture compile</td><td>None</td><td>None</td></tr>
+<tr><td>U16 · R23</td><td>O6: no unit above the providers uses a Codex unit. O7: the generator</td><td>R23; Codex's published schema at the pinned version</td><td>No forbidden edge; a changed field stops the build</td><td>The generator's existing drift check</td><td>None</td></tr>
+<tr><td>U17 · R26</td><td>O6 and O5 for this work's three harness kinds</td><td>R26</td><td>R24 and R22 hold</td><td>None</td><td>That adding Claude by its SDK and Antigravity touches only the providers: seen only when they are added</td></tr>
+<tr><td>U18 · R25</td><td>O4 with a scripted second client: a turn the controller did not start; a permission request resolved elsewhere</td><td>R25</td><td>The session shows a turn running; the resolution is recorded as elsewhere. A build that assumes one client starts a second turn</td><td>None</td><td>A real paired Codex client: it is your phone or web session. I will ask you to do it once</td></tr>
+<tr><td>U19 · R27, R28</td><td>O6: each "may not" in the seam table has a fixture that fails</td><td>R28; the Program Design's seam table</td><td>Every fixture fails for its stated reason. A seam with nothing enforcing it has a fixture that compiles</td><td>None</td><td>None</td></tr>
+<tr><td>U20 · R27, R31</td><td>O6: the types named by T1 to T4 are the Router side's own. O1: one session process</td><td>R31</td><td>No vendor or store type among them</td><td>None</td><td>None</td></tr>
+<tr><td>U21 · R29</td><td>O6: the workspace's member list from the build tool</td><td>R29</td><td>No member named for a layer; <code>collaboration-runtime</code> absent</td><td>None</td><td>That each unit's contents match its name: a reviewer's judgment, not a check</td></tr>
+<tr><td>U24 · R32</td><td>The existing journeys and tests for start, resume, prompt, steer, interrupt, restore, answers, the per-call checks, and Claude's skills, commands and effort, run unchanged on the new structure (O5, and the existing product tests)</td><td>R32; the session-control set's and the 18 November design's specifications</td><td>Every one passes with no change to the journey or test. A build that changed an answer fails the journey that reads it</td><td>All of them; that is the point</td><td>Which existing journeys cover which earlier rule has not been listed; a rule with no journey today is unproven until one is named</td></tr>
+<tr><td>U22 · R30</td><td>O6: unit names. O1: installed names before and after</td><td>R30</td><td>The two units carry the new names; installed names unchanged</td><td>None</td><td>None</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="rules">
+<h2>Rules every check follows</h2>
+<ex-markdown id="check-rules" label="Your standing rules for tests, applied here"><script type="text/markdown">
+| Rule | Where it applies |
+| --- | --- |
+| Every state machine has generated tests | O3 |
+| Anything about order, delay or loss is tested under simulation | O4 |
+| Time comes from the injected clock; no test waits on a wall clock | O3, O4 |
+| No test works by searching source text | O6 reads the dependency graph and builds fixtures; it does not scan files |
+| Every check is shown failing on a wrong build first | Each row above names that wrong build |
+| Live checks use the debug Router only; Claude on its smallest model, Cursor on Grok, Codex on Luna | O1, O2, O5 |
+</script></ex-markdown>
+<aside class="design-item" id="A20" data-design-item="assumption" data-authority="author">
+<p>I have not read the project's verification skill's journey index for this set. Where a row says an existing journey is reused, that is from my knowledge of the earlier work, and is to be confirmed against the journey's source before it is counted.</p>
+<p>Depends on it: the "Reuses" column for U6, U10, U13, U14, U16.</p>
+</aside>
+<aside class="design-item" id="A21" data-design-item="assumption" data-authority="author">
+<p>Three things stand in for the real thing in these checks: an install root marked production for the released Router (U5); an MCP client for the AgentStudio daemon (U6); a scripted second client for a paired Codex client (U18). None of them counts as proof of the real interaction.</p>
+<p>Depends on it: U5, U6, U18.</p>
+</aside>
+<aside class="design-item" id="D42" data-design-item="decision" data-authority="unknown">
+<p>Two checks need you: a logout or restart of this Mac to see the programs come back (U1), and one action from your paired Codex client (U18). Neither is done until you say when.</p>
+</aside>
+</section>
+</ex-document>
+</body>
+</html>

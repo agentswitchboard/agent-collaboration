@@ -1,0 +1,876 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Draft: how we use tokio-quiche</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<!--
+Source key for the citations in comments on this page (paths from the worktree root):
+OW   = docs/initiatives/2026-11-central-and-mac/handoffs/m3-m4-lead-notes/owner-words.md
+GW   = docs/initiatives/2026-11-central-and-mac/projects/2026-11-daemon-gateway-tui/gateway-design-proposal.html
+MS   = docs/initiatives/2026-11-central-and-mac/projects/2026-11-session-stream/milestone-design-proposal.html
+P42  = tmp/2026-12-05-partner/sol/round42/FINDINGS.md            (the design partner)
+GN   = tmp/2026-12-06-gemini-verify/NEXT-STEPS.md                (Gemini)
+GA   = tmp/2026-12-06-gemini-verify/ADVICE-2.md                  (Gemini, how the test fixture structured streams)
+R20  = tmp/2026-12-04-experiments/sol-holdback/ROUND-20.md       (round 20: questions only)
+R20F = tmp/2026-12-04-experiments/sol-holdback/round20/FINDINGS.md (round 20 results: line 8 says 72 of 72 runs recorded, 0 pass the timer check)
+R20C = tmp/2026-12-04-experiments/sol-holdback/round20/LEAD-CHECK.md (the Lead's check of round 20, recomputed from rows.json; the partner's round 50 corrections accepted at its end)
+P49  = tmp/2026-12-05-partner/sol/round49/FINDINGS.md            (the partner's recheck of 3.9)
+P50  = tmp/2026-12-05-partner/sol/round50/FINDINGS.md            (the partner's attack on the round 20 check; wins where it differs)
+RS   = tmp/2026-12-06-admission-state-machine/RESEARCH.md        (research on setting the in-flight cap; the helper's claims)
+P46  = tmp/2026-12-05-partner/sol/round46/FINDINGS.md            (the partner's attack on the research)
+GSM  = tmp/2026-12-06-gemini-verify/STATE-MACHINE.md             (Gemini's attack on the research)
+P48  = tmp/2026-12-05-partner/sol/round48/FINDINGS.md            (the partner: round 20 was still recording)
+D22V = tmp/2026-12-06-next-steps/D22-VALIDATE.md                 (the large-item question that was checked)
+P43  = tmp/2026-12-05-partner/sol/round43/FINDINGS.md            (the partner's D22 check)
+P44  = tmp/2026-12-05-partner/sol/round44/FINDINGS.md            (the partner's check of this page)
+GC   = tmp/2026-12-06-gemini-verify/LINK-DRAFT-CHECK.md          (Gemini's cold read of this page)
+GD   = tmp/2026-12-06-gemini-verify/D22.md                       (Gemini's D22 check)
+QS   = quiche 0.30.1 src/stream/mod.rs:1068-1098                 (how quiche orders streams)
+-->
+<p><a href="gateway-design-proposal.html">Gateway: the design proposal</a> · <a href="../2026-11-session-stream/milestone-design-proposal.html">The milestones for Session and Gateway</a></p>
+<h1>Draft: how we use tokio-quiche</h1>
+<ex-callout id="superseded-2026-12-06" title="Superseded on 6 December" tone="risk">
+<p>This draft is from before 6 December. It describes things you have since ruled out or that were redesigned (an application credit ledger, a single history-then-live stream). The current design is <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>, its four parts, <a href="../2026-11-session-stream/m4-driving.html">M4 · Driving</a> and <a href="../2026-11-session-stream/m3-m4-deliverables.html">the deliverables</a>. Kept for its history only.</p>
+</ex-callout>
+
+
+<ex-callout title="Draft. Not for decision yet" tone="risk" icon="clock">
+<p>This page waits on checks by the design partner and by Gemini. The three experiments of round 20 are finished and checked; <a href="#r20-results">section 5</a> shows what they showed. The library and M3's Mac-to-Mac path are settled. Everything else here is a proposal.</p>
+</ex-callout>
+<!-- OW:100 library settled; OW:101 M3 Mac to Mac; R20:7 round 20 starts from that; R20F:8 72 of 72 recorded; R20C the Lead's check; P50 the partner's attack on it; P44:5 -->
+
+<p>On 6 December you settled the library: stock tokio-quiche with BBR v2, public interfaces only, no forks. You asked how we use it, what to test next, and what is unknown. Your goals for the link: reliable, the right thing first, fast switching, responsive live text.</p>
+<!-- OW:100 the decision and his questions; OW:81-82 no fork; OW:97 reliability, ordering, switching, responsive -->
+
+<h2 id="short">1 · Short answer</h2>
+<ex-callout title="The proposed shape" tone="tldr">
+<ul>
+<li><strong>Both advisers:</strong> control on a stream of its own, and a page a person has scrolled to promoted into the foreground with live text. Only history nobody is looking at waits behind.</li>
+<li><strong>They differ on the watch:</strong> Gemini puts live text alone on its stream, with history in pages beside it. The partner keeps one ordered watch (earlier history, a marker, then live) and adds page reads.</li>
+<li><strong>Two limits decide what is handed to quiche:</strong> the daemon's hand-over cap and the device's grant. quiche's ranks then order what it holds.</li>
+</ul>
+<p><strong>Still open:</strong> the watch layout, a stream per page or per session, the ranks and the cap sizes, how the in-flight cap is set (3.9, yours after tests), the large item D22 (yours), and the delays the link must meet (yours).</p>
+</ex-callout>
+<!-- GN:6 and GA:7 Gemini's shape; P42:7,52 the partner's shape; OW:101 scrolled history is foreground; P44:5 both separate control and promote requested pages, they differ on watch layout, hand-over cap and grant both constrain admission; P42:33 and GN:65-66 owner asks -->
+
+<details>
+<summary>Words used on this page</summary>
+<ul>
+<li><strong>Urgency:</strong> quiche's rank for a stream. Among the streams that have bytes ready to send, the lower number goes first. Only the order counts: ranks 0, 10, 15, 40 act the same as 0, 1, 2, 3.</li>
+<li><strong>Incremental:</strong> a flag on a stream. At equal urgency, a stream that is not incremental goes before incremental ones, and streams that are not incremental go one at a time, lowest stream number first. Incremental streams take turns.</li>
+<li><strong>Staging:</strong> the device holds bytes it has received in a bounded space until a frame is whole. Only a whole frame enters the device's copy of the session.</li>
+<li><strong>Credit:</strong> how many bytes a machine may hand a device before the device reports that it has staged them. The device pays credit back only for staged bytes.</li>
+<li><strong>Hand-over limit:</strong> the daemon's cap on bytes it has given quiche and the device has not yet reported staged. The device's grant is a second limit on the same bytes. Both must allow a byte before it is handed over.</li>
+<li><strong>Catch-up:</strong> what a session produced while the device was not receiving it.</li>
+</ul>
+</details>
+<!-- QS urgency first, then non-incremental before incremental, non-incremental ties by stream id; P44:5; GC:20 urgency is ordinal; GW:213 and GW:239 quiche sends the best-ranked of what it holds; P42:8 equal-rank incremental streams interleave; GW:215 and GW:226-228 staging and credit; D22V:3 credit definition; GW:212 and GW:241 hand-over limit; GA:15 catch-up streams -->
+
+<h2 id="picture">2 · The picture</h2>
+<ex-mermaid id="d-shape" label="Gemini's option: live text alone on its stream. One QUIC connection between a machine and a device. Solid arrows: text, from the agents down to the screen. Dotted: the control stream, both ways. Green: ours. Blue: quiche's. Amber: the streams. Violet: not ours and unchanged. The partner's option is drawn in 3.1"><script type="text/plain">
+flowchart TB
+  ag["AGENTS<br/>Claude, Cursor, Antigravity"]
+  rt["ROUTER<br/>the only writer of a session"]
+  dm["DAEMON<br/>decides what is eligible;<br/>its hand-over cap and the<br/>device's grant limit how much"]
+  qm["TOKIO-QUICHE · BBR v2<br/>machine side; sends the<br/>best-ranked of what it holds"]
+  ctl["CONTROL STREAM<br/>one per connection, both ways<br/>interest, credit, requests"]
+  liveA["LIVE STREAM · session A<br/>lasts while A is watched"]
+  liveB["LIVE STREAM · session B<br/>lasts while B is watched"]
+  pg["HISTORY PAGE STREAMS<br/>a page scrolled to: foreground<br/>pages nobody sees: background"]
+  qd["TOKIO-QUICHE<br/>device side"]
+  gw["GATEWAY<br/>stages wire frames until whole;<br/>says what is on screen;<br/>pays credit back"]
+  cp["THE COPY<br/>checks which ranges it holds"]
+  ad["ADAPTER<br/>answers the TUI from one cut"]
+  tui["OPENCODE TUI<br/>unchanged"]
+  ag --> rt --> dm --> qm
+  qm --> liveA --> qd
+  qm --> liveB --> qd
+  qm --> pg --> qd
+  qm -.-|"both ways"| ctl
+  ctl -.- qd
+  qd --> gw --> cp --> ad --> tui
+  class tui,ag slot4
+  class ad,gw,cp,dm,rt slot6
+  class qd,qm slot1
+  class ctl,liveA,liveB,pg slot2
+</script></ex-mermaid>
+<!-- GN:6 and GA:7 control, one live stream per watched session, a stream per page; P44:6 label as Gemini's option, device stages wire frames, copy verifies coverage, adapter answers from one cut; GC:15 undirected chains hid direction; P42:52 a separate cancellable page read; GW:208-221 daemon hands over, quiche ranks, device stages and pays back; OW:101 scrolled history is foreground; OW:51 only the Router writes; OW:27 the three ACP agents -->
+<p>Our code decides what is eligible and how much. quiche chooses among what it was handed, when its congestion controller allows. Nothing can recall bytes already on the way.</p>
+<!-- GW:208 and GW:213-214 -->
+
+<details>
+<summary>How today's test fixture structured its streams, for comparison</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Part</th><th>Today's stock quiche fixture (Q3)</th></tr></thead>
+<tbody>
+<tr><td>Streams</td><td>One control stream both ways, plus 16 one-way streams for 6 sessions: 4 live, 6 catch-up, 6 history<!-- GA:15 --></td></tr>
+<tr><td>When history starts</td><td>When the link returns, all 3.6 MB of catch-up and history becomes eligible at once. Each pass offers up to 4 KiB per stream that can be written<!-- GA:15,21; P44:6 --></td></tr>
+<tr><td>Ranks</td><td>Control 0, not incremental. Data streams incremental: focused live and catch-up 10, other live 60, other catch-up 80, all history 100<!-- GA:20; P44:6,7 --></td></tr>
+<tr><td>Caps</td><td>256 KiB shared for background, 16 KiB per background stream, 64 KiB for focused catch-up. Live text skips these caps<!-- GA:23-24; P42:42; P44:6 --></td></tr>
+<tr><td>Progress reports</td><td>About every 50 ms the device reports received offsets on the control stream<!-- GA:25; P44:6 --></td></tr>
+</tbody>
+</table>
+</div>
+<p>Neither adviser's fixture matches Gateway 5.1, which has one stream per watch.</p>
+<!-- GA:69 -->
+</details>
+
+<h2 id="choices">3 · The choices that are ours</h2>
+<p>Each choice below lists its options as cards. The tag says who proposes it: Gemini, the partner, or both. "Both" can also mean both advisers considered it without proposing it; the card says which. Experiment names (R20-1 to R20-3, P1 to P6, PV, G1, G4 to G6) are listed in <a href="#experiments">section 5</a>.</p>
+
+<h3 id="carry">3.1 · What each stream carries</h3>
+<ex-mermaid id="d-carry" label="The two shapes for one watched session. The streams in each are parallel lanes on one connection, not steps in a line. Left: the partner keeps Gateway 5.1's ordered watch and adds page reads. Right: Gemini puts live text alone. Solid: text from the daemon to the device. Dotted: control, both ways. Green: ours. Amber: streams"><script type="text/plain">
+flowchart TB
+  subgraph partner["THE PARTNER"]
+    direction TB
+    pd["DAEMON"]
+    pc["CONTROL STREAM"]
+    pw["ONE WATCH STREAM<br/>earlier history,<br/>a marker,<br/>then live"]
+    pr["PAGE READS<br/>bounded,<br/>cancellable;<br/>stream open"]
+    pv["DEVICE"]
+    pd -.-|"both ways"| pc
+    pc -.- pv
+    pd --> pw --> pv
+    pd --> pr --> pv
+  end
+  subgraph gemini["GEMINI"]
+    direction TB
+    gd["DAEMON"]
+    gc["CONTROL STREAM"]
+    gl["LIVE STREAM<br/>live text<br/>only"]
+    gp["PAGE STREAMS<br/>history,<br/>a page each"]
+    gv["DEVICE"]
+    gd -.-|"both ways"| gc
+    gc -.- gv
+    gd --> gl --> gv
+    gd --> gp --> gv
+  end
+  class pd,pv,gd,gv,pc,gc slot6
+  class pw,pr,gl,gp slot2
+</script></ex-mermaid>
+<!-- GW:204 one stream per watch; P42:7,52 keep the ordered watch; P44:3 ordered watch, separate page read whose physical stream is open; P44:7 draw as parallel lanes; GC:15 serial pipeline was misleading; GN:14,73 and GA:70 retire it -->
+<ex-grid cols="3" data-width="canvas">
+<ex-card title="Live text alone on its stream" tone="planned" icon="chat-circle" tag="Gemini proposes">
+<p>The live stream carries only live text. History and catch-up travel as pages on their own streams.</p>
+<p><strong>Gain:</strong> live text never waits behind scrollback on its own stream.</p>
+<p><strong>Cost:</strong> Gateway 5.1's single ordered watch is replaced. Where the end-of-history marker goes is open.</p>
+<p><strong>Decided by:</strong> experiment G1.</p>
+</ex-card>
+<ex-card title="Keep 5.1's ordered watch, add page reads" tone="planned" icon="path" tag="The partner proposes">
+<p>The watch keeps history, one marker, then live, on one stream. A page the person asks for is a separate, bounded read tied to what is on screen. It is asked for and cancelled on its own; which stream carries it is open.</p>
+<p><strong>Gain:</strong> one order for the watch, as the Gateway's ordering rule asks. Pages join the copy only as verified ranges.</p>
+<p><strong>Cost:</strong> Gemini says live text then waits behind history on that stream.</p>
+<p><strong>Decided by:</strong> experiment G1.</p>
+</ex-card>
+<ex-card title="Control on its own stream" tone="planned" icon="gear" tag="Both">
+<p>One control stream both ways: interest, credit reports, requests. In today's fixture it is not incremental.</p>
+<p><strong>Gain:</strong> control has room of its own, so requests and grants do not wait behind data in our queues.</p>
+<p><strong>Cost:</strong> it still shares the connection's congestion window with all other traffic.</p>
+<p><strong>Decided by:</strong> not open between the advisers; Gateway 5.2 proposes it and nobody has decided it.</p>
+</ex-card>
+</ex-grid>
+<!-- Gemini card: GN:6,14,73; GA:7,70. Partner card: P42:7 keep the ordered watch, join only verified ranges outside it; P42:52 separate bounded cancellable page read tied to the viewport revision; GW:497 rule R2. Gemini's cost claim: GN:14. Control: GN:6; P42:52 independent control; GW:232 control has room of its own; P44:7 control has reserved room and shares connection congestion; GA:20 control non-incremental -->
+<p><strong>Where they disagree:</strong> Gemini would retire Gateway 5.1's watch stream. The partner keeps it and adds page reads beside it. Neither has a measurement yet; G1 is built to settle it.</p>
+<ul>
+<li><strong>Not yet defined:</strong> how much earlier history the partner's watch carries before the marker.</li>
+<li><strong>Gemini's reading:</strong> if it is only the tail of the screen, the two shapes barely conflict. If it is many pages, live text waits behind them.</li>
+</ul>
+<!-- GN:73 "decisively retires gateway:204"; P42:52 "Keep the ordered watch and control independent"; GC:21 how much earlier history is undefined -->
+
+<h3 id="granularity">3.2 · A stream per history page, per session, or per device</h3>
+<ex-grid cols="3" data-width="canvas">
+<ex-card title="A new stream per page" tone="planned" icon="file" tag="Gemini proposes">
+<p>Each requested page opens its own stream, with at most one active per session.</p>
+<p><strong>Gain:</strong> each page gets its own urgency and can be cancelled alone. After a hard address change, asking again on a new stream of the same connection finished 12 of 12.</p>
+<p><strong>Cost:</strong> a stream slot per page. The partner starts from a separate page read and tests whether a stream per page earns its slots.</p>
+<p><strong>Decided by:</strong> experiments P2 and R20-3.</p>
+</ex-card>
+<ex-card title="One history stream per session" tone="planned" icon="stack" tag="Both">
+<p>Named by both; proposed by neither.</p>
+<p><strong>Gain:</strong> isolates sessions from each other (the partner).</p>
+<p><strong>Cost:</strong> a new scroll target waits behind older queued pages, and cancelling stops the whole stream (Gemini).</p>
+<p><strong>Decided by:</strong> experiments P2 and R20-3.</p>
+</ex-card>
+<ex-card title="One history stream per device" tone="planned" icon="hard-drives" tag="Both">
+<p>Named by both; proposed by neither.</p>
+<p><strong>Gain:</strong> saves stream slots (the partner).</p>
+<p><strong>Cost:</strong> couples pages (the partner). Gemini: sessions wait behind each other, ranks cannot separate them, and one session cannot be cancelled alone.</p>
+<p><strong>Decided by:</strong> experiment P2.</p>
+</ex-card>
+</ex-grid>
+<!-- per page: GN:15 and GA:74, at most one active per session; GW:271 12 of 12; P42:7 "per-page streams narrow cancellation at a slot cost"; P42:19 experiment 2; R20:19 page on its own stream vs the existing history stream. per session: P42:7; GA:75; GN:15. per device: P42:7; GA:76; GN:15 -->
+
+<h3 id="urgency">3.3 · quiche's urgency for each kind of traffic</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Kind of traffic</th><th>Today's fixture (Q3)</th><th>Gemini proposes</th><th>The partner proposes (order only)</th></tr></thead>
+<tbody>
+<tr><td>Control</td><td>0, not incremental</td><td>0, not incremental</td><td>1st, with repair</td></tr>
+<tr><td>Focused session: live text</td><td>10, incremental</td><td>10</td><td>2nd</td></tr>
+<tr><td>Focused session: catch-up</td><td>10, incremental</td><td>10</td><td>2nd</td></tr>
+<tr><td>A page scrolled to</td><td>not in the fixture</td><td>10 or 15, not incremental; a test picks which</td><td>2nd, with focused live text</td></tr>
+<tr><td>Other watched sessions: live text</td><td>60, incremental</td><td>40</td><td>3rd, visible</td></tr>
+<tr><td>Other sessions: catch-up</td><td>80, incremental</td><td>open</td><td>3rd if visible, else 4th</td></tr>
+<tr><td>Focused session: history not on screen</td><td>100, incremental</td><td>50</td><td>open</td></tr>
+<tr><td>Background history</td><td>100, incremental</td><td>100, not incremental, one at a time</td><td>4th, background</td></tr>
+</tbody>
+</table>
+</div>
+<!-- Q3 column: GA:20; P44:7 control non-incremental, data incremental. Gemini column: GN:6,16; scrolled page GN:73-74. Partner column: P44:7 control/repair first; focused live, catch-up and requested pages next; then visible, then background; numbers and sharing open -->
+<p>quiche uses only the order of the numbers, so the real choices are two (Gemini): does a page scrolled to share focused live text's rank or sit just below it, and which streams are incremental.</p>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Set the order and the flags now" tone="planned" icon="chart-line" tag="Gemini proposes">
+<p>Use the order in the Gemini column. Focused history gets its own rank above background history. A test picks whether a scrolled-to page shares live text's rank or sits just below.</p>
+<p><strong>Gain:</strong> fixes today's fixture, which put focused history at 100 with the background.</p>
+<p><strong>Cost:</strong> the order comes from earlier rounds, not from a test of these ranks.</p>
+<p><strong>Decided by:</strong> experiments R20-2, R20-3 and G1.</p>
+</ex-card>
+<ex-card title="An order of classes; ranks and sharing after tests" tone="planned" icon="test-tube" tag="The partner proposes">
+<p>Start with the order of classes only. Which classes share a rank, and the flags, stay open until repeated rounds agree.</p>
+<p><strong>Gain:</strong> a live-text result on the phone link reversed between two rounds, so one round is not enough.</p>
+<p><strong>Cost:</strong> no ranks to build on yet.</p>
+<p><strong>Decided by:</strong> experiments P3 and R20-3.</p>
+</ex-card>
+</ex-grid>
+<!-- GN:16 "Q3 mistakenly put focused H at urgency 100, inc=true with bg H"; GC:9,20 Gemini's position is not "fixed numbers": ranks are ordinal, the choices are share-or-below and the incremental flag; P44:7 numeric urgency and sharing are open; P42:8 "R19's phone live-tail reversal warns against locking a rank policy from one round"; GN:74 live99_during_scroll picks 10 vs 15 -->
+
+<h3 id="caps">3.4 · The caps, and what each protects</h3>
+<ex-mermaid id="d-caps" label="Proposed. Where each cap sits, from the machine's way out down to one stream. The device's staging memory has a bound of its own, separate from the grant. Green: ours. Rose: tested only on quinn so far"><script type="text/plain">
+flowchart TB
+  out["ACROSS DEVICES<br/>the machine's one way out"]
+  dev["PER DEVICE · the grant<br/>bytes handed over, not yet staged"]
+  mem["DEVICE STAGING MEMORY<br/>a bound of its own"]
+  ctl["CONTROL<br/>room of its own"]
+  fg["FOREGROUND · one budget<br/>live text, focused catch-up<br/>and a page scrolled to share it"]
+  bg["BACKGROUND · shared cap<br/>history nobody is looking at"]
+  ses["PER SESSION<br/>many streams buy no extra share"]
+  st["PER STREAM<br/>bounds bytes outstanding;<br/>a stream can carry several pages"]
+  out --> dev
+  dev -.-|"separate bound"| mem
+  dev --> ctl
+  dev --> fg
+  dev --> bg --> ses --> st
+  class dev,mem,ctl,fg,bg,st slot6
+  class out,ses slot5
+</script></ex-mermaid>
+<!-- GW:212,216 grant per device; GW:232 control room; P44:8 stream caps bound outstanding bytes, a stream can carry several pages, credit and staging memory have separate bounds, a requested page shares the foreground budget with live text; P42:52 reserve room for pages and live text in the same grant, control independent; GN:73 scrolled page funded from the foreground, outside the background cap; P42:9 and GN:17 per-session and across-device caps proven only on quinn -->
+<ex-grid cols="3" data-width="canvas">
+<ex-card title="Per stream" tone="planned" icon="file" tag="Both">
+<p><strong>Protects:</strong> bounds the bytes one stream has outstanding. A stream can carry several pages.</p>
+<p><strong>Gain:</strong> no single stream fills the background share.</p>
+<p><strong>Cost:</strong> today's 16 KiB cap can hold back the last stream's progress. The 256 KiB share was never reached in the sampled runs of rounds 18 and 19. Gemini would drop the cap. The partner would test 16 against 64 KiB.</p>
+<p><strong>Round 20 showed:</strong> removing it sped all phone history (26.1 to 17.9 s, 5 of 6 pairs) but barely moved the worse link (89.1 to 87.0 s, 3 of 6), and live text after the link returned got later.</p>
+<p><strong>Decided by:</strong> experiments R20-1 (done) and P4.</p>
+</ex-card>
+<ex-card title="Shared background cap" tone="planned" icon="stack" tag="Both">
+<p><strong>Protects:</strong> room for live text and control.</p>
+<p><strong>Gain:</strong> on an injected clock, without a hand-over limit, 3,362 KiB was handed over and not yet reported staged, against 104 KiB with it.</p>
+<p><strong>Cost:</strong> on our own loop on raw quiche, phone link: widening it from 64 to 256 KiB sped history from 34 to 49 s to 26 to 28 s. The delay 99 in 100 pieces of live text stayed within rose by 76 ms across paired runs.</p>
+<p><strong>Decided by:</strong> experiment G5, and your delay bar.</p>
+</ex-card>
+<ex-card title="Per session" tone="planned" icon="users" tag="Both">
+<p><strong>Protects:</strong> a session with many streams cannot buy more service.</p>
+<p><strong>Gain:</strong> on quinn, a 10 to 1 skew became 1 to 1.</p>
+<p><strong>Cost:</strong> untested on quiche.</p>
+<p><strong>Decided by:</strong> experiment G6.</p>
+</ex-card>
+<ex-card title="Per device: the grant" tone="planned" icon="key" tag="Both">
+<p><strong>Protects:</strong> what is owed to the device. Its staging memory needs a separate bound (3.8).</p>
+<p><strong>Gain:</strong> a replaced connection inherits what is owed. In a test without that, the replacement went about 4 KiB over a 64 KiB limit.</p>
+<p><strong>Cost:</strong> the size is open: the tests used 64 KiB, and D22's large item does not fit inside it.</p>
+<p><strong>Decided by:</strong> the rule is Gateway 5.2's proposal, not yet decided; the size by experiment G5.</p>
+</ex-card>
+<ex-card title="Across devices" tone="planned" icon="cloud" tag="Both">
+<p><strong>Protects:</strong> the machine's shared way out.</p>
+<p><strong>Gain:</strong> on quinn, one daemon-wide bound took a switch delay from 237 to 72 ms and removed 196 to 200 drops per run.</p>
+<p><strong>Cost:</strong> it made history longer on quinn. On an injected clock, with two devices sharing one network queue, the laptop's live-text delay (99 in 100) rose from 45 ms to between 140 and 445 ms.</p>
+<p><strong>Decided by:</strong> experiment G6, after M3 (one device).</p>
+</ex-card>
+</ex-grid>
+<!-- round 20 line in the per-stream card: R20C experiment 1; P50 item 1 and its first sentence for the draft. per stream: P42:9 bounds a page and can throttle the last range; GN:17 and GA:23 16 KiB cap never reached 256 KiB; GN:6 no 16 KiB choke; P42:21 experiment 4. shared: P42:9 reserves headroom; GW:241 3,362 vs 104 KiB; GN:17 round 14 phone figures. per session: P42:9 fan-out; GN:17 10:1 to 1:1 on quinn. per device: P42:9 limits staged debt; GW:234 and GW:272 inherited grant, 69,669 bytes; D22V:3 64 KiB in the tests. across devices: P42:9 protects shared egress, quinn R3 drops and longer history; GN:17 237 to 72 ms; GW:308 45 to 140-445 ms, injected clock; P44:8 16 KiB cap can limit tail progress, 256 KiB unreached in R18/19 samples, 3,362/104 KiB injected-clock debt, 76 ms raw-loop phone paired change, one quinn daemon bound gave both 237 to 72 ms and 196-200 fewer drops -->
+<p><strong>Where they differ:</strong> today's fixture lets live text skip the bulk caps. The partner reserves room for live text and a requested page inside the device's grant, sharing one foreground budget. Gemini funds a scrolled-to page from a foreground share outside the background cap.</p>
+<!-- GA:24 live uncapped; P42:52; P44:8; GN:73 -->
+
+<h3 id="loading">3.5 · When history is loaded, and in parallel or in sequence</h3>
+<ex-grid cols="3" data-width="canvas">
+<ex-card title="On demand, one page at a time, focused first" tone="planned" icon="path" tag="Gemini proposes">
+<p>Pages go when asked for, one history stream active at a time, the focused session's first.</p>
+<p><strong>Gain:</strong> in today's parallel setup, all the history had arrived at about 80 s on the Mac and 110 s on Fly (medians). That is when the last of it arrived, not when each session's finished. Sequence aims to bring the focused one forward.</p>
+<p><strong>Cost:</strong> history nobody asked for waits.</p>
+<p><strong>Decided by:</strong> experiment R20-2.</p>
+</ex-card>
+<ex-card title="Bounded prefetch, compared with on demand" tone="planned" icon="package" tag="The partner tests">
+<p>Background history is fetched ahead in bounded chunks and yields as soon as the person asks for a page. The partner compares this with fetching only on demand.</p>
+<p><strong>Gain:</strong> a scroll can find the page already in the copy (the cache-hit case of test PV).</p>
+<p><strong>Cost:</strong> background bytes share the link with live text; the shared cap has to hold them.</p>
+<p><strong>Decided by:</strong> experiments R20-2 and PV.</p>
+</ex-card>
+<ex-card title="All at once, interleaved" tone="planned" icon="stack" tag="Both">
+<p>Today's fixture: every session's history eligible at once, taking turns. Both use it as the baseline.</p>
+<p><strong>Gain:</strong> nothing waits for its turn to start.</p>
+<p><strong>Cost:</strong> the focused session's history competes with every other session's.</p>
+<p><strong>Decided by:</strong> experiment R20-2.</p>
+</ex-card>
+</ex-grid>
+<!-- P44:8 partner compares bounded prefetch with demand; parallel makes all histories eligible; 80-110 s was all-history completion, not every session's finish. Gemini: GN:6,18,30. Partner: P42:8 compare eager with requested history in bounded chunks; P42:52 background prefetch yields when the user asks; P42:51 cache hit vs cold page; P42:8 sequential bulk reduces concurrent state. Baseline: GA:21; GN:18; R20:18 -->
+<p><strong>Round 20 showed:</strong> one at a time, focused first, brought the focused session's history forward in 12 of 12 pairs (17.5 to 6.1 s on the phone link, 72.9 to 18.8 s on the worse link), while all phone history took longer in 5 of 6. It also changed how many load at once, so it screens and does not choose.</p>
+<!-- R20C experiment 2; P50 item 2 and its second sentence for the draft -->
+<ex-callout title="Your words on this, 4 December" tone="note" icon="user">
+<p>"Can you not do optimistic loading with pages?" and "This is with demand intent." The partner's card is closest to that. After your 6 December answer, its experiment P5 no longer compares eager with on demand; it tests a page admitted as foreground against background.</p>
+</ex-callout>
+<!-- OW:61; P42:22 old experiment 5; P42:51 replaced -->
+
+<h3 id="switch">3.6 · What happens on a switch</h3>
+<ex-mermaid id="d-switch" label="Proposed. A person switches from session A to B. The three MEASURE notes are the corrected switch measures"><script type="text/plain">
+sequenceDiagram
+  participant P as Person at the TUI
+  participant G as Device gateway
+  participant D as Daemon
+  participant Q as quiche on the machine
+  P->>G: switches from A to B
+  Note over Q: A's live text and catch-up are still queued
+  G->>P: at once, B shows the text it holds, labelled stale
+  G->>D: interest: B is on screen, with a new revision
+  Note over D: only the latest revision counts
+  D->>D: applies it: stops admitting A's demoted work
+  D->>Q: reorders the eligible work, B above A
+  Note over D,P: MEASURE 1: click to the daemon applying it
+  Q->>G: in a probe on raw quiche with Cubic, the next packet carried B
+  Note over Q,G: A's bytes already on the way cannot be recalled
+  Q->>G: first text B made after the switch was applied
+  Note over G,D: MEASURE 2: when text made under the applied revision is received
+  Note over P,Q: MEASURE 3: to caught up, judged by verified ranges
+</script></ex-mermaid>
+<!-- P44:9 show the labelled held cut on click, reorder eligible work on apply, measure applied revision to receipt and verified catch-up; next-packet result was a raw Cubic probe; GN:19 stop admitting demoted work, re-rank, cancel stale pages, show held cut as stale; GW:503 rule L2 latest revision; GW:233 reorder at admission, cannot touch what is on the way; GW:239 quiche's first packet after a rank change carried only the new stream (Cubic probe); R20:13 corrected measures -->
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Re-rank queued streams and cancel stale pages" tone="planned" icon="git-branch" tag="Gemini proposes">
+<p>On a switch: stop admitting demoted work, re-rank what quiche holds, cancel stale background pages.</p>
+<p><strong>Gain:</strong> re-ranking cut caught-up time on the worse link from 32 to 11 s, on an injected clock.</p>
+<p><strong>Cost:</strong> no checked measure yet of the time after the switch is applied. Round 20, finished and checked, records a stand-in: from the click until the device receives the first text made after the daemon applied the switch.</p>
+<p><strong>Decided by:</strong> experiment P3.</p>
+</ex-card>
+<ex-card title="Test fixed ranks against re-ranking first" tone="planned" icon="test-tube" tag="The partner proposes">
+<p>Hold admission and the incremental flag fixed; compare fixed ranks with re-ranking at the moment the switch is applied.</p>
+<p><strong>Gain:</strong> adopts re-ranking only if text and catch-up arrive sooner after the switch with background progress intact.</p>
+<p><strong>Cost:</strong> a round before the switch rule is written.</p>
+<p><strong>Decided by:</strong> experiment P3.</p>
+</ex-card>
+</ex-grid>
+<!-- GN:19; GW:240 injected clock 32 vs 11 s; GN:19 post-apply latency unmeasured; P44:9 R20 has post-apply proxy results; P42:20 experiment 3 and its bar; P42:8 stop obsolete admissions -->
+
+<h3 id="netchange">3.7 · What happens when the network changes mid-page</h3>
+<ex-mermaid id="d-netchange" label="Proposed, from Gateway 5.3. A page is in flight when the device's address changes. One recovery path: keep the old connection while it moves; if it stalls, one of two next steps"><script type="text/plain">
+sequenceDiagram
+  participant G as Device gateway
+  participant O as Old connection
+  participant N as Replacement connection
+  participant D as Daemon
+  D->>O: page in flight
+  Note over G,O: the device's address changes
+  Note over O: quiche finished such a page in 0 of 24 runs
+  alt Verified ranges still advance
+    O->>G: keep the old connection
+  else Stalled: ask again on a new stream of the same connection
+    G->>D: missing range, on a new stream
+    D->>G: finished 12 of 12, resending about the whole page
+  else Stalled: open a replacement beside the old
+    G->>N: one replacement
+    N->>D: proves the machine, the grant and the history
+    Note over N,D: the one winner inherits what is owed, not a fresh grant
+    D->>G: the missing range
+    Note over O: late data from the loser is fenced off
+  end
+</script></ex-mermaid>
+<!-- GW:247-263 a connection's life; GW:271 0 of 24 and 12 of 12 on a new stream of the same connection; GW:253 one winner inherits what is owed, late answers discarded; P44:9 one winner inherits attachment debt and fences late data; GC:22 three branches of one state machine -->
+<p>These are steps of one recovery path more than rival choices (Gemini): keep the old connection while verified ranges advance; once it stalls, ask again or replace. What is open is when a stall is declared, and which of the two stalled steps comes first.</p>
+<ex-grid cols="3" data-width="canvas">
+<ex-card title="Keep the old connection while it moves" tone="planned" icon="plug" tag="The partner proposes">
+<p><strong>Gain:</strong> no replay while verified ranges advance.</p>
+<p><strong>Cost:</strong> after a hard address change the old one did not finish a page in any of 24 runs.</p>
+<p><strong>Decided by:</strong> experiment P6.</p>
+</ex-card>
+<ex-card title="Ask again on a new stream" tone="planned" icon="file" tag="Both">
+<p><strong>Gain:</strong> on a new stream of the same connection, finished 12 of 12.</p>
+<p><strong>Cost:</strong> about a page of replay.</p>
+<p><strong>Decided by:</strong> experiment P6.</p>
+</ex-card>
+<ex-card title="A fenced replacement connection" tone="planned" icon="shield-check" tag="Both">
+<p><strong>Gain:</strong> on an injected clock, a fresh connection took 100 ms after a simulated address change.</p>
+<p><strong>Cost:</strong> the one winner must inherit what is owed and fence late data; never double the debt.</p>
+<p><strong>Decided by:</strong> experiment P6, on a real path and a phone.</p>
+</ex-card>
+</ex-grid>
+<!-- P42:10 keep progress, compare new stream with fenced replacement; P42:23 experiment 6, never doubles debt; GN:20 replacement inheriting grant plus re-request on a new stream; GW:270 fresh connection 100 ms; GW:271 -->
+<p>M3 is Mac to Mac on your own network, so this is not on M3's path. Both advisers place it in the bad-link hardening step.</p>
+<!-- OW:101; GN:75,80; P42:30 -->
+
+<h3 id="d22">3.8 · The large item (D22)</h3>
+<ex-mermaid id="d-d22" label="Why a large item can stall. Blue: the device's side. Amber: the credit. Rose: the stall"><script type="text/plain">
+flowchart TB
+  item["ONE ITEM: 384 KiB<br/>in a frame up to 512 KiB<br/>allowed by your D22"]
+  cr["THE CREDIT: 64 KiB<br/>as in the tests"]
+  stg["THE DEVICE'S STAGE<br/>holds bytes until<br/>the frame is whole"]
+  stuck["STUCK<br/>if credit came back only<br/>for whole items"]
+  item --> cr --> stg --> stuck
+  class item,stg slot1
+  class cr slot2
+  class stuck slot5
+</script></ex-mermaid>
+<!-- D22V:3; GW:230 -->
+<p>Both advisers checked D22 against the hard cases. D22 is yours; neither check picks for you.</p>
+<ul>
+<li><strong>The partner:</strong> keep D22 and test staging by bytes, with memory for the whole frame reserved before its body is accepted. Paying credit back does not free that memory. A whole-frame grant is the simpler fallback if it meets the same memory and response targets.</li>
+<li><strong>Gemini:</strong> staging by bytes as first written is incomplete. It mixes two limits: bytes on the wire, and device memory held by unfinished frames. Gemini proposes a fourth option, chunks checked one by one. Its fallback is staging by bytes with the two limits split and a way to cancel.</li>
+</ul>
+<!-- P43:3 keep D22, test byte staging with a reservation per admitted frame, credit return does not release staging memory, whole-frame reservation is the simpler fallback; GD:3 option 1 as written incomplete, conflates wire credit and staging memory, option 4; GD:36 fallback is repaired option 1 -->
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="1. Stage bytes, memory reserved per frame" tone="planned" icon="package" tag="The partner tests first">
+<p>Credit is paid back per staged byte. Before a frame's body is accepted, the device reserves memory for the whole frame.</p>
+<p><strong>Gain:</strong> keeps D22 and one item per frame.</p>
+<p><strong>Cost:</strong> memory needs its own bound, and a stalled frame needs a time limit. Without the reservation and a cancel, Gemini finds it can lock up.</p>
+</ex-card>
+<ex-card title="2. Reserve credit for one whole frame" tone="planned" icon="lock" tag="The partner's fallback">
+<p>Credit for a whole frame is set aside before it is sent. A grant sized to each declared frame is a variant (the partner).</p>
+<p><strong>Gain:</strong> simpler recovery.</p>
+<p><strong>Cost:</strong> one large frame can hold the whole grant. Gemini: 512 KiB in flight is about 4 s of queue on a 128 KiB a second link.</p>
+</ex-card>
+<ex-card title="3. Lower D22's limit" tone="planned" icon="file" tag="Neither proposes">
+<p>Revise D22 so items are smaller.</p>
+<p><strong>Gain:</strong> less waste when a switch abandons a frame.</p>
+<p><strong>Cost:</strong> cuts real tool output (Gemini). A smaller frame still needs a count limit, a time limit and fencing (the partner). Changes your D22.</p>
+</ex-card>
+<ex-card title="4. Send the item in checked chunks" tone="planned" icon="stack" tag="Gemini proposes">
+<p>The item travels in 16 KiB chunks, each naming its item and offset. It enters the copy only when all of it checks. Two budgets: bytes on the wire, and device memory reserved per item. The device can cancel a partial item with QUIC's stop-sending signal.</p>
+<p><strong>Gain:</strong> after a network change, sending resumes from the last checked chunk instead of the start.</p>
+<p><strong>Cost:</strong> the partner: it changes one item per frame and adds chunk naming and assembly. Assembling the whole item still costs memory.</p>
+</ex-card>
+</ex-grid>
+<!-- card 1: P43:3,5,9-11; GD:16-19. card 2: P43:9-14,16 grant sized to each frame is a variant of option 2; GD:20. card 3: GD:21; P43:9-14. card 4: GD:23-28; P43:16 -->
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Hard case</th><th>1 · Stage bytes</th><th>2 · Whole frame</th><th>3 · Lower D22</th><th>4 · Chunks</th></tr></thead>
+<tbody>
+<tr><td>Memory</td><td>Both: credit keeps coming back while unfinished frames fill memory. Fix: reserve the frame's size first</td><td>Two reservations can claim one slot (the partner)</td><td>Small frames can still pile up (the partner)</td><td>Memory reserved per item up front (Gemini). The whole item still costs memory (the partner)</td></tr>
+<tr><td>Live text and control</td><td>A background frame can take the only slot (the partner). Stopping reads fills quiche's buffer and stalls control (Gemini)</td><td>One reservation can fill the grant (both)</td><td>Enough small frames still fill the queue (the partner)</td><td>Control keeps reserved room (Gemini)</td></tr>
+<tr><td>A stalled item</td><td>A missing last byte holds memory after credit came back (both)</td><td>Holds the memory and the credit (the partner)</td><td>A small unfinished frame still needs a time limit (the partner)</td><td>The device cancels it and both sides free it (Gemini)</td></tr>
+<tr><td>A switch</td><td>A late old page can paint after the switch (the partner). Unfinished frames pile up per session (Gemini)</td><td>An old reservation can block the new page (the partner)</td><td>Less waste; late replies still need fencing (the partner)</td><td>The demoted item is cancelled (Gemini)</td></tr>
+<tr><td>A network change</td><td>Starting the count again lets old debt in twice (the partner). A retry from the start holds two copies (Gemini)</td><td>A replacement must not get a second reservation (the partner)</td><td>A blind replay still duplicates (the partner)</td><td>Resumes from the last checked chunk (Gemini)</td></tr>
+<tr><td>Two machines</td><td>Both can spend the same free memory (the partner)</td><td>Both can claim the last slot (the partner). Sharing 512 KiB, neither can send a 512 KiB frame (Gemini)</td><td>A frame larger than one machine's share still stalls (both)</td><td>The wire budget is split per machine (Gemini)</td></tr>
+</tbody>
+</table>
+</div>
+<!-- P43:7-14 the partner's smallest counterexamples; GD:16-21 Gemini's; GD:23-28 option 4's answers -->
+<p><strong>The one test each proposes</strong>, both on stock tokio-quiche on a Mac:</p>
+<ul>
+<li><strong>The partner:</strong> two made-up daemons share one device budget. A frame near 512 KiB against 64 KiB of byte credit; stall it at 64 KiB, ask for a foreground page, replace the stalled connection, replay a late staging report. Compare staging by bytes with a whole-frame grant at the same memory. Whole-frame credit at 64 KiB is the control that should lock up.</li>
+<li><strong>Gemini:</strong> two machines to one device, a 64 KiB wire budget (32 KiB each) and 1 MiB of staging memory. Two 384 KiB items at once with focused live text, a fast switch mid-item that cancels it, and a hard address change that resumes from the staged offset.</li>
+</ul>
+<!-- P43:20; GD:36 -->
+<ul>
+<li><strong>Where they agree:</strong> keep D22. Credit paid back does not free staging memory, so memory needs its own bound. Control and live text need reserved room. A stalled item needs a time limit or a cancel. Two machines must split the device's budget. quiche's own flow control cannot replace our credit; use it only as a ceiling on unread data.</li>
+<li><strong>Where they differ:</strong> the partner tests staging by bytes first, with a whole-frame grant as fallback, and sees chunks as a change to the wire format. Gemini puts chunks first, with repaired staging by bytes as its fallback.</li>
+</ul>
+<!-- agree: P43:3,5,18; GD:3,27-28,32. differ: P43:3,16; GD:36 -->
+
+<h3 id="cap-policy">3.9 · How the in-flight cap is set</h3>
+<p>The in-flight cap limits background data, so live text and a page you scroll to are not stuck behind it. It counts the background bytes quiche has accepted, minus the bytes the device reports staged.</p>
+<ul>
+<li><strong>quiche's own limit:</strong> by default quiche refreshes one shared write allowance from the smaller of the free room in the congestion window and the credit the device still allows the whole connection. The refresh does not subtract bytes already queued.</li>
+<li><strong>quiche's order:</strong> when it builds a packet, urgency picks among the stream data that is ready to send.</li>
+<li><strong>The gap:</strong> background can use up the shared allowance.</li>
+<li><strong>Proposed:</strong> when foreground is waiting, it wakes the writer and holds back the next background offer at once.</li>
+</ul>
+<!-- RS:7-10 and RS item 1: quiche caps writes at the free congestion window, refreshed on each received packet, sends by urgency; P46:1 allowance from the smaller of free cwnd and peer credit, refresh can reopen it with bulk still queued, bulk can still fill shared credit, flight or the network queue, no foreground reserve, a six-byte urgent write was refused; GSM section 1 update_tx_cap never subtracts tx_buffered, bulk burning tx_cap to 0 returns Done to the next interactive write; P46:5 the cap counts bytes accepted minus bytes the device reports staged; QUIC acknowledgements repay no credit; OW:102-103 the owner's direction; P49 link section 3.9 opening: the replacement wording, quiche lib.rs:9181 and lib.rs:5295 as the partner cites them -->
+<ex-mermaid id="d-cap-inputs" label="Proposed. What feeds the background cap, which is updated every so often, and where foreground acts: at admission, at once, not at the next update"><script type="text/plain">
+flowchart TB
+  prof["PROFILE<br/>connection type<br/>a starting value only"]
+  stats["QUICHE ESTIMATES<br/>PathStats, read<br/>every update"]
+  bounds["FIXED BOUNDS<br/>floor, ceiling,<br/>memory, grant"]
+  cap["BACKGROUND CAP<br/>accepted by quiche,<br/>not yet staged"]
+  fg["FOREGROUND<br/>IS WAITING<br/>live text, a page"]
+  adm["ADMISSION<br/>the next background<br/>offer to quiche"]
+  prof --> cap
+  stats --> cap
+  bounds --> cap
+  cap -->|"each update"| adm
+  fg -.->|"at once"| adm
+  class prof,stats,bounds slot1
+  class fg slot2
+  class cap,adm slot6
+</script></ex-mermaid>
+<!-- RS item 4 PathStats fields; RS section 3 profile only gives the starting value; P46:4 and GSM section 4 an immediate foreground trigger; P46:5 and GSM section 5 fixed bounds -->
+<p><strong>quiche's public estimates</strong> (<code>PathStats</code> in quiche 0.30.1): <code>delivery_rate</code>, <code>max_bandwidth</code> (BBR v2 only), <code>min_rtt</code>, <code>rtt</code>, <code>rttvar</code>, <code>cwnd</code>, <code>lost_bytes</code>, <code>total_pto_count</code> (a count of timeouts), <code>rtt_persistent_jump_count</code> and <code>startup_exit</code>. quiche does not expose bytes in flight, BBR's current mode, or whether the sender is short of data.</p>
+<!-- RS item 4, path.rs:991-1085; RS item 4 not exposed; GSM section 3 the same -->
+<ex-callout title="Your direction, 6 December" tone="note" icon="user">
+<p>Not a fixed number: a small state machine that updates every so often from what quiche and BBR v2 report. It starts from a default chosen by a profile (connection or device type) and stays inside fixed boundaries.</p>
+</ex-callout>
+<!-- OW:102 "We can have heuristics and boundaries"; OW:103 "This is a state machine that updates every once in a while based on what we get from quiche, BBR and so on" -->
+
+<h4 id="cap-five-states">The researched state machine</h4>
+<ex-mermaid id="d-cap-states" label="Proposed by the research, not yet tested. Five states. Each update comes about every 100 ms plus one round trip"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Start from profile" as Prior
+  state "Follow the estimate" as Track
+  state "Back off" as Backoff
+  state "Probe up" as Probe
+  [*] --> Prior
+  Prior --> Track: warm-up done
+  Track --> Backoff: loss, timeout, delay
+  Backoff --> Hold: one clean update
+  Hold --> Track: quiet a while
+  Hold --> Backoff: new signal
+  Track --> Probe: held back 5 s
+  Probe --> Track: foreground, time up or a back-off signal
+  Track --> Prior: path changes
+</script></ex-mermaid>
+<!-- RS section 3 the table of states and exits; RS item 1 point 7 the update interval from GCC; RS section 3 reset on a path or interface change -->
+<ul>
+<li><strong>Start from profile:</strong> use the profile's value until quiche reports leaving startup and 128 KB has been acknowledged.</li>
+<li><strong>Follow the estimate:</strong> aim at a multiple of rate times the shortest round trip, plus room for foreground; cut at once, raise at most 8% a second.</li>
+<li><strong>Back off:</strong> on loss above 2%, a timeout, or rising delay, cut to 85%; on a timeout, cut to half.</li>
+<li><strong>Hold:</strong> stay frozen until there has been no signal for 1 s or four average round trips, whichever is longer.</li>
+<li><strong>Probe up:</strong> after background has been held back for 5 s with no foreground, double the cap for one or two round trips. A back-off signal also ends it.</li>
+</ul>
+<!-- P49 link section 3.9 researched model: "A Backoff signal also sends Probe to Track. Hold waits for the longer of 1 s and four smoothed RTTs." RS section 3: Prior exit startup_exit and 128 KB acked; Track cut toward the target, raise after the dwell, at most +8%/s and at most 1.5x rate x min_rtt; Backoff 0.85, on PTO 0.5; Hold max(1 s, 4 srtt); Probe 2x for 1-2 srtt after 5 s held back. The research is the helper's report; the Lead has not opened its sources -->
+
+<h4 id="cap-found-wrong">What both checkers found wrong with it</h4>
+<ul>
+<li><strong>The ceiling mixes two things (both).</strong> 20 to 100 ms of rate is a budget for extra queue, not for all bytes outstanding. On the worse link the 20 ms ceiling is 2.56 KiB, below the proposed floor. Both ceilings, 2.56 and 12.8 KiB, are below one round trip's worth of data.</li>
+<li><strong>Backing off on loss may hurt our lossy links (both).</strong> Their loss comes in bursts and is not congestion. Loss and timeouts may cut the cap again and again, on top of BBR v2's own reaction, and hold it at its floor.</li>
+<li><strong>A 5 s outage can collapse it (both).</strong> Timeouts halve it toward the floor. Gemini's 31 s to climb back assumes a fall from 128 KiB to about 12 KiB and a climb of 8% a second.</li>
+<li><strong>It can stick at the start (both).</strong> A quiet watch may never reach 128 KB acknowledged.</li>
+<li><strong>Doubling can land just before a scroll (both).</strong> Bytes already handed over cannot be recalled.</li>
+<li><strong>It can stay low with BBR v2 (both).</strong> If the cap holds background below what BBR wants, BBR's estimate can stay low, and so can a cap built from it. BBR's filter can still accept a higher sample.</li>
+<li><strong>Foreground cannot wait for the next update (both).</strong> Live text or a page asked for must act at once.</li>
+<li><strong>The room for foreground is added the wrong way (Gemini).</strong> Adding it to the background cap gives background more room instead of keeping it free.</li>
+<li><strong>"One clean update" is not enough to recover (the partner).</strong> Recovery needs fresh progress, not just an update with no bad signal.</li>
+</ul>
+<!-- ceiling: P46:2 "at 128 KiB/s, a 20 ms ceiling is 2.56 KiB, below the ten-packet floor"; GSM section 2 2.6 KiB and 12.8 KiB below 1 BDP and floor; P46 after Gemini: "Rate x time has byte units. The error is using an extra-queue allowance for total outstanding bytes." Loss: P46:2 Backoff above 2% on a 5-14% burst-loss link; GSM section 2 non-congestion burst loss, double reaction, pinned at floor. Outage: P46:2; GSM section 2 about 31 s. Start: P46:2 Prior can stick; GSM section 2 never exits on quiet sessions. Doubling: P46:2; GSM section 2. Lock-up: P46:3; GSM section 3. Immediate trigger: P46:4; GSM section 4. Room: GSM section 1 crack 2. Fresh progress: P46:2 "Hold needs fresh progress to count as clean". P49 link section 3.9 findings: the 2.56 KiB ceiling below the proposed floor, both below one BDP; loss and PTO may repeatedly cut the cap; the 31 s assumes 128 to about 12 KiB at 8% a second; a supply-limited estimate can stay low, BBR's filter (network_model.rs:355) can still accept a higher sample -->
+<ex-grid cols="3" data-width="canvas">
+<ex-card id="cap-partner" title="M3: a fixed cap, the adaptive one logged alongside" tone="planned" icon="gear" tag="The partner proposes">
+<p>Start from a fixed cap set by the profile. Offer background in small pieces. When foreground is waiting, wake the writer at once; if credit or quiche's write room blocks it, keep its room. Give background that is ready a bounded share. Compute the adaptive cap but only log it.</p>
+<p><strong>Gain:</strong> designed to protect foreground from the first day, and the log gives data for the adaptive design.</p>
+<p><strong>Cost:</strong> no automatic tracking of the link's rate, and possibly slower catch-up.</p>
+</ex-card>
+<ex-card id="cap-gemini-m3" title="M3: a fixed cap and a foreground gate" tone="planned" icon="lock" tag="Gemini proposes for M3">
+<p>No states. Write foreground first, and hand over no background while foreground waits. Keep 16 KiB of quiche's write allowance free. Fix the background cap at 256 KiB, or less if the grant is smaller.</p>
+<p><strong>Gain:</strong> on a home network, Gemini says 256 KiB is more than a round trip's worth and drains in under 20 ms.</p>
+<p><strong>Cost:</strong> no adaptation; BBR v2 alone controls the network queue. The partner treats 256 KiB, the 16 KiB room and the drain time as guesses to test.</p>
+</ex-card>
+<ex-card id="cap-gemini-later" title="Later: one formula, no states" tone="planned" icon="chart-line" tag="Gemini proposes for M4 and thin links">
+<p>Every 200 ms or one round trip, whichever is longer: 1.5 times the smoothed <code>max_bandwidth</code> times <code>min_rtt</code>, plus 16 KiB. Kept between 32 KiB and the smaller of 512 KiB and the background grant. Start at 64 KiB or the profile. No back off, hold or probe.</p>
+<p><strong>Gain:</strong> one rule; loss that is not congestion does not shrink it.</p>
+<p><strong>Cost:</strong> Gemini expects it to lag 2 to 6 s after a sudden drop; that is a guess still to test. Ranks only order data that is already eligible. The partner would keep a bounded probe, because the estimate can go stale.</p>
+</ex-card>
+</ex-grid>
+<!-- partner: P46:6 "start with a fixed profile cap, small bulk offers, immediate foreground gating and bounded service for eligible bulk. Log the adaptive target in shadow. This gives up automatic rate tracking and possibly catch-up speed." Gemini M3: GSM section 6 fixed L_bulk = min(G_wire_bulk, 256 KiB), tx_cap > 16 KiB reserve, sync foreground gate, 1-5 ms RTT, drains in under 20 ms; GSM section 4 admit 0 bulk bytes while fg_pending. Gemini later: GSM section 6 formula, 64 KiB start, no Backoff/Hold/Probe, lags 2-6 s on 20 to 2 Mbit/s. Partner disagreements: P46 after Gemini: treat 256 KiB, 16 KiB reserve, sub-20 ms drain and loss/PTO collapse as hypotheses; avoid a timed freeze or zero bulk under continuous foreground; keep Probe as a bounded experiment. P49 link section 3.9 adviser cards: wake on foreground demand and keep its room if credit or writability blocks it; designed to protect foreground; tick at max(200 ms, RTT), ceiling min(512 KiB, bulk grant); lag is a hypothesis; rank governs eligible data -->
+<ul>
+<li><strong>Where they agree:</strong> M3 starts with a fixed cap. Foreground acts at once. Credit is counted by our code, from bytes the device reports staged, apart from quiche. Only the background cap adapts, and only later.</li>
+<li><strong>Where they differ:</strong> Gemini hands over no background while foreground waits; the partner warns this can starve background when foreground never stops, and keeps a bounded share. Gemini drops probing; the partner keeps one small probe as an experiment.</li>
+</ul>
+<!-- P46 after Gemini: "We agree on fixed M3 admission, immediate foreground gating and independent credit accounting." P46:5 adapt only the softer bulk allowance; GSM section 5; differences: P46 after Gemini, GSM sections 4 and 6 -->
+
+<h4 id="cap-fixed-or-adapt">Which limits are fixed and which adapt</h4>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Limit</th><th>Fixed or adapts</th><th>What the checkers say</th></tr></thead>
+<tbody>
+<tr><td>Device memory for staging</td><td>Fixed</td><td>A hard bound, never moved by adaptation (both)</td></tr>
+<tr><td>Fairness between sessions</td><td>Fixed rule</td><td>Our code shares among sessions; the rule does not adapt (both)</td></tr>
+<tr><td>Fairness between devices</td><td>Fixed rule; the split follows what is on screen</td><td>The daemon shares the machine's one way out among devices, under a hard maximum (the partner). Each device splits its budget across machines by what is on screen (Gemini)</td></tr>
+<tr><td>Background data in flight</td><td>Adapts, later</td><td>The only limit that adapts, inside the grant (both)</td></tr>
+<tr><td>Room kept for control and foreground</td><td>Fixed</td><td>Reserved inside the bounds that apply, before background is handed over (both). Gemini suggests 16 KiB; the partner calls that a guess to test</td></tr>
+</tbody>
+</table>
+</div>
+<!-- P46:5 "Frame, memory, grant and shared-egress maxima are hard bounds. Reserve control and foreground headroom beforehand, arbitrate among sessions and devices, and adapt only the softer bulk allowance."; GSM section 5 fixed bounds M_stage, R_ctrl, R_fg, fairness policy; dynamic device-wide grant; adaptive per-connection L_bulk inside it; P46 after Gemini 16 KiB reserve is a hypothesis; P49 link section 3.9 limits: the daemon arbitrates devices at shared egress, the device splits its budget across machines, reserve control and foreground room inside the applicable bounds -->
+
+<h4 id="cap-tests">The tests that would show it working or failing</h4>
+<p>Each line: what the test changes, then what would count as failing. The first five come from the research; the rest are the checkers' additions. Every setup keeps the same per-stream caps.</p>
+<ul>
+<li><strong>Swinging:</strong> background only, steady link, 120 s. Fails if the cap swings with BBR v2's own cycles (2 to 3 s, or 10 s), or dips every 10 s.</li>
+<li><strong>Starving BBR v2:</strong> background only, cap on against off, at 1, 10 and 100 Mbit/s. Fails if throughput drops under about 90% or the estimate spirals down.</li>
+<li><strong>Link gets worse:</strong> 20 to 2 Mbit/s mid-transfer, with live text every 200 ms. Fails if the cap stays high over about 2 s, or live text misses its delay.</li>
+<li><strong>Link gets better:</strong> 2 to 20 Mbit/s. Fails if background stays near the old rate for over about 10 s.</li>
+<li><strong>Wrong profile:</strong> a fast default on a slow link, then the reverse. Fails if the profile still shapes the cap after the start.</li>
+<li><strong>Fixed M3 cap (both):</strong> fails if background refills ahead of foreground, a reconnect goes over the credit, or ready background starves while room is free.</li>
+<li><strong>Adding states one at a time (the partner):</strong> first the start and follow states; then, separately, back off and hold, or timed doubling. Each fails on its own sign: stuck at the start, floored by loss, or a slower scroll after doubling.</li>
+<li><strong>Gemini's one formula (Gemini):</strong> on the phone and worse links, with steps down and up. Fails if foreground misses its delay for over 2 s, or throughput stays under 90% for over 10 s.</li>
+<li><strong>The five states, ceiling fixed, on loss and a 5 s outage (Gemini):</strong> fails if loss traps it at the floor or recovery takes about 30 s.</li>
+<li><strong>A 500 KiB page mid-transfer (both), sent as several items of legal size:</strong> a foreground gate that acts at once, against one that waits for the next update. Compare verified paint, live text's delay and background progress. Gemini would count a page more than one round trip later as failing; that bar is only proposed.</li>
+<li><strong>Recorded every time (the partner):</strong> why the sender was held, credit owed, scroll to paint, the live-text delay 99 in 100 stayed within, and when history finished.</li>
+</ul>
+<!-- RS section 4 the five tests; P46:7 four setups A to D and what to log; GSM section 7 four setups; P46 after Gemini: keep the per-stream cap constant across setups and test a 500 KiB page as multiple legal items; P49 link section 3.9 tests: compare immediate and tick-based gating on verified paint, live tail and bulk progress, Gemini's one-RTT threshold is a proposed test bar -->
+<ex-callout title="Decided by: you, after the tests" tone="decision" icon="user">
+<p>Whether M3 ships a fixed cap or the adaptive one, and which adaptive form comes later, is yours. The Lead proposes once the tests have run. This page picks nothing.</p>
+</ex-callout>
+<!-- OW:103 research, then tests, then the design; P48 section 1 the Lead proposes whether M3 uses a fixed cap or ships adaptation -->
+
+<h2 id="foreground">4 · A scrolled-to page is foreground</h2>
+<p>You said history a person has scrolled to must come as promptly as live text. Only history nobody is looking at may be slow.</p>
+<!-- OW:101 -->
+<ex-grid cols="2" data-width="canvas">
+<ex-mermaid id="d-before" label="Before: today's test fixture (Q3), where all history is one background class at rank 100"><script type="text/plain">
+flowchart TB
+  b1["CONTROL AND REPAIR"]
+  b2["FOCUSED LIVE TEXT<br/>AND CATCH-UP"]
+  b3["OTHER WATCHED SESSIONS"]
+  b4["ALL HISTORY<br/>background, rank 100"]
+  b1 --> b2 --> b3 --> b4
+  class b1,b2,b3 slot6
+  class b4 slot2
+</script></ex-mermaid>
+<ex-mermaid id="d-after" label="After: a page scrolled to rides with live text; only unseen history stays background"><script type="text/plain">
+flowchart TB
+  a1["CONTROL AND REPAIR"]
+  a2["FOREGROUND<br/>focused live text, catch-up,<br/>and the page scrolled to"]
+  a3["OTHER WATCHED SESSIONS"]
+  a4["HISTORY NOBODY SEES<br/>background"]
+  a1 --> a2 --> a3 --> a4
+  class a1,a2,a3 slot6
+  class a4 slot2
+</script></ex-mermaid>
+</ex-grid>
+<!-- GW:211 lanes; GA:20 all history 100; GN:73 page in the foreground lane; P42:52 -->
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="What changes in the ranks and caps" tone="planned" icon="chart-line" tag="Gemini proposes">
+<ul>
+<li>The page gets urgency 10 or 15, not incremental.</li>
+<li>It is outside the background cap, paid from the foreground share.</li>
+<li>On a further scroll, the abandoned page is stopped or cancelled and the new one promoted.</li>
+</ul>
+<p><strong>Measure:</strong> click to the daemon having the request; click to the whole page verified, for 64 KiB and 384 KiB; live text during the fetch; wasted bytes when scrolling past three pages fast.</p>
+</ex-card>
+<ex-card title="What changes in the ranks and caps" tone="planned" icon="chart-line" tag="The partner proposes">
+<ul>
+<li>A separate, bounded, cancellable page read tied to what is on screen.</li>
+<li>Room for requested pages and live text inside the same device grant; background prefetch yields.</li>
+<li>On a change of course, cancel or demote obsolete work; keep only ranges still valid.</li>
+</ul>
+<p><strong>Measure, on the unchanged TUI:</strong> scroll to the first verified row painted and to the full verified view painted, with live text's delay measured alongside; a cache hit and a cold page; a reverse scroll mid-fetch, where a late reply must not change the new view.</p>
+</ex-card>
+</ex-grid>
+<!-- GN:73-74; P42:51-52; P44:10 first and full verified paint alongside live delay -->
+<ex-callout title="No time to paint yet" tone="question" icon="test-tube">
+<p>The outage catch-up runs give no time from a scroll to paint. Three experiments split the question:</p>
+<ul>
+<li><strong>R20-3</strong> (finished and checked): a 256 KiB page asked for while live text and background history flow, added to the session's history stream or sent on a new stream ranked with the focused session. It measures when the page is verified, not painted.</li>
+<li><strong>Round 20 showed:</strong> on its own stream the page was verified sooner in 12 of 12 pairs. On the worse link, live text across all sessions got later in the first five seconds after the request. Stream and rank changed together.</li>
+<li><strong>PV</strong> measures paint on the unchanged TUI.</li>
+<li><strong>P5</strong> isolates foreground admission: the same page admitted as foreground or as background.</li>
+</ul>
+</ex-callout>
+<!-- round 20 line: R20C experiment 3; P50 item 3 and its third sentence for the draft. P42:49 no scroll-to-paint measurement; R20:19; P44:10 R20-3 compares append with a newly ranked stream and measures verification, PV measures paint, P5 isolates foreground admission -->
+
+<h2 id="experiments">5 · The experiments</h2>
+<p>Three lists use their own names: R20 is round 20, finished and checked, on this Mac; P is the partner's list; G is Gemini's. G2 and G3 are the same tests as R20-1 and R20-2. Where tests overlap, the name cell says so. The rows needed for M3 are in the partner's order: P1 first, round 20 as a screen, then tests that change one thing at a time, then PV as the proof.</p>
+<!-- R20:3 this Mac only; round20/FINDINGS.md exists, not read; P42:12-25; GN:24-33; GC:14 dedupe and split by what blocks M3; P44:12 order: P1 first, R20 as screening, then isolate stream and rank, then prove -->
+<h3 id="exp-m3">Needed for M3</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Name</th><th>Question</th><th>A result that changes a choice</th><th>Where it runs</th></tr></thead>
+<tbody>
+<tr><td><strong>P1</strong> (run first)</td><td>Credit paid back per whole frame, per staged byte, or with a whole frame's memory reserved: one item near 512 KiB against a 64 KiB grant. The partner's full test is in 3.8.</td><td>3.8 D22: byte staging goes ahead only if it finishes exactly, bounds partial memory and lets control through.</td><td>This Mac, under 10 min; then the M3 path</td></tr>
+<tr><td><strong>R20-1</strong> (finished and checked; same as G2; overlaps P4)</td><td>How much of the worse-link history time was our own 16 KiB per-stream cap? 256 KiB shared plus 16 KiB per stream, against 256 KiB shared only.</td><td>3.4 per stream. Gemini would drop the cap either way; 65 s or less would show the cap was most of the gap. A congestion window that stays under 32 KiB would be a clue that BBR v2 sets the floor, not proof.</td><td>This Mac; Linux check later (Gemini)</td></tr>
+<tr><td><strong>R20-2</strong> (finished and checked; same as G3)</td><td>Does one history stream at a time, focused first, bring the focused history and the caught-up time forward, and what does it cost the rest? It changes two things at once: how many streams run, and whether they take turns.</td><td>3.5 loading and 3.3's incremental flag. Gemini: lock a sequential page queue if focused history drops from about 80 s toward 15 s.</td><td>This Mac; Linux check later (Gemini)</td></tr>
+<tr><td><strong>R20-3</strong> (finished and checked; overlaps G1, P2, P5)</td><td>Can a scrolled-to page be prompt without hurting live text, and does it need its own stream? It changes the stream and the rank together.</td><td>3.2 the page's stream, 3.3 its rank, section 4.</td><td>This Mac</td></tr>
+<tr><td><strong>G1</strong> (overlaps P2, R20-3)</td><td>Gateway 5.1's single watch stream, against live plus one history stream per session, against live plus a stream per page. Gemini folds the scrolled-page test into it.</td><td>3.1 and 3.2. The single stream loses if live text waits behind history.</td><td>Mac; no Linux needed</td></tr>
+<tr><td><strong>P2</strong> (overlaps G1, R20-3)</td><td>A page stream per device, per session or per page, with the same ranges and demand.</td><td>3.2: a stream per page earns its slots if cancelling one fetch cuts wasted bytes and other catch-up delay.</td><td>Mac, 15 to 25 min; Linux, to check how fast new streams are allowed</td></tr>
+<tr><td><strong>P3</strong></td><td>Fixed ranks against re-ranking when the switch is applied.</td><td>3.6: re-rank only if text and catch-up arrive sooner with background progress intact.</td><td>Mac, 10 to 20 min; Linux for pacing</td></tr>
+<tr><td><strong>P5</strong> (overlaps R20-3, PV)</td><td>The same requested page admitted as background against foreground, same caps and load. It replaced an earlier eager against on-demand test.</td><td>Section 4: the foreground setup must paint the page sooner and keep live text on target.</td><td>Mac</td></tr>
+<tr><td><strong>P4</strong> (overlaps R20-1)</td><td>History stream credit of 16 against 64 KiB.</td><td>3.4: raise it only if the tail shrinks and live text stays within your bar.</td><td>Mac, 15 to 25 min; Linux, to check how credit refills</td></tr>
+<tr><td><strong>G4</strong></td><td>Whole text so far, against changes plus checkpoints, on growing 4 to 16 KiB items.</td><td>The live-text format in M3's wire contract (a Session choice).</td><td>Mac; no Linux needed</td></tr>
+<tr><td><strong>PV</strong></td><td>On the unchanged TUI, scroll back during a live turn: time to first row painted and to the full view.</td><td>Section 4 ranks and caps. It proves M3's scroll only.</td><td>The unchanged TUI; place open</td></tr>
+<tr><td><strong>CAP</strong> (new; the in-flight cap)</td><td>A fixed cap with foreground served at once, against adaptive setups: Gemini's one formula, the five states, timed doubling. The tests are listed in 3.9.</td><td>3.9: both checkers say only the fixed setup bears on M3. It holds unless background refills ahead of foreground, or starves with room free.</td><td>Mac, on shaped links; none run yet</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="exp-later">After M4 (Gemini's placement), or needing a real path</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Name</th><th>Question</th><th>A result that changes a choice</th><th>Where it runs</th></tr></thead>
+<tbody>
+<tr><td><strong>P6</strong></td><td>Mid-page stall: keep waiting, a new page stream, or a replacement connection.</td><td>3.7: the cheapest that verifies the missing ranges in time, never doubles debt, never shows stale data.</td><td>Mac, 15 to 25 min; then a real Linux path and a phone</td></tr>
+<tr><td><strong>G5</strong></td><td>Shared hand-over limit at 64, 128, 256 KiB and none; plus 256 KiB refilled on QUIC acknowledgements.</td><td>3.4 default grant, and whether faster credit reports are needed. The acknowledgement setup is a control that shows what fails without Gateway 5.2's rule that only staged bytes pay credit back. Neither adviser proposes it as a rule.</td><td>Mac, then Linux; after M4 (Gemini)</td></tr>
+<tr><td><strong>G6</strong></td><td>Do per-session and machine-wide caps hold on tokio-quiche, with 20 sessions and 2 devices?</td><td>3.4 per session and across devices.</td><td>Mac, then Linux; after M4 (Gemini)</td></tr>
+</tbody>
+</table>
+</div>
+<!-- CAP: RS section 4; P46:7 four setups, none run; GSM section 7; R20 status: R20F:8 72 of 72; R20C; P50. R20-1: R20:17; GN:29; GC:9 Gemini drops the cap either way; P44:11 low cwnd is a clue. R20-2: R20:18; GN:30; P44:11 combines concurrency and interleave. R20-3: R20:19; P44:11 combines stream and rank. P1: R20:21; P42:18; P44:11 P1 first, include whole-frame reservation; P43:20. P2-P6: P42:19-23. P5 replaced: P42:51. PV: P42:51; P44:12 PV proves scroll only. G1: GN:28,74. G4: GN:31. G5: GN:32; GA:46; GW:228 and GW:506 credit never paid back by network acknowledgement; GC:8 and P44:11 the acknowledgement arm is a diagnostic or negative control. G6: GN:33. After-M4 placement: GN:75; P6 in hardening: GN:75,80; P42:30. Overlaps: GC:14 -->
+
+<h3 id="r20-results">What the first structure experiments showed</h3>
+<p>Round 20 is finished and checked: the Lead recomputed it from the saved runs, and the partner attacked that check. Stock tokio-quiche with BBR v2 on this Mac, two simulated lossy links, six paired runs per link. Times are medians.</p>
+<!-- R20C lines 3-35 recomputed from rows.json; P50 recomputed the 72 rows and wins where it differs; R20F:12 the two links -->
+
+<h4 id="r20-cap">1 · The 16 KiB cap per background stream, kept or removed</h4>
+<ex-mermaid id="d-r20-cap" label="Round 20, experiment 1. Median seconds until all history arrived, six paired runs per link. Both setups keep the shared 256 KiB background cap and the 64 KiB catch-up cap. Lower is better"><script type="text/plain">
+xychart-beta
+  title "All history: seconds (median)"
+  x-axis ["phone link", "worse link"]
+  y-axis "seconds" 0 --> 100
+  bar "cap kept" [26.1, 89.1]
+  bar "cap removed" [17.9, 87.0]
+</script></ex-mermaid>
+<ul>
+<li><strong>What it showed:</strong> removing the cap sped all phone history from 26.1 to 17.9 s, faster in 5 of 6 pairs. On the worse link it went from 89.1 to 87.0 s, faster in 3 of 6. So this cap explains little of the worse-link time. The shared 256 KiB cap was still in force.</li>
+<li><strong>What it cost:</strong> live text made after the link returned, all sessions, got later. On the worse link the delay 99 in 100 stayed within rose from 1.97 to 2.17 s, later in 6 of 6 pairs; on the phone link from 0.88 to 0.99 s, split 3 and 3. On the worse link the switched session caught up later in 5 of 6 pairs (5.5 to 9.7 s). On the phone link the link's queue dropped about twice as many packets.</li>
+</ul>
+<!-- R20C experiment 1 table: all history 26.1/17.9 (5/6), 89.1/87.0 (3/6); after the link returned 877/991 (3/6), 1969/2174 (0/6 lower, so 6/6 later); caught up worse 5546/9726 (1/6 lower); queue drops 53.5/121.5. P50 item 1: weakens the 16 KiB cap as the explanation; the 256 KiB shared cap still bound Q2, the 64 KiB catch-up cap stayed in both; P50 item 4: quote post-return all-session live text -->
+
+<h4 id="r20-order">2 · History all at once, or one session at a time, focused first</h4>
+<ex-mermaid id="d-r20-order" label="Round 20, experiment 2. Median seconds until the focused session's history arrived, six paired runs per link. Neither setup has a per-stream cap. Lower is better"><script type="text/plain">
+xychart-beta
+  title "The focused session's history: seconds (median)"
+  x-axis ["phone link", "worse link"]
+  y-axis "seconds" 0 --> 80
+  bar "all at once" [17.5, 72.9]
+  bar "focused first" [6.1, 18.8]
+</script></ex-mermaid>
+<ul>
+<li><strong>What it showed:</strong> one at a time, focused first, brought the focused session's history forward in 12 of 12 pairs: 17.5 to 6.1 s on the phone link, 72.9 to 18.8 s on the worse link.</li>
+<li><strong>What it cost:</strong> all phone history took longer, 17.7 to 22.1 s, slower in 5 of 6 pairs. On the worse link the totals were close, 74.6 and 74.4 s, with one at a time slower in 4 of 6.</li>
+</ul>
+<!-- R20C experiment 2 table; R20C correction 2 and P50 item 2: worse totals close, sequential slower in 4 of 6 -->
+
+<h4 id="r20-page">3 · A scrolled-to page appended to history, or on its own stream</h4>
+<ex-mermaid id="d-r20-page" label="Round 20, experiment 3. Median seconds from the page request until the device had verified the whole page, six paired runs per link. Own stream: a stream of its own, ranked with the focused session. Lower is better"><script type="text/plain">
+xychart-beta
+  title "Request to page verified: seconds (median)"
+  x-axis ["phone link", "worse link"]
+  y-axis "seconds" 0 --> 80
+  bar "appended" [16.6, 70.7]
+  bar "own stream" [3.6, 4.9]
+</script></ex-mermaid>
+<ul>
+<li><strong>What it showed:</strong> on its own stream, ranked with the focused session, the page was verified sooner in 12 of 12 pairs: 16.6 to 3.6 s on the phone link, 70.7 to 4.9 s on the worse link.</li>
+<li><strong>What it cost:</strong> on the worse link, in the first five seconds after the request, live text across all sessions got later. The delay 99 in 100 stayed within rose from 1.91 to 3.78 s, later in 6 of 6 pairs; for the focused session alone, from 1.45 to 1.57 s, later in 4 of 6. All phone history took a little longer, 17.6 to 18.3 s, in 6 of 6.</li>
+</ul>
+<!-- R20C experiment 3 table: page 16,597/3,633 and 70,698/4,942 (6/6 each); all history phone 17.6/18.3 (0/6 lower). R20C correction 3 and P50 item 3: common first five seconds, all sessions 1.91 to 3.78 s (6/6 later), focused 1.45 to 1.57 s (4/6 later); the Lead's "focused better on 5 of 6" came from windows of different lengths and is not used -->
+
+<h4 id="r20-limits">Limits</h4>
+<ul>
+<li>72 of 72 runs finished, and none passed its own timing check; this Mac was busy. The times describe; they do not rank.</li>
+<li>Experiments 2 and 3 each changed two things at once: how many sessions load and in what order; the stream and the rank. The next round separates them.</li>
+<li>Times stop when the device receives the bytes, not when the screen paints them.</li>
+<li>The links are simulated lossy links on this Mac, not the two-Mac home path.</li>
+<li>On the worse link, every page was asked for before returning history arrived. One extra pair per link, asked for with history already arriving, showed the same page gain.</li>
+</ul>
+<!-- R20C limits; R20F:8 72/72, 0 pass the timer check; P50 item 3 every worse-link fixed-time request preceded the first returning history packet, one supplemental seed per link repeated the page gain; P50 sentence 3 placement and rank need separate checks and timing to paint on the two-Mac path -->
+
+<h3 id="measures">The corrected measures, in plain words</h3>
+<p>Two faults were found in rounds 18 and 19. "Fresh text" was counted from the click, so it often came before the daemon had even applied the switch. And the 256 KiB setup also capped each background stream at 16 KiB, so the 256 KiB limit was never reached in the sampled runs.</p>
+<!-- R20:8 -->
+<ul>
+<li><strong>Focus time:</strong> from the click to the daemon applying the switch.</li>
+<li><strong>First new text:</strong> from the click until the device receives the first text made after the daemon applied the switch.</li>
+<li><strong>Current:</strong> from the click to the switched session being caught up. Caught up is judged by verified ranges, a stand-in for what the screen shows.</li>
+<li><strong>Live text after the link returned:</strong> the delay 99 in 100 stayed within, for live text made after the link returned, all sessions. This is the measure of responsiveness.</li>
+<li><strong>Live text during a page fetch:</strong> the same, over the common first five seconds after the request.</li>
+<li><strong>Live text over the whole run:</strong> delay including text that was made before the outage and waited through it. About 6 s on the worse link in every setup. It is not responsiveness.</li>
+<li><strong>History:</strong> time until the focused session's history is complete, and until all of it is.</li>
+<li><strong>Why the sender waited:</strong> the share of time it was held by the congestion window, by our credit, or had nothing to send; plus the peak background debt and the share of samples at each cap. These reasons can overlap in the same moment.</li>
+</ul>
+<!-- R20:13; GN:26; P44:11 fresh ends at receipt of post-apply text, caught-up is a verified-range proxy, wait indicators overlap; P50 opening: the switch measure is click to device receipt of the first piece made after focus applied; P50 item 4 and R20C correction 4: whole-run p99 6.2 to 6.5 s on worse is set by pieces made before the outage (36 of 36), quote post-return all-session live text and the common five-second window; the old window is not quoted here -->
+
+
+<h2 id="steps">6 · Steps to M3 and M4</h2>
+<p>Each step has three marks: what can be designed now, which experiment it waits for, and which decision of yours it waits for. The partner's order: design who owns what now, and in parallel set the bar and run P1. Use round 20 as a screen, then tests that change only the stream or only the rank, then prove the admitted Mac-to-Mac watch and scroll with all three agents.</p>
+<ol>
+<li><strong>M3 stage 1, an internal checkpoint: the typed item, tool detail, recorded turns through the local gateway.</strong><br/>Now: yes. Experiment: G4, for the live-text format only. Owner: none.</li>
+<li><strong>The stream map: control, live, and history pages, and what each carries.</strong><br/>Now: control and the live stream. Experiment: G1, R20-3, P2. Owner: none.</li>
+<li><strong>quiche's urgency and the incremental flag for each kind.</strong><br/>Now: the order of classes. Experiment: R20-2, R20-3, P3. Owner: none.</li>
+<li><strong>The caps and their default sizes.</strong><br/>Now: which caps exist and what each protects. Experiment: R20-1, P4, G5, and CAP for how the in-flight cap is set (3.9). Owner: the delays and minimum history progress M3 must meet; a fixed or adaptive in-flight cap.</li>
+<li><strong>The large item.</strong><br/>Now: no. Experiment: P1, run first. Owner: D22, one of the four options in 3.8.</li>
+<li><strong>The switch, and a scrolled-to page as foreground.</strong><br/>Now: stopping obsolete admission, the stale label, the revision rule. Experiment: R20-3, P3, P5, PV. Owner: the delay bar.</li>
+<li><strong>Build and prove M3 stage 2, Mac to Mac, admitted: watch and scroll with Claude, Cursor and Antigravity.</strong><br/>Now: the plan and the rules it must meet, listed on the milestone page. Experiment: PV proves the scroll only; the watch needs its own proof. Owner: the numbers that count as done.</li>
+<li><strong>Design M4: kept history and paging, then driving with receipts.</strong><br/>Now: ids, the two kinds of position, the request seam. Experiment: P6 for recovery debt. Owner: D28 save timing, a store that cannot be written, the receipt's home, extra text after a crash, import from M3, revert scope.</li>
+<li><strong>Hardening.</strong><br/>Now: no. Experiment: P6 on a real path, G6, Linux checks of R20-1, R20-2 and G5. Placement: the Lead proposes where each step lands; the Initiative Lead owns the map.</li>
+</ol>
+<!-- P44:12 stage 1 is an internal checkpoint; design ownership now, set the bar and run P1 first in parallel; R20 as screening; isolate stream and rank; prove the admitted Mac-to-Mac watch and scroll with all three agents; PV proves scroll only; the Lead proposes where hardening lands, the Initiative Lead owns the map. GC:16 bare rule codes. 1: GN:41; MS:48; GN:31. 2-3: GN:42; P42:29. 4: P42:33 question 2; GN:66. 5: P42:29,33; P43; GD. 6: GN:19; GW:503; P44:10. 7: MS:83; GN:43; P42:53 numerical targets open. 8: MS:40; P42:30; GN:44. 9: GN:45; MS:138 -->
+
+<ex-mermaid id="d-cut" label="Proposed cut. Amber: M3 and M4. Teal: hardening steps after M4, in no fixed order"><script type="text/plain">
+flowchart TB
+  s1["M3 STAGE 1 · INTERNAL CHECKPOINT<br/>typed item and tool detail;<br/>recorded turns through<br/>the local gateway"]
+  s2["M3 STAGE 2 · MAC TO MAC<br/>watch a real turn, switch,<br/>scroll back while live text runs;<br/>Claude, Cursor, Antigravity"]
+  m4["M4<br/>kept history and paging,<br/>then prompts and approvals<br/>with receipts"]
+  h1["BAD LINKS<br/>phone and worse links,<br/>network changes"]
+  h2["LINUX ON FLY<br/>the daemon on a microVM"]
+  h3["IPHONE<br/>as the device"]
+  h4["MORE DEVICES<br/>AND MACHINES<br/>fairness, shared way out"]
+  s1 --> s2 --> m4
+  m4 --> h1
+  m4 --> h2
+  m4 --> h3
+  m4 --> h4
+  class s1,s2,m4 slot2
+  class h1,h2,h3,h4 slot3
+</script></ex-mermaid>
+<!-- MS:17-32 the ladder; OW:101 M3 Mac to Mac, cut is the Lead's; P42:53 the partner's cut; GN:77-81 Gemini's cut; OW:79 Fly microVMs -->
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Kept history is M3b" tone="planned" icon="database" tag="Gemini proposes">
+<p>M3a: live watch and scrollback of in-memory pages. M3b: kept history and cold paging. M4: driving only.</p>
+<p><strong>Gain:</strong> storage lands before driving, on its own.</p>
+<p><strong>Cost:</strong> renames the map's M3.</p>
+<p><strong>Decided by:</strong> the Lead proposes; the Initiative Lead owns the map.</p>
+</ex-card>
+<ex-card title="Kept history is M4's first part" tone="planned" icon="database" tag="The partner proposes">
+<p>M3 ends with the demo: a real turn, tool detail, a pending approval, a cold scroll while live text runs, an honest lost state. M4 comes in two parts: kept history and paging, then driving.</p>
+<p><strong>Gain:</strong> keeps the map's names.</p>
+<p><strong>Cost:</strong> M4 is larger.</p>
+<p><strong>Decided by:</strong> the Lead proposes; the Initiative Lead owns the map.</p>
+</ex-card>
+</ex-grid>
+<!-- GN:77-79; P42:53; MS:138 the Initiative Lead owns the map; P44:12 keep the partner's M4 split; OW:101 the cut is the Lead's to propose. Both put scroll in M3: GN:77; P42:53 -->
+
+<h2 id="unknowns">7 · Unknowns, ranked</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Rank</th><th>Unknown</th><th>Mark</th><th>Raised by</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>The bar for M3's path: the delays for live text, a switch and a scrolled-to page, and minimum history progress during a catch-up</td><td>Needs the owner</td><td>Both</td></tr>
+<tr><td>2</td><td>How the large item gets through: one of the four options in 3.8</td><td>Needs the owner; measurable here</td><td>Both</td></tr>
+<tr><td>3</td><td>Whether a scrolled-to page can be as prompt as live text without slowing it</td><td>Measurable here</td><td>The partner; R20-3</td></tr>
+<tr><td>4</td><td>The watch and page layout: whether live text waits behind history on one stream</td><td>Measurable here</td><td>Both</td></tr>
+<tr><td>5</td><td>The real time after a switch is applied</td><td>Measurable here</td><td>Both</td></tr>
+<tr><td>6</td><td>Whole text against changes plus checkpoints for live text on a thin link</td><td>Measurable here</td><td>Gemini</td></tr>
+<tr><td>7</td><td>M4's durability choices: save timing, a failed store, the receipt's home</td><td>Needs the owner</td><td>Both</td></tr>
+<tr><td>8</td><td>Cursor's and Antigravity's replay after a crash, and steering an exact turn</td><td>Measurable here</td><td>Gemini</td></tr>
+<tr><td>9</td><td>Fairness across sessions and devices on quiche</td><td>Measurable here, then a real path</td><td>Both</td></tr>
+<tr><td>10</td><td>The Mac to Fly Linux path, and why stock quiche's history took longer on Fly than on the Mac in 4 of 4 paired runs</td><td>Needs a real path or phone</td><td>Gemini</td></tr>
+<tr><td>11</td><td>Whether unpaced bursts from a Mac daemon hurt real routers</td><td>Needs a real path or phone</td><td>Gemini</td></tr>
+<tr><td>12</td><td>Recovery from a hard network change, and pacing when the route changes</td><td>Needs a real path or phone</td><td>Both</td></tr>
+<tr><td>13</td><td>The iPhone build, the phone's background suspension, and Wi-Fi to cellular hand-off</td><td>Needs a real path or phone</td><td>Gemini (the build part marked by Gemini as unchecked)</td></tr>
+<tr><td>14</td><td>Whether BBR v2's loss reaction hurts on real links, and whether Cloudflare will offer a supported setting</td><td>Needs a real path or phone; needs upstream</td><td>Both</td></tr>
+</tbody>
+</table>
+</div>
+<!-- Order: P44:13 M3 bar including scroll and live, D22, watch and page structure and post-apply timing first; then live encoding and M4 durability and agent targeting; then multi-device, Fly, roam and iPhone, and upstream loss settings; 4/4 Fly history comparisons. 1: P42:31,33; GN:52. 2: P42:31; GN:65; P43; GD. 3: P42:49; R20:19. 4: GN:55; P42:31. 5: GN:19,55; P44:9. 6: GN:54. 7: P42:31; GN:44. 8: GN:57. 9: P42:31; GN:33. 10: GN:56. 11: GN:58. 12: P42:31; GN:51. 13: GN:51. 14: GN:53; P42:31 upstream -->
+<ex-callout title="What app structure can and cannot fix: Gemini's hypothesis" tone="note" icon="robot">
+<p>Gemini's hypothesis, not yet tested: the worse-link history gap comes mainly from quiche's congestion control under heavy burst loss, not our structure. In its view, structure fixes which session finishes first, tail stalls and switching, but not that gap. R20-1 tested how much was our own per-stream cap: removing it barely moved worse-link history (89.1 to 87.0 s, 3 of 6 pairs). The shared 256 KiB cap stayed in both setups, so other causes remain open.</p>
+</ex-callout>
+<!-- GA:5,32-36; R20:17 -->
+
+<h2 id="gateway">8 · What this would change on the Gateway page</h2>
+<p>Nothing is changed there now. If the experiments and your answers go this way:</p>
+<ul>
+<li><strong>5.1, the Watch row:</strong> either live text moves to a stream of its own (Gemini), or the ordered watch stays and page reads are added beside it (the partner). Either way a row for a page read is added: bounded, cancellable, tied to the view's revision.</li>
+<li><strong>5.2, the lanes:</strong> "history" splits into a page scrolled to, which joins the on-screen lane, and history nobody sees, which stays background.</li>
+<li><strong>5.2, a new table:</strong> the tokio-quiche map of streams, urgency and incremental flag per kind, the partial-frame memory limit, and the default grant.</li>
+<li><strong>5.2, the caps:</strong> name each cap and what it protects. Today's fixture had a 16 KiB per-stream cap; it was a fixture setting, not a Gateway rule.</li>
+<li><strong>5.2, "A change of view":</strong> the note about quinn's queued ranks no longer applies to the settled library; that bytes on the way cannot be recalled still holds.</li>
+<li><strong>5.2, "An item bigger than the credit":</strong> rewritten once you decide D22.</li>
+<li><strong>5.2, credit paid back:</strong> stays "only by staged bytes". G5's acknowledgement setup is a control that shows what fails without that rule; neither adviser proposes changing it.</li>
+</ul>
+<!-- P44:14 the fixture cap was not a Gateway rule; only staged bytes repay credit, transport acknowledgement is the failure control; GC:8 G5's acknowledgement arm was a diagnostic control. GW:204 watch row; GN:39 gateway 5.1 row 4 and 5.2 need updating; P42:52 page read; GW:211 lanes; GA:69 unlisted 16 KiB cap; GW:233 quinn note and nothing on the way recalled; OW:100 library settled; GW:230 large item; GW:228 credit rule; GN:32 acknowledgement setup -->
+</ex-document>
+</body>
+</html>

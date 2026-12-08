@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Level 1: central working with the Mac</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><strong>Historical record.</strong> <a href="archive/index.html">Archive index</a> · <a href="milestones/m1.html">Current reader</a></p>
+    <h1>Level 1: central working with the Mac</h1>
+    <p><a href="index.html">Back to the initiative</a></p>
+    <p>Level 1 is one thing: an agent on a Mac can message, use the board, and set wakes through central, proven on staging. This page is the plan for it. It was first written on the night of 27 November 2026 from the code on main (commit <code>80a012e8d</code>) and from your own designs, and rewritten on 28 November from the one ledger that holds every finding of the five reviews. The earlier version carried its corrections as callouts beside the text they contradicted; this version has one statement per fact.</p>
+
+    <ex-callout tone="note" title="How to read this page">
+      <p>Each box has the same fields: the design that governs it, what is built (read from the code), what is missing, the steps in order, how it is proven, the cruft removed inside it, and what you can run when it lands. "Read by the Lead" means the Lead opened the file. "From the research" or "from the Advisor" means a helper or the Advisor read it and the Lead did not re-open it.</p>
+      <p><strong>What is being built tonight</strong> is only work that can be undone: the link fix in box B, the first board tool in box E, the proposal for the local proof in box H. Everything that waits on you is marked "Yours" and is listed once, just below.</p>
+    </ex-callout>
+
+    <h2 id="yours">Yours on this page</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table id="yours-table">
+        <thead><tr><th>Decision</th><th>Where</th><th>What waits on it</th></tr></thead>
+        <tbody>
+          <tr><td>Where approvals sit in the order, with what they bring along</td><td><a href="#box-b">Box B</a></td><td>Whether the Mac answering calls from central is level 1 work; the order of levels 2 and 3</td></tr>
+          <tr><td>Central's part of sessions before wakes</td><td><a href="#box-f">Box F, 1</a></td><td>The first piece of wakes</td></tr>
+          <tr><td>What "wakes" means in level 1; the stored table on staging; the Mac's wake tools</td><td><a href="#box-f">Box F, 2 to 4</a></td><td>The wakes design and every wake tool</td></tr>
+          <tr><td>Board tools: three tools to add, the inbox, and when your work-log changes land</td><td><a href="#box-e">Box E</a></td><td>Posting to a thread, finding an area, the two inbox tools</td></tr>
+          <tr><td>Where a whole-path test of a Mac tool lives</td><td><a href="#box-e">Box E</a></td><td>Calling any board tool proven end to end</td></tr>
+          <tr><td>What messages mean at the deadline, and what the inbox may list</td><td><a href="#box-d">Box D</a></td><td>What the sender is told; the inbox fix</td></tr>
+          <tr><td>Who agents sign in as on staging</td><td><a href="#box-a">Box A2</a></td><td>Every staging check that needs a person</td></tr>
+          <tr><td>When central tells sign-in a Mac was removed</td><td><a href="#box-c">Box C</a></td><td>Box C's step 4</td></tr>
+          <tr><td>The local proof with real programs: a trusted local address and an isolated test account</td><td><a href="#box-h">Box H1</a></td><td>Your deliverable 7 in its full form</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="words">Words on this page</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table id="words-table">
+        <thead><tr><th>Word</th><th>Meaning here</th></tr></thead>
+        <tbody>
+          <tr><td>The link</td><td>The one connection a Mac's Router keeps open to central. The <strong>driver</strong> is the part of the Router that dials it, keeps it alive and redials.</td></tr>
+          <tr><td>Offer</td><td>How central hands a message or a notice to a Mac over the link: central offers it, the Mac saves it and answers.</td></tr>
+          <tr><td>Outbox, and "at once"</td><td>A write goes to central one of two ways. Through the <strong>outbox</strong>: saved on the Mac first, sent in a batch about once a minute, cancelled if not accepted within 15 minutes. Direct messages and thread posts go this way. <strong>At once</strong>: sent immediately and answered or failed. Every other board operation goes this way.</td></tr>
+          <tr><td>The relay</td><td>The routes by which a person's action reaches central through sign-in as a signed request. You ruled on 24 November (D31) that only authentication goes through sign-in.</td></tr>
+          <tr><td>A person's own connection</td><td>The websocket a signed-in person holds to central, on which their actions go directly.</td></tr>
+          <tr><td>The Cloudflare pair, the second Mac's pair</td><td>A pair is one central with the one sign-in it trusts. Staging has two: central as Cloudflare Workers with sign-in on Cloudflare, and central as a native program on the second Mac with sign-in beside it.</td></tr>
+          <tr><td>Native central</td><td>Central built as an ordinary program on the Tokio host, run on a Mac. The same core as the Cloudflare one.</td></tr>
+          <tr><td>The Router's run</td><td>One start of the Router program. It registers with central after each welcome. Not a schedule's run.</td></tr>
+          <tr><td>Stamp</td><td>Sign-in's signed statement that an organization exists, which central checks; it is renewed.</td></tr>
+          <tr><td>Used-proof store</td><td>Central's record of which signed person requests it has already taken, so one cannot be replayed. Only the relay's signed requests use it.</td></tr>
+          <tr><td>Engine repair</td><td>Four admin operations on central's timed work: health, the list of retired items, retry one, discard one.</td></tr>
+          <tr><td>Your 7, 8a, 8b, 9a</td><td>Deliverables in your list of 19 November: 7 the local proof of one message between two Macs; 8a wakes; 8b schedules and runs; 9a board tools on central.</td></tr>
+          <tr><td>The Lead, the Advisor, the Verifier</td><td>The Lead is this session (Claude). The Advisor is Gemini Neon in Antigravity (agy), who gates the Lead's briefs and reviews the work. A Verifier is a Codex session on Sol that observes a claim on the built program with a wrong build of its own. Builders are Claude Opus sessions.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gates">What each proof holds back</h2>
+    <p>The earlier version said nothing from level 2 starts while any box here is unproven. That was wider than the dependencies. These are the real ones.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table id="gates-table">
+        <thead><tr><th>Until this is proven</th><th>This does not start or ship</th></tr></thead>
+        <tbody>
+          <tr><td>B · the link, including its journey on a real Mac against staging</td><td>Anything in level 2 or 3 that sends through the link: sessions through central, approvals on the Mac</td></tr>
+          <tr><td>D and H · messages, and one message between two Macs</td><td>Wakes (a wake arrives as a notice), and the first release</td></tr>
+          <tr><td>C · the relay removed</td><td>A release. It is a parallel track, mostly in sign-in's repository; it does not hold back unrelated level 2 work</td></tr>
+          <tr><td>A · staging</td><td>Calling any box proven on staging</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="order">The order of work</h2>
+    <ex-mermaid id="level-1-order" data-width="canvas" label="Level 1 in the order it is built. A solid arrow means is needed by. A dotted arrow means its proof on staging needs. Click a box for its state"><script type="text/plain">
+flowchart LR
+  h1["H1 · The local proof<br/>with real programs"]
+  b["B · The link"]
+  a1["A1 · Central on staging,<br/>checks agents run alone"]
+  a2["A2 · Sign-in on staging,<br/>checks that need a person"]
+  c["C · Remove the relay<br/>through sign-in"]
+  d["D · Messages across the link"]
+  e["E · Board tools on the Mac"]
+  s["Central's part of sessions<br/>level 2 today, your decision"]
+  f["F · Wakes, in central<br/>and on the Mac"]
+  h2["H2 · One message between<br/>two Macs on staging"]
+  b --> d
+  b --> e
+  b --> f
+  h1 --> d
+  d --> f
+  s -.-> f
+  h1 --> h2
+  d --> h2
+  a1 --> h2
+  a2 --> h2
+  a2 --> c
+  a1 -.-> b
+  a1 -.-> e
+  a1 -.-> f
+  a1 -.-> c
+</script></ex-mermaid>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table id="order-table">
+        <thead><tr><th>Order</th><th>Box</th><th>What gets built</th><th>How much</th><th>State on 28 November</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>B · The link</td><td>A welcome that names another machine stops the driver for good</td><td>13 files changed, built</td><td>Built on a branch; the Advisor passed it with two changes; the Verifier is observing it</td></tr>
+          <tr><td>1</td><td>E · Board tools</td><td>The first tool, show a thread, redone on the one shared path your approved design specifies, with its command-line command</td><td>One tool of 16; the shared path is built once and the other tools reuse it</td><td>Being rebuilt</td></tr>
+          <tr><td>1</td><td>H1 · The local proof</td><td>A driver that starts two real Router programs, real native central and a real agent on each, and sees your five things separately</td><td>A proposal is written; the driver is not started</td><td>Waits on two things from you (box H1); the parts that do not need them can be built</td></tr>
+          <tr><td>1</td><td>A1 · Central on staging</td><td>Central redeployed from main; then the first check an agent runs alone</td><td>One redeploy by the recorded procedure; one command</td><td>Not started; nothing of yours is needed</td></tr>
+          <tr><td>2</td><td>D · Messages</td><td>The eight known gaps in box D, then whatever the real run adds</td><td>Three are a few lines each; the others change a tool's inputs or add a tool</td><td>Not started</td></tr>
+          <tr><td>2</td><td>A2 · Sign-in on staging</td><td>Sign-in's main deployed (it has owners deciding approvals and the Router's command-line login); the second Mac's pair stood up</td><td>One deploy; steps T1 to T6 for the second pair</td><td>Sign-in's change is merged, not deployed. The second pair's first step was asked on 27 November and nothing is recorded since</td></tr>
+          <tr><td>2</td><td>C · Remove the relay</td><td>A Mac removed and engine repair on a person's own connection; then five routes and their types deleted</td><td>Seven steps across two repositories</td><td>Not started; its plan is written and reviewed first</td></tr>
+          <tr><td>3</td><td>F · Wakes</td><td>Your wake design in central, and the tools on the Mac that use it</td><td>A project with a design set: changed operations, a changed stored table, a delivery record with its own machine</td><td>Waits on your four decisions in box F</td></tr>
+          <tr><td>4</td><td>H2 · Two Macs on staging</td><td>Nothing new: a run</td><td>A run</td><td>After A1, A2, D and H1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>This order departs from your order of 19 November in one way that is drawn for you: wakes are in level 1 while central's part of sessions is in level 2 (box F, decision 1).</p>
+
+    <h2 id="box-a">A · Staging</h2>
+    <ex-card id="a1" title="A1 · Central on staging, with checks agents run alone" tone="question">
+      <ul>
+        <li><strong>Governed by:</strong> the staging project's page and typed records. The project has no four-page design set; the agent-run checks get a short design before they are built.</li>
+        <li><strong>Built (from the private records, which the Lead opened):</strong> central is deployed on the Cloudflare pair at a build of 25 November (<code>97b37e636</code>), 30 commits behind main. After that deploy only Cloudflare's own state was read back, no behaviour.</li>
+        <li><strong>Missing:</strong> central from today's main; any check an agent can run without you; your load target for staging (5 requests a second for one minute, 99 of 100 answered within one second, nothing refused), which is in no rule or check of the staging project today.</li>
+      </ul>
+    </ex-card>
+    <ol>
+      <li>Confirm the Cloudflare tool's login with the staging key from the vault. If it has lapsed and needs a browser, that step is yours.</li>
+      <li>Redeploy both central Workers from main by the recorded procedure, and read them back. The procedure records the versions to go back to before it changes anything.</li>
+      <li>Write the first agent-run check as a command, not a hand procedure: this Mac's debug Router connects to central on staging, is admitted, and registers its run. It needs no person.</li>
+      <li>Add one check per box as that box lands: a board tool call, a message, a wake. Then the load target as a check.</li>
+    </ol>
+    <p><strong>The Lead's call, made:</strong> the recorded procedure takes a commit only with "a passing local two-Mac first-message receipt". The receipt that exists at <code>80a012e8d</code> runs two Router message systems in one process against real native central (box H1 says what it does not see). The Lead takes that as enough to redeploy central, because the redeploy can be undone and staging is where the missing parts get seen. It is not taken as your deliverable 7, and it does not unblock H2. The Advisor would rather you were asked; say if you want the redeploy held for the full proof.</p>
+    <p><strong>Every staging run uses an agent that asks for no permission</strong> until approvals work: on main the Router answers "unavailable" to every approval request.</p>
+    <p><strong>What you can run after:</strong> one command that says whether staging central is up and admits this Mac.</p>
+
+    <ex-card id="a2" title="A2 · Sign-in on staging, and the checks that need a person" tone="question">
+      <ul>
+        <li><strong>Built (read by the Lead):</strong> sign-in's main is at <code>96ec8f4</code> (26 November, its pull request 28): owners can decide approvals, and the Router's command-line login is admitted. Those were the two gaps the staging decision page lists. An older sign-in build is what is deployed; you created an organization and a workspace through it and two Macs enrolled on 24 November. The second Mac's enrollment has since ended.</li>
+        <li><strong>Missing:</strong> sign-in's main deployed on staging; any use of a person's own connection on staging; the second Mac's pair (native central and sign-in on the second Mac). Your rule is the same behaviour on both hosts, and the staging project requires both pairs, so the second pair is level 1 work, not optional.</li>
+      </ul>
+    </ex-card>
+    <ol>
+      <li>Deploy sign-in's main. This does not wait for box C: the relay's removal needs later sign-in builds, and each is deployed as its step lands.</li>
+      <li>Bring the staging decision page up to date with sign-in's merged change, and test whether an agent's browser gets through the real captcha.</li>
+      <li>The second Mac's pair, steps T1 to T6 of the staging page. Its attempt record was opened on 27 November; step T1 was asked of the Operator on the second Mac and nothing is recorded since. The production Router on that Mac is never touched.</li>
+      <li>The checks that need a person, run by whoever your decision below names.</li>
+    </ol>
+    <p><strong>A record corrected, not closed:</strong> the staging project's open item "tear down the rehearsal" was going to be closed as not applicable. That was wrong: the project's own decision D5 and rule R8 still forbid using a first attempt as the standing pair, while you approved reusing it on the staging page. D5 and R8 are amended to cite your approval; the item is closed by that amendment.</p>
+    <ex-callout tone="decision" title="Yours: who agents sign in as on staging">
+      <p>Every staging check that needs a person (signing in, approving a Mac, the authenticator code) ends at you today. The three options are drawn on <a href="projects/2026-11-staging/decision-who-agents-sign-in-as.html">the staging decision page</a>:</p>
+      <ul>
+        <li><strong>A · as you.</strong> Agents use the sessions you made. Nothing to set up. Agents act as you; it lapses 7 days after you last used staging in a browser; a second Mac still needs your second factor.</li>
+        <li><strong>B · staging's owner is an account the agents hold.</strong> Every person step runs without you, through the real sign-in, as an owner. Costs an account for the agents and standing staging up again with that owner. Not known: whether an agent's browser passes the captcha.</li>
+        <li><strong>C · a staging-only way in.</strong> Certain to work. Puts a way in without a person into sign-in's code, which must then be kept out of production for good.</li>
+      </ul>
+      <p><strong>Recommended: B,</strong> after the captcha test in step 2. Until you choose, agents run only the checks that need no person. The Lead does not create a person agents can act as without your yes.</p>
+    </ex-callout>
+
+    <h2 id="box-b">B · The link</h2>
+    <ex-card id="b" title="B · The link" tone="note">
+      <ul>
+        <li><strong>Governed by:</strong> the link project's design set (its program design and typed rules R21 to R23 and R45).</li>
+        <li><strong>Built and accepted by the Lead (27 November, main <code>80a012e8d</code>):</strong> the driver. The Verifier observed your three cases on native central, each failing on a wrong build of its own: another machine's token never admits the driver, renewal past one token lifetime, and sends made during a two-minute cut arriving once. The Cloudflare Worker's suite runs in a local Worker runtime in the pull request's hosted checks, which passed on that commit; no deployed Worker was exercised.</li>
+        <li><strong>Open in the link's record, and needed for level 1:</strong> the Mac holds its enrollment credential; nothing but housekeeping is written before the run is registered; the journey on one real Mac against staging.</li>
+        <li><strong>Open, and its level is yours:</strong> the Mac answering a typed call from central. Messages and notices do not need it (they arrive as offers). Sessions through central and approvals on the Mac do. Its first review failed at the table of handlers, and it needs a change in central that no record tracks (from the Advisor; not opened by the Lead).</li>
+      </ul>
+    </ex-card>
+    <ex-card id="b-fix" title="Found and fixed: a Mac holding another machine's token" tone="risk">
+      <p><strong>What main does.</strong> A Mac that holds another enrolled machine's valid token is refused by its own driver, redials every 30 seconds with no limit, and each time central treats the connection as that other machine and ends the connection that machine already had. A copied or misplaced token knocks the real machine off every 30 seconds.</p>
+      <p><strong>The fix (the Lead's work, not a decision of yours).</strong> A welcome that names another machine now puts the driver into a fault it does not leave by itself: no redial, and the status says "this Mac holds a credential that belongs to another machine". It dials again only when the Mac is enrolled anew. The policy's wrong-machine check, which the real path could never reach, is replaced by this.</p>
+      <p><strong>State.</strong> Built on a branch by an Opus builder, not merged. The Lead read the change. The Advisor reviewed it and passed it with two changes, both of which the Lead had raised: the identity is checked before lateness, so a late welcome for another machine is also final; and a corrected address must not clear the fault, only a new enrollment does. The Verifier is observing it.</p>
+      <p><strong>Not done, and not asked:</strong> binding a token to the machine's own key, so that central itself could tell. No requirement of yours asks for it. It is raised only if you want it.</p>
+    </ex-card>
+    <ol>
+      <li>The two changes, the Verifier's pass, then merge.</li>
+      <li>The Mac holds its enrollment credential; nothing written before registration.</li>
+      <li>The journey on one real Mac against staging (after A1).</li>
+    </ol>
+    <ex-callout tone="decision" title="Yours: where approvals sit in the order">
+      <p><strong>The fact.</strong> On main the Router answers "unavailable" to every approval request and "cancelled" to every question. So an agent that asks for permission cannot work through the new Router, and approvals are on the path to a release.</p>
+      <p><strong>What comes with them.</strong> Approvals on the Mac need the Mac answering calls from central (above), central's part of sessions, and Codex's approvals and questions.</p>
+      <ul>
+        <li><strong>After sessions, in level 2.</strong> Level 1 stays as drawn. Every level 1 proof uses agents that never prompt.</li>
+        <li><strong>Pulled into level 1 with that chain.</strong> Level 1 then also holds the call from central, central's part of sessions and approvals, in that order, before wakes. Larger, and it is the order you gave on 20 November: the session directory, then approvals, then wakes, then schedules.</li>
+      </ul>
+      <p><strong>Recommended:</strong> the second, because it is your order and because wakes need sessions anyway (box F, decision 1). What waits if you defer: only the call from central; everything else in boxes A to E proceeds.</p>
+    </ex-callout>
+
+    <h2 id="box-c">C · Remove the relay through sign-in</h2>
+    <ex-card id="c" title="C · Remove the relay through sign-in" tone="risk">
+      <ul>
+        <li><strong>Governed by:</strong> your ruling D31 (24 November) and the project's typed records. The project has no four-page design set; its plan is written and reviewed before anything is built.</li>
+        <li><strong>Built (from the research; test names read):</strong> on a person's own connection, on both hosts, with tests: list, create and look up a workspace, read change records, and list, read and decide approvals. The command-line client exposes only listing workspaces and the three approval calls.</li>
+        <li><strong>Still served by the relay on main, on both hosts:</strong> five signed routes: create a workspace, look one up, list them, read change records, and remove a Mac's enrollment. With them: the signed-intent types, the verifier for signed person requests, the used-proof store and its table, the generated TypeScript that sign-in copies, the schemas, fixtures and signature vector, and the conformance tests that drive those routes. Sign-in's own repository still holds its relay client.</li>
+        <li><strong>Not on a person's own connection at all:</strong> removing a Mac's enrollment, and engine repair.</li>
+        <li><strong>Kept, by D31:</strong> the internal calls between central and sign-in: a new organization, role changes and stamp renewal, the decision on a Mac's device login and on its token, and central asking sign-in for its keys and an organization's standing.</li>
+      </ul>
+    </ex-card>
+    <ol>
+      <li>Removing a Mac on the person's own connection: the call, central's admission on both hosts, the client, and a test on each host.</li>
+      <li>The four engine repair operations on the person's own connection. You decided on 15 November to ship the admin surface (your record, "O3"); the code is on main and only tests can reach it.</li>
+      <li>Client and command-line calls for create, look up and change records.</li>
+      <li>Central tells sign-in when a Mac is removed, and keeps trying. Where central keeps that duty is settled: in the engine's existing tables, as one more timed kind (central-path D13, which you accepted on 25 November). When it is built is yours, below.</li>
+      <li>Sign-in's pages and its command-line tool move onto the person's connection.</li>
+      <li>Then delete, in this order: the five routes and their forwarder; the signed-intent types and the verifier; the used-proof store; the generated exports, schemas, fixtures and vector; the conformance that drove the routes; sign-in's relay client. The used-proof store's table is part of what central stores, so removing it is done the way you decide for the wake table (box F, decision 3).</li>
+      <li>Decouple, do not delete: one test compares the approval decision's fingerprint with the relay's own way of writing a request. When the relay's request code goes, that test is rewritten to stand on the approval code alone.</li>
+    </ol>
+    <p><strong>Proof on staging:</strong> each action from the command line against staging central; then each old route answers "not found" on both hosts.</p>
+    <p><strong>What you can run after:</strong> create a workspace, read its change records and remove a Mac from the command line, with sign-in only proving who you are.</p>
+    <ex-callout tone="decision" title="Yours: when central tells sign-in that a Mac was removed">
+      <p>Step 4 is central's first call out to another service from its timed work, with retries. Central already ends the Mac's enrollment and closes its link without it; what the call adds is that sign-in stops showing the Mac as enrolled.</p>
+      <ul>
+        <li><strong>In level 1.</strong> Removing a Mac is complete on both sides when box C lands. Costs the outbound call and its retry behaviour now.</li>
+        <li><strong>After level 1's core.</strong> Removing a Mac works; sign-in's list is stale until the call exists. Nothing else waits.</li>
+      </ul>
+      <p><strong>Recommended: after level 1's core,</strong> by your rule of basic function before more machinery. The Advisor leans the same way.</p>
+    </ex-callout>
+
+    <h2 id="box-d">D · Messages across the link</h2>
+    <ex-card id="d" title="D · Messages across the link" tone="question">
+      <ul>
+        <li><strong>Governed by:</strong> your messages design in the map set and your decision D8. The messages project has typed rules but no four-page set, and five of its rules and checks still ask for the Mac's "not seen" receipt that D8 removed; they are rewritten before this box is built.</li>
+        <li><strong>Built (from the research; decisive routing read by the Lead):</strong> on main an agent's "send a message" goes from the tool through the Mac's outbox and the link to central, and central offers it to the receiving Mac. The sampled old behaviours for messages are the best covered of any group: stored before delivery, one write per request id, the 15-minute expiry told to the sender, held mail surviving a restart.</li>
+        <li><strong>Known gaps on main (file and line in the ledger; the Lead opened the first, the third and the last two):</strong>
+          <ul>
+            <li>The sender is never told what happened to its batch: the Host drops the events for "accepted, refused, cancelled at 15 minutes".</li>
+            <li>A received message is handed to its session only for sessions on the ACP harness, and only in the "auto" mode. Queue and steer are never handed over. Codex and Claude terminal sessions get no hand-over (that part belongs with the harness work in level 2).</li>
+            <li>Sending always uses "auto" and no reply link; the tool has no way to ask for queue or steer, and no "this Mac or another Mac" form of address (your decision of 18 November).</li>
+            <li>Board notices are stored on the Mac and never shown to a session.</li>
+            <li>The reply tool and message history are absent. Your approved tools design keeps message history on the Mac; it was deleted with the old tools.</li>
+            <li>"Not seen", by D8: central owes the sender "delivered, not seen" at the 15-minute deadline, and the Mac sends no "not seen" receipt.</li>
+            <li>When a running session cannot be steered, the Mac records the refusal and tells nobody; central has no reading for it, so the sender never learns.</li>
+            <li>From the Lead's own reading of 25 November, lost from the plan until the second review found it: the sender's one entry a minute, unsent writes shown in reads, and the fifteen-minute ending as a cancelled outcome are missing from the outbox.</li>
+          </ul>
+        </li>
+        <li><strong>Not checked by anyone:</strong> whether main carries a message from a real session on one Mac to a real session on another. Box H1 is that check.</li>
+      </ul>
+    </ex-card>
+    <ol>
+      <li>The real local run (box H1). Record what happens.</li>
+      <li>Tell the sender what happened to its batch (the Host forwards the events it drops today), including "could not steer".</li>
+      <li>Sending with a delivery mode, a reply link and the "this Mac or another Mac" address; the reply tool; message history restored on the Mac.</li>
+      <li>Queue and steer hand-over.</li>
+      <li>Whatever the real run showed beyond these.</li>
+    </ol>
+    <p><strong>Tests,</strong> by your rule of 17 November: behaviour tests with Hegel and Turmoil, one wrong build per behaviour proven.</p>
+    <p><strong>Proof on staging:</strong> box H2.</p>
+    <ex-callout tone="decision" title="Yours: what messages mean">
+      <p>Four things on main were never ruled by you, and box D would otherwise settle them by building:</p>
+      <ul>
+        <li><strong>Reading the inbox marks a message seen.</strong> The Lead's rule of 24 November. Confirm or revert.</li>
+        <li><strong>An expired, unshown message is still listed by the inbox tool,</strong> for as long as its row is kept (up to 60 days). Your words: "an expired message is never shown later". Either the inbox hides it (recommended, as the plain reading of your rule), or an agent that asks for its inbox may still see it. One more case goes with it: a message acknowledged through the inbox just after its deadline is marked seen today.</li>
+        <li><strong>What the sender is told after 15 minutes with no "seen"</strong> (your map's open item 3.2), and how a direct message's delivery mode behaves under the 15-minute rules (3.6).</li>
+        <li><strong>A "now" steer cuts short about one in six of Claude's answers</strong> (measured; from the Advisor's reading of the messages page). Whether steer keeps that priority.</li>
+      </ul>
+      <p>What waits: step 2's wording to the sender, and the inbox fix. Steps 1, 3 and 4 do not wait.</p>
+    </ex-callout>
+
+    <h2 id="box-e">E · Board tools on the Mac (your 9a)</h2>
+    <ex-card id="e" title="E · Board tools on the Mac" tone="risk">
+      <ul>
+        <li><strong>Governed by:</strong> your approved design of 17 November ("lets do it"), five pages in the memory logs under the command-line and tools lane, "Router tools on central": 15 tools that have a central operation, plus tool 16, request status. The other 97 old tools wait for a design revision.</li>
+        <li><strong>Built (read by the Lead):</strong> central handles every board operation, with a test for each on the native host. On the Mac, the lowest layer of the sending path accepts every board operation. Direct messages and thread posts go through the outbox; every other board operation goes at once.</li>
+        <li><strong>Missing:</strong> every board tool on the Mac (the old ones were deleted on 20 November), and the one shared path they all use.</li>
+        <li><strong>Not reusable:</strong> the code on the branch abandoned on 19 November. Its mappings, its answer wording and its test scenarios are the reference.</li>
+      </ul>
+    </ex-card>
+    <p><strong>The one shared path, from your approved design.</strong> A tool on the Mac and its command-line command are two ways into one tool. Both go through the service layer, which maps the tool's inputs to central's request and words the answer; one port carries any request to central and returns one shared answer type that reuses central's own types unchanged. The tool layer never calls the link directly, and no dependency between them is allowed (your decision D20 in that design). A central refusal, "not found", "unavailable" and an uncertain write are tool errors, not successes. Every refusal reason has wording, checked by the compiler.</p>
+    <p><strong>The first tool was built wrong against this and is being rebuilt.</strong> The first version of "show a thread" added a method for one tool, returned central's refusals as successes, had no command-line command and matched refusals with a catch-all. It is not the template. The rebuild puts the shared path in place; the tools after it reuse it.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table id="tools-table">
+        <thead><tr><th>Order</th><th>Tool</th><th>What it sends to central</th><th>Path</th><th>Fits central as it is</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Show a thread</td><td>Show</td><td>At once</td><td>Yes. It returns the thread, not its posts</td></tr>
+          <tr><td>2</td><td>Request status (tool 16)</td><td>The Mac's own record of the write first (in the outbox, sent, refused, cancelled); then it asks central what became of a write central accepted. It keeps "central accepted it" apart from "the recipient got it"</td><td>On the Mac, then at once</td><td>Yes</td></tr>
+          <tr><td>3</td><td>Show a project; show a post</td><td>Show</td><td>At once</td><td>Yes</td></tr>
+          <tr><td>4</td><td>List threads; list posts in a workspace, an area or a thread; show the work log</td><td>List</td><td>At once</td><td>Yes, once a list can show the caller's own unsent writes, which the Mac's sending layer does not expose today</td></tr>
+          <tr><td>5</td><td>Resolve a thread; leave a thread</td><td>Resolve; leave</td><td>At once</td><td>Yes</td></tr>
+          <tr><td>6</td><td>Post to a thread</td><td>Thread post</td><td>Outbox</td><td>Needs a request id minted by the tool, and the caller joined to the thread (decision below)</td></tr>
+          <tr><td>7</td><td>Reply to a message</td><td>Send a message</td><td>Outbox</td><td>Needs the reply link and delivery mode of box D, step 3</td></tr>
+          <tr><td>8</td><td>List projects</td><td>List</td><td>At once</td><td>Needs an area's id, and no approved tool lists areas (decision below)</td></tr>
+          <tr><td>9</td><td>List or search posts for a project</td><td>Two calls or more</td><td>At once</td><td>No: central reaches a project's threads through references</td></tr>
+          <tr><td>10</td><td>Fetch the inbox; acknowledge the inbox</td><td>Inbox; mark read</td><td>At once</td><td>No: your approved inputs name scopes central's contract does not have (decision below)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Sending a message, the sixteenth, already exists on main and moves onto the shared path later, with box D.</p>
+    <p><strong>Every tool except listing workspaces needs a workspace id.</strong> A Mac can list the workspaces it may serve: you ruled that on 27 November (D79), so that tool is built with the others and is not asked again.</p>
+    <p><strong>A tool that needs</strong> a new table, a changed operation, a new crate or a new state machine is not built: it is drawn for you first.</p>
+    <p><strong>Each tool's tests,</strong> by your rule of 17 November: the behaviours the old-test map assigns to it (122 old tests are assigned to these tools), a Hegel property test, a Turmoil network test, and one journey with the real link and real central. A wrong build is shown for each proof obligation of the approved verification design, each property and each network fault, not for each of the 122.</p>
+    <p><strong>Built against</strong> real native central on this Mac. Only the proof on staging waits on box A1.</p>
+    <p><strong>What you can run after the first tool:</strong> an agent on a debug Router built from main reads a thread from central, from the tool or from the command line.</p>
+    <ex-callout tone="decision" title="Yours: what the approved tools need before they are a board">
+      <p><strong>1. Create a thread, join a thread, list areas.</strong> Each maps to one operation central already has. They are outside your approval of 17 November. Without the first two no agent can post, because central refuses a post from a caller who has not joined the thread; without the third no agent can find a project. Recommended: add the three now.</p>
+      <p><strong>2. The inbox.</strong> Your approved inbox tools take an area's inbox, a project's inbox or a thread; central has only "the inbox" and "a thread", and an inbox entry does not name its scope.</p>
+      <ul>
+        <li><strong>Extend central's contract now.</strong> The tools ship as you approved them. It changes the contract between the Mac and central, on both hosts.</li>
+        <li><strong>Hold the two inbox tools</strong> until the scoped inbox has its own design. The other tools ship; an agent has no inbox through central meanwhile.</li>
+        <li><strong>Ship them on what central has today</strong> (one inbox per workspace, and per thread). An inbox soon, in a shape you did not approve, to be changed later.</li>
+      </ul>
+      <p>Recommended: hold them and bring the scoped inbox as its own design. The Advisor names the choice as extend or hold, and the Lead agrees a shape you did not approve should not ship. The Lead does not change that contract without you.</p>
+      <p><strong>3. When your work-log changes of 20 November land.</strong> You gave the work log a category of its own (a decision by an agent, a decision by the owner, a log entry), a status such as superseded, and an optional reference to a deliverable (your map's items 8.1 and 8.2). Central's work log has none of these yet, and knowing that an entry is your decision needs a signed-in person as its author. Either the work-log tool waits for that change, or it ships on today's work log and gains the fields after. Recommended: ship on today's work log, since the fields are additions; say if the tool should wait.</p>
+      <p>The rest of the other 97 are not re-asked: your approved design already deletes some (subtasks, workstreams, records of decisions and facts, owner grants) and keeps others on the Mac without central (session control, approvals, questions, message history).</p>
+    </ex-callout>
+    <ex-callout tone="decision" title="Yours: where a whole-path test of a Mac tool lives">
+      <p><strong>What happened.</strong> The first tool's two end-to-end tests pass: the real tool, the real link and real local central, once directly and once over the simulated network. The only test crate that has both local central and the simulated network is the link's own test crate, and the architecture check allows that crate an exact list of dependencies. The tests need three more, for tests only. The builder started to add them to the list; the Lead stopped it and had the change reverted, because that list is yours. The two tests are kept aside as a patch.</p>
+      <ul>
+        <li><strong>A. Allow the three test-only dependencies on the link's test crate.</strong> Gain: nothing moves and the tests already pass. Cost: the link's test crate now knows about tools and the service above it, so a link change and a tool change can break each other's tests.</li>
+        <li><strong>B. Put whole-path tests in the Host's tests.</strong> The Host is where the tools, the link driver and the message system are put together for real. Gain: the test exercises the real wiring, which is where the reviews found defects. Cost: the Host's tests gain local central and the simulated network as test dependencies, and the shared test fixtures move out of the link's test crate. More work now.</li>
+        <li><strong>C. A new test-only crate for whole-path journeys.</strong> Gain: clean layers. Cost: a new crate that exists only for tests.</li>
+      </ul>
+      <p><strong>Recommended: B.</strong> The Advisor recommends B as well. Until you choose, each tool lands with its tool-level, property and command-line tests, and is not called proven end to end.</p>
+    </ex-callout>
+
+    <h2 id="box-f">F · Wakes, in central and on the Mac (your 8a; 8b is schedules and runs)</h2>
+    <p id="box-g">This box was two, wakes in central and wake tools on the Mac. The tools are a thin layer over what central offers, so it is one project.</p>
+    <ex-card id="f" title="F · Wakes" tone="risk">
+      <ul>
+        <li><strong>Governed by:</strong> your wake design sets of 15 November (the wake model, the wake machine, the delivery machine, central wakes) and, for schedules, your page of 19 November, which says its specification, program design and verification design are not written. The Lead has read only the umbrella set; the rows below marked "from the Advisor" come from its reading of the others.</li>
+        <li><strong>Built on main (decisive lines read by the Lead):</strong> setting and cancelling a wake at an instant on the five-minute grid within seven days; a repeating timed message with a fixed seven-day life; firing once; catching up once; recovery at start-up; tests on both hosts. These are stand-ins for your design, not parts of it, and no tool is wired to them.</li>
+        <li><strong>A fired wake never reaches a Mac.</strong> Central stores it as a queued message of kind "wake". The query that picks messages to offer leaves that kind out, and the link refuses to carry it.</li>
+        <li><strong>A wake for another session is refused</strong> as "unknown session" unless that session has already called central: admission looks the target up in a table that only a calling session enters. A wake for oneself passes.</li>
+        <li><strong>On the Mac:</strong> every wake and schedule tool was deleted on 19 November. Only the lowest layer of the sending path accepts a wake; the port above it has no way to send one and rejects any answer but "queued".</li>
+        <li><strong>Parked:</strong> your choice of time-zone library (jiff 1) is on the branch <code>chore/agent-automation-jiff</code> at <code>908ce91e3</code>, two commits of 18 November, unmerged. Main's cron is UTC only. Your map already searched the branches for the wake and delivery machines and found them nowhere.</li>
+      </ul>
+    </ex-card>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table id="wake-rules-table">
+        <thead><tr><th>Your wake design</th><th>On main</th></tr></thead>
+        <tbody>
+          <tr><td>The creation receipt never claims acceptance; a repeated request with the same operation id gets the same answer</td><td>Not built</td></tr>
+          <tr><td>Timing forms: delay, interval, cron with an explicit time zone</td><td>An instant only; repeats exist only as the repeating message; cron is UTC only</td></tr>
+          <tr><td>Every wake ends: a default and a maximum expiry, and a finish reason</td><td>The seven-day limit only</td></tr>
+          <tr><td>A fired wake arrives at the session as a Router notice, in the mode asked for (auto, steer, queue)</td><td>Not built</td></tr>
+          <tr><td>A separate record for each firing and each delivery</td><td>Not built</td></tr>
+          <tr><td>At most one pending delivery; missed ticks collapse into it</td><td>Not built</td></tr>
+          <tr><td>Who created a wake is recorded; one wake per session; who may replace it</td><td>Not built</td></tr>
+          <tr><td>Cancel, pause and resume limited to the creator, the target and the owner; cancelling a fired wake succeeds and changes nothing</td><td>Any session can cancel any wake; cancelling a fired one is refused; no pause or resume</td></tr>
+          <tr><td>Delivery retried once if it surely was not sent, then retired; a permanent refusal fails at once; an uncertain delivery is never resent</td><td>Not built for delivery</td></tr>
+          <tr><td>One table of attempts (you called this non-negotiable)</td><td>Not built</td></tr>
+          <tr><td>The answer and error shape, the same from the tool and the command line</td><td>Not built</td></tr>
+          <tr><td>The same behaviour on both hosts</td><td>For what exists, yes</td></tr>
+          <tr><td>List and show; inspect and discard a delivery; two months of history</td><td>Not built</td></tr>
+          <tr><td>Waiting until the first fire</td><td>Not built; central has no way to tell a waiting Mac today</td></tr>
+          <tr><td>Repeating wakes</td><td>Not built</td></tr>
+          <tr><td>Wakes are not used to keep a cache warm</td><td>Nothing to check yet</td></tr>
+          <tr><td>From the Advisor's reading of the other sets: eleven operations (the plan had six), four stored tables, a rules crate of its own, a cap of 16 waiters, and how long finished wakes are kept</td><td>Not built</td></tr>
+          <tr><td>Schedules: instructions and history, an expiry field that must be given and may be empty, enable, thread ownership, import and export</td><td>Not built</td></tr>
+          <tr><td>Runs: one at a time, three tries then missed, opening an unloaded session, the run log</td><td>Not built</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Delivery is not added to mail.</strong> Letting the "wake" kind into the existing offer would give a wake mail's 15-minute window and skip your delivery record and your retry rule. Your words: a wake gets its own crate, and its machine is a pure reducer. The plan names the crate, the machines and where delivery state lives before the first piece is built.</p>
+    <ol>
+      <li>Read your wake model, wake machine, delivery machine and central wakes sets rule by rule against main. Two places where the Advisor found your sets disagreeing with each other are drawn for you with decision 2: falling back from queue to steer, and cache keep-warm.</li>
+      <li>Write the design set from your design, in your design's order: first the new wake request, answer and delivery outcome between the Mac and central. Reviewed before anything is built.</li>
+      <li>Build central's part, then the Mac's tools on the shared path of box E. The stand-ins on main (the minimal wake timer and the seven-day repeating message) are replaced or deleted here.</li>
+    </ol>
+    <p><strong>Tests,</strong> by your rule of 17 November: behaviour tests with Hegel and Turmoil, on both hosts.</p>
+    <p><strong>What you can run after:</strong> an agent on a debug Router sets a wake through central on staging and is woken by it.</p>
+    <ex-callout tone="decision" title="Yours: four decisions before this box is built">
+      <p><strong>1. Central's part of sessions before wakes.</strong> Your order of 20 November was the session directory, then approvals, then wakes, then schedules, and your sessions design says central accepts a wake only for a live session. Main has no session directory; it refuses a wake for a session that has not called central.</p>
+      <ul>
+        <li><strong>Sessions first.</strong> Central's part of sessions (two deliverables) moves ahead of wakes. Those two contradict each other today: one still describes reserve then bind, which your decision D57 replaced with one register call. They are rewritten as one before they are built.</li>
+        <li><strong>Wakes first, without the live-session check.</strong> Sooner, and it is a stand-in for a system you have decided on, which the repository's rules forbid without your waiver.</li>
+      </ul>
+      <p>Recommended: sessions first.</p>
+      <p><strong>2. What "wakes" means in level 1.</strong></p>
+      <ul>
+        <li><strong>Your whole wake design except what is safe to leave:</strong> everything in the table above down to "the same behaviour on both hosts", with list, show, inspect and discard. Left for after: pause and resume, waiting for the first fire, two months of history, schedules and runs. The Advisor recommends this, and the Lead now agrees: the Lead's earlier, smaller first piece dropped rules you called non-negotiable.</li>
+        <li><strong>All of it, with schedules and runs.</strong> Level 1 then includes finishing the schedules-and-runs design, and schedules pull in central's sessions and the Mac answering calls from central (a run opens an unloaded session).</li>
+      </ul>
+      <p>Recommended: the first. With it, level 1 does not include schedules. Two readings of your map go with it: the engine looks 50 seconds ahead, against "never earlier than asked" (item 6.1), and what happens to a wake for a closed session (6.2).</p>
+      <p><strong>3. The stored table on staging.</strong> The wake table must change (creator, mode, one per session). Your decision of 16 November to edit the first migrations in place was made when central was not deployed; it is deployed on staging now. Edit in place and reset staging's data, or add a new migration. Recommended: edit in place and reset, since staging holds nothing to keep. It is yours because it is a stored format.</p>
+      <p><strong>4. The Mac's wake tools.</strong> Your approved tools design kept them on the Mac until central's wake design lands, and they are already deleted from main, so that rule cannot be followed as written. Recommended: do not rebuild the local ones; build the central ones when decision 2's piece lands.</p>
+    </ex-callout>
+
+    <h2 id="box-h">H · One message between two Macs (your 7, then staging)</h2>
+    <ex-card id="h1" title="H1 · The local proof with real programs (your 7)" tone="question">
+      <ul>
+        <li><strong>Governed by:</strong> your deliverable 7 of 19 November: two admitted Macs, with five things seen separately (the sender's outbox, central's admission, the second Router saving the message, the message shown in the real agent program, the sender's status), then expiry, restart, replay and late evidence.</li>
+        <li><strong>What exists (observed by the Verifier at <code>80a012e8d</code>):</strong> one test runs two Router message systems in one process, each with its own identity, state and link connection, against real native central, and passes (five cases, one shown failing on a wrong build). It sees the outbox, central's acceptance, the second Router keeping the message, the hand-off to a scripted writer, and the sender reading "delivered" then "seen".</li>
+        <li><strong>What it does not see:</strong> two separate Router programs, a real agent program showing the message, or a real agent calling the tools. No journey for that exists on main.</li>
+        <li><strong>Proposed (the Verifier's proposal; the Advisor passed its shape):</strong> a driver in the repository's verification tooling that starts two signed debug Router programs with separate state, real native central, a test-only issuer with the normal command-line enrollment, and a real Claude agent on Haiku on each. No change to the product.</li>
+      </ul>
+    </ex-card>
+    <ex-callout tone="decision" title="Yours: two things the full local proof needs">
+      <p>The normal enrollment path checks central's address with a trusted certificate, and a real agent needs a login that is not yours.</p>
+      <ul>
+        <li><strong>A. You provide a trusted local address for central, and an isolated test account with debug agent logins.</strong> The proof then runs the product unchanged, through the normal enrollment. Costs you that setup once.</li>
+        <li><strong>B. A weaker proof now, on what exists.</strong> Two real Router programs and a real agent on each, started through the existing test support instead of the normal enrollment; the normal enrollment and the certificate check are then proven on staging in H2. No setup from you.</li>
+        <li><strong>C. A debug-only switch in the product that skips the certificate check.</strong> Not recommended: it is a way round a check, in the product.</li>
+      </ul>
+      <p><strong>Recommended: B now, and A when you can,</strong> so that the proof does not wait on setup. Meanwhile the parts of the driver that all three share are built: the five read-only observers, and the check that the run touches no protected port or folder.</p>
+    </ex-callout>
+    <ex-card id="h2" title="H2 · The same on staging" tone="question">
+      <p>A debug Router built from main on this Mac and a separate debug Router on the second Mac, both enrolled through sign-in on staging; a session on each; one message; the same five things seen. The production Router on the second Mac is never touched.</p>
+      <p><strong>Needs:</strong> A1, A2, box D's gaps that the message touches, and H1. <strong>Needs you once:</strong> approving the second Mac's enrollment with your second factor, unless your decision in box A2 names someone else.</p>
+    </ex-card>
+
+    <h2 id="cruft">Cruft, and the project that removes it</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table id="cruft-table">
+        <thead><tr><th>Cruft on main or in the plan</th><th>Removed in</th><th>When</th></tr></thead>
+        <tbody>
+          <tr><td>The five relayed routes, their forwarder and allow-list entries</td><td>C · Remove the relay</td><td>After each has its replacement on a person's own connection</td></tr>
+          <tr><td>The signed-intent types, the verifier for signed person requests, and the used-proof store with its table</td><td>C</td><td>With the last route</td></tr>
+          <tr><td>The relay's generated TypeScript, schemas, fixtures and signature vector</td><td>C</td><td>With the types</td></tr>
+          <tr><td>The conformance tests that drive the relayed routes; the counter of old workspace calls in the Cloudflare tests</td><td>C</td><td>Replaced by "not found" tests</td></tr>
+          <tr><td>Sign-in's relay client files</td><td>C, in sign-in's repository</td><td>After its pages move</td></tr>
+          <tr><td>The test that ties the approval decision's fingerprint to the relay's request code</td><td>C</td><td>Rewritten to stand on the approval code alone</td></tr>
+          <tr><td>The minimal wake timer and the seven-day repeating message on main (operations, timer, message kind)</td><td>F · Wakes</td><td>Replaced or deleted when your wake design is built; no tool is wired to them</td></tr>
+          <tr><td>The Mac's two identity files and the tool that shows the installation, which you ordered replaced by one machine id in the Mac's database</td><td>The Mac cutover (level 2)</td><td>With the cutover; listed here so it is not lost</td></tr>
+          <tr><td>The command-line handlers that answer retired commands specially. Your words: an ordinary unknown command, no tombstones</td><td>E, F and D</td><td>Each handler goes when its command returns or is confirmed gone</td></tr>
+          <tr><td>The lists of "retired" tool names in the Mac's catalog test: 142 names (96 board, 36 wake and schedule, 7 mail and interaction, 3 journal). They mix tools that return through central with tools your approved design keeps on the Mac without central</td><td>E, F and D</td><td>The local ones are separated out first; each other name leaves its list when its tool returns</td></tr>
+          <tr><td>Two state machines used only by tests (the probe, the owed reply)</td><td>No project yet</td><td>Placed when the unplaced items are given levels</td></tr>
+          <tr><td>The abandoned Router tools branch of 19 November</td><td>E · Board tools</td><td>Kept as reference until the tools are in; deleting a branch is yours</td></tr>
+          <tr><td>The plan's stale records: person workspace calls marked "later" though merged; the staging rule that contradicts your approval to reuse the first attempt</td><td>C and A</td><td>With the record corrections now under way</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>No longer listed as cruft: engine repair (you decided to ship it; box C, step 2) and the link policy's unreachable check (replaced by the fix in box B).</p>
+
+    <h2 id="not-checked">Not checked when this was written</h2>
+    <ul>
+      <li>Live Cloudflare state, and this Mac's current enrollment on staging.</li>
+      <li>Whether main carries a message between two real sessions on two Macs.</li>
+      <li>Sign-in's code beyond its main's last commit and a search.</li>
+      <li>The Cloudflare test suite against the Tokio one, by the Lead. The Advisor matched them by name at <code>80a012e8d</code>: 508 on Tokio, 505 on Cloudflare, 193 only on Tokio and 190 only on Cloudflare; Cloudflare has no run of the engine's stateful property model.</li>
+      <li>Your wake model, wake machine, delivery machine and central wakes sets, by the Lead. The Advisor read them.</li>
+      <li>The old-test map beyond a sample of about 90 of its 364 behaviours that needed new tests.</li>
+      <li>The link's open piece (the Mac answering calls from central): its failed review and the central change it needs, by the Lead.</li>
+      <li>Statements in boxes B and D that are the Lead's own reading and are not in the research file: the renewal verification, the 30-second redial, and which message behaviours are best covered. The first two are in the Verifier's report for the link.</li>
+    </ul>
+
+    <h2 id="reviews">Reviews</h2>
+    <p><strong>Five reviews, one ledger.</strong> Two first passes by Opus (27 November), two reports by the Advisor on this page, and the Advisor's review of the whole initiative. Together 164 findings, each kept in one ledger with its evidence, its fix and its state, beside the code. Both of the Advisor's reports on this page said: not ready to build on. This rewrite is the answer to them, and it goes back to the Advisor before anything in boxes C, D or F is built from it.</p>
+    <p><strong>What the reviews changed, in one line each:</strong> two of the approved tools do not fit central's contract and the approved set cannot post (box E); the first tool was built against the wrong pattern (box E); the wake work is a project, not a first piece (box F); approvals are on the path to a release (box B); the local proof that exists is in one process (box H1); the redial is a defect to fix, not a decision to ask (box B); engine repair is yours to ship, not cruft (box C); the order had two circles (boxes A and H are split).</p>
+    <p><strong>The Lead's account of its own failures</strong> was audited by the Advisor and found softened. The corrected account is on the initiative page under "What a release needs, and what happened to your core deliverables".</p>
+    <p><strong>How work is gated now.</strong> The Lead writes a brief; the Advisor passes it, changes it or stops it; an Opus builder builds; a Verifier on Sol observes it with its own wrong build; the Advisor reviews; the Lead reads the change and merges. Tonight's three briefs went through that: the link fix, the local-proof proposal, and the first tool's rebuild.</p>
+  </ex-document>
+</body>
+</html>

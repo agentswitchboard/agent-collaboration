@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Work log, 30 November: Production Cutover Live &amp; M2 Kickoff (7:00 PM EST Review)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../decisions-2026-11-30-m2-unblock.html"><strong>Open Owner Decisions (D95–D102)</strong></a> · <a href="../index.html">Initiative Overview</a> · <a href="../milestones.html">Milestones Explained (M0–M4)</a> · <a href="../work-logs.html">All Work Logs</a> · <a href="worklog-2026-11-28.html">28 November Log</a></p>
+    <h1>Work log, 30 November: Production Cutover Live &amp; M2 Kickoff</h1>
+    <p>Snapshot updated ahead of the <strong>7:00 PM EST Owner Review</strong> (2026-11-30 18:50 EST). Summarizes the live production Router work trail on project <code>Central &amp; Mac</code> (<code>01a22d5b-789d-7e50-847c-b70986cde086</code>, rows <code>01a22e70</code>–<code>01a22ed6</code>), shipped Homebrew releases through <code>v0.1.177</code>, M2 verification acceptances + merged PR #487 (<code>08b523bb5</code>), and the five owner decisions queued for review.</p>
+
+    <ex-callout title="Executive summary (updated 18:50 EST)" tone="tldr">
+      <p><strong>M1 Production Cutover is LIVE</strong> on <code>askluna-production</code> across both enrolled Macs (<code>Sunbook</code> &amp; <code>Sunclaw</code>) and all four harnesses (Codex, Claude, Cursor, Antigravity <code>agy 1.5.20</code> + <code>Gemini 4 Neon</code>), with <code>codex-router v0.1.177</code> published &amp; verified on Homebrew (running Mac Hosts remain on <code>v0.1.176</code> until explicit owner restart). <strong>M2 advanced from 2/16 to 5/16 accepted deliverables</strong> on candidate <code>cd0659f22</code> (<code>sessions/DEL-01</code>, <code>wakes/DEL-01</code>, and <code>approvals/DEL-04</code> accepted), and <strong><code>link-calls/DEL-13</code> Piece 4 Shape B (<code>CallMac</code>, PR #487) is now MERGED to <code>origin/main</code> at <code>08b523bb5</code></strong> (11/11 CI green, 7/9 issues closed).</p>
+    </ex-callout>
+
+    <h2 id="prod-cutover">1. M1 Production Cutover — Live on <code>askluna-production</code></h2>
+    <ex-grid cols="2" data-width="canvas">
+      <ex-card title="Deployed Production Services" tone="done" tag="Live">
+        <ul>
+          <li><code>auth.getagentswitchboard.com</code> — <code>switchboard-auth</code> (Tier-2 human mode)</li>
+          <li><code>central.getagentswitchboard.com</code> — <code>switchboard-central</code></li>
+          <li><code>switchboard-central-link</code> — private Central link Worker</li>
+          <li><code>switchboard-apex-redirect</code> — temporary quick-fix stand-in</li>
+        </ul>
+      </ex-card>
+      <ex-card title="Live Org, Workspaces &amp; Enrolled Macs" tone="done" tag="Verified">
+        <ul>
+          <li><strong>Org:</strong> <code>sunstack</code> (<code>01a22cac-f77c-73d5-80a7-5afa1b306b70</code>)</li>
+          <li><strong>Workspaces:</strong> <code>Switchboard</code> (<code>01a22cbe-5137-73dd-920f-768512de55a1</code>) &amp; <code>Sunstack Workflows</code> (<code>01a22e91-11fc-771b-87f1-339246386a04</code>)</li>
+          <li><strong>Active Project &amp; Work Trail:</strong> <code>Central &amp; Mac</code> (<code>01a22d5b-789d-7e50-847c-b70986cde086</code>, rows <code>01a22e70</code>–<code>01a22ed6</code>)</li>
+          <li><strong>Enrolled Macs:</strong> <code>Sunbook</code> &amp; <code>Sunclaw</code> connected and live-proven across Codex, Claude, Cursor, and Antigravity (<code>agy 1.5.20</code> + <code>Gemini 4 Neon</code>), with live cross-Mac DM delivered.</li>
+        </ul>
+      </ex-card>
+    </ex-grid>
+
+    <h2 id="releases-and-prs">2. Shipped Releases &amp; PRs (18:50 EST)</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Version / PR</th>
+            <th scope="col">Commit SHA</th>
+            <th scope="col">Scope</th>
+            <th scope="col">Status (18:50 EST)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>v0.1.174</code> · PR #482</td>
+            <td>Merged on <code>main</code></td>
+            <td>Antigravity ACP support</td>
+            <td><ex-badge tone="done">Shipped</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>v0.1.175</code> · PR #483</td>
+            <td><code>e502d5e51</code></td>
+            <td>Workspace, area, and project CLI + MCP create</td>
+            <td><ex-badge tone="done">Shipped</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>v0.1.176</code> · PR #484</td>
+            <td><code>e47a2bf81</code></td>
+            <td>Interactive <code>agy</code> admission, <code>SWITCHBOARD_SESSION_ID</code>, CLI ergonomics; paired <code>ShravanSunder/sunstack#256</code> merged at <code>004fd83b</code></td>
+            <td><ex-badge tone="done">Shipped · running on both Mac Hosts</ex-badge></td>
+          </tr>
+          <tr id="receipt-v01177">
+            <td><code>v0.1.177</code> · PR #486</td>
+            <td><code>d7b848707</code></td>
+            <td><code>enroll --router-root</code>, <code>host</code> start-only flag guard, optional <code>central --target</code>, real read-only <code>doctor</code></td>
+            <td><ex-badge tone="done">Published &amp; verified on Homebrew</ex-badge><br><small><code>release.yml</code> run <code>46531854127</code> (Apple Silicon release + Homebrew tap both green; work-trail proof <code>01a22ec4-c124-7d92-9296-d984f97fce83</code>; running prod Mac Hosts remain on <code>v0.1.176</code> until explicit owner restart).</small></td>
+          </tr>
+          <tr id="receipt-pr487">
+            <td>PR #487 (<code>link-calls/DEL-13</code> Piece 4)</td>
+            <td><code>08b523bb5</code></td>
+            <td>Piece 4 Shape B (<code>typed-calls-from-central-answered-once</code> / <code>CallMac</code>)</td>
+            <td><ex-badge tone="done">MERGED to origin/main</ex-badge><br><small>11/11 CI green; Independent Reviewer <code>9d215aa7</code> APPROVED (<code>0C/0H/0M/1L</code>); Lead acceptance row <code>01a22ed6-d138-79a2-abf5-1c107e918cc4</code>.</small></td>
+          </tr>
+          <tr id="status-switchboard-pr32">
+            <td><code>agentswitchboard/switchboard#32</code> (<code>fix/p0-signin-and-admin-ux</code>)</td>
+            <td>PR branch</td>
+            <td>P0 Sign-in &amp; admin UX fixes</td>
+            <td><ex-badge tone="note">Approved 0C/0H/0M/0L · fixing final 3 E2E fixtures</ex-badge><br><small><code>CI/Validation</code> green (3,340 unit + 378 integration); 908/912 E2E passed; fixing final 3 E2E test-fixture mismatches before merge + live <code>switchboard-auth</code> deploy (prod org <code>01a22cac-f77c-73d5-80a7-5afa1b306b70</code>).</small></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p><small>Additional logged work-trail rows from today: <code>01a22e91-a2b7-7cc2-9ef3-842c06cdfff0</code> (<code>central login</code> latency/jank + <code>SetMachineWorkspaceAllowance</code> P1 TODO) and <code>01a22e90-6c1a-7691-a46c-ccecf74ecce7</code>.</small></p>
+
+    <h2 id="m2-acceptances">3. M2 Progress &amp; Acceptance Receipts (2/16 &rarr; 5/16 Accepted)</h2>
+    <p>Three additional M2 core deliverables passed verification on candidate <code>cd0659f220316dc1373e07f8cbeb9d8cf53343c5</code>, bringing M2 to <strong>5 / 16 accepted</strong> (<code>approvals/DEL-01</code>, <code>approvals/DEL-02</code>, <code>approvals/DEL-04</code>, <code>sessions/DEL-01</code>, <code>wakes/DEL-01</code>):</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable</th>
+            <th scope="col">Candidate / Build</th>
+            <th scope="col">Status</th>
+            <th scope="col">Verified Receipt &amp; Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr id="receipt-sessions-del-01">
+            <td><code>sessions/DEL-01</code></td>
+            <td><code>cd0659f22</code></td>
+            <td><ex-badge tone="done">Accepted</ex-badge></td>
+            <td>All 4 scoped issues closed (actor tables &amp; indexes, sole-writer session state machine, state read function, checked-statement repository) and verified on candidate <code>cd0659f220316dc1373e07f8cbeb9d8cf53343c5</code>.</td>
+          </tr>
+          <tr id="receipt-wakes-del-01">
+            <td><code>wakes/DEL-01</code></td>
+            <td><code>cd0659f22</code></td>
+            <td><ex-badge tone="done">Accepted</ex-badge></td>
+            <td>Independent Verifier <code>45b78b82</code> verified Tokio + Workerd <code>V1</code> 3/3 passing on <code>cd0659f220316dc1373e07f8cbeb9d8cf53343c5</code>; Lead acceptance recorded in work-trail row <code>01a22eab-5b58-7e92-aeed-9b103f72e817</code>.</td>
+          </tr>
+          <tr id="receipt-approvals-del-04">
+            <td><code>approvals/DEL-04</code></td>
+            <td><code>cd0659f22</code></td>
+            <td><ex-badge tone="done">Accepted</ex-badge></td>
+            <td>Independent Verifier <code>45b78b82</code> verified protocol 62/62 + Tokio 156/156 + Workerd 158/158 <code>V4</code> on <code>cd0659f220316dc1373e07f8cbeb9d8cf53343c5</code>; Lead acceptance recorded in work-trail row <code>01a22eab-6413-7240-8f31-c418e5d6c40b</code>.</td>
+          </tr>
+          <tr id="status-link-calls-del-13">
+            <td><code>link-calls/DEL-13</code></td>
+            <td><code>08b523bb5</code></td>
+            <td><ex-badge tone="note">In progress (7/9 landed)</ex-badge></td>
+            <td>Piece 2 (<code>nothing-but-housekeeping-written-before-the-run-is-registered</code>) landed in PR #444 (<code>295dc6f10</code>); Piece 4 Shape B (<code>typed-calls-from-central-answered-once</code> / <code>CallMac</code>) <strong>MERGED to <code>origin/main</code></strong> in PR #487 (<code>08b523bb5944d5ad43b38c4819c35e1d0b7ab69d</code>, 11/11 CI green, Independent Reviewer <code>9d215aa7</code> APPROVED <code>0C/0H/0M/1L</code>, Lead acceptance row <code>01a22ed6-d138-79a2-abf5-1c107e918cc4</code>).</td>
+          </tr>
+          <tr id="status-schedules-del-01">
+            <td><code>schedules-and-runs/DEL-01</code></td>
+            <td><code>cd0659f22</code></td>
+            <td><ex-badge tone="question">Held for owner scope call</ex-badge></td>
+            <td>Core engine <code>V1</code> 3/3 passing; held for owner scope call moving run-log persistence and <code>switchboard-coordination-ports</code> wiring cleanly into <code>DEL-02</code>.</td>
+          </tr>
+          <tr id="status-approvals-del-03">
+            <td><code>approvals/DEL-03</code></td>
+            <td><code>cd0659f22</code></td>
+            <td><ex-badge tone="question">Held on V3 Case 5</ex-badge></td>
+            <td>10/11 <code>V3</code> cases passing; held solely on <code>V3</code> Case 5 guard-removal witness.</td>
+          </tr>
+          <tr id="status-sessions-del-16">
+            <td><code>sessions/DEL-16</code></td>
+            <td>Design gate</td>
+            <td><ex-badge tone="risk">Paused on 5 owner 1-way doors</ex-badge></td>
+            <td>Ready for the 7:00 PM EST owner review; five crisp 1-way doors framed with Option A recommendations below.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="owner-decisions-7pm">4. Owner Decisions Ready for Review (Interactive Choices: D95–D102)</h2>
+    <p>All eight one-way-door decisions are now live as interactive Demistify choice cards with Mermaid diagrams, tradeoff tables, and recommendations on <a href="../decisions-2026-11-30-m2-unblock.html"><strong>For you: 30 Nov M2 &amp; Prod Unblock Decisions (D95–D102)</strong></a>:</p>
+    <ex-grid cols="1" data-width="canvas">
+      <ex-card title="D95–D98 · sessions/DEL-16 — Four 1-way doors (Option A recommended)" tone="question" tag="Unblocks sessions/DEL-16">
+        <p>Covers D77 secret crash-recovery (<code>D95</code>: rotate never-used secret vs AEAD sealing key), D83 migration <code>0017</code> vs keeping <code>access_actor_identities</code> until <code>DEL-03</code> (<code>D96</code>), D86 circular dep trait seam (<code>D97</code>), and <code>actor_ended_session_addresses</code> + live allowance checks while honoring your 27 Nov <code>D79</code> ruling against putting <code>default_workspace_id</code> in Central (<code>D98</code>). <a href="../decisions-2026-11-30-m2-unblock.html#D95">Answer D95–D98 →</a></p>
+      </ex-card>
+      <ex-card title="D99 · wakes/DEL-02 — Keep-warm provider defaults ownership" tone="question" tag="Unblocks wakes/DEL-02">
+        <p>Answers your 28 Nov <code>wakes/D2</code> question: <strong>Central compiled provider defaults + sparse Central SQL override table</strong> vs <strong>Router-reported defaults on connect</strong> vs <strong>SQL-seeded migrations</strong>. <a href="../decisions-2026-11-30-m2-unblock.html#D99">Answer D99 →</a></p>
+      </ex-card>
+      <ex-card title="D100 · schedules-and-runs/DEL-01 scope placement &amp; approvals/DEL-03 V3 Case 5" tone="question" tag="Closes 2 M2 acceptances">
+        <p>Accept <code>schedules-and-runs/DEL-01</code> now (run-log + MCP live in <code>DEL-02</code>) and build the automated <code>V3</code> Case 5 96-group guard-removal witness test before accepting <code>approvals/DEL-03</code>. <a href="../decisions-2026-11-30-m2-unblock.html#D100">Answer D100 →</a></p>
+      </ex-card>
+      <ex-card title="D101 · D9 ListOrganizationMachines + SetMachineWorkspaceAllowance priority" tone="decision" tag="Unblocks Prod &amp; UI">
+        <p>Ship <code>ListOrganizationMachines</code> (agreed D9 contract with UI Lead) + <code>SetMachineWorkspaceAllowance</code> next in parallel with M2 to unblock live access to <code>Sunstack Workflows</code> on Sunbook/Sunclaw and UI Lead's <code>DEL-UI-2</code>. <a href="../decisions-2026-11-30-m2-unblock.html#D101">Answer D101 →</a></p>
+      </ex-card>
+      <ex-card title="D102 · Legacy collaboration-central &amp; staging workers cleanup" tone="risk" tag="One-way door · Cleanup">
+        <p>Keep legacy <code>collaboration-central</code> and old staging workers untouched for a 48-hour cool-off window vs deleting their Durable Object storage now. <a href="../decisions-2026-11-30-m2-unblock.html#D102">Answer D102 →</a></p>
+      </ex-card>
+    </ex-grid>
+  </ex-document>
+</body>
+</html>

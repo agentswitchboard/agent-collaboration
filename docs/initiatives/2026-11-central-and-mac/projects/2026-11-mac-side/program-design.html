@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: program design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to the records</a></p>
+<h1>Program design</h1>
+<p><strong>Corrected in part on 21 November 2026.</strong> Two things on this page no longer hold. The crate <code>switchboard-harness-rules</code> is withdrawn: each state machine moves with the code that drives it (<a href="../2026-11-mac-foundation/index.html#D23">D23</a>). And the split is no longer one deliverable: it starts with <a href="del-01-store-and-events.html">DEL-01</a>, whose own page governs where this one differs. The rest of this page is rewritten deliverable by deliverable.</p>
+<p><strong>In one sentence:</strong> the Router side is two programs that the machine's service manager starts, a set of commands that install and inspect them, and, inside the session program, services in separately built code units that meet only through declared interfaces.</p>
+<p>This page says how the 37 rules of the <a href="specification.html">Specification</a> are built. It is the second revision, written on 21 November 2026, and is not yet reviewed. Where it states what exists today it is at main commit <code>c172f363b</code>, read from source.</p>
+
+<section id="overview">
+<h2>The structure</h2>
+<p>Every box is one of three levels: a <strong>process</strong> (capitalised), a <strong>service</strong> inside the session program, or a <strong>seam</strong> (a labelled arrow). S-seams are between processes; T-seams are interfaces between services.</p>
+<ex-mermaid id="structure-pic" label="Processes, services and seams" data-width="canvas"><script type="text/plain">
+flowchart TB
+  sm["SERVICE MANAGER (the machine's: launchd)<br/>starts and restarts our programs"]
+  cmds["HOST COMMANDS<br/>install · status · start · stop · upgrade<br/>(run and exit)"]
+  callers["The CLI · the AgentStudio daemon"]
+  subgraph SP["SESSION PROGRAM · switchboard-router"]
+    interface["INTERFACE<br/>MCP: session, coordination, workspace"]
+    hc["HARNESS CONTROLLER<br/>one controller per session"]
+    ev["Session events"]
+    inter["Interactions"]
+    st["Session store"]
+    prov["HARNESS PROVIDERS<br/>Codex · Claude · Cursor"]
+  end
+  prog["AGENT PROGRAMS"]
+  proxy["HARNESS PROVIDER PROXY"]
+  cmds -.->|"S2 · registers, starts, stops, asks version and health"| sm
+  sm -->|"S2"| SP
+  sm -->|"S2"| proxy
+  callers -->|"S1 · owner-only socket"| interface
+  prog -->|"S1 · loopback"| interface
+  interface -->|"T1 commands · T4 models"| hc
+  interface -->|"T2 views"| ev
+  interface -->|"T3"| inter
+  hc -->|"T6 publish"| ev
+  hc -->|"T7 save"| st
+  hc -->|"T3 raise"| inter
+  hc -->|"T5 provider interface"| prov
+  prov -->|"S3 · parent and child"| prog
+  prog -->|"S4 · model traffic"| proxy
+  class hc slot1
+  class prov slot2
+  class cmds slot3
+</script></ex-mermaid>
+<p>Two things differ from the picture you confirmed, both from reading main. The agent programs also come in through the interface, on loopback, because an agent uses the interface's tools (<a href="index.html#A3">A3</a>). And start and stop are commands, because a deliberate stop must be told apart from a crash (<a href="../2026-11-mac-cutover/index.html#D4">D4</a>).</p>
+</section>
+
+<section id="decision">
+<h2>The structural choice, and the ones not taken</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Structure</th><th scope="col">Gains</th><th scope="col">Costs</th><th scope="col">Why, or why not</th></tr></thead>
+<tbody>
+<tr><td><strong>Chosen:</strong> two programs started by the service manager; one session program of separate code units; the deciding unit declares the provider interface</td><td>Each boundary is refused by the build, not by review. Nothing of ours supervises anything. A new harness kind is one new implementation</td><td>More code units than today. One extra hop when reading a call through an interface</td><td>The smallest structure in which R24, R27 and R29 are enforced by the build</td></tr>
+<tr><td>Keep today's units and the Host as the place everything is assembled; add a written check</td><td>Smallest move</td><td>The Host must import every session unit to assemble them, so only review keeps logic out. That arrangement let about 14,500 lines land there, the controller-failure code among them</td><td>Fails R27 as a build rule</td></tr>
+<tr><td>A separate harness program beside the session program</td><td>Running turns survive a restart of the interface</td><td>Commands, ordered events, approvals and the model list become a protocol between programs before anything basic runs</td><td>You chose one session program with a clean seam (<a href="../2026-11-harness-contract/moved-records.html#D9">D9</a>). R31 keeps this open</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>What would reopen it:</strong> running turns having to survive an upgrade of the interface; or the build being unable to express a rule in R27, which would mean a code unit has two jobs.</p>
+</section>
+
+<section id="units">
+<h2>The code units, each with one job</h2>
+<ex-mermaid id="dag-pic" label="Which code unit may use which. An arrow means 'uses'" data-width="canvas"><script type="text/plain">
+flowchart TB
+  cli["switchboard-router-cli"]
+  host["switchboard-router-host"]
+  client["collaboration-client"]
+  entry["switchboard-router<br/>the session program's entry"]
+  mcp["collaboration-mcp<br/>the interface"]
+  svc["collaboration-service"]
+  hc["switchboard-harness-controller<br/>decides · declares T5"]
+  rules["switchboard-harness-rules<br/>state machines only"]
+  prov["switchboard-harness-providers"]
+  vp["vendor-protocol"]
+  ev["switchboard-session-events"]
+  st["switchboard-session-store"]
+  cc["collaboration-contracts<br/>T1 T2 T3 T4 T6 T7"]
+  cli --> host
+  cli --> client
+  entry --> mcp
+  entry --> hc
+  entry --> prov
+  entry --> ev
+  entry --> st
+  mcp --> svc
+  svc --> cc
+  hc --> cc
+  hc --> rules
+  ev --> cc
+  st --> cc
+  prov --> hc
+  prov --> vp
+  class hc,rules slot1
+  class prov,vp slot2
+  class host slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Code unit</th><th scope="col">Its one job</th><th scope="col">Exposes</th><th scope="col">Comes from today's</th><th scope="col">May not use</th></tr></thead>
+<tbody>
+<tr><td><code>switchboard-router-host</code></td><td>The install, status, start, stop and upgrade commands; versions on disk</td><td>The commands; <code>ServiceRegistration</code> and its launchd implementation</td><td><code>codex-router-host</code>, less every session module, child supervision and the Tailscale exposure</td><td>Any session, interface, event, store or provider unit</td></tr>
+<tr><td><code>switchboard-router-cli</code></td><td>Parse a command; call the Host's commands or the interface</td><td>The installed command</td><td><code>codex-router-cli</code></td><td>Any service's unit</td></tr>
+<tr><td><code>switchboard-router</code></td><td>The session program's entry: read settings, take the lock, build each service once, hand each its dependencies, answer health and version</td><td>The program; its health socket</td><td>The start-up composition in the Host</td><td>Nothing; it holds no behaviour of its own</td></tr>
+<tr><td><code>collaboration-mcp</code></td><td>The interface, on the socket and on loopback</td><td>The MCP tools</td><td>Itself</td><td>The controller or providers units; any Codex unit</td></tr>
+<tr><td><code>collaboration-service</code></td><td>Collaboration use cases; the interaction service; message delivery; the link to central</td><td>What the interface's tools call</td><td>Itself, plus delivery routes from the Host and <code>collaboration-runtime</code></td><td>The controller or providers units; any Codex unit</td></tr>
+<tr><td><code>collaboration-contracts</code></td><td>The declarations of the interfaces between services</td><td>T1, T2, T3, T4, T6, T7 and their types</td><td>Itself, plus traits now declared elsewhere</td><td>Anything with behaviour</td></tr>
+<tr><td><code>switchboard-harness-controller</code></td><td>One controller per session: admit, place, record, publish; replace a failed controller; answer the model list</td><td>The implementations of T1 and T4; the declaration of T5</td><td>From the Host: the controller's entry, registry, recovery, execution and the saving lane, and the request layer. From <code>acp-client-runtime</code>: the controller task</td><td>The providers unit; <code>vendor-protocol</code>; any provider's name; a database; starting a process</td></tr>
+<tr><td><code>switchboard-harness-rules</code></td><td>The state machines and the controller's reducer</td><td>The machines</td><td><code>provider-session-machines</code>; the four machines now in the Host</td><td>Input or output of any kind</td></tr>
+<tr><td><code>switchboard-harness-providers</code></td><td>One implementation of T5 per harness kind; starting and stopping agent programs</td><td>The implementations of T5</td><td><code>acp-client-runtime</code> less the controller task; <code>acp-provider-adapters</code>; the Router-to-Codex code in <code>collaboration-runtime</code>, <code>codex-native-integration</code> and <code>codex-acp-adapter</code>; launch code in the Host</td><td>Session decisions; storage</td></tr>
+<tr><td><code>vendor-protocol</code></td><td>Vendor message formats, generated from the vendors' schemas at pinned versions</td><td>The generated types</td><td>Itself</td><td>Anything with behaviour</td></tr>
+<tr><td><code>switchboard-session-events</code></td><td>Ordered events per session; history, then live</td><td>The implementations of T2 and T6</td><td>The event hub in <code>collaboration-runtime</code></td><td>Any provider's name</td></tr>
+<tr><td><code>switchboard-session-store</code></td><td>Saving and reading session and request records</td><td>The implementation of T7</td><td>The stores in <code>collaboration-runtime</code></td><td>Any provider's name; deciding anything</td></tr>
+</tbody>
+</table>
+</div>
+<p>Removed as units: <code>collaboration-runtime</code>, <code>acp-client-runtime</code>, <code>acp-provider-adapters</code>, <code>provider-session-machines</code>, <code>codex-acp-adapter</code>, <code>codex-native-integration</code>. Each "may not use" is a missing dependency in that unit's manifest, so a violation does not compile; the existing <code>workspace-architecture-check</code> lists the allowed edges.</p>
+</section>
+
+<section id="bindings">
+<h2>Where each thing in the Specification lives</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Thing</th><th scope="col">Owner</th><th scope="col">Code unit</th><th scope="col">Shape at the boundary</th><th scope="col">Kept where</th></tr></thead>
+<tbody>
+<tr><td>E1 Machine install</td><td>The Host's commands</td><td><code>switchboard-router-host</code></td><td><code>InstallRoot { user, root_dir }</code></td><td>Files under the install root</td></tr>
+<tr><td>E2 Program</td><td>The Host's commands for registration and deliberate stop; each program for its own lock and health</td><td><code>switchboard-router-host</code>; each program's entry</td><td><code>ProgramDefinition { name, executable, settings_file, socket }</code>; <code>Activation = NotRegistered | Running | EndedByItself | StoppedOnPurpose</code>; <code>Health { version, healthy }</code> on the program's socket</td><td>The service manager's own record of the registration and of the stop. We keep no copy</td></tr>
+<tr><td>E3 Version</td><td>The Host's commands</td><td><code>switchboard-router-host</code></td><td><code>VersionState = Staged | Active | Retired</code>; one folder per version; one pointer to the active one</td><td>The file system</td></tr>
+<tr><td>E4 Caller</td><td>The interface</td><td><code>collaboration-mcp</code></td><td>The actor fields on a tool call, as today; not verified</td><td>Not kept</td></tr>
+<tr><td>E5 Session</td><td>Its controller</td><td><code>switchboard-harness-controller</code></td><td>The existing <code>SessionRef</code>; the existing state tags, with <em>loading</em> and <em>lost</em> added to what inspect reports (main tells them apart inside but does not show them)</td><td>Existing session records, through T7. SQLite through SQLx, as today. No new table or column</td></tr>
+<tr><td>E6 Controller</td><td>The harness controller service</td><td><code>switchboard-harness-controller</code>; its states in <code>switchboard-harness-rules</code></td><td>Session reference plus incarnation (a UUIDv7 per controller, as today). Not visible outside</td><td>In memory</td></tr>
+<tr><td>E7 Request</td><td>Its session's controller</td><td><code>switchboard-harness-controller</code></td><td>The existing commands on <code>SessionCommandPort</code>, keyed by the caller's operation id; the outcome types under T5 below</td><td>Existing request records, through T7</td></tr>
+<tr><td>E8 Harness kind</td><td>The providers unit</td><td><code>switchboard-harness-providers</code></td><td><code>ScopedCapabilities</code>: a set of abilities for one binding and session, read by the controller as data</td><td>Derived at connection</td></tr>
+<tr><td>E9 Code unit</td><td>The workspace</td><td>The manifests; <code>workspace-architecture-check</code></td><td>The dependency graph</td><td>The repository</td></tr>
+<tr><td>E10 Seam</td><td>The Mac Lead; for S3 to Codex, the Schema Lead; for S5, the Central Lead on the far side</td><td>The seam tables below</td><td>A wire protocol (S) or a trait (T)</td><td>This page</td></tr>
+</tbody>
+</table>
+</div>
+<p>Showing <em>loading</em> and <em>lost</em> at inspect adds two values to an answer callers already read. It adds no stored field. It is the one visible change to an existing answer in this work.</p>
+</section>
+
+<section id="seams">
+<h2>The seams</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Seam</th><th scope="col">Between, and who owns each side</th><th scope="col">Contract and its home</th><th scope="col">May cross</th><th scope="col">Never crosses, and what stops it</th></tr></thead>
+<tbody>
+<tr><td>S0</td><td>The AgentStudio gateway → its daemon. Both sides AgentStudio's</td><td>Theirs</td><td>Theirs</td><td>Not this work</td></tr>
+<tr><td>S1</td><td>Callers (theirs) → interface (ours)</td><td>MCP tool calls over HTTP, on the owner-only socket and on loopback. The tool definitions in <code>collaboration-mcp</code></td><td>Tool calls and results in the Router's own types; a session's events as notifications</td><td>A vendor format; a database row. The interface's unit cannot import the units that hold them</td></tr>
+<tr><td>S2</td><td>Service manager (the machine's) and Host commands (ours) → each program (ours)</td><td><code>ServiceRegistration</code>, from a <code>ProgramDefinition</code>; health and version on the program's own socket</td><td>Register, start, stop; healthy, version</td><td>A setting passed by a starter; a handle or pipe; anything about a session. R3's check</td></tr>
+<tr><td>S3</td><td>Harness providers (ours; Codex's the Schema Lead's) → agent programs (the vendors')</td><td>Each vendor's protocol, as generated in <code>vendor-protocol</code></td><td>Vendor messages</td><td>The Router's own types. Only the providers unit imports <code>vendor-protocol</code></td></tr>
+<tr><td>S4</td><td>Agent programs → harness provider proxy (ours)</td><td>HTTP, unchanged</td><td>Model requests</td><td>Unchanged</td></tr>
+<tr><td>S5</td><td>Session program (ours) → central (the Central Lead's)</td><td>The link, as the messages milestone and the seam inventory say</td><td>Messages, wakes, board calls, approval requests</td><td>Not designed here</td></tr>
+<tr><td>T1</td><td>Interface and delivery → harness controller</td><td><code>SessionCommandPort</code> (exists)</td><td>Requests and typed outcomes</td><td>A provider's name; a vendor type. The build</td></tr>
+<tr><td>T2</td><td>Interface → session events</td><td><code>AuthorizedSessionViews</code></td><td>History, then events in order, with gaps and restarts marked</td><td>Same</td></tr>
+<tr><td>T3</td><td>Harness controller and interface → interactions</td><td><code>SessionInteractions</code></td><td>A waiting request; its answer. In this work the only answer is a refusal</td><td>A decision made on this machine. R20's check</td></tr>
+<tr><td>T4</td><td>Interface → harness controller</td><td><code>SessionModelCatalog</code></td><td>A session reference; its models and the effort each offers</td><td>Same as T1</td></tr>
+<tr><td>T5</td><td>Harness controller → harness providers</td><td>The provider interface, declared in the controller's unit, implemented in the providers' unit</td><td>Below</td><td>A vendor type; a provider's name in the controller. The controller cannot import the providers</td></tr>
+<tr><td>T6</td><td>Harness controller → session events</td><td><code>SessionEventSink</code></td><td>What is now true of a session</td><td>Same as T1</td></tr>
+<tr><td>T7</td><td>Harness controller → session store</td><td><code>SessionStore</code></td><td>Session and request records as the Router's own types</td><td>SQL. The controller has no database dependency</td></tr>
+<tr><td>T8</td><td>The entry → every service that waits</td><td>The one injected clock (exists)</td><td>Now; a deadline</td><td>A wall-clock read. No unit but the entry constructs the real clock</td></tr>
+</tbody>
+</table>
+</div>
+<ex-code id="t5" label="T5, the provider interface, in the Schema Lead's shape (names not final)" lang="rust"><script type="text/plain">
+/// Declared in switchboard-harness-controller; the entry injects the implementations.
+trait HarnessProvider: Send + Sync {
+    fn open(&self, request: OpenRequest) -> BoxFuture<'_, Result<OpenedSession, OpenFailure>>;
+    fn inspect(&self, target: ScopedTarget) -> BoxFuture<'_, Inspection>;            // sends nothing that changes the harness
+    fn model_catalog(&self, scope: CatalogScope) -> BoxFuture<'_, CatalogResult>;
+    fn reconcile(&self, attempt: AttemptEvidence) -> BoxFuture<'_, Reconciliation>;  // sends nothing that changes the harness
+}
+trait HarnessSessionHandle: Send + Sync {
+    fn send(&self, input: SessionInput) -> BoxFuture<'_, SendOutcome>;
+    fn cancel(&self, target: ExactCancelTarget) -> BoxFuture<'_, CancelOutcome>;
+    fn apply(&self, setting: SettingRequest) -> BoxFuture<'_, SettingOutcome>;
+    fn answer(&self, answer: ScopedInteractionAnswer) -> BoxFuture<'_, AnswerSubmission>;
+    fn release(&self, request: ReleaseSession) -> BoxFuture<'_, ProviderRelease>;    // not "close": close is the controller's
+}
+struct OpenedSession {
+    target: SessionRef, binding: BindingIdentity, generation: BindingGeneration,
+    capabilities: ScopedCapabilities,       // what this binding and session offer
+    facts: ScopedFactReceiver,              // ordered facts; snapshot, then live
+    handle: Box<dyn HarnessSessionHandle>,
+}
+enum OpenRequest     { Create(AuthorizedSetup), Reopen(AuthorizedStoredSession) }
+enum SessionInput    { ProviderSelected { input: Input }, ExactSteer { input: Input, expected_turn: TurnRef }, Queue { input: Input, correlation: InputId } }
+enum SendOutcome     { Accepted(AcceptedInput), Refused(UnsentCause), Unknown(AttemptEvidence) }
+enum AcceptedInput   { ProviderSelected(NativeInputReceipt), ExactSteer(ExactTurnReceipt), Queued(ScopedQueueReceipt) }
+enum Reconciliation  { ExactPositive(ScopedEvidence), StillUnknown(AttemptEvidence) }
+enum ProviderRelease { ObservedReleased(ScopedEvidence), NotRequired, Refused(ScopedRefusal), Unknown(AttemptEvidence) }
+enum AnswerSubmission { Submitted(ScopedCallback), NotSent(ScopedRefusal), Unknown(AttemptEvidence) }
+enum FeedObservation { Fact(ScopedSequencedFact), Gap(ScopedGap), BindingRetired(BindingGeneration) }
+
+/// The controller's own answer to a close request. Not part of T5.
+enum RouterCloseOutcome {
+    DurableClosed(CommittedClose),           // saved through T7
+    StoreRefused(CloseStoreFailure),         // definitely not saved
+    StoreOutcomeUnknown(CloseStoreEvidence),
+    ProviderRefusedLive(ScopedRefusal),      // Claude and Cursor today; never a Codex veto
+}
+</script></ex-code>
+<p>What each call maps to in Codex, and what the generated schema must still cover, is the Schema Lead's chapter and his deliverable (DEL-02). Whether this one interface also fits Claude and Cursor without an escape hatch, and carries the per-message "written to the session" signal the messages milestone needs, is not yet checked line by line (<a href="../2026-11-harness-contract/moved-records.html#A6">A6</a>).</p>
+<ex-code id="registration" label="S2, the registration interface (names not final)" lang="rust"><script type="text/plain">
+/// Plain data, the same on every system. Nothing here mentions launchd or systemd.
+struct ProgramDefinition { name: ProgramName, executable: PathBuf, settings_file: PathBuf, socket: PathBuf }
+
+/// One implementation per system: launchd now, systemd later, and a recording one for checks.
+trait ServiceRegistration {
+    fn register(&self, program: &ProgramDefinition) -> Result<(), RegistrationFailure>;   // starts at login, restarts after it ends by itself
+    fn unregister(&self, program: &ProgramName) -> Result<(), RegistrationFailure>;
+    fn start(&self, program: &ProgramName) -> Result<(), RegistrationFailure>;            // clears a deliberate stop
+    fn stop(&self, program: &ProgramName) -> Result<(), RegistrationFailure>;             // a deliberate stop: stays stopped across a login
+    fn observed(&self, program: &ProgramName) -> Activation;                              // read from the service manager, never from memory
+}
+</script></ex-code>
+<p>On a Mac the implementation writes one launchd agent per program for the installing user, set to run at login and to restart when the process ends. A deliberate stop uses launchd's own persistent "disabled" mark for that agent, so the record of the stop is launchd's and survives a login. That launchd keeps this mark across logins, and that an agent can be installed this way over SSH with the Keychain available, are to be confirmed on the second Mac before the plan relies on them; that test is owed.</p>
+</section>
+
+<section id="paths">
+<h2>One request, from caller to agent program and back</h2>
+<ex-mermaid id="path-pic" label="A prompt, in the design. Each arrow is a numbered seam" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant D as Caller
+  participant F as Interface
+  participant C as Controller
+  participant S as Session store
+  participant H as Provider
+  participant P as Agent program
+  D->>F: S1 tool call, prompt
+  F->>C: T1 prompt, with the way of sending
+  C->>S: T7 save: this request may be sent
+  S-->>C: saved
+  C->>H: T5 send
+  H->>P: S3 vendor message
+  P-->>H: accepted
+  H-->>C: Accepted
+  C->>S: T7 save the outcome
+  C-->>F: typed outcome
+  F-->>D: S1 tool result
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Edge</th><th scope="col">Today, at main</th><th scope="col">Design</th></tr></thead>
+<tbody>
+<tr><td>Interface to a Codex session</td><td>Interface → <code>ConversationClient</code> → <code>codex-acp.sock</code> → <code>codex-acp-adapter</code> → app-server (<code>collaboration-mcp/src/mcp_server/carrier_tools.rs:40</code>)</td><td>Interface → T1 → controller → T5 → Codex provider → app-server</td></tr>
+<tr><td>Interface to a Claude or Cursor session</td><td>Interface → the application → the Host's supervisor → the session's owner</td><td>The same route as Codex</td></tr>
+<tr><td>Watching a Codex session</td><td>Through the pass-through socket</td><td>Codex provider reports facts → controller → T6 → session events → T2 → interface</td></tr>
+<tr><td>Who saves a request's record</td><td>Two writers under one lock: the Host's supervisor and the owner's saving lane (<code>codex-router-host/src/external_provider_supervisor.rs</code>, <code>session_store_lane.rs</code>)</td><td>The controller's unit only, through T7. Both writers move into it and keep their one lock and their order</td></tr>
+<tr><td>Queue on a Codex with no queue</td><td>Changed to steer (<code>collaboration-runtime/src/native_message_dispatch.rs:212</code>)</td><td>Refused, naming steer and wait</td></tr>
+<tr><td>Who starts the agent program</td><td>The Host</td><td>The provider, inside the session program</td></tr>
+<tr><td>How an agent reaches the interface</td><td>The provider gives it the interface's loopback address (<code>codex-router-host/src/provider_startup_composition.rs:177</code>)</td><td>Unchanged; the provider gets the address from the entry</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="failure-of-controller">
+<h2>When a controller fails</h2>
+<p>This is R35. Main already does it, in code that sits in the Host. The design moves that code into the controller's unit and changes none of its behaviour.</p>
+<ex-mermaid id="replace-pic" label="Replacing a failed controller" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant O as Failed controller (incarnation 1)
+  participant R as Registry
+  participant L as Saving lane
+  participant N as Replacement (incarnation 2)
+  participant C as Caller
+  O--xR: its task ends with an error
+  R->>R: is incarnation 1 still the registered one? if not, stop here
+  R->>O: revoke what it could still send
+  R->>L: queue: what 1 was allowed to save, then clean-up of unsent marks, then a barrier
+  R->>N: register incarnation 2
+  L-->>C: each held input: "not sent" if it never left, "possibly applied" if it did
+  O--xN: a late result from 1 is refused by address
+  N->>L: its first read comes after the barrier
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">At main</th><th scope="col">In the design</th></tr></thead>
+<tbody>
+<tr><td>Replace only if still registered</td><td><code>codex-router-host/src/session_owner_registry.rs:243</code></td><td><code>switchboard-harness-controller</code>; declared as a state machine (below)</td></tr>
+<tr><td>Not sent or possibly applied</td><td><code>codex-router-host/src/session_owner_door_recovery.rs:84</code></td><td><code>switchboard-harness-controller</code></td></tr>
+<tr><td>A late result is refused</td><td>The address check in <code>provider-session-machines/src/session_owner/owner_reducer.rs:36</code></td><td><code>switchboard-harness-rules</code></td></tr>
+<tr><td>Old saves, clean-up, barrier, then the replacement</td><td><code>codex-router-host/src/session_store_lane.rs:486</code></td><td><code>switchboard-harness-controller</code>; declared as a state machine (below)</td></tr>
+</tbody>
+</table>
+</div>
+<p>Two gaps exist at main and stay as they are in this work; they are logged, not built. If the controller's own task panics rather than returning an error, nothing replaces it. And requests it held that are not inputs are dropped without a typed answer. Both are in the list of things the Specification does not promise.</p>
+</section>
+
+<section id="states">
+<h2>The state machines</h2>
+<ex-mermaid id="program-states" label="A program's activation" data-width="canvas"><script type="text/plain">
+flowchart LR
+  nr["Not registered"] -->|"install"| rn["Running"]
+  rn -->|"its process ends"| eb["Ended by itself"]
+  eb -->|"the service manager starts it"| rn
+  rn -->|"stop command"| sp["Stopped on purpose"]
+  sp -->|"start command"| rn
+  sp -->|"login: nothing happens"| sp
+  rn -->|"uninstall"| nr
+  sp -->|"uninstall"| nr
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Lifecycle</th><th scope="col">At main</th><th scope="col">In the design</th><th scope="col">A generated test must reject</th></tr></thead>
+<tbody>
+<tr><td>The six session machines: run, turn, setting, input cell, waiting line, queued input</td><td>Declared, in <code>provider-session-machines</code></td><td>Declared, in <code>switchboard-harness-rules</code>, unchanged</td><td>As today: a turn ending twice; two inputs in flight in one cell; a send after close</td></tr>
+<tr><td>Operation record, binding uncertainty, write custody</td><td>Declared, in the Host</td><td>Declared, in <code>switchboard-harness-rules</code>, unchanged</td><td>As today: two final records for one operation; custody ended with a write open</td></tr>
+<tr><td>Idle cache warming</td><td>Declared, in the Host</td><td>Declared, in <code>switchboard-harness-rules</code>, unchanged</td><td>As today: a warming send outside its window</td></tr>
+<tr><td>Controller registry</td><td>Ordinary code in the Host</td><td><strong>Declared in this work</strong>, because R35 rests on it</td><td>Two controllers for one session; a replaced controller landing a save</td></tr>
+<tr><td>Saving lane: queue and barrier</td><td>Ordinary code in the Host</td><td><strong>Declared in this work</strong>, for the same reason</td><td>A hand-over overtaking a save; a failed final save dropping an uncertainty hold</td></tr>
+<tr><td>A program's activation</td><td>Does not exist</td><td><strong>New, declared</strong>, in <code>switchboard-router-host</code></td><td>Running after a stop command without a start; a version change on restart</td></tr>
+<tr><td>A version</td><td>Does not exist as a machine</td><td><strong>New, declared</strong>, in <code>switchboard-router-host</code></td><td>Active reached by putting a version in place</td></tr>
+<tr><td>Queue plan; callback claim; the controller's mailbox, completions and timers; tool ownership; the event stream's receive, gap and restart</td><td>Ordinary code or pure functions, some with generated tests</td><td>Moved unchanged, <strong>not declared in this work</strong>. The session-control design's list of what to declare still stands for them</td><td>Their existing tests</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="interface">
+<h2>What the interface gains before the old interface goes</h2>
+<p>This is R34 and <a href="../2026-11-mac-cutover/index.html#D18">D18</a>. At main the interface has no tool for any of the four; the app-server-shaped interface is the only place they exist.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Ability</th><th scope="col">Goes through</th><th scope="col">Answer</th></tr></thead>
+<tbody>
+<tr><td>List a Claude session's skills and commands</td><td>S1 → T4-like read on the controller → T5 <code>inspect</code></td><td>Each entry marked skill or command; "none" told apart from "could not be read"</td></tr>
+<tr><td>Invoke a skill as a skill</td><td>S1 → T1 → T5 <code>send</code></td><td>The same three outcomes as any input</td></tr>
+<tr><td>Answer a folder-trust question</td><td>S1 → T3 → T5 <code>answer</code></td><td>Submitted, not sent, or unknown</td></tr>
+<tr><td>Set effort for the current model</td><td>S1 → T1 → T5 <code>apply</code>, checked against T4's offer</td><td>Applied and confirmed; refused because the model does not offer it; or unknown, which holds prompts (R36)</td></tr>
+</tbody>
+</table>
+</div>
+<p>The refusal for a session that does not exist (R33) is made in the controller's unit at T1, before any controller is looked up, from the session store's answer; the interface passes it on unchanged.</p>
+</section>
+
+<section id="failure">
+<h2>When things go wrong</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Fault</th><th scope="col">Who notices</th><th scope="col">What happens</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><td>A program's process ends</td><td>The service manager</td><td>It is started again on the active version. Sessions are not loaded until asked for, as today</td><td>R2, R5</td></tr>
+<tr><td>An agent program exits mid-turn, or goes silent</td><td>Its provider; the controller's deadline on the injected clock</td><td>A fact to the controller; held requests answered by what was sent; the session can be reopened</td><td>R15, R19</td></tr>
+<tr><td>A malformed vendor message</td><td>The provider, when translating</td><td>A diagnostic fact; it can neither grant anything nor count as success</td><td>R15</td></tr>
+<tr><td>The connection drops after a possible send</td><td>The provider</td><td><code>Unknown</code> with evidence; nothing resent; <code>reconcile</code> may settle it from positive evidence only</td><td>R19</td></tr>
+<tr><td>A controller fails</td><td>The registry</td><td>The section above</td><td>R35</td></tr>
+<tr><td>A save fails or its result is lost</td><td>The saving lane</td><td>The answer says not saved, or unknown; the hold on the session stays</td><td>R16, R19</td></tr>
+<tr><td>Central cannot be reached</td><td>The link</td><td>Board calls fail with that reason. Session tools are unaffected</td><td>R9</td></tr>
+<tr><td>A paired Codex client acts in a managed session</td><td>The Codex provider, from Codex's reports</td><td>Recorded as observed; handling sits in one place in the Codex provider so that switching Remote Control off removes it</td><td>R25</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="trace">
+<h2>Every rule, and where it is built and seen</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">Built in</th><th scope="col">Through</th><th scope="col">Where it can be seen</th></tr></thead>
+<tbody>
+<tr><td>R1, R2</td><td>Host commands; the launchd implementation</td><td>S2</td><td>Each program's health socket; the service manager's own listing</td></tr>
+<tr><td>R3, R8</td><td>Each program's entry</td><td>Settings files; S2</td><td>Starting each program by hand; a recording <code>ServiceRegistration</code></td></tr>
+<tr><td>R4</td><td>Host commands</td><td>None</td><td>The process list</td></tr>
+<tr><td>R5, R6</td><td>Host commands</td><td>Version folders; the upgrade command</td><td>Each program's reported version; process ids before and after</td></tr>
+<tr><td>R7</td><td>Host commands</td><td><code>observed</code>; health socket</td><td>The command's output against the processes present</td></tr>
+<tr><td>R9, R11, R12</td><td>Interface; the entry</td><td>S1</td><td>What the session program listens on; each refusal at S1</td></tr>
+<tr><td>R10</td><td>Command-line tool</td><td>None</td><td>Its command list</td></tr>
+<tr><td>R13</td><td>Session events</td><td>T5 facts, T6, T2</td><td>Notifications at S1</td></tr>
+<tr><td>R14, R19</td><td>Controller</td><td>T1, T7, T5</td><td>Outcomes at S1; records through T7; messages at S3</td></tr>
+<tr><td>R15</td><td>Controller</td><td>T5 facts; T8</td><td>Outcomes at S1 after each fault</td></tr>
+<tr><td>R16</td><td>Controller; Codex provider</td><td>T1 close; T7; T5 <code>release</code></td><td>The close answer and later refusals at S1</td></tr>
+<tr><td>R17, R18</td><td>Controller; each provider</td><td><code>ScopedCapabilities</code>; T5 <code>SessionInput</code></td><td>The refusal at S1; the message, or none, at S3</td></tr>
+<tr><td>R20</td><td>Codex provider; interactions</td><td>T3; T5 <code>answer</code></td><td>The reply at S3; no approval at S1</td></tr>
+<tr><td>R21</td><td>Rules unit; controller unit; host unit</td><td>The state machine library</td><td>The declared machines and their generated tests</td></tr>
+<tr><td>R22, R26</td><td>Controller; providers</td><td>T5</td><td>Outcomes at S1 per harness kind</td></tr>
+<tr><td>R23, R24, R27, R28, R29, R30, R31</td><td>The workspace</td><td>Manifests; the schema generator; <code>workspace-architecture-check</code></td><td>The build</td></tr>
+<tr><td>R25</td><td>Codex provider; controller</td><td>T5 facts</td><td>The session's state at S1; records through T7</td></tr>
+<tr><td>R32</td><td>Each owner above, for what it takes over</td><td>S1; T1 to T7</td><td>The existing journeys, run unchanged at S1</td></tr>
+<tr><td>R33</td><td>Controller unit, at T1</td><td>T7 read</td><td>The refusal at S1; unchanged records</td></tr>
+<tr><td>R34</td><td>Interface; controller; Claude provider</td><td>S1; T1, T3, T4; T5</td><td>Each of the four at S1 on a real Claude session</td></tr>
+<tr><td>R35</td><td>Controller unit</td><td>The registry; the saving lane</td><td>Answers at S1 against messages at S3, across a replacement</td></tr>
+<tr><td>R36</td><td>Controller</td><td>T5 <code>apply</code>; T1</td><td>Whether the next prompt reaches S3</td></tr>
+<tr><td>R37</td><td>Named, not built</td><td>S1</td><td>The interface's tools still answering after the old interfaces go</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="cutover">
+<h2>Getting from today to this, without a broken middle</h2>
+<p>The Router you are running stays on its released version throughout. Each step leaves main able to run every journey that still exists at that step.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Deliverable</th><th scope="col">What moves</th><th scope="col">What makes it safe</th></tr></thead>
+<tbody>
+<tr><td><a href="index.html#DEL-01">DEL-01</a></td><td>Divide <code>collaboration-runtime</code>; pull the controller, its failure handling, the rules, events and store out of the Host and into their units, behaviour unchanged; turn on the build rules</td><td>The existing tests pass unchanged; the dependency graph is the proof</td></tr>
+<tr><td><a href="../2026-11-harness-contract/moved-records.html#DEL-02">DEL-02</a></td><td>Codex behind T5. The interface stops reaching Codex through an old interface</td><td>The Schema Lead's proof against a real pinned Codex</td></tr>
+<tr><td><a href="../2026-11-mac-cutover/index.html#DEL-03">DEL-03</a></td><td>The interface's four new abilities and the no-such-session refusal</td><td>R33's and R34's checks</td></tr>
+<tr><td><a href="../2026-11-mac-cutover/index.html#DEL-04">DEL-04</a></td><td>Delete the three client interfaces, both bridge commands, the launches through the pass-through, the advertised native channel and the Tailscale exposure</td><td>Nothing inside uses them after DEL-02 and DEL-03; R9, R10 and R12's checks</td></tr>
+<tr><td><a href="../2026-11-mac-cutover/index.html#DEL-05">DEL-05</a></td><td>Each program stands alone: settings from files, its own lock, a health socket. Then <code>ServiceRegistration</code>, launchd, and the commands. The Host stops being a running program</td><td>R1 to R8's checks on a debug install</td></tr>
+<tr><td>After all five</td><td>The switch from the released Router to this one</td><td>Yours to call, with the agreed words</td></tr>
+</tbody>
+</table>
+</div>
+<p>The Mac's half of the message path is <a href="../2026-11-messages/index.html#DEL-02">DEL-02 of the messages milestone</a>. Its code goes into <code>collaboration-service</code> and <code>switchboard-session-store</code> as named above. Whether it may be built and proven before DEL-05 is <a href="index.html#D20">D20</a>, which is yours.</p>
+</section>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,2 @@
+{"run":"/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round6/native/runs/switch-reverted-phone-50k-ec05jy","cell":"switch-reverted","profile":"phone","size":"50k","result":{"first":33,"firstView":"cached","current":936,"falsePane":false,"falseFrames":0,"refused":0,"staleEffects":0,"cost":{"kind":"cost","at":1796449191755,"ms":301.015042,"rows":20,"bodyBytes":51200,"serializedBytes":52579,"fileBytes":61440,"prior":false}},"loadStart":17.90576171875,"loadEnd":17.90576171875,"exit":"kill"}
+exit 0

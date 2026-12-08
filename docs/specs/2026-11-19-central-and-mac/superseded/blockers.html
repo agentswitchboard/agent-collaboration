@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>What is blocking the Lead</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>What is blocking the Lead</h1>
+    <p>Superseded on 20 November 2026. Kept for the record. <a href="../overview.html">Start from the overview.</a></p>
+    <p>Updated 20 November 2026, early morning.</p>
+
+    <ex-callout title="One decision is open; building is not blocked" tone="tldr">
+      <p>Two of the four deletions merged overnight. One decision waits for you, <a href="../deliverables/05-06-messages-across-the-link/message-shown.html">how central learns a message was shown</a>; only the design pages for the Mac's new side wait on it.</p>
+    </ex-callout>
+
+    <ex-mermaid id="chain" label="Where the work is"><script type="text/plain">
+flowchart TB
+  a[Delete wakes: MERGED] --> b[Delete boards: MERGED]
+  b --> c[Delete old mail: MAPPING]
+  c --> d[Delete the journal]
+  d --> e[Mac's new side: DESIGNING]
+  e --> f[PROOF: two-Mac message]
+  class a,b slot6
+  class c slot2
+  class d slot3
+  class e slot1
+  class f slot6
+</script></ex-mermaid>
+
+    <h2 id="doing">What is happening now</h2>
+    <ul>
+      <li><strong>Deleting local wakes and schedules:</strong> merged to main as pull request 312 and finished. Its live check passed the same night on a debug Router: a real Luna prompt, a live approval answered by the approver session, and a local message.</li>
+      <li><strong>Deleting boards and replication:</strong> merged to main as pull request 313 on 20 November, after two review rounds and two verification passes, with a live check on a debug Router.</li>
+      <li><strong>Deleting the whole old message store:</strong> a Sol mapper is listing what goes and what must keep working. The Lead then rules on its questions and agrees three points with the Mac Lead before a builder starts.</li>
+      <li><strong>The Mac's new side:</strong> its design waits on one decision of yours: <a href="../deliverables/05-06-messages-across-the-link/message-shown.html">how central learns a message was shown</a>.</li>
+    </ul>
+
+    <h2 id="waiting-on-others">Waiting on other Leads, not on you</h2>
+    <ex-markdown id="others-table" label="Other lanes"><script type="text/markdown">
+| What | Who | Effect |
+| --- | --- | --- |
+| The sessions pull request (291) merging | Mac Lead; some days away | None: the deletions now go to main first, and the Mac Lead merges main into 291 |
+| Session states and the event when one changes | Mac Lead | Needed for the notice rule; a contract went to them |
+| Creating a session with central's go-ahead; what a session's secret is checked at | Mac Lead | Needed for the session design, which is after the first proof unless you say otherwise |
+| Staging sign-in | Sign-in Lead; not this week | The first two-Mac proof does not wait: it runs through a central you run yourself |
+</script></ex-markdown>
+
+    <h2 id="cleared">Cleared on 19 November</h2>
+    <ex-markdown id="cleared-table" label="Cleared"><script type="text/markdown">
+| Blocker | Your answer |
+| --- | --- |
+| Where builds and tests run | "Where test run do whatever works. Sunbook is fine too don't be blocked by this." |
+| Wait for pull request 291 or go first | "Do whatever is expedient for you." |
+| Approvals while the old Mac store comes out | "B. Delete all of it now." |
+| Design choices for the Mac's new side | Sessions: Router sessions only, registered with central as they are created. Idle sessions: the notice begins a turn in any Idle session. A message not shown within 15 minutes expires and the sender is told |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

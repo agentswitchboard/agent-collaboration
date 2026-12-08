@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The Mac cutover: one interface, the old Mac retired</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a></p>
+    <h1>The Mac cutover: one interface, the old Mac retired</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <ul>
+    <li>No requirements page yet; this project comes after the projects numbered 1.</li>
+    <li>No specification page yet; this project comes after the projects numbered 1.</li>
+    <li>No program design page yet; this project comes after the projects numbered 1.</li>
+    <li>No verification design page yet; this project comes after the projects numbered 1.</li>
+  </ul>
+  <p>What this project has is on this page.</p>
+</ex-callout>
+    <p>One interface does everything the old ones did, and the old interfaces, the old identities and the Tailscale exposure are gone.</p>
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+    <h2 id="from-link-and-mac-core">From link-and-mac-core</h2>
+    <h3>U1 · K1 · One id names a Router install, kept in the Router's database</h3>
+<p data-design-record="U1"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 378, 385): "there should be no v4 ever"; "why is it machine id and service id why not just one?"; "i specifically said no more new json files"</p>
+<p>One id names a Router install, everywhere, and it is a UUIDv7 kept in the Router's database.</p>
+    <h3>U2 · K1 · A session is addressed by machine and session only</h3>
+<p data-design-record="U2"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 384): "why we need endpoint with central"</p>
+<p>A session is addressed by machine and session only. An agent may leave the machine out for a session on its own Mac.</p>
+    <h3>U11 · K5 · Separated Mac databases: dedicated credentials.sqlite, queues-only core DB, every core table prefixed</h3>
+<p data-design-record="U11"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 210, 7, 233) and refined by <code>initiative/D110</code> (2026-12-04): encrypted Central auth material (<code>machine_identity</code> + universal <code>session_credentials</code>) lives exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code>; <code>machine_local.sqlite</code> (the core database) holds delivery queues only with zero auth secrets; <code>provider-operations.sqlite</code> holds session metadata/ops only with zero auth secrets; no per-project databases; every core table carries a prefix naming its concern.</p>
+    <h3>U12 · K1 · A cutover, not an upgrade</h3>
+<p data-design-record="U12"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 378, 21): "we not doing an upgrade this is a cut over man"; "we dont need to migrate"</p>
+<p>This is a cutover, not an upgrade: a fresh identity, old Router state backed up and not read.</p>
+    <h3>U15 · K5 · The old Mac storage is deleted before the new is built</h3>
+<p data-design-record="U15"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 19 Nov chat): "its delete first because we not release and updating until we are ready"</p>
+<p>The old Mac storage this replaces is deleted before the new is built.</p>
+    <h3>R44 · One machine id per Router install</h3>
+<p data-design-record="R44"></p>
+
+<p>A Router install has exactly one machine id, a UUIDv7. It survives restarts. No other id names the install anywhere a caller or central can see. (<a href="#U1">U1</a>)</p>
+    <h3>R45 · A new Router mints its id and reads no old identity</h3>
+<p data-design-record="R45"></p>
+
+<p>A Router that has no machine id creates one on first start and reads no earlier identity file or old Router state. (<a href="#U12">U12</a>)</p>
+    <h3>R46 · An address is a machine id plus a session id</h3>
+<p data-design-record="R46"></p>
+
+<p>An address is a machine id plus a session id. A caller may give only a session id to mean "on my own Mac". (<a href="#U2">U2</a>)</p>
+    <h3>R47 · An unknown or doubly-known session is refused for good</h3>
+<p data-design-record="R47"></p>
+
+<p>A recipient Router that cannot find the session id among its sessions, or finds it under more than one provider, refuses the message for good with that reason, and the sender is told. (<a href="#U2">U2</a>, <a href="../2026-11-messages/index.html#U8">U8</a>)</p>
+    <h3>R24 · Five M2 database files on a Mac after the cutover (dedicated credentials.sqlite per D110)</h3>
+<p data-design-record="R24"></p>
+
+<p>Per <code>initiative/D110</code> (2026-12-04), an M2 Mac holds five database files with strict separation: dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (<code>machine_identity</code> + universal <code>session_credentials</code>), <code>machine_local.sqlite</code> (outbox/inbox delivery queues only, zero secrets), <code>provider-operations.sqlite</code> (ACP metadata/ops only, zero secrets), <code>provider-proxy.sqlite</code> (model proxy), and <code>agent-proxy-ui.sqlite</code> (UI preferences) — with M3 session content stored separately as a sixth DB plus log files holding zero auth secrets. (<a href="#U11">U11</a>, <a href="#U15">U15</a>)</p>
+    <h3>R25 · Every core table is prefixed with its concern</h3>
+<p data-design-record="R25"></p>
+
+<p>Every table in the core database has a name beginning with its concern. (<a href="#U11">U11</a>)</p>
+    <h3>V1 · Identity and addressing</h3>
+<p data-design-record="V1"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>rule R44: One machine id per Router install</td><td>Every surface that shows an install's id shows the same value across a restart; no surface shows a second id or a v4</td></tr><tr><td>rule R45: A new Router mints its id and reads no old identity</td><td>Start a Router beside old identity files: its id is new and the old files are unread and unchanged</td></tr><tr><td>rule R46: An address is a machine id plus a session id</td><td>A send to (machine, session) and a send to (local, session) on the same Mac reach the same session</td></tr><tr><td>rule R47: An unknown or doubly-known session is refused for good</td><td>A send to an unknown session and a send to a doubly-known session each end as refused with the matching reason</td></tr></tbody></table></div>
+    <h3 id="DEL-01">DEL-01 · K1 · One machine identity and the session address</h3>
+<ex-callout title="Built, with one departure from your decisions" tone="risk">
+<p><strong>Read from main on 24 November 2026</strong> (commit <code>5835d9a86</code>; source only, nothing run). The machine ID in the database, the enroll command, and the state machines for the enrollment row, device sign-in, saving an approval, renewal, retirement and the store's worker are on main.</p>
+<p><strong>What goes against what you decided, and what needs fixing:</strong></p>
+<ul>
+<li><strong>Old identity is still read.</strong> You decided a clean start and one ID per Router install (19 and 22 November). The new ID is minted in the database without the old files, but Host start-up still loads the older identity files and builds a second, separate service ID (<code>startup_composition.rs:137</code>, checked by the Lead). <strong>Fix:</strong> Host start-up stops reading the old identity files, and nothing outside the Mac sees an ID other than the one machine ID.</li>
+</ul>
+</ex-callout>
+<p>The Mac Lead ports this from the link branch (its machine identity table and contract). The owner chose the database on 22 November.</p>
+    <h3 id="DEL-12">DEL-05 · K5 · Separated Mac databases, prefixed core tables, old storage deleted</h3>
+<p><strong>Updated per <code>initiative/D110</code> (2026-12-04):</strong> candidate PR #429 (merged at <code>f559c0e06</code>) deleted <code>session-registry.sqlite</code>. Under <code>initiative/D110</code>, <code>machine_identity</code> (including <code>enrollment_sealed</code>) and universal <code>session_credentials</code> move exclusively into dedicated <code>chmod 0600</code> <code>credentials.sqlite</code>, leaving <code>machine_local.sqlite</code> queues-only (outbox + inbox, zero secrets) and making the M2 fresh-install directory target five DB files (<code>credentials.sqlite</code>, <code>machine_local.sqlite</code>, <code>provider-operations.sqlite</code>, <code>provider-proxy.sqlite</code>, <code>agent-proxy-ui.sqlite</code>; M3 event-log DB separate). Evidence for registry deletion: <a href="../../work-logs/2026-11-24/pr-429-registry-deletion/4-verification.md">the verification</a>.</p>
+<ex-callout title="Built, with one remaining departure from your decisions" tone="risk">
+<p><strong>Read from main on 24 November 2026</strong> (commit <code>5835d9a86</code>; source only, nothing run) and updated for <code>initiative/D110</code> (4 December 2026): <code>machine_local.sqlite</code> keeps outbox and inbox queues while <code>machine_identity</code> + <code>session_credentials</code> move into dedicated <code>chmod 0600</code> <code>credentials.sqlite</code>.</p>
+<p><strong>What goes against what you decided, and what needs fixing:</strong></p>
+<ul>
+<li><strong>Session registry deletion resolved:</strong> <code>session-registry.sqlite</code> and its reader were deleted in PR #429 (merged at <code>f559c0e06</code>, 24 November 2026).</li>
+<li><strong>Two 60-day constants.</strong> You said on 21 November to make 60 one common constant in code. The inbox and the outbox each define their own (<code>inbox_store.rs:20</code>, <code>outbox_store.rs:109</code>, checked by the Lead). <strong>Fix:</strong> one shared constant.</li>
+</ul>
+</ex-callout>
+<p>The Mac Lead's. The cutover itself is not designed or built now, by the owner's word of 22 November; what this fixes is where the new tables live and how they are named.</p>
+<p><strong>Recorded in the typed files on 24 November:</strong> the tasks that are built, per deliverable, at commit <code>5835d9a86</code>: 2 of 4 for DEL-01, 2 of 8 for DEL-02, 6 of 6 for DEL-03, 3 of 3 for DEL-04, 2 of 3 for DEL-05. They come from the builder's reading, which gives a file and line for each; the Lead checked ten of them in the code. No check is recorded as passed: no test on main performs any of the planned checks in full. Nothing is recorded as accepted.</p>
+<p>The full reading behind these notes, row by row with file and line: <a href="../2026-11-link-and-mac-core/evidence/2026-11-24-built-against-your-decisions.md">what is built against your decisions</a> (60 items: 30 match, 20 not built yet, 10 rows against a decision, 4 with no decision of yours).</p>
+    <h2 id="from-mac-side">From mac-side</h2>
+    <section id="why">
+<h2>What exists today</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Thing</th><th scope="col">In the protocol crate</th><th scope="col">In the board's crate</th><th scope="col">Same?</th></tr></thead>
+<tbody>
+<tr><td>The Router's id</td><td><code>UuidIdentity</code>, a general "canonical UUID text" type that is also used for other things (the Host's run, an observer)</td><td><code>ServiceId</code></td><td>Same accepted values: 36 characters of lowercase UUID text, any version. Different Rust checks that agree</td></tr>
+<tr><td>Endpoint name</td><td><code>EndpointId</code></td><td><code>EndpointId</code></td><td>Same rule: a lowercase letter, then lowercase letters, digits or hyphens, at most 64</td></tr>
+<tr><td>Session id</td><td><code>SessionId</code></td><td><code>SessionId</code></td><td>Same rule: 1 to 4096 bytes of text with no zero byte</td></tr>
+<tr><td>Router and endpoint together</td><td><code>EndpointRef</code></td><td><code>SessionEndpointRef</code></td><td>Same JSON</td></tr>
+<tr><td>Where a session is</td><td><code>SessionRef</code></td><td><code>SessionRef</code></td><td>Same JSON. A test on main reads one JSON value as both and compares the bytes written back, over every UUID version and the length limits</td></tr>
+</tbody>
+</table>
+</div>
+<p>Three things differ between the two sets, and each needs a decision because one type cannot be two ways at once:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Difference</th><th scope="col">Protocol crate</th><th scope="col">Board's crate</th></tr></thead>
+<tbody>
+<tr><td>The name each type has in the published shapes</td><td><code>UuidIdentity</code>, <code>EndpointRef</code></td><td><code>ServiceId</code>, <code>SessionEndpointRef</code></td></tr>
+<tr><td>What the published shape says about length</td><td>Only the pattern, for the Router's id and the endpoint name</td><td>Minimum and maximum length as well</td></tr>
+<tr><td>The words in the refusal of a bad value</td><td>"invalid UUID", "invalid endpoint ID", "invalid session ID"</td><td>The field's name and what it must be, for example "endpointId must start with a lowercase letter and contain only lowercase letters, digits, or hyphens"</td></tr>
+</tbody>
+</table>
+</div>
+<p>The two sets are converted into each other in about a dozen places: between the interface and the event hub, the hub and the store, the old interfaces and the controller. Two of those turn the value into JSON and read it back. Each conversion can fail at run time, though no caller can cause it to.</p>
+<p>Central has a third type called <code>SessionRef</code>, which is a different thing: a machine and a session id, with no endpoint. It is central's and stays apart. The Central Lead is renaming it to "session address" on his side.</p>
+<p><strong>The rule this deliverable delivers (R41).</strong> On the Mac, the Router's id, an endpoint name, a session id, the Router-and-endpoint pair and a session's address are each one Rust type, in the crate <code>switchboard-ids</code>, which holds types and their checks, uses none of our other crates, reads no clock and cannot make a new value. Every value accepted or refused today is accepted or refused the same way, and the JSON written is the same. What changes for a reader of the published shapes or of a refusal is exactly what the table below lists.</p>
+<p data-design-record="R41"></p>
+
+</section>
+    <section id="proof">
+<h2>How we will know it holds (V8)</h2>
+<p data-design-record="V8"></p>
+
+<p>Nothing below has been run.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What must be true</th><th scope="col">Proven by</th><th scope="col">The wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>The same values are accepted and refused</td><td>Before the change, a list of inputs is run through both old sets and the outcome of each is written down: every UUID version and variant, the all-zero and all-f values, upper case, wrong length, misplaced hyphens; endpoint names at 1, 64 and 65 characters and with each forbidden character; session ids at 1, 4096 and 4097 bytes, with multi-byte text and with a zero byte; and whole addresses with a field missing, a field added, and a number where an id should be. After the change, the one type gives the written-down outcome for every input. If the two old sets ever disagree in that list, that is found before anything is cut</td><td>A merged check that accepts upper case, or refuses a version the old ones took</td></tr>
+<tr><td>The JSON written is the same</td><td>Real results of the interface's tools and real board records that contain addresses, saved before the change, are read and written back after it, byte for byte</td><td>A field renamed or reordered in the move</td></tr>
+<tr><td>The published shapes change only as listed</td><td>The shapes are captured after DEL-08 has landed and before this change: for each interface tool its request, its result, its refusal and its notifications; the manifest; the command-line outputs; the board's tools; the fleet and central shape files. From each capture the expected shape after the change is prepared separately, by applying the table to it, with the exact places taken from the capture. After the change each generated shape must equal its expected one. That fails if something changed that the table does not name, and also if something the table names did not change. The Host's run still pointing at <code>UuidIdentity</code>, and a tool that named both old sets now having one definition, are in the expected shapes</td><td>A rename applied everywhere, which would also rename the Host's run; a description dropped; a shape file nobody regenerated, which would still equal its old self</td></tr>
+<tr><td>The refusal changes only in its words</td><td>For each of the three identifiers, a malformed value sent to a real interface tool. The text copy of the refusal is read as the object it is and must equal the structured copy. Both are compared with the reply captured before the change: only the message differs, it differs in both, and it is the new wording. The command-line paths that print their own wording print the same as before</td><td>A refusal that changed kind, or a malformed value that is now accepted</td></tr>
+<tr><td>The conversions are gone</td><td>A test that uses the real signatures: it takes the session address out of an interface request and hands the same value to the hub's attach and to the store's lookup, with no change of type. Three small programs that must not compile, each importing one of the five types from where it used to be: the protocol crate, the board's crate, and the event crate's re-export. The tests that covered a failed conversion are listed with what replaces each. A conversion that is merely redundant, such as writing an address to JSON and reading it back into the same type, compiles; finding those is the reviewer's job at each of the dozen sites</td><td>A second address type kept under another name; the old type still reachable by an old path</td></tr>
+<tr><td>The crate holds types only</td><td>The closed dependency comparison with an empty list for it, shown refusing a made-up graph in which it uses the board's crate. The check of what a crate reaches through libraries, shown refusing it with the UUID library's clock feature, an async runtime, and a database library. It is built by itself outside the workspace, and for central's target, <code>wasm32-unknown-unknown</code>, as central's crates take it. These checks show what the crate may reach; they cannot show that its code never reads a clock through the standard library, and that is held by the crate having no function that makes a value, which is reviewed</td><td>A crate that can make an id from the clock, or that only builds inside the workspace</td></tr>
+<tr><td>Nothing else changed</td><td>The names of the test cases per crate and per feature before and after, compared; all pass. One journey on the debug Router, Claude on Haiku: create, prompt and watch, then stop the Host, start it on the same root and see the session listed as saved, so that an address written before the change of process is read back and matched after it</td><td>A test lost in the import change</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+    <h2 id="cut">What is built now, and what is held</h2>
+<p data-design-record="V12"></p>
+
+<p>From the confirmation review. The left column needs no decision that is still open; each row on the right names the decision it waits for.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Built now, privately</th><th scope="col">Held, and the decision it waits for</th></tr></thead>
+<tbody>
+<tr><td>The pair, the Router's run and the approval request id, used as they are. One new id, <code>SessionOperationId</code>, in central's identifier crate: a checked UUIDv7 that cannot be made there</td><td>Ids for a turn, an item and a call. A turn and an item are made by the Router on some paths and by the harness on others; either the Router gives every one its own id and keeps the harness's private, or the type says which kind it is. A call id has no maker yet. Mine to decide, with the Schema Lead</td></tr>
+<tr><td><code>LoadRequest</code> and <code>LoadQuery</code>: two separate strict requests, each exactly a pair and an operation id</td><td>The answers: <code>LoadResult</code>, <code>LoadOutcome</code> and their reasons. Undecided: what a query answers when no attempt is kept or the record is gone after a restart; a failure known after work started, which is neither "nothing started" nor "uncertain"; and what "completed" reports as watchable, history and setup</td></tr>
+<tr><td><code>HistoryEpoch</code> and <code>IssuedPosition</code> (decimal text, exact, no leading zero), <code>FrameOrdinal</code> (positive, bounded, never wraps), <code>Continuation</code> over the pair and the Router's run, and <code>WatchStart</code> with one target</td><td><code>WatchEnd</code>'s exact list of reasons, for the next part. Its shape and the paging promise are now decided (<a href="../2026-11-mac-side/del-11-read-slice.html#paging">below</a>, <a href="../2026-11-mac-side/index.html#D37">D37</a>)</td></tr>
+<tr><td>For the crates added: what each may depend on, checked by kind and by feature, with fixed examples of the exact text on the wire</td><td><code>InspectResult</code>, <code>WatchRecord</code>, the pending view and the waiting-for-approval answer: the approval system's types. The export, the client taking it up, and serving</td></tr>
+</tbody>
+</table>
+</div>
+<p>A position that reads correctly proves nothing about where it came from: an old one is refused later by the Router that issued it, not by the type.</p>
+    <h2 id="read-rules">Reading a session: three rules</h2>
+<p data-design-record="R43"></p>
+
+<p>These decide what the first client shows, so they are fixed before any type is written.</p>
+<ex-callout title="How a client is admitted: through the approval system, with no interim rule" tone="decision">
+<p>You decided on 22 November (<a href="../2026-11-mac-side/decision-read-slice-admission.html#mac-cutover/D34">D34</a>): "Just build the approval system or some part to fit. Please don't do shortcuts" and "Build the whole thing". So opening your local socket admits nobody by itself. The socket, the claim of who is calling and the proof are three separate things; a caller with no proof gets no view of a session and starts nothing, and what needs your say goes through the approval system. The Router keeps the result of checking a caller to itself: it is never written into a reply or an event, and it cannot be built from a claim. The Router serves these requests to a real client only after the whole approval system is done with central and sessions exist in central. An earlier version of this page said the first client would be admitted "the way the CLI is today"; that was the interim rule you rejected.</p>
+</ex-callout>
+<ex-callout title="Watching never creates or loads a session" tone="note">
+<p>Inspect says which of three a bound session is: ready to watch, saved but not loaded, or unavailable with a reason. Watching a session that is saved but not loaded returns that fact and does nothing to the agent program. If the client wants it loaded it asks for a load, which is a separate request that is admitted on its own. The load request and its result ship with the read slice, because after a restart every session is saved but not loaded.</p>
+</ex-callout>
+<ex-callout title="One point in time for history, live events and what is waiting for an answer" tone="note">
+<p>A watch fixes one point: the kept history up to it, the live events after it, and the approvals and questions pending at it. An answer recorded before that point hides the older request even if the event saying so is late. An answer after it clears the request in live order, or, if that cannot be delivered, ends the view so the client attaches again. Until the approval authority can supply the pending list at that point, the watch says "pending approvals are unavailable"; history may show that a request was made, never as something to answer.</p>
+<p><strong>Two different lists, kept apart</strong> (corrected with the Central Lead on 22 November). Requests this session has been asked to decide come from central and are shown with what is asked. "This session is itself waiting for an approval" is the Mac's own fact, read from the Mac, and is shown as a status only: that it is waiting and since when, never the content of what was asked, which only the people and sessions asked to decide may see.</p>
+</ex-callout>
+    <h2 id="order">What is built, in order</h2>
+<p data-design-record="V10"></p>
+
+<ex-trace id="build-order" label="Each step is usable on its own">
+<details open><summary>1 · Agree the entities and who decides each</summary><p>This page, with the Central Lead and Phase 2. Settled with the Central Lead on 22 November: central commits the answer to approvals and questions alike. Still open with it: the shared enrollment and actor identifiers.</p></details>
+<details open><summary>2 · The read slice</summary><p>The pair; the claim, proof and admitted caller; versioned requests and replies for inspect, load and watch under <a href="#read-rules">the three reading rules</a>, with the typed records above; the published schema and examples. A position in a stream is tied to the session, the Host run and the history it was issued from, so a restart or a reset makes an old position invalid. Proof: the Phase 2 client attaches to a freshly registered session, shows its history, then one new event with exactly one end-of-history marker, and reattaches or starts again without creating a session. A session that is saved but not loaded is reported as that and left alone. A caller that is refused sees nothing. The three-part address is refused.</p></details>
+<details><summary>3 · Create, settings, prompt and exact interrupt</summary><p>Each as a closed request and result, with an operation id the caller holds first. Part-done create, a stale model at both checks, an unsettled setting, and a refused stale interrupt with no effect on the next turn, each on the real path that can prove it.</p></details>
+<details><summary>4 · Approval answers and create launches</summary><p>Only once the deciding authority for each exists. Two clients, an answer landing before and after a watch begins, and a launch withdrawn while work is being admitted.</p></details>
+</ex-trace>
+    <h3>D1 · The machine's service manager starts our programs</h3>
+<p data-design-record="D1"></p>
+
+    <p>Owner, 21 November 2026, choosing: "B · The system's launcher starts it". launchd on a Mac starts each program and brings one back after a crash; nothing of ours is their parent. <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-decisions.html">The structural choices</a>.</p>
+    <h3>D2 · The Host is commands, launches nothing and holds no logic</h3>
+<p data-design-record="D2"></p>
+
+    <p>Owner, 21 November 2026: "i dont what this to laukch subprocess it shodu be cotnorling staritn pcoess" and "your lauchd is good for now then host is a cli". <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-plan.html#svc-host">The plan: Host commands</a>.</p>
+    <h3>D3 · Mac now, Linux later, nothing about start-up hardcoded</h3>
+<p data-design-record="D3"></p>
+
+    <p>Owner, 21 November 2026: "mac is current goal.  linux later delvirable butw e wild o it later.  point is make srue to use traits and dont hardcode thigns for startup and servcie boot etc". <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-decisions.html">The structural choices</a>.</p>
+    <h3>D4 · What happens after a program stops</h3>
+<p data-design-record="D4"></p>
+
+    <p>Owner, 21 November 2026, to three recommendations: "yes to all 3 your reocmmand let smvoe forwrd". A crash comes back on the same version; a deliberate stop stays stopped, including across a login; switching version is an explicit command that needs the agreed words on production. <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11e-router-structure/requirements.html#D48">Requirements, D48</a>.</p>
+    <h3>D5 · One easy install command; how the program reaches a machine is open</h3>
+<p data-design-record="D5"></p>
+
+    <p>Owner, 21 November 2026: "Im open to diffrent ways to isntall the program whatever it is.  it needs to krun on some startup after isntall" and "that sa helper we can do later.  for just some transprot then isntall with easy cli eveyrhting we need." <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11e-router-structure/requirements.html">Requirements</a>.</p>
+    <h3>D6 · One interface, which the daemon may use like the CLI</h3>
+<p data-design-record="D6"></p>
+
+    <p>Owner, 21 November 2026: "it mgiht use the mcp endpiotns too via the socket like cli." and, choosing: "The same as the CLI: anything your account may do on this Mac (recommended)". Connecting the daemon is not this work. <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-open-questions.html">Your answers to the eight questions</a>.</p>
+    <h3>D8 · The Router side exposes nothing over Tailscale</h3>
+<p data-design-record="D8"></p>
+
+    <p>Owner, 21 November 2026: "we dont need this anymroe with central." Central is what is reached from outside. <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-plan.html#wire-seams">The plan: seams between processes</a>.</p>
+    <h3>D10 · The names</h3>
+<p data-design-record="D10"></p>
+
+    <p>Owner, 21 November 2026: "switchboard-router-cli and switchboard-router-host"; "call this harness provider proxy"; choosing: "Crates now; installed names in one later release of their own (recommended)". The session program is switchboard-router, which you accepted when I proposed it. <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-plan.html#crates">The plan: crates</a>.</p>
+    <h3>D18 · Claude's skills, commands and folder trust at the MCP interface join this work</h3>
+<p data-design-record="D18"></p>
+
+    <p>The Mac Lead's call, 21 November 2026, for you to overturn if you want it in Phase 2 instead. The app-server-shaped interface is being retired, and for Claude's skills and commands it is the only place that lists them today; the MCP interface has no tool for them, for invoking a skill as a skill, for folder trust or for effort bound to a model. So the MCP interface gains those before the old interface goes. <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/old-client-doors.html">The old client interfaces</a>.</p>
+    <h3>D29 · The Mac side builds its types first, from your entities (Lead, 22 November)</h3>
+<p data-design-record="D29"></p>
+
+    <p>You said on 22 November: "the types are necessary to build well. How do you build well if you don't have types?" I had put the types crate on hold and moved other code first, and my own entity list was mostly structure. The order is now: the entities from your 18 November design (Session, Turn, Client attachment, Approval or question, Capability and effective setting, Operation outcome, TUI launch) with the session's name and the machine from the sessions milestone; then the types, in crates that hold types only; then the traits; then implementations and moves. In parallel, one message between two freshly enrolled Macs on today's code. The order is my call as Lead and follows an independent audit of my work against your designs; the carrier and ledger extraction planned for DEL-07 waits.</p>
+    <h3>A1 · Start-up on a Mac means the owner logging in</h3>
+<p data-design-record="A1"></p>
+
+    <p>Confirmed by the owner, 21 November 2026: "yes to now, i do want mac to come unattended can be later." The programs are registered for the logged-in user, because the Keychain items they read belong to the login session. A Mac that comes up with nobody logged in is wanted, and is later work of its own.</p>
+    <h3>A2 · The same as the CLI removes no existing check</h3>
+<p data-design-record="A2"></p>
+
+    <p>Confirmed from source at main, 21 November. It removes no check because the interface identifies no caller: a call is admitted by reaching the socket or the loopback address, then checked for shape, target and operation id. The actor named in a request is a claim the Router does not verify until the session secret of A7 exists.</p>
+    <h3>A7 · Closed/superseded for M2 Goal #1 by initiative/D113: Hop 1 per-session MCP proof + Central-authenticated intake ship before prod cutover</h3>
+<p data-design-record="A7"></p>
+
+    <p><strong>Closed/superseded by owner ruling <code>initiative/D113</code> (4 December 2026):</strong> Session caller identity is no longer parked past cutover. Before production Central cutover and Homebrew <code>v0.1.180</code>, M2 Goal #1 requires Hop 1 per-session MCP Bearer/stdio proof on the Mac, Hop 2 Central <code>secret_hash</code> verification, Central-authenticated <code>create_admitted()</code> start intake, and 100% Central Approvals (zero local-socket bypass), with encrypted session secrets stored strictly in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (<code>initiative/D110</code>). Historical note: on 16 November 2026 this mechanism was originally parked as a future feature.</p>
+    <h3>A8 · The Mac's session address keeps three parts and old values stay readable (refuted)</h3>
+<p data-design-record="A8"></p>
+
+    <p>My first design for DEL-09 rested on this: five address types, the three-part form kept, and proof that every old value still parses. You ruled it out on 22 November (<a href="../2026-11-mac-side/decision-session-name.html#sessions/D28">D28</a>, and the project's cut-over decision): a session is named by machine id and session id, and nothing old is read. DEL-09 as written is withdrawn and stays blocked in the delivery record. It will not be redesigned as a deliverable of its own: the pair you decided already exists as one type in central's identifier crate, and the Mac takes it up in the read slice (<a href="#DEL-11">DEL-11</a>).</p>
+    <h3 id="DEL-11">DEL-11 · The read slice: inspect, load and watch a session through types-only crates (Stage 1)</h3>
+    <p><strong>First in the order now</strong> (<a href="#D29">D29</a>). Three crates that hold types only: the session's name shared with central, what a client sends and receives to inspect, load and watch a session, and the records of a watch, plus the published schema, serialized examples, and isolated consumer build (<code>V12</code>). Stage 1 types and schema publication stay independent of Stage 2 serving so the TUI cutover can run on recorded turns first.</p>
+    <h3 id="DEL-15">DEL-15 · The read slice serving: serve inspect, load and watch on <code>/mcp/session</code> after M2 admission (Stage 2b)</h3>
+    <p>Strictly gated on <code>DEL-11</code>, <code>session-stream/DEL-14</code> (hub watch port), <code>sessions/DEL-03</code> (live-session admission switch), and <code>approvals/DEL-08</code> (whole approval system accepted on each host) per <code>mac-cutover/D34</code> and <code>initiative/D104</code> Option A. Serves the new session shapes on <code>/mcp/session</code> over the accepted hub watch port, refuses the three-part address everywhere, and proves endpoint serving directly via an admitted <code>/mcp/session</code> caller (<code>V10</code>) ahead of downstream <code>daemon-gateway-tui/DEL-02</code> (which owns the mandatory real Phase 2 TUI + <code>agentstudio-daemon</code> live journey in <code>daemon-gateway-tui/V2</code>).</p>
+    <h3 id="DEL-03">DEL-03 · One interface that does everything the old ones did</h3>
+    <p>The interface calls the controller through its interfaces, refuses a session that does not exist, and gains Claude's skills, commands, folder trust and effort. Waits on DEL-06.</p>
+    <h3 id="DEL-04">DEL-04 · The old client interfaces and the Tailscale exposure removed</h3>
+    <p>Waits on DEL-02 and DEL-03, so nothing a caller uses today is taken away before its replacement works. The crate collaboration-runtime ceases to exist here, when its last job, the old interfaces, is gone.</p>
+    <h3 id="DEL-05">DEL-05 · Two programs the service manager starts, and the Host as commands</h3>
+    <p>switchboard-router, the service registration interface with its launchd implementation, and the install, status and upgrade commands. Waits on DEL-06.</p>
+    <h3 id="DEL-14">DEL-14 · Three MCP endpoints (<code>/mcp/session</code>, <code>/mcp/coordination</code>, <code>/mcp/workspace</code>) and thin domain port crates (pulled into M1)</h3>
+    <p>Pulled into Milestone 1 on 28 November 2026 (Review <code>84ee4b49</code>, Option 3B, <a href="../../work-logs/worklog-2026-11-28.html#mac-cutover-D35">D35</a>): one Router process serves three isolated stateless MCP endpoints under <code>ServiceManifest</code> v4 (legacy <code>/mcp</code> returns 404) while <code>agent-collaboration</code> stays one unified CLI; extracts <code>central-tool-port</code>, <code>switchboard-coordination-ports</code>, and <code>switchboard-workspace-ports</code>, detaches <code>switchboard-message-system</code> and <code>REAL_TEST_DEV</code> from <code>collaboration-protocol</code>, tightens <code>request_status</code> on <code>/mcp/workspace</code> to require <code>workspaceId</code>, and updates all 8 host, client, provider, and inventory seams.</p>
+    <p data-design-record="R48"></p>
+    <p data-design-record="V14"></p>
+    <p>The Mac's half of the message path is <a href="../2026-11-messages/index.html#DEL-02">DEL-02 of the messages milestone</a> and is not repeated here.</p>
+    <p><strong>Found on 25 November 2026:</strong> one commit of the notice fix (merged as pull request 438, <a href="../2026-11-messages/index.html#DEL-04">link and Mac core DEL-03</a>) was green on GitHub with 21 focused tests passing, and would have stopped every notice to a Claude session the Router runs: it read the harness's "no login" report as logged out. Only the live run on staging showed it.</p>
+    <h3>N1 · After one install the programs run, and come back by themselves</h3>
+<p data-design-record="N1"></p>
+
+<p>You said: "Im open to diffrent ways to isntall the program whatever it is.  it needs to krun on some startup after isntall". After one install command, the Router side runs at start-up and returns after a crash without anyone acting, and a program you stopped stays stopped. <strong>Why:</strong> so a Mac can be left alone, and so nothing of ours has to stay up to keep the rest up. Required.</p>
+    <section id="run">
+<h2>RUN · It starts by itself and stays up</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What must be true</th><th scope="col">A wrong build would</th><th scope="col">Decided by</th></tr></thead>
+<tbody>
+<tr><td><strong>R1</strong>
+<p data-design-record="R1"></p>
+</td><td>When the install command has finished without error, both programs are running, and they are running again after the next login of the installing user with no command given, unless one was stopped on purpose (R2)</td><td>Need a command or an open terminal after a restart</td><td>After install, and after a logout and login, both programs answer healthy with no command run in between</td></tr>
+<tr><td><strong>R2</strong>
+<p data-design-record="R2"></p>
+</td><td>A program whose process ends without a stop command is running again without any action by us and without any other program of ours running. A program stopped by the stop command is not started again by a crash, a login or any other command than start</td><td>Stay down after a crash; or come back after a deliberate stop, at once or at the next login</td><td>End the process from outside: it answers healthy again. Stop it by command, log out and in: it is not running. Start it: it runs</td></tr>
+<tr><td><strong>R3</strong>
+<p data-design-record="R3"></p>
+</td><td>Each program runs correctly when started by anything, given only its settings files, with no other program of ours running. It takes no required setting from whatever started it</td><td>Fail to start, or behave differently, unless a particular starter launched it</td><td>Start each program by hand, alone, in either order: it answers healthy and does its work</td></tr>
+<tr><td><strong>R4</strong>
+<p data-design-record="R4"></p>
+</td><td>After install, the only long-running processes of ours are the two programs and the agent programs the session program started. The install, status, start, stop and upgrade commands each do their work and exit</td><td>Leave a third program of ours running to watch the others</td><td>List our processes after each command returns</td></tr>
+<tr><td><strong>R5</strong>
+<p data-design-record="R5"></p>
+</td><td>Putting a version in place never changes which version runs. A program that is started again after its process ended runs the version that was active before</td><td>Come back on a newer version after a crash</td><td>Put a newer version in place, end a program's process, ask its version: it is the earlier one</td></tr>
+<tr><td><strong>R6</strong>
+<p data-design-record="R6"></p>
+</td><td>The active version changes only by the upgrade command, and a running program is stopped or restarted only by a command that says so. On the production install such a command is refused unless given with the agreed words in AGENTS.md</td><td>Restart or replace a program as a side effect of install, upgrade or status</td><td>Run every command without the agreed words on a production install: no program's process changes</td></tr>
+<tr><td><strong>R7</strong>
+<p data-design-record="R7"></p>
+</td><td>The status command reports for each program which of E2's four states it is in, its version, and whether it answers healthy; then exits. It changes nothing</td><td>Report from memory; show a deliberate stop as a crash; or need a running program of ours to answer</td><td>Compare its report with the processes and versions present, in each state of E2</td></tr>
+<tr><td><strong>R8</strong>
+<p data-design-record="R8"></p>
+</td><td>A program behaves the same whichever system registered and started it</td><td>Work only under the Mac's service manager</td><td>R3's check; and the same commands run against a second, recording implementation of service registration make the same calls</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+    <section id="interface">
+<h2>DOOR · One way in</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What must be true</th><th scope="col">A wrong build would</th><th scope="col">Decided by</th></tr></thead>
+<tbody>
+<tr><td><strong>R9</strong>
+<p data-design-record="R9"></p>
+</td><td>One Router serves three isolated stateless MCP endpoints (<code>/mcp/session</code>, <code>/mcp/coordination</code>, <code>/mcp/workspace</code> per 13 Nov R17 and <code>ServiceManifest</code> v4; legacy <code>/mcp</code> returns 404) on the owner-only socket and loopback, while <code>agent-collaboration</code> stays one unified CLI routing each command group to its owning endpoint. While central is unreachable, no new session requests are served (sessions Q3), while an already-active agent turn continues without stalling (initiative/D46)</td><td>Keep legacy <code>/mcp</code> open; blur endpoint boundaries; or stall an already-active turn when central drops</td><td>List what our programs listen on; verify legacy <code>/mcp</code> returns 404; drive each command group from the unified CLI on the socket and from an agent on loopback</td></tr>
+<tr><td><strong>R10</strong>
+<p data-design-record="R10"></p>
+</td><td>The commands <code>agent-collaboration native</code> and <code>agent-collaboration acp</code> do not exist, and no command of ours starts a Codex terminal client connected to the Router's Codex</td><td>Still accept those commands</td><td>Run them: the command-line tool says they are not commands</td></tr>
+<tr><td><strong>R11</strong>
+<p data-design-record="R11"></p>
+</td><td>Every call fails closed without caller admission per R43 and D34 (no unauthenticated socket), keeping shape, target, operation-id, and generation checks without the legacy creator or approver copy removed by sessions/D76</td><td>Admit an unauthenticated local caller or rely on the removed local creator/approver copy</td><td>Unauthenticated call refused with no view or side effect; each shape, target, operation-id, and generation refusal sends nothing to an agent program</td></tr>
+<tr><td><strong>R12</strong>
+<p data-design-record="R12"></p>
+</td><td>Nothing of ours accepts a connection from another machine, and no command of ours exposes anything over Tailscale</td><td>Listen on a network address, or keep the exposure command</td><td>List listening addresses; look for the command</td></tr>
+<tr><td><strong>R13</strong>
+<p data-design-record="R13"></p>
+</td><td>A caller watching a session through the interface receives that session's events in order, for every harness kind, Codex included. A gap, or a replacement of the controller, is shown as a gap or a restart of the stream, never as continuous</td><td>Deliver Codex events only by another route; or hide a gap</td><td>Watch one session per harness kind; compare with what the agent program did; force a controller replacement while watching</td></tr>
+<tr><td><strong>R33</strong>
+<p data-design-record="R33"></p>
+</td><td>A request, or a message, for a session this Router does not have is refused at once with an answer that says no such session. Nothing is saved or held for it. A message for a session that exists and is not loaded is held, as the messages milestone says</td><td>Accept and hold something for a session that will never exist</td><td>A request for an id the Router never had: refused, and the saved records are unchanged</td></tr>
+<tr><td><strong>R34</strong>
+<p data-design-record="R34"></p>
+</td><td>Through the interface a caller can: list a Claude session's skills and commands, each marked as one or the other; invoke a skill as a skill; answer a folder-trust question; and set effort to a value the session's current model offers. A value the model does not offer is refused. Until all four work, the app-server-shaped interface is not removed</td><td>Remove the old interface and leave no way to list or invoke a skill</td><td>Each of the four through the interface on a real Claude session; and the old interface still present in a build where any of the four fails</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+    <h3 id="hold-18">From the 18 November design</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Earlier obligation</th><th scope="col">What becomes of it</th></tr></thead>
+<tbody>
+<tr><td>Control real harnesses without a terminal client (its U1, R1)</td><td>Kept. The way in is the interface only</td></tr>
+<tr><td>Claude skills, commands and model-bound effort (its U2, R2)</td><td>Kept as R34. Claude by its SDK comes after this work</td></tr>
+<tr><td>Faults and uncertainty: an unreadable permission grants nothing; never retry a possible send (its R3)</td><td>Kept as R19, R20 and R36</td></tr>
+<tr><td>Tolerance of vendor releases; one generated definition per vendor format (its U3, U4, R4)</td><td>Kept as R23</td></tr>
+<tr><td>The hosted Codex cutover waits for a proven replacement terminal (its R6)</td><td>Replaced by your decision of 21 November: the old interfaces are retired without waiting. What must exist first is R34</td></tr>
+<tr><td>Our terminal client, its placement, its release, its profile (its U5, U7, U8, U9; R5, R7, R8, R9)</td><td>Phase 2. What the Router keeps for it is R37</td></tr>
+<tr><td>The same session from several clients (its U6)</td><td>Kept for callers of the interface. Moving a hosted Codex client across is dropped with the old interfaces</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>R37.</strong> What the Phase 2 terminal client will need from the Router is named and owned, not built here: the answers the interface already gives for sessions, views, questions and the model list; the offers and exact application of settings (R34, R36); and a versioned contract between that client and the Router, refused before any access when the versions do not fit. This work removes nothing the interface needs to provide those. Its owner on the Router side is the Mac Lead until Phase 2 names one.</p>
+<p data-design-record="R37"></p>
+    <ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+  </ex-document>
+</body>
+</html>

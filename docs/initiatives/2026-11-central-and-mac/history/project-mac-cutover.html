@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project · The Mac cutover: one interface, the old Mac retired</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="design-review-2026-11-25.html">The initiative: all eight projects</a> · <a href="recut-2026-11-25.html">Every deliverable, row by row</a> · <a href="../index.html">Your decisions</a></p>
+<h1>Project · The Mac cutover: one interface, the old Mac retired</h1>
+<p>Number 2 in the initiative "Central and the Mac". Written by the Lead, 25 November 2026.</p>
+<p><strong>What it achieves:</strong> One interface does everything the old ones did, and the old interfaces, the old identities and the Tailscale exposure are gone. <strong>What you check:</strong> Every call through the one interface on a fresh install; then a list of what is deleted from main, and the four database files and nothing else on disk.</p>
+<ex-mermaid id="interface-pic" label="When done: one interface in front of the controller, and the old ones gone"><script type="text/plain">
+flowchart TB
+  da["Command line · tools · terminal client"] --> db["One interface"]
+  db --> dc["Session controller"]
+  dd["Old interfaces · old identities<br/>Tailscale exposure<br/>removed"]
+  class dd slot3
+</script></ex-mermaid>
+<h2 id="exists">What exists today</h2>
+<p>The types for inspect, load and watch are on main and nothing serves them. The Host still loads both old identities at start. The session registry database is deleted.</p>
+<p>Every deliverable of this project, with what is on main and what is missing, is on <a href="recut-2026-11-25.html">the row-by-row page</a>.</p>
+<h2 id="decided">Already decided by you</h2>
+<ul>
+<li>The Host holds no logic (21 November).</li>
+</ul>
+<h2 id="questions">Questions to settle before this project starts</h2>
+<p>Each becomes a typed decision, with a picture, before any piece of this project is built.</p>
+<ol>
+<li>What does the terminal client need first? You are talking to its lead; if it needs inspect, load and watch served early, that piece moves forward.</li>
+<li>May I withdraw "one session address in a types-only crate" (Mac side 9)? The pair it wanted already exists on main.</li>
+</ol>
+<p><strong>Kept short on purpose.</strong> This project is numbered 2; its design is written when the number-1 projects it stands on are far enough along.</p>
+</ex-document>
+</body>
+</html>

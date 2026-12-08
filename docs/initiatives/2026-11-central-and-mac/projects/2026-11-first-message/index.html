@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The first message: one message between two Macs, proven once on each host</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">Back to the project</a></p>
+<h1>The first message: one message between two Macs, proven once on each host</h1>
+<p>One design, one accountable Lead (the central Lead). It says what is run, what is observed at each step and through what, what counts as a pass, and what the run does not claim. Written on the night of 21 November 2026. It replaces <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/07-proof-1/proof.html">the proof page of that morning</a>, which an independent review failed on eight points. Reviewed three times the same night by an independent reviewer: five blocking points, then three, then sound with one condition, which is met. What the reviews changed: the reads the Mac's half must offer are now a stated list, the unseen leg cannot pass on a session that could never have been shown the message, a send to a session that does not exist is back in the journey, and the restart and the renewal each say what would have to be seen. Nothing in it has been run, and it cannot be run yet: see <a href="#path">what stands between here and the run</a>.</p>
+
+<ex-callout title="In short" tone="note">
+  <p>A session on one Mac sends a message to a session on another. The second session is shown the notice. The sender reads "seen". A reply comes back and names the message it answers. A message to a session that does not exist is refused by the receiving Mac. Another is sent to a session that is saved but not loaded, its time runs out, the session is then loaded, and the message is never shown. The same journey is run twice: with central and sign-in on Cloudflare, and with both on the second Mac inside your private network. Every piece is the real one, and every claim is read through something the product itself offers. Where the product cannot show a fact, the run does not claim it.</p>
+</ex-callout>
+
+<h2 id="needs">What you asked for</h2>
+<h2 id="path">What stands between here and the run</h2>
+<p>Read from main and from the message unit's branch by a helper on the night of 21 November (<code>tmp/2026-11-19-unravel/reports/first-message-facts.md</code> in the central Lead's worktree; source only, nothing run), and from the Mac Lead's own account.</p>
+<ex-mermaid id="path-picture" data-width="canvas" label="PROPOSED order. Filled boxes are on main; the Mac's half is not designed yet"><script type="text/plain">
+flowchart LR
+  trust[Sign-in trust<br/>on main]
+  mail[Central's half of messages<br/>built, in final checks]
+  login[Machine login<br/>building]
+  signin[Sign-in's device login<br/>Sign-in Lead]
+  name{Your decision:<br/>what names a session}
+  mac[The Mac's half:<br/>link, token, outbox, inbox,<br/>notice, receipts, reads<br/>Mac Lead, not designed]
+  stage[Staging: two pairs<br/>design in review]
+  run([The journey,<br/>once on each host])
+  trust --> login
+  trust --> mail
+  login --> stage
+  mail --> stage
+  signin --> stage
+  name --> mac
+  mail --> mac
+  mac --> run
+  stage --> run
+  class trust slot3
+  class mail,login,signin,stage slot2
+  class name slot6
+  class mac slot1
+  class run slot4
+</script></ex-mermaid>
+<p>The longest branch is the Mac's half. It had no owner until tonight; the Mac Lead has taken it and designs it once you have decided <a href="../2026-11-mac-side/decision-session-name.html">what names a session</a>, because every stored row of it names the Mac by its machine id.</p>
+
+<h2 id="decisions">Decisions</h2>
+<h3 id="D1">D1 · Real code, once</h3>
+<p data-design-record="first-message/D1"></p>
+
+<p>Yours: "proof needs to rkun on real code even if its a subseciotn of the system. we can t spend time verifing things multiple times."</p>
+<h3 id="D2">D2 · Cloudflare and Tokio, the second in the private network</h3>
+<p data-design-record="first-message/D2"></p>
+
+<p>Yours: "we gonna nee dot test tokio and cloduflare. lcoudare is how ill rkun thsi at home and eventukallyd eploy as product for work i nee dotkio"</p>
+<h3 id="D3">D3 · The proof runs on the transient rule</h3>
+<p data-design-record="first-message/D3"></p>
+
+<p>Yours, 21 November: "ok proof betwen is delvirable thst transient /  then yes". It is recorded with its picture as <a href="../2026-11-messages/index.html#D6">messages D6</a>.</p>
+<h2 id="assumptions">What is assumed, and not yet true</h2>
+<aside class="design-item" data-design-item="assumption" data-authority="unknown">
+  <p><strong>A1.</strong> The Mac's half will exist and will offer a person these reads on a real Router: the outbox row of a send with its request id; the inbox row of a delivered message with its stored expiry; the notice written into a session, tied to the message's id; the receipts owed and sent. Today none of it is on main and it is not designed. Owner: the Mac Lead. Until its design names each read, <a href="#journey">the journey's</a> Mac-side observations are requirements on that design, not facts.</p>
+
+<p data-design-record="messages/A3"></p>
+</aside>
+<aside class="design-item" data-design-item="assumption" data-authority="unknown">
+  <p><strong>A2.</strong> The message unit reaches main with the sender's status as read on its branch: Sent, Delivered, Seen, NotSeen, Refused, NotFound. Main today has no "seen".</p>
+
+<p data-design-record="messages/A4"></p>
+</aside>
+<aside class="design-item" data-design-item="assumption" data-authority="unknown">
+  <p><strong>A3.</strong> The unseen leg takes real time. A message's window is fifteen minutes, fixed when central is built, with central's own mark up to seven minutes after it. The run waits; nothing is shortened.</p>
+
+<p data-design-record="messages/A5"></p>
+</aside>
+<aside class="design-item" data-design-item="assumption" data-authority="unknown">
+  <p><strong>A4.</strong> The check that a native build of central holds no test code covers every central crate. Read on main: its list of crates does not yet include the sign-in trust crate added on 21 November, and it scans libraries, not the final program. Both are closed before a proof build is trusted. Closed on 22 November: the check now works its list out from the dependency graph and scans the program that runs (<a href="../2026-11-central-foundation/index.html#DEL-11">central's path, DEL-11</a>, on main). What remains for the run itself is tying each running build to its recorded commit, which V1 names.</p>
+
+<p data-design-record="messages/A6"></p>
+</aside>
+
+<h2 id="rules">The rules of the run</h2>
+<h2 id="journey">The journey</h2>
+<ex-mermaid id="journey-picture" data-width="canvas" label="PROPOSED. One run; the second run is the same against the other pair"><script type="text/plain">
+sequenceDiagram
+  participant You as You, in a browser
+  participant S as Sign-in
+  participant C as Central
+  participant RA as Router on Mac A
+  participant RB as Router on Mac B
+  Note over RA,RB: 1 enroll each Mac, open each link
+  RA->>S: start device login
+  You->>S: sign in, approve the code
+  S->>C: decide the login, then the token
+  S-->>RA: machine credential
+  RA->>C: open the link
+  RB->>C: open the link (after the same for B)
+  Note over RA,RB: 2 one message, seen
+  RA->>C: send to the open session on B
+  C->>RB: offer, with the time left
+  RB->>C: receipts: delivered, seen
+  RA->>C: status?
+  C-->>RA: seen
+  Note over RA,RB: 3 a reply that names the message
+  RB->>C: send to the session on A, in reply to it
+  C->>RA: offer
+  Note over RA,RB: 4 a session that does not exist
+  RA->>C: send to an id B does not have
+  C->>RB: offer
+  RB->>C: receipt: refused, unknown session
+  Note over RA,RB: 5 one message never shown
+  RA->>C: send to a saved session on B that is not loaded
+  C->>RB: offer, with the time left
+  RB->>C: receipt: delivered, waiting
+  Note over RA,C: during the wait: renew,<br/>then a request past the old end time
+  Note over RB: expiry passes, session loaded:<br/>nothing written for the expired one
+  RB->>C: receipt: not seen
+  RA->>C: status?
+  C-->>RA: not seen
+  Note over RB: 6 stop B with a seen receipt owed,<br/>reopen: it is sent and retired
+</script></ex-mermaid>
+<p>This table is the list of reads the run needs. The rows marked for the Mac Lead are requirements on the design of the Mac's half: what a person must be able to read on a real Router, with no test code. How the Router offers each read, what it is called and how it is stored are the Mac Lead's.</p>
+<table>
+  <thead><tr><th>Step</th><th>What is read</th><th>Through what</th><th>Whose</th><th>Exists today</th></tr></thead>
+  <tbody>
+    <tr id="obs-org"><td>Before</td><td>This run's organization was made by the real sign-in, and central holds its stamp</td><td>Sign-in's own result of provisioning it, and the stamp digest central returns to sign-in for the same organization, matching what sign-in recorded. Identifiers and digests only</td><td>Sign-in Lead names its side; central</td><td>Central's part is on main. Sign-in's reads: to be named by the Sign-in Lead</td></tr>
+    <tr id="obs-enroll"><td>1</td><td>Two different machines were each approved by you and each issued a token</td><td>For each Mac: sign-in's approval request (machine, approver, request id) with central's reply (the enrollment id); central's grant to sign-in (machine and enrollment); the welcome on that Router's link (machine and central's time); the owner's change records listing the enrollment. Taken together, per Mac; none alone</td><td>Central, Sign-in Lead</td><td>Being built: machine login</td></tr>
+    <tr id="obs-credential"><td>1</td><td>Each proof Router holds its own credential, for the same machine and enrollment, and its link is the connection the welcome was read on</td><td>A read on the Router that shows the machine and enrollment of the saved credential and the live connection's identity, and never the secret</td><td>Mac Lead</td><td>No: A1</td></tr>
+    <tr id="obs-send"><td>2, 3</td><td>One accepted id is seen for the send</td><td>The session's send and its result; the sender Router's outbox row with the request id; central's answer with the message id; the sender's status of its own request id. If the outbox row is gone before it is looked at, a read on the Router that still shows the send was saved there before it was sent, with its request id and the accepted id. Central's status of the request does not show that: it would read the same if the Router had sent without saving</td><td>Central; Mac Lead for the session's send, the row and the mapping</td><td>Central: in the message unit. The rest: A1</td></tr>
+    <tr id="obs-inbox"><td>2, 3</td><td>The message reached the other Mac and was saved with its expiry</td><td>The recipient Router's saved inbox row for that message id, with its arrival and stored expiry. A countdown shown without a saved row does not count</td><td>Mac Lead</td><td>No: A1</td></tr>
+    <tr id="obs-notice"><td>2, 3</td><td>The notice was written into the session, for that message, once, and the session can read the body</td><td>The Router's record of the completed write for that message id, with its time; the notice in the session's event stream over a covered stretch; the session reading the unique body through its inbox tool</td><td>Mac Lead</td><td>A bounded event stream exists on main for local use; the rest: A1</td></tr>
+    <tr id="obs-seen"><td>2, 3</td><td>The sender reads "seen", with its time, for that message id; the reply's sender reads it for the reply</td><td>The sending session's message-status request</td><td>Central</td><td>In the message unit: A2</td></tr>
+    <tr id="obs-reply"><td>3</td><td>The reply names the first message</td><td>The addressed session reading the reply's own body and its "in reply to", equal to the first message's id</td><td>Mac Lead; central carries the field</td><td>Central: in the message unit. Read: A1</td></tr>
+    <tr id="obs-unknown"><td>4</td><td>A message to a session that does not exist is accepted by central and refused by the Mac</td><td>Central's answer with an id; the recipient Router's saved row ended as refused, with nothing left pending and no notice; the sender's status "refused, unknown session" for that id</td><td>Central; Mac Lead</td><td>Central: in the message unit. Mac: A1</td></tr>
+    <tr id="obs-unseen"><td>5</td><td>The message waited on Mac B past its stored expiry; the session was then loaded and could be shown a message; nothing was written for the expired one, and the session cannot list or read it</td><td>The inbox row, waiting, with arrival and expiry; the session's state before and after loading; an ordinary message delivered to it after loading; its event stream over a covered stretch spanning the loading; the Router's "not seen" with its reason; the session's inbox list and read by id</td><td>Mac Lead</td><td>Main can tell unloaded, idle and closed apart and can load a session; the rest: A1</td></tr>
+    <tr id="obs-notseen"><td>5</td><td>The sender reads "not seen" with the reason, in the end, in either order; and its Router has received one outcome with its own id, tied to the original message and request, of the kind that matches what central recorded first</td><td>The sending session's message-status request; the outcome as the sender's Router received it</td><td>Central; Mac Lead for reading the outcome on the Router</td><td>Central: in the message unit. The outcome on the Mac: A1</td></tr>
+    <tr id="obs-renew"><td>5, during the wait</td><td>The renewed end time was in force</td><td>On one connection: the starting end time, the renewal's later end time, central's clock, all without secrets; then the sender's message status asked anew between the two times and answered by central</td><td>Central; Mac Lead for the three reads and for showing the answer was not remembered</td><td>Central: on main. The reads: A1</td></tr>
+    <tr id="obs-restart"><td>6</td><td>Only where its point can be witnessed (D7): the receipt that was owed before the stop is replayed after it and retired only as R8 says (the whole reply frame, with "recorded" at its position); one notice; the sender reads "seen"</td><td>The Router's owed receipts before the stop, naming the message and "seen"; after reopening, that receipt sent on the new link with central's answer for it, then retired; the session's stream covered across the restart; the sender's status</td><td>Mac Lead; central</td><td>No: A1</td></tr>
+  </tbody>
+</table>
+
+<h3 id="not-claimed">What the run does not claim, and what does</h3>
+<table>
+  <thead><tr><th>Fact</th><th>Why the run cannot show it</th><th>What shows it instead</th></tr></thead>
+  <tbody>
+    <tr id="nc-rows"><td>Exactly one stored row for a send, and at most one outcome for a message</td><td>No product request counts them</td><td>The message unit's permanent tests on both hosts, which read the store directly; in the run, one accepted id and one status are consistent with it and prove no more</td></tr>
+    <tr id="nc-enroll"><td>Each machine has exactly one current enrollment</td><td>No product request returns the rows</td><td>The schema's unique index and machine login's permanent tests; in the run, two grants and two welcomes</td></tr>
+    <tr id="nc-race"><td>A notice whose write had already begun when the expiry passed</td><td>A real run cannot place that instant</td><td>The contract's guard-removal test on the Mac's half</td></tr>
+    <tr id="nc-crash"><td>Nothing is lost if a Router dies in the middle of a write</td><td>The contract allows "unknown" there and promises no retry</td><td>Not claimed by anyone; the contract says so</td></tr>
+    <tr id="nc-central-restart"><td>Central on Cloudflare restarting</td><td>The platform decides when</td><td>The host's permanent tests. Central on Tokio: only under D7</td></tr>
+    <tr id="nc-rest"><td>Workspaces, boards, wakes, schedules, notices in windows</td><td>Not on the first path</td><td>Their own milestones. Their code on the path (the alarm's query) runs and must be final</td></tr>
+  </tbody>
+</table>
+
+<h2 id="checks">The checks</h2>
+<h2 id="delivery">Deliverables</h2>
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+</ex-document>
+</body>
+</html>

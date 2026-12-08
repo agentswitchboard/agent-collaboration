@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M2b · Multi-Person Workspaces (Parallel after M2 · D116, D119–D123, D126) — Central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="demistify-reader-page" content="ex-milestone-overview:M2b"></head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <h1>M2b · Multi-Person Workspaces (Parallel after M2 · D116, D119–D123, D126) — Central and the Mac</h1><div><p><strong>Outcome &amp; Proof of Done (<code>initiative/D106</code>, <code>D116</code>, <code>D119</code>–<code>D123</code>, <code>D126</code>):</strong> M2b adds Central-owned human workspace membership (<code>workspace_members</code>) and <code>D92</code> enforcement. <code>D116</code> retains audited creator enrollment and the Org Owner's explicit workspace join (historically superseding <code>D28</code>). <code>D123</code> makes <code>workspace_manager</code> and <code>workspace_operator</code> the active workspace presets, reserving <code>workspace_member</code> in the typed enum and specification for future Board and Workspace Bot access without Machines. One Central resolver maps <code>WorkspaceRole</code> to concrete <code>WorkspacePermission</code>s (such as <code>UseMachines</code>, <code>UseWorkspaceBots</code>, <code>ManageWorkspace</code>, and <code>ApproveSessionJoin</code>); handlers check permissions and apply separate policy. Review <code>2302cece</code> settled <code>workspace-collaboration/D8</code>–<code>D10</code> (<code>D126</code>, recording session-removal authority for its owning scope). <strong>Shipped on <code>main</code> &amp; P6 Staging Verified (2026-12-07):</strong> Migration <code>0028</code> and <code>workspace-collaboration/DEL-04</code> merged in Router PR <code>#530</code> (<code>2c897f45d</code>) and Switchboard Web UI PRs <code>#63</code> (<code>ea7d420</code>), <code>#64</code> (<code>48d3009</code>), <code>#65</code> (<code>a30ab3f</code>), and <code>#66</code> (<code>6cd7f66</code>); intermediate <code>a02</code> (Tokio) + <code>a03</code> (Cloudflare) staging verification (<code>v0.1.192 @ 52b3c0a39 + Switchboard main @ 87334a20b5</code>) proved <code>0001–0028</code> migrations, <code>workspace:joinAny</code>, and Person governance on both hosts (production release remains owner-gated). <strong>Prerequisite status, verified grants &amp; explicit holds:</strong> M2b owns both <code>workspace-collaboration/DEL-04</code> and <code>approvals/DEL-16</code> (Part&nbsp;1 <code>D119</code> <code>session_admission</code> + <code>session_full_access</code>, blocked by <code>workspace-collaboration/DEL-04</code> and open as Router PR <code>#542</code> against <code>main</code>), keeping the composed milestone + deliverable dependency graph acyclic. In the typed dependency graph, <code>workspace-collaboration/DEL-04</code> still displays <code>dependency-blocked</code> pending upstream typed <code>.ts</code> acceptance records on <code>sessions/DEL-16</code> and <code>people-without-relay/DEL-21</code> (whose product code shipped in M2), so <strong>M2b is not formally closed</strong> and remains the formal prerequisite for M2c and M3. Exact scope of concurrent work without claiming M2b formal closure: (1) <strong>M2c</strong>: <code>initiative/D128</code> P2-A (<code>evidence/2026-12-07-owner-review-c7d70662.md</code>) approved adding parallel Switchboard milestone M2c with <code>prerequisites: ["M2b"]</code> (following earlier <code>M2c-1</code> PR <code>#67</code>); Switchboard PRs <code>#67</code>, <code>#69</code>, and <code>#72</code> merged on separate Switchboard surfaces, while formal M2c closure stays <code>dependency-blocked</code> on <code>people-without-relay/DEL-19</code> and downstream of M2b; (2) <strong>M3 Owner-cleared review/PR steps</strong>: Owner Review <code>66d7ee31</code> (<code>evidence/2026-12-07-m3-owner-review-66d7ee31.md</code>) explicitly authorized <code>session-stream/DEL-12</code> (composed Host proof accepted, live <code>V14</code> in <code>DEL-16</code>), <code>daemon-gateway-tui/DEL-03</code> (36-byte frame &amp; loopback accepted, live two-process in <code>DEL-02</code>), and <code>session-stream/DEL-13</code> Steps&nbsp;1–6 for independent Sol delivery review and PR; (3) <strong>Lead-sequenced non-overlapping build</strong>: <code>session-stream/DEL-11</code> merged in Router PR <code>#537</code>, and Initiative Lead released zero-overlap <code>mac-cutover/DEL-11</code> (<code>read-slice-types</code>) for isolated implementation without relaxing M2b or M3 formal completion gates. <strong>Explicitly gated (not cleared):</strong> remaining M3 Wave&nbsp;3 slices (<code>mac-cutover/DEL-15</code>, <code>sessions/DEL-22</code>, <code>sessions/DEL-23</code>, <code>session-stream/DEL-14</code>) stay gated until M2b <code>approvals/DEL-16</code> (<code>D119</code>) and M2 <code>wakes/DEL-03</code> (<code>D99</code>) land on <code>main</code>, and Wave&nbsp;4 live two-Mac serving (<code>daemon-gateway-tui/DEL-02, DEL-04</code>) stays gated on M2b + M2 admission/<code>approvals/DEL-08</code> (<code>D104</code>) + <code>approvals/DEL-17</code>.</p><p><a href="../milestones.html#M2b">Earlier milestone detail and evidence</a> · <a href="../milestones-directory.html">All milestones</a></p></div>
+<nav class="ex-project-links" aria-label="Related initiative directories">
+<a href="../index.html"><i class="ph ph-rocket" aria-hidden="true"></i><span>Initiative Overview</span></a>
+<a href="../projects-directory.html?milestone=M2b"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects Directory</span></a>
+<a href="../milestones-directory.html"><i class="ph ph-flag" aria-hidden="true"></i><span>Milestones Directory</span></a>
+<a href="../decisions-directory.html?milestone=M2b"><i class="ph ph-scales" aria-hidden="true"></i><span>Decisions Directory</span></a>
+<a href="../work-log-directory.html?milestone=M2b"><i class="ph ph-clock" aria-hidden="true"></i><span>Work Log Directory</span></a>
+</nav><div id="delivery-progress" class="ex-project-overview-status">
+<strong>Core deliveries</strong>
+<div class="ex-badge-row"><ex-progress compact label="Core deliveries accepted" value="0" max="2"></ex-progress></div>
+<strong>Status key</strong>
+<div class="ex-badge-row"><ex-badge tone="planned">Not started</ex-badge> <ex-badge tone="note">In progress</ex-badge> <ex-badge tone="risk">Blocked</ex-badge> <ex-badge tone="done">Done</ex-badge> <ex-badge>Later</ex-badge></div>
+</div>
+<ex-tabs label="Milestone overview" data-width="canvas">
+<section label="Diagrams" icon="stack"><h2 id="delivery-graph">Deliverables by project</h2><p>Select a deliverable to inspect its work and evidence. Rounded nodes are prerequisites outside this milestone.</p><ex-mermaid id="delivery-diagram" label="Multi-Person Workspaces (Parallel after M2 · D116, D119–D123, D126) delivery dependencies"><template>
+flowchart LR
+subgraph project_workspace_2d_collaboration["Multi-workspace collaboration and bot subtypes"]
+delivery_workspace_2d_collaboration_2f_DEL_2d_04["DEL-04 · Human workspace membership&lt;br/>（workspace_members） and person ∩ workspace&lt;br/>enforcement （M2b）"]
+class delivery_workspace_2d_collaboration_2f_DEL_2d_04 risk
+end
+subgraph project_approvals["Approvals"]
+delivery_approvals_2f_DEL_2d_16["DEL-16 · D119 Part 1 — session_admission&lt;br/>and approval-gated YOLO&lt;br/>（session_full_access） on&lt;br/>durable_action_approvals"]
+class delivery_approvals_2f_DEL_2d_16 risk
+end
+delivery_sessions_2f_DEL_2d_16(["DEL-16 · A · One register call, both sides:&lt;br/>central registers a session, and the Mac&lt;br/>registers and ends it on its existing link"])
+class delivery_sessions_2f_DEL_2d_16 risk
+delivery_people_2d_without_2d_relay_2f_DEL_2d_21(["DEL-21 · ListOrganizationMachines and&lt;br/>SetMachineWorkspaceAllowance person-link&lt;br/>RPCs and CLI"])
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_21 risk
+delivery_approvals_2f_DEL_2d_14(["DEL-14 · Workspace and machine provenance&lt;br/>on approval_requests, governance-table&lt;br/>separation, and RecordOwnerDecision one-tap&lt;br/>approval"])
+class delivery_approvals_2f_DEL_2d_14 risk
+delivery_sessions_2f_DEL_2d_16 --> delivery_workspace_2d_collaboration_2f_DEL_2d_04
+delivery_people_2d_without_2d_relay_2f_DEL_2d_21 --> delivery_workspace_2d_collaboration_2f_DEL_2d_04
+delivery_approvals_2f_DEL_2d_14 --> delivery_approvals_2f_DEL_2d_16
+delivery_workspace_2d_collaboration_2f_DEL_2d_04 --> delivery_approvals_2f_DEL_2d_16
+classDef done fill:var(--tone-added-surface),stroke:var(--tone-added)
+classDef current fill:var(--tone-note-surface),stroke:var(--accent)
+classDef risk fill:var(--tone-risk-surface),stroke:var(--tone-risk)
+classDef planned fill:var(--surface-content),stroke:var(--ink-soft)
+</template></ex-mermaid></section>
+<section label="Deliverables Directory" icon="package"><h2 id="deliverables">Deliverables directory</h2><section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-workspace-collaboration/overview.html">Multi-workspace collaboration and bot subtypes</a></strong> <span>(0/1)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-04</code> <a href="../projects/2026-11-workspace-collaboration/program-design.html#architecture">Human workspace membership (workspace_members) and person ∩ workspace enforcement (M2b)</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: sessions/DEL-16, people-without-relay/DEL-21.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-approvals/overview.html">Approvals</a></strong> <span>(0/1)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-16</code> <a href="../projects/2026-11-approvals/index.html#DEL-16">D119 Part 1 — session_admission and approval-gated YOLO (session_full_access) on durable_action_approvals</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: approvals/DEL-14, workspace-collaboration/DEL-04.</small></th></tr></tbody>
+</table></div>
+</section></section>
+</ex-tabs>
+
+<h2 id="pending-decisions">Pending decisions</h2>
+<div class="ex-table-scroll ex-reader-table" id="pending-decisions-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-scales" aria-hidden="true"></i><span>Decision</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Multi-workspace collaboration and bot subtypes</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-workspace-collaboration/program-design.html#D3">workspace-collaboration/D3 · Paired Sign-in three-role grant matrix, FleetPermission::JoinAnyWorkspace, and Owner-witness migration</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by mac-lead</ex-badge><ex-badge icon="flag">M2b</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Multi-workspace collaboration and bot subtypes</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-workspace-collaboration/program-design.html#D4">workspace-collaboration/D4 · Last org-active Workspace Manager protection and explicit Owner adoption for pre-0028 workspaces (zero SQL backfill)</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by mac-lead</ex-badge><ex-badge icon="flag">M2b</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Multi-workspace collaboration and bot subtypes</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-workspace-collaboration/program-design.html#D5">workspace-collaboration/D5 · 900s 2FA on admin writes only, separate bot vs session-free unproven_call approvals, and list-specific directory projection</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by mac-lead</ex-badge><ex-badge icon="flag">M2b</ex-badge></div></th></tr></tbody>
+</table></div>
+<nav class="ex-project-links" aria-label="Related decisions">
+<a href="../decisions-directory.html?milestone=M2b"><i class="ph ph-scales" aria-hidden="true"></i><span>Open Decisions Directory</span></a>
+</nav>
+<h2 id="work-logs">Work logs</h2>
+<p>No work logs registered.</p>
+<nav class="ex-project-links" aria-label="Related work logs">
+<a href="../work-log-directory.html?milestone=M2b"><i class="ph ph-clock" aria-hidden="true"></i><span>Open Work Log Directory</span></a>
+</nav>
+<div hidden><ex-overview-details id="delivery_workspace_2d_collaboration_2f_DEL_2d_04" label="DEL-04 · Human workspace membership (workspace_members) and person ∩ workspace enforcement (M2b)"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-workspace-collaboration/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Multi-workspace collaboration and bot subtypes</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-16, people-without-relay/DEL-21.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-21">DEL-21 · ListOrganizationMachines and SetMachineWorkspaceAllowance person-link RPCs and CLI</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="5" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add Central migration 0028 (workspace_members with WorkspaceRole-&gt;WorkspacePermission resolver per D123 and membership_generation, workspace_member_events, shared durable Central action approval envelope for workspace_join per D119, reattach incarnation column) and strict Rust codecs (R4, M3)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add FleetPermission::JoinAnyWorkspace, fail-closed mixed-version Sign-in activation order, and migrate Owner-only witnesses off DecideApproval (R5, R6, M4)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement closed WorkspaceMembershipRpc payloads/cursors (Person WS + CLI + Specta), fresh-create enrollment with committed_write_reply, archived/target/last-manager guards, and caller-bound Left lost-reply replay (R6, R7, R8, M5)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Enforce active workspace_members &amp; membership_generation across List/LookupOrganizationWorkspace, ListOrganizationMachines allowance projection, WorkspaceCollaborationRpc, WorkspaceBotRpc, SetMachineWorkspaceAllowance, AuthorizeSessionReattachment/ReattachSession, and CreateSession grant registration (R5, R8, M6)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Enforce machine_session provenance, retire unused unproven_call (D120), route workspace_join on the shared durable action envelope (D119), enforce WorkspacePermission checks (D123), 100-row pre-pagination, dual replay &amp; RecordOwnerDecision NotFound equivalence + dual-host V3–V6 proofs on Tokio and Workerd (R5, R9, M7, V3–V6)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Create atomicity, mixed-version safety, applying-time CreateSession/reattach incarnation fencing, and manager races</th><td>Verified at head 133259393 (merged 2c897f45d, PR #530, 10/10 CI Gate): Independent Sol Verifier 01a24ea3 VERIFIED, Fresh Sol Reviewer 01a24ec9 APPROVED (0 open findings), 13/13 approval guard mutations proven, plus joint live Switchboard &lt;-&gt; Central 44/44 B2e Chromium pass (22 Node + 22 Cloudflare workerd). <a href="../projects/2026-11-workspace-collaboration/../../evidence/2026-12-07-del04/del04-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-workspace-collaboration/verification.html#V3">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">100-row approval pagination, dual replay &amp; RecordOwnerDecision equivalence, provenance corruption, and bot read isolation</th><td>Verified at head 133259393 (merged 2c897f45d, PR #530): 100-row pre-pagination, machine_session provenance, D120 unproven_call retirement, D119 shared durable workspace_join envelope, D123 WorkspacePermission resolver, and dual replay / RecordOwnerDecision NotFound equivalence pass on Tokio and Workerd. <a href="../projects/2026-11-workspace-collaboration/../../evidence/2026-12-07-del04/del04-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-workspace-collaboration/verification.html#V4">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Directory &amp; machine allowance scoping, closed WorkspaceMembershipRpc payloads, wrong-workspace cursors, and Specta parity</th><td>Verified at head 133259393 (merged 2c897f45d, PR #530): Person WS, compiled CLI (closed MembersPage JSON &amp; workspace-scoped --after cursor), and Specta parity pass on Tokio and Workerd. <a href="../projects/2026-11-workspace-collaboration/../../evidence/2026-12-07-del04/del04-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-workspace-collaboration/verification.html#V5">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Production-history 0027-&gt;0028 upgrade, corrupt decoding, target/archived/2FA/re-add/Left-replay &amp; 24h boundaries</th><td>Verified at head 133259393 (merged 2c897f45d, PR #530): synthetic 0001..=0027 -&gt; 0028 upgrade, corruption/exhaustion decoder rejection across governance/approvals/sessions, and Workerd 10/10 parity pass. <a href="../projects/2026-11-workspace-collaboration/../../evidence/2026-12-07-del04/del04-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-workspace-collaboration/verification.html#V6">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-workspace-collaboration/program-design.html#architecture">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_approvals_2f_DEL_2d_16" label="DEL-16 · D119 Part 1 — session_admission and approval-gated YOLO (session_full_access) on durable_action_approvals"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-approvals/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Approvals</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: approvals/DEL-14, workspace-collaboration/DEL-04.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-14">DEL-14 · Workspace and machine provenance on approval_requests, governance-table separation, and RecordOwnerDecision one-tap approval</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-workspace-collaboration/program-design.html#architecture">DEL-04 · Human workspace membership (workspace_members) and person ∩ workspace enforcement (M2b)</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add session_admission and session_full_access on durable_action_approvals (zero table rebuild), join_request_store kind isolation, Sign-in revision pins, and Mac owner intersecting active D92 workspace member + fresh 2FA gate (P1 / p1-a / D128)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Retire unapproved host.sock auto-admit: bare codex-router session admit raises pending approval with zero credentials/token; approved --approval-id registers via SessionAdmissionApproval with created_by_person_id = Mac owner and 0600 Hop 1 token</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Gate non-OwnerSocket bypassPermissions create/elevation on single-use ConsumeSessionFullAccess, forward same-Mac MCP fullAccessApprovalId, refuse cross-Mac fullAccessApprovalId, and regenerate Specta TS workspace-governance contracts</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Provenance fields, governance-table separation, and RecordOwnerDecision one-tap commit verified</th><td>Record an outcome for this check. <a href="../projects/2026-11-approvals/index.html#V12">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-approvals/index.html#DEL-16">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_sessions_2f_DEL_2d_16" label="DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-01.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-01">DEL-01 · Central&#39;s half of sessions</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">DEL-04 · K4 · One link driver, admitted and renewed</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="7" max="7"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement Central single-call register, end (no-op on unseen address per D103 Option B), and ended-since transaction keyed by session address (no operation id or attempt, D57, F9 single-tx Unconfirmed -&gt; Confirmed)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Retire legacy Create/Bind link calls and tests (including session_calls.rs Create/Bind) under D57</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Send Mac register, end, and ended-since over the existing link (link-calls/DEL-04)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add forward migrations (0017 before wakes 0018 per wakes/D1, plus 0025 and 0027 per initiative/D111) keying actor_machine_sessions by stable central_session_id (UUIDv7) with mutable current host attachment columns (current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation) and Owner-authorized AuthorizeSessionReattachmentRpc + ReattachSessionRpc (rotating secret_hash and fencing prior hosts without killing portable identity), all core launch columns strictly NOT NULL (D103 Option B), one-way secret_hash + SecretBindingState::Unconfirmed|Confirmed enum (D95), keeping access_actor_identities until DEL-03 (D96), creating workspace_collaborations early (D97), and zero tombstone table (D98 Option A, D103 Option B)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement R50 + initiative/D110 dedicated chmod 0600 credentials.sqlite (owning machine_identity + universal session_credentials for Claude, Cursor, Antigravity ACP, and Codex; zero secrets in provider-operations.sqlite or machine_local.sqlite) backed by async DataKeyCustody injection (Keychain/VM KMS), crate-private sealed_envelope, v1 byte-identical EnrollmentRowSealer, typed SessionSecretSealer (MustExist/fail-closed), and D95 CrashRecovery rotation of Unconfirmed secrets</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Require explicit workspace_id on register with typed actionable refusals, honor D79 (no default_workspace_id in Central or Welcome per D98 Option A), and enforce live Workspace W allowance checks + AllowanceEvent::WorkspaceWithdrawn (D85, D98)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Enforce delegate workspace inheritance and bilateral W &lt;-&gt; W2 override checks on actor_delegates (D86)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Central D57 session lifecycle on both hosts, against an independently written description</th><td>Verified on PR #523 (293bba907, v0.1.181) across Tokio and Cloudflare hosts: single-call D57 register/end/ended-since, CrashRecovery rotation, and workspace allowance/delegate checks pass. Note: Mac ReattachSession claim caller remains a tracked follow-up. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Register, end, and ended-since on a real link (D57)</th><td>Verified on PR #523 (293bba907) over the live machine link with no legacy Create/Bind retries. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V3">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Nothing starts without central, and nothing is reachable before it is opened</th><td>Verified on PR #523 (293bba907) and v0.1.180 cutover readiness: dedicated chmod 0600 credentials.sqlite, fail-closed start without Central, and Hop 1 per-session MCP bearer pickup. <a href="../projects/2026-11-sessions/../2026-11-staging/v0.1.180-cutover-readiness.md">Read evidence</a> <a href="../projects/2026-11-sessions/index.html#V14">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Portable actor_machine_sessions migrations (0017/0027), credentials.sqlite (D110), ReattachSession (D111), and SessionSecretSealer fail-closed checks</th><td>Verified on PR #523 (293bba907): explicit workspace_id refusal, live Workspace W allowance enforcement, and delegate workspace inheritance. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/index.html#V16">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-16">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_21" label="DEL-21 · ListOrganizationMachines and SetMachineWorkspaceAllowance person-link RPCs and CLI"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-17.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-17">DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add ListOrganizationMachines person-link RPC matching @agent-collaboration/switchboard-ui/machines (pagination, stateFilter, enrollmentId, 3-arm presence, inline allowedWorkspaces)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add SetMachineWorkspaceAllowance person-link RPC with AllowMachine/WithdrawMachine permission gates, idempotent operationId replay, and audit record</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add codex-router central machines and central machine allow-workspace / revoke-workspace CLI commands over the direct person WebSocket</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Verify ListOrganizationMachines and SetMachineWorkspaceAllowance on both Tokio and Workerd conformance suites</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>DEL-21&#39;s part of V4 is its CLI machine commands reaching Central over the direct /ws/cli with a sign-in-minted person-ws-cli token. Its CLI tests run against a fixture Central (real_central_fixture_test.rs, machines_test.rs), and no run against a deployed sign-in and Central is recorded. The Initiative Lead&#39;s receipt holds typed acceptance on upstream DEL-17, which stays open (remove-machine-and-engine-repair-over-person-link). <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">ListOrganizationMachines and SetMachineWorkspaceAllowance verified over direct person WebSocket on Tokio and Workerd</th><td>Fourteen machine_management_case! conformance cases run on both Tokio and workerd hosts over the person link. They cover: pages, filters and inline allowances; refusal without view; allow, withdraw and re-allow once each; refusals for missing permission, missing second factor, revoked or unknown machine, and unknown or inactive workspace; replay after another change and after a rename; the allowance limit; refusal without withdraw permission; and a reply fault before commit. A conflicting operationId and the DeviceLogin ceiling are proven at the policy layer (fleet-machine-login workspace_allowance_test.rs:404 and device_login_limit_test.rs), and Central maps the conflict to Refusal::Conflict (collaboration-central-core machine_management.rs:181); neither has its own host case. They passed in PR #490&#39;s CI (run 46624021821 at head c3f42566f, 11/11) and in main CI run 47682116121 at 103dd250, product-identical to 959fac3cd. The Initiative Lead inspected the 4 production files and V9, and Sol review round 4 found 0C/0H/0M/0L. No independent Verifier run was commissioned (pre-logging merged work, owner waiver). Not observed: the live Switchboard /machines UI, and real connected/offline presence (kind &#39;unknown&#39; until run-status wiring). <a href="../projects/2026-11-people-without-relay/../../work-logs/2026-12-01-initiative-worklog-and-decisions.html#v-pr490">Read evidence</a> <a href="../projects/2026-11-people-without-relay/index.html#V9">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-21">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_approvals_2f_DEL_2d_14" label="DEL-14 · Workspace and machine provenance on approval_requests, governance-table separation, and RecordOwnerDecision one-tap approval"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-approvals/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Approvals</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: approvals/DEL-06, sessions/DEL-16.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-06">DEL-06 · Destinations, sessions answering, passing on, and notices</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Carry workspace_id NOT NULL, origin_kind (machine_session | workspace_bot; renamed from switchboard_bot per initiative/D112), and machine_id provenance on approval_requests (D36)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Keep runtime approval_requests strictly separate from state-machine-core governance tables approved by Caller::Person (D37)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add RecordOwnerDecision one-tap approval committing decisionOwner work-log entries atomically upon Caller::Person approval (D38)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Provenance fields, governance-table separation, and RecordOwnerDecision one-tap commit verified</th><td>Verified on PR #526 (959fac3cd, after PR #516 e250c54fc and PR #521 6cf0487b7): workspace/machine provenance on approval_requests, runtime/governance table separation, and RecordOwnerDecision one-tap approval pass. <a href="../projects/2026-11-approvals/../../work-logs/2026-12-06-initiative-worklog.html#ver-row-m2-r1a">Read evidence</a> <a href="../projects/2026-11-approvals/index.html#V12">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-approvals/index.html#DEL-14">Open deliverable</a></footer>
+</div></ex-overview-details></div>
+  </ex-document>
+</body>
+</html>

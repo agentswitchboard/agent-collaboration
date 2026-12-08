@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session project · Storage · What the Router keeps of a session, and how</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="where-we-are-going.html">Where we are going</a> · <a href="step-a-the-typed-item.html">Step A</a> · <a href="storage-what-the-router-keeps.html">Storage</a></p>
+<h1>The session project · Storage · What the Router keeps of a session, and how</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<ex-callout title="Superseded on 2 December 2026" tone="risk">
+  <p>You asked for an event-log based system, with the view and the search derived from it (<a href="specification.html#D26">D26</a>). The parts of this page about the kept view, its tables, its writer and "in doubt" describe the design that was replaced. They stay for history. The current design is on <a href="event-log.html">the event log page</a> and the <a href="specification.html">specification</a>.</p>
+</ex-callout>
+
+<p>Written by the Lead on 26 November 2026, 19:18 EST; changed at 19:27 EST after the TUI's agent read it as the consumer (<a href="evidence/2026-11-26-consumer-review-of-storage.md">its review</a>; all four answers taken). <strong>A draft. Its numbers were measured at 19:31 EST</strong> (<a href="evidence/2026-11-26-storage-measurement/results.md">results</a>, <a href="evidence/2026-11-26-storage-measurement/storage_measurement.rs">the program</a>; I read the program's database settings and statements against the report). It is step C of <a href="where-we-are-going.html#order">the order of work</a>. It replaces the storage question I put to you earlier (D3 on the index page), which was drawn for a log of every step. Nothing here is built. A new file or database in the Router is yours to approve, and you asked to be in the design of what is stored.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>What has to be kept:</strong> the current view of a session: the latest state of each item at its fixed place, the groups, how each turn ended, the session's state, and how far the Router has got. The TUI's agent confirms that is enough for every view it draws: no earlier version of an item, no order of updates.</li>
+<li><strong>Today</strong> that view lives only in the Router's memory. A restart loses it, and a session that is not loaded has none.</li>
+<li><strong>Two questions are yours.</strong> How it is kept on disk: a file of changes rebuilt on open, the view itself in a database, or both. And which wins when a session is loaded and the agent replays its own history: the Router's record or the replay.</li>
+<li><strong>One rule follows from both</strong> and is new on this page: a kept view is either whole or <a href="#trust">in doubt</a>, and the Router must never serve one in doubt as whole.</li>
+<li><strong>Measured, and speed does not decide it.</strong> Both shapes open ten hours of made-up work in under 70 thousandths of a second and write a change in well under a thousandth. <strong>I recommend the view in a database</strong>, written in short batches by one writer: the client needs only the latest state, and a database gives whole-or-absent writes and paging without rules of mine to maintain.</li>
+<li><strong>What I got wrong earlier today:</strong> six rounds of review went into a careful log of every step. The client does not need every step. The log may still be the right shape; it is no longer the only candidate.</li>
+</ul>
+</ex-callout>
+
+<h2 id="things">The things, and who decides each</h2>
+<ex-markdown id="things-table" label="What each thing is, what makes two of them the same, and who owns it"><script type="text/markdown">
+| Thing | What it is | The same one when | Who decides it |
+| --- | --- | --- | --- |
+| **A session** | One conversation with one agent program | Same machine id and session id (your decision D28) | Central registers it; the Router runs it |
+| **The agent's conversation** | What the agent itself remembers and would replay | The agent says | **The agent.** You said: "We shouldn't be responsible for session integrity. The harness is" |
+| **The kept view** | What the Router has shown of a session: each item's latest state at its fixed place, the groups, how each turn ended, the session's state and settings | Same session and same history | **The Router**, and only its one event worker per session writes it |
+| **A history** | One unbroken run of the kept view. A new one begins when the view is thrown away and started again | The read slice calls it the history epoch; a client's place is only good inside one | The Router |
+| **A place** | How far a client has read: the session, the Router's run, the history, a position (`Continuation`, built, in `switchboard-session-calls`) | All four equal | The Router issues it; a client only hands it back. Because it names the Router's run, a restart always means a fresh watch, even when the kept view survived |
+| **What is waiting** | The requests a session is waiting on now (an approval, a question) | — | The live session, from the Router's memory. It is not kept on disk in this design. What a restart does to a waiting request differs by agent kind and belongs to the sessions project |
+| **The session's own row** | That the session exists, its folder, its settings, who approves | One per session | The session store, today (`provider_session_records`), under the old three-part name |
+</script></ex-markdown>
+<p>The kept view is a copy of what the agent said, kept by the Router for its clients. A copy needs a rule for when it is refreshed. That rule is the second question below (D18).</p>
+
+<h2 id="today">Today</h2>
+<ex-mermaid id="today-pic" label="Where a session's view lives today"><script type="text/plain">
+flowchart LR
+  agent["Agent program"]
+  worker(["Event worker<br/>one per session"])
+  memory["Memory<br/>latest state of each item,<br/>the session's state"]
+  clients["Clients"]
+  db[("Session store<br/>the session's own row,<br/>its operations")]
+  agent --> worker
+  worker --> memory
+  memory --> clients
+  worker -. "nothing of the view" .-> db
+  class agent,clients slot1
+  class worker slot2
+  class memory slot6
+  class db slot3
+</script></ex-mermaid>
+<ex-markdown id="today-facts" label="Read by me in the code at main f12b3f853"><script type="text/markdown">
+- **Memory holds the view** (`SessionHistory`, `switchboard-session-events/src/provider_session_event_hub.rs:42`): the other events by number, the latest version and the completion of each item, the pending requests, the state and the settings.
+- **Nothing on disk holds it.** The session store keeps one row per session and the operations (`switchboard-session-store/migrations`), not what was said.
+- **After a restart** the view is empty until the session is restored.
+- **A restore by load clears the view** and the agent's replay fills it again: the session's machine reports a replay boundary (`publication_effects.rs:268`) and the worker clears items and events (`provider_session_event_hub_inbox.rs:366`, `:433`).
+- **A restore by resume clears it too**, and nothing fills it: the agent replays nothing, and the machine reports "history unavailable" (`publication_effects.rs:269`).
+- **A change of baseline with history still good** starts a new history number and keeps the items (`rebase_owner_projection`, `:457`).
+- **The session store already writes, before work starts, that an operation may have been sent** (`operation_record_machine.rs`: `Admitted` then `MayHaveDispatched`, each applied only after its write committed). That matters for <a href="#trust">when a kept view can be trusted</a>.
+</script></ex-markdown>
+
+<h2 id="questions">The two questions</h2>
+<p>Both are typed records of this project (D17 and D18), each with a box to answer in.</p>
+<ex-section id="questions-open" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="questions-agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="questions-settled" title="You decided" holds="settled"></ex-section>
+
+<ex-section-item record="D17">
+  <ex-choice>
+    <template data-record-body>
+<ex-mermaid id="s1-pic" label="Three shapes, each as a change to today"><script type="text/plain">
+flowchart TB
+  subgraph A["A · A file of changes"]
+    wa(["Event worker"]) --> ma["Memory"]
+    wa -- "append each change" --> fa[("One file per session")]
+    fa -. "read it all to rebuild,<br/>when a session is opened" .-> ma
+  end
+  subgraph B["B · The view in a database"]
+    wb(["Event worker"]) --> mb["Memory"]
+    wb -- "write each item's latest state" --> dbb[("One table of items")]
+    dbb -. "select a session's items" .-> mb
+  end
+  subgraph C["C · Both"]
+    wc(["Event worker"]) --> mc["Memory"]
+    wc -- "append" --> fc[("File per session")]
+    fc -- "kept in step" --> dbc[("Table of items")]
+  end
+  class wa,wb,wc slot2
+  class ma,mb,mc slot6
+  class fa,fc,dbb,dbc slot3
+</script></ex-mermaid>
+<ex-markdown id="s1-table" label="What each gives and costs. Numbers are from this Mac with made-up work: one hour is 840 items, 11,100 changes and 7 MB of final text; ten hours is ten times that"><script type="text/markdown">
+| | A · A file of changes, rebuilt on open | B · The view in a database | C · Both |
+| --- | --- | --- | --- |
+| What is on disk | Every change, in order, one line each | Each item once, at its latest state | Both |
+| To open a session | Read the whole file and rebuild: 4 to 6 ms for an hour, 43 to 66 ms for ten hours | Select its items: 3 ms for an hour, 29 ms for ten hours | As B |
+| To read 50 items from disk | The whole rebuild again, 4 to 66 ms; or from memory once rebuilt | A query by place: 0.3 ms at either size | As B |
+| Cost of one change, averaged | 23 to 26 millionths of a second, buffered and forced to disk at each turn's end | 93 millionths written one at a time; 25 to 29 in batches every 100 ms | Both |
+| Ten sessions writing at once | No slower on average | The same average. But with ten writers on one database, the worst single wait was 2 seconds, against 6 to 8 ms with one. So: one writer | Both |
+| If the Router is killed mid-write (ten kills each) | Every reopened view was valid. A half-written last line in 8 of 10, which the reader must detect and cut; I designed those rules and it took six reviews. Lost 6 to 161 changes, because I asked for writes held until a turn's end | Every reopened view was valid, nothing half-written. Lost 1 change written one at a time, 1 to 5 in 100 ms batches | The file's rules, and the database can be rebuilt from it |
+| Code to build and keep | A writer, a reader, rules for damage, for loss and for added text. Designed on the earlier pages | One table, its queries in the house's checked-query form, and when to write. Not designed yet | Both, and keeping them in step |
+| Size on disk for an hour | 15.6 MiB keeping the whole item at each change; 7.8 MiB keeping only added text | 7.3 MiB, and about 4 MiB of working files while open | Both |
+| Later: search | Needs an index built from the file | A query, or the database's text search | As B |
+| Later: shipping and backups | A file that only grows is the easy shape to ship | A database snapshot | The file |
+| Later: every step in between | Has it | Does not; the client does not ask for it | Has it |
+| Who pays | Whoever opens a long session; whoever maintains the damage rules | The disk while an agent types; whoever designs the table with you | Both |
+</script></ex-markdown>
+<ex-callout title="Proposed: B, the view in a database" tone="decision">
+<p><strong>Proposed.</strong> The Router keeps each item's latest state in SQLite, written by one writer in batches of about a tenth of a second, off the path of a turn.</p>
+<ul>
+<li><strong>Why:</strong> the client needs the latest state and nothing in between (confirmed by the TUI's agent). The numbers give no speed reason to prefer either shape. A kill leaves a database whole by its own transaction; a file is whole only by rules I would write and we would maintain. Reading a page is a query. The Router already uses SQLite with checked queries.</li>
+<li><strong>What you give up:</strong> the steps in between are not kept. If you later want them (to replay a session change by change, or to ship a file that only grows), a file can be added beside the table then, fed by the same hand-over; that is C, later, and costs its writer and its rules at that time.</li>
+<li><strong>What it leans on:</strong> one writer for the database. Ten writers on one database produced a 2-second wait in the measurement.</li>
+<li><strong>Yours to approve before anything is built:</strong> the tables themselves (items, how each turn ended, and one row for the view's own state), and whether they sit in the session store's existing database or in one of their own. I will draw that with you as the next page; nothing is created before it.</li>
+</ul>
+</ex-callout>
+<ex-callout title="What the measurement does not show" tone="risk">
+<ul>
+<li>The work is made up (fixed-size text, even bursts). No real agent, no real arrival pattern.</li>
+<li>Each write case ran once. The file cache was warm; a cold open was not measured.</li>
+<li>The file was measured the way I asked: held in a buffer and forced to disk at each turn's end. Written through at every change it would lose as little at a kill as the database does; that was not measured.</li>
+<li>A kill of the process, not a loss of power, and not a kill during the database's own commit.</li>
+<li>View writes beside the session store's own writes, which a caller waits for, in one database.</li>
+</ul>
+</ex-callout>
+<p><strong>What waits if you defer:</strong> step C. Steps A and B do not wait on this; a live session reads from memory.</p>
+    </template>
+    <ex-option data-option="view-in-database">
+      <template slot="summary">
+- **Gain:** whole-or-absent writes from the database itself; a page is a query; no file rules of ours to maintain.
+- **Cost:** the steps in between are not kept; new tables, which you approve on the next page before anything is built.
+      </template>
+    </ex-option>
+    <ex-option data-option="file-of-changes">
+      <template slot="summary">
+- **Gain:** every step is kept; a file that only grows is easy to ship.
+- **Cost:** a writer, a reader and rules for damage that we maintain; reading a page from disk means rebuilding.
+      </template>
+    </ex-option>
+    <ex-option data-option="both">
+      <template slot="summary">
+- **Gain:** every step and fast pages.
+- **Cost:** both sets of code, and keeping the two in step.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<ex-section-item record="D18">
+  <ex-choice>
+    <template data-record-body>
+<p>Once the Router keeps its own view, a load brings a second account of the same session: the agent replays its conversation. They can differ. The agent may have been used in its own terminal in between; it may have shortened its own history; the Router's view has things the agent never replays, such as which request was asked and how it ended.</p>
+<ex-markdown id="s2-table" label="Three rules for a load"><script type="text/markdown">
+| | The Router's view stands while it is whole; the replay is not shown (recommended) | The replay replaces the view (today) | The two are merged |
+| --- | --- | --- | --- |
+| What you see after a load | Exactly what you saw before, at the same places, with the same ids | Whatever the agent replays, as new items | A blend |
+| Gains | A client keeps its place. History reads the same before and after a load. No waiting for a replay to read the past | The agent's own account, including work done outside the Router | In principle, both |
+| Costs | Work done in the agent's own terminal in between is not in the view until that is designed (it is on the "later" list) | The view the Router kept is thrown away at every load, so keeping it buys little; ids change; a client's place is lost | Deciding which of two differing items is right, item by item. I do not know a rule for that |
+| When the Router has no view of a session, or the one it has is in doubt | The replay fills it, once, as the start of a new history. "Never kept" and "kept but in doubt" are told apart, so a client can say which | — | — |
+| Who pays | You, when you have worked in the agent's own terminal | Every client, at every load | Whoever maintains the merge |
+</script></ex-markdown>
+<p><strong>What this leans on:</strong> that you would rather read what the Router showed, consistently, than the agent's latest account. Your words point that way: "I need to be able to load sessions, load session histories", "the harness is not very efficient in loading sessions". T3 Code does the same: it keeps its own record and filters out the replay (checked in its source this morning). <strong>What would change my mind:</strong> if you work in the agents' own terminals often enough that a view without that work is misleading.</p>
+    </template>
+    <ex-option data-option="kept-view-stands">
+      <template slot="summary">
+- **Gain:** the same ids and places before and after a load; the past is read without waiting for a replay.
+- **Cost:** work done in the agent's own terminal in between is not shown until that is designed.
+      </template>
+    </ex-option>
+    <ex-option data-option="replay-replaces">
+      <template slot="summary">
+- **Gain:** always the agent's own account. This is today.
+- **Cost:** ids and places change at every load; keeping a view buys little.
+      </template>
+    </ex-option>
+    <ex-option data-option="merge">
+      <template slot="summary">
+- **Gain:** in principle, both.
+- **Cost:** a rule for which of two differing items is right; I do not know one.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="your-answers">Your answers, and your questions on this page</h2>
+<p>Answered by you on 26 November 2026 at about 21:17 Eastern (review 7eca9d8e). D17: the view in a database, written in short batches by one writer. D18: the Router's kept view while it is whole; the replay fills it only when there is none or it is in doubt. The tables are drawn for your approval on <a href="storage-the-tables.html">their own page</a>; nothing is built before you answer there.</p>
+<ex-markdown id="your-questions" label="What you asked beside your answers, and what I could check"><script type="text/markdown">
+| You asked | Answer | Checked how |
+| --- | --- | --- |
+| Is this what T3 Code and Orca do? | Yes. Each keeps one row per item in SQLite, replaced in place, and that table is the source of truth. Both also keep a log of recent changes for about a day, so a client that reconnects soon can catch up. We keep no such log on disk: a client that fell behind is told to start again and reads the kept view. OpenCode at the version the TUI pins is the same shape: SQLite, one row per message part | T3 Code and Orca: their source, this morning ([the notes](../2026-11-sessions/evidence/2026-11-26-what-is-stored-and-how-it-is-read.md)). OpenCode: its table definitions and database settings, tonight |
+| So it duplicates the harness's session logs? | Yes, on purpose. It is a second copy. It buys reading without starting the agent, one shape for every agent kind, the same ids and places each time, and something to send to another machine. It costs disk (about 7 MiB for a heavy made-up hour) and a rule for which copy wins, which is D18. The agent's files stay the agent's truth | The size is from tonight's measurement |
+| Do we keep a whole session? Could we evict what was not touched for 60 days, some day? | Yes, every item at its latest state. And yes: because it is a copy, eviction is deleting rows; the next load refills them from the agent's replay as a new history. What is lost is what only the Router knew, such as which approval was asked and how it ended, and the session itself if the agent has dropped its own log by then. Noted as your idea; not built, and how long anything is kept is not decided | Follows from D18's rule for "no view" |
+| What is a replay? | The Router is the agent's client. When it loads a session, the agent sends the whole past conversation again as a stream of updates, as if it were happening now. Today the Router rebuilds its memory from that at every load. With D18 it reads its own kept view and does not show the replay, unless it has no view or the view is in doubt. A resume sends nothing | The Router's code, earlier today |
+| What does OpenCode do about a lost write? (I read "open router" as OpenCode) | OpenCode is the agent itself, so its database is the conversation's truth and its writes are part of the turn: a failed write is an error of that turn, and it has a typed "storage is full" failure. Ours is a copy written after showing, so a failed write cannot fail the turn. That is why this design needs the "this view lost something" mark and OpenCode does not | Its tables, settings and storage-failure test. Not its whole write path |
+| You said afterwards: the Router is always connected and tied to the harnesses for now, so a refresh on disconnection might not happen | Right, for Claude and Cursor. Their agent program runs under the Router and does not outlive its connection, so there is no "reconnect and replay". A replay happens only at a load: after the Router restarts, or when a session that is not loaded is opened. So the "in doubt" case is the rare one where the Router is killed in the middle of a turn. Codex is the exception to keep in mind: it outlives its connection, and it is not on this path yet | Your decision D46 of 25 November, and the Router's restore code |
+</script></ex-markdown>
+
+<h2 id="trust">When a kept view can be trusted</h2>
+<p>This came from the consumer's review. Nothing waits for the disk, so when the Router is killed, the last things a client saw may not be on disk, and no later write will show that anything is missing. A database makes one write whole; it cannot bring back what was still waiting to be written. So a kept view has a state of its own, and the Router decides it when it starts.</p>
+<ex-mermaid id="trust-pic" label="The states of one session's kept view"><script type="text/plain">
+stateDiagram-v2
+  state "Never kept" as NeverKept
+  state "In doubt" as InDoubt
+  [*] --> NeverKept
+  NeverKept --> Whole: first load, the replay fills it once
+  Whole --> Whole: each change written
+  Whole --> InDoubt: a write failed or the queue overflowed
+  Whole --> InDoubt: Router starts and finds work that may have been sent with no ending kept
+  InDoubt --> Whole: next load, the replay fills a new history
+</script></ex-mermaid>
+<ex-markdown id="trust-table" label="What the Router knows, how, and what a client is told"><script type="text/markdown">
+| State | How the Router knows | What a client is told |
+| --- | --- | --- |
+| **Never kept** | No view on disk for this session | An empty history; the first load fills it |
+| **Whole** | Every operation the session store says may have been sent has its turn's ending in the view, and no write was refused | The view, as a complete history. A client whose place is from an older run is told to start again, opens a fresh watch, and gets all of it |
+| **In doubt** | A write failed or the queue overflowed while running; or, at start, the session store has an operation that may have been sent and the view has no ending for its turn | **Not served as complete.** A fresh watch gets a lasting "this history is incomplete" answer, which the TUI shows as a banner. Telling it to start again for ever would leave it nothing to draw |
+</script></ex-markdown>
+<p><strong>A case the TUI's agent asked me to keep for the proof:</strong> a write fails or the queue overflows and an item is lost, then that turn's ending is written, then the Router is killed. The ending is there, so "no ending" alone would miss the loss. So the mark "this view lost something" is written in the same database write as the next thing that is saved, the ending included: both are there after a restart, or neither is. That is one more thing the database gives and a file would need a rule for.</p>
+<p><strong>Why this works without a new mechanism:</strong> the session store already writes "this operation may have been sent" before the agent is asked, and the caller already waits for that write. So for any turn, there is an earlier durable fact to hold the view against. <strong>What it does not catch:</strong> something an agent says outside any turn, lost at a kill. I know of nothing that would reveal that, short of waiting for the disk before showing; I recommend accepting it and saying so. <strong>Checked in the code:</strong> the recorded kinds are create, load, resume, close, prompt and cancel (`provider_conversation_contract.rs:482`), and a turn begun by a delivered message gets a prompt record too (`provider_owner_delivery.rs:318`). <strong>Codex is not covered:</strong> its prompts have no such record today, so for Codex this rule waits until Codex is behind the harness contract.</p>
+
+<h2 id="same">What does not change</h2>
+<ex-markdown id="same-list" label="Either way"><script type="text/markdown">
+- **The session's own row** stays where it is, in the session store. It is still under the old three-part name; your decision D28 makes that a clean start at the cut-over, which the sessions project owns.
+- **Nothing waits for the disk.** The event worker gives an event to clients first and hands it to storage after, through a bounded queue it never waits on. If storage falls behind or fails, the session carries on and the kept view says where it has a hole.
+- **Only the session's one event worker writes its view.** No second writer.
+- **A client never reads the disk.** It reads through the watch.
+- **Files and databases are the Mac user's only**, like the Router's other state.
+</script></ex-markdown>
+
+<h2 id="unsure">Not settled</h2>
+<ex-markdown id="unsure-list" label="Said plainly"><script type="text/markdown">
+- **The tables, if it is B or C.** Their columns, keys and indexes are to be designed with you. The house rules apply: checked queries, no CHECK beyond booleans, validation in Rust, UUIDv7 keys.
+- **How long anything is kept.** Not decided.
+- **Whether the view shares the session store's database.** If it is a table there, it is one more table and no new database; but that database's writes are ones a caller waits for, and a stream of view writes beside them could slow those. Not measured yet.
+- **Paging back on the server.** The TUI pages its own copy today and needs nothing new for the first view. Later, "up to N items older than this place" belongs on the same reading contract, with enough of the group to draw a page that cuts a turn.
+- **Serving part of a history in doubt**, with the gap marked at its place. The first view does not need it; a banner is enough.
+</script></ex-markdown>
+<p id="D18-answer">Decision session-stream/D18. Your words, 2026-11-28, in review e449c76d-a3b5-4bfd-b248-6fd643edef7c: "hwko do we defien doubt?f"</p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "12a–12c · Schema Lead", "href": "index.html", "icon": "database" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ]
+}

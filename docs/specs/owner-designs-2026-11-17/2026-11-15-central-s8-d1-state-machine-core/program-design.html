@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S8-d1 · Program Design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="ex-design-collection" content="1:70836fa558d891cbb75a97460ed06dc50408bb075144e9effc28c315f21eaff5"></head>
+<body>
+<ex-nav for="doc">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Home</a>
+    <a href="audit.html">1 · Audit</a>
+    <a href="requirements.html">2 · Requirements</a>
+    <a href="specification.html">3 · Specification</a>
+    <a href="program-design.html">4 · Program Design</a>
+    <a href="verification.html">5 · Verification Design</a>
+    <a href="plan.html">6 · Plan</a>
+    <a href="decisions.html">7 · Decisions</a>
+    <a href="inventory.html">8 · Inventory</a>
+  </nav>
+</ex-nav>
+<ex-document id="doc">
+<h1>S8-d1 · Shared state-machine core: Program Design</h1>
+<ex-mermaid data-width="canvas" id="coverage-pic" label="What this deliverable covers"><script type="text/plain">
+flowchart TB
+  N["Needs: U1, U5"] --> R["Obligations: R1, R5"]
+  R --> P["Design parts: P1"]
+  P --> V["Checks: V1"]
+  V --> G["Gate, then the next deliverable"]
+</script></ex-mermaid>
+<section id="how-engine-works">
+<h2>How the engine works</h2>
+<p><strong>In plain words.</strong> The engine has three parts, and each does one job:</p>
+<ol>
+<li><strong>A machine</strong> holds the rules for one kind of thing (a wake, a delivery, a schedule run). Given <em>what's true now</em> and <em>what just happened</em>, it says <em>what should change</em> and <em>what should be done next</em>. It never touches the database, the network or the clock. It's a plain Rust function that always gives the same answer for the same input.</li>
+<li><strong>The driver</strong> is written once for every machine. It does the real work around the rules, always in the same order: read the facts, ask the machine, save everything in one transaction, then send what needs sending, then set the next alarm.</li>
+<li><strong>The runtime</strong> is the only part that differs per host. It knows how to run a database batch, send a command, set the alarm and read the clock, on Cloudflare or on self-hosted Tokio. It's injected into the driver.</li>
+</ol>
+<ex-mermaid data-width="canvas" id="engine-big-picture" label="The three parts"><script type="text/plain">
+flowchart TB
+  E["Something happens<br/>a request, an alarm tick,<br/>or a result"] --> D["Driver<br/>(same for every machine)"]
+  D -- "facts + event" --> M["Machine<br/>(pure rules, one per kind)"]
+  M -- "plan: changes + commands" --> D
+  D -- "batch, send, arm alarm" --> R["Runtime<br/>(one per host)"]
+  R --> T["Tokio host"]
+  R --> C["Cloudflare host"]
+  classDef pure fill:#1d4f7a,stroke:#3a86c8,color:#ffffff
+  classDef io fill:#4b3a6e,stroke:#8a6fc4,color:#ffffff
+  class M pure
+  class D,R io
+</script></ex-mermaid>
+<p>Blue does no I/O at all. Purple does the I/O, always the same way.</p>
+
+<h3 id="engine-loop">The one loop, step by step</h3>
+<ex-mermaid data-width="canvas" id="engine-loop-pic" label="What the driver does for every event"><script type="text/plain">
+sequenceDiagram
+  participant Ev as Event
+  participant Dr as Driver
+  participant Ma as Machine
+  participant Rt as Runtime
+  Ev->>Dr: arrives
+  Dr->>Rt: 1. read the facts
+  Dr->>Dr: 2. mint new IDs
+  Dr->>Ma: 3. step(facts, event, ids, now)
+  Ma-->>Dr: plan, or a refusal
+  Dr->>Rt: 4. one batch: state, history,<br/>command rows, receipt, alarm
+  Dr->>Rt: 5. send the commands
+  Rt-->>Ev: results come back as new events
+</script></ex-mermaid>
+<table><thead><tr><th>Step</th><th>What happens</th><th>If it goes wrong</th></tr></thead><tbody>
+<tr><td>1 · Read the facts</td><td>Only the rows this decision needs: the wake, its session's slot, its attempt record</td><td>A row that can't be read is set aside in the failure list, and the driver moves on to the next item</td></tr>
+<tr><td>2 · Mint IDs</td><td>New occurrence, delivery and message IDs come from the injected ID source, before the machine runs</td><td>Nothing can go wrong here</td></tr>
+<tr><td>3 · Ask the machine</td><td>A pure call. It returns a plan (new state, rows to write, commands to send) or a typed refusal</td><td>A refusal is a normal answer, for example "already cancelled"</td></tr>
+<tr><td>4 · One batch</td><td>One transaction holds the new state (only if nothing changed since step 1), the history row, a row for each command that must not be lost, the request receipt (refusals too), and the next alarm</td><td>Everything or nothing: if it fails, no change happened, and the event can safely run again</td></tr>
+<tr><td>5 · Send</td><td>Commands are sent after the save, for example "hand this message to delivery"</td><td>If central dies here, the command row is still saved and due, so it's sent at the next mark with the same ID, and the receiver ignores a duplicate</td></tr>
+</tbody></table>
+
+<h3 id="engine-example">Worked example: Beta's wake fires at 10:05</h3>
+<ex-mermaid data-width="canvas" id="engine-example-pic" label="One firing, start to end"><script type="text/plain">
+flowchart TB
+  A["10:05 alarm"] --> B["facts: wake W is Active, due 10:05,<br/>every 5 min, ends 12:00"]
+  B --> C["IDs minted: occurrence O7,<br/>delivery D7, message M7"]
+  C --> F["step: fire"]
+  F --> G["plan: W stays Active, next due 10:10<br/>+ occurrence O7 + delivery D7 (message M7)<br/>+ history row + command Handoff(D7)"]
+  G --> H["one batch saved<br/>alarm set to 10:10"]
+  H --> I["send Handoff(D7) to delivery"]
+  I --> J["later: Accepted(M7)<br/>arrives as a new event"]
+  J --> K["delivery machine: D7 Accepted"]
+</script></ex-mermaid>
+<p>If central crashes just after "one batch saved", delivery D7 is already stored as due. At 10:10 it's sent again with message ID M7, and delivery recognises M7, so Beta gets exactly one message.</p>
+
+<h3 id="engine-define">How one machine is defined</h3>
+<p>A machine is an enum for its states (each state carries its own data), an enum for its events, and one <code>step</code> with an exhaustive <code>match</code>. If someone adds a state and forgets to handle it, the code doesn't compile.</p>
+<pre><code>enum DeliveryState { Pending, Dispatching { attempt: u32 }, Accepted, Failed { reason: WorkFailure } }
+enum DeliveryEvent { Dispatched { attempt: u32 }, Accepted { attempt: u32 }, Refused { attempt: u32, reason: WorkFailure } }
+
+impl StateMachine for Delivery {
+    fn step(&amp;self, facts: &amp;DeliveryFacts, event: DeliveryEvent, _ids: &amp;mut impl IdSource, _now: Timestamp)
+        -&gt; Result&lt;Plan&lt;DeliveryCommand&gt;, DeliveryRefusal&gt; {
+        match (&amp;facts.state, event) {
+            (DeliveryState::Pending, DeliveryEvent::Dispatched { attempt }) =&gt; Ok(plan_to(DeliveryState::Dispatching { attempt })),
+            (DeliveryState::Dispatching { attempt: a }, DeliveryEvent::Accepted { attempt }) if *a == attempt =&gt; Ok(plan_to(DeliveryState::Accepted)),
+            (DeliveryState::Dispatching { .. }, DeliveryEvent::Accepted { .. }) =&gt; Err(DeliveryRefusal::StaleAttempt),
+            (DeliveryState::Dispatching { attempt: a }, DeliveryEvent::Refused { attempt, reason }) if *a == attempt =&gt; Ok(plan_to(DeliveryState::Failed { reason })),
+            (state, event) =&gt; Err(DeliveryRefusal::NotAllowed { state: state.kind(), event: event.kind() }),
+        }
+    }
+    fn transitions() -&gt; &amp;'static [TransitionSpec] { &amp;DELIVERY_TRANSITIONS }   // drawn as the diagram, checked by tests
+}</code></pre>
+
+<h3 id="engine-runtime">The runtime, injected per host</h3>
+<ex-mermaid data-width="canvas" id="engine-runtime-pic" label="Same driver, two runtimes"><script type="text/plain">
+flowchart TB
+  DR["drive&lt;M, R&gt;(machine, runtime, event)"] --> RT["Runtime trait<br/>run_batch · dispatch · arm_alarm · now"]
+  RT --> TK["Tokio runtime<br/>SQLite file, timer task,<br/>injected clock"]
+  RT --> CF["Cloudflare runtime<br/>Durable Object SQLite,<br/>alarm set in the transaction"]
+</script></ex-mermaid>
+<p>The machines and the driver never change between hosts. Only these two small runtime implementations differ, and both already exist in today's code as the storage layer and alarm arming.</p>
+
+<h3 id="engine-timers">Timers and the alarm</h3>
+<p>A machine never sets a timer itself. Its state just holds a due time, such as "next due 10:10", in a column. When a batch is saved, the database works out the earliest due time across all machines, and the alarm is set to that 5-minute mark. When the alarm fires, every item due at that mark goes through the loop above.</p>
+
+<h3 id="engine-tests">How it's tested</h3>
+<ul>
+<li><strong>Machine alone</strong> (no database, instant): give facts and an event, check the plan. Run long event sequences, and generate every path from <code>transitions()</code>, so no transition goes untested.</li>
+<li><strong>Driver with a test machine on both hosts</strong>: crash between save and send, run an alarm twice, send a stale result, and check that nothing is lost or doubled.</li>
+<li><strong>The diagram on this page can be generated from <code>transitions()</code></strong>, so the design and the code can't drift apart.</li>
+</ul>
+</section>
+
+<p>The design parts this deliverable builds. The whole picture (components, crates, tables, trace) is on the <a href="../2026-11-15-central-s4a-wakes/program-design.html">S4a Program Design page</a>.</p>
+<section id="p1-body"><h3 id="p1">P1 · state-machine-core crate</h3><p id="p1-summary">state-machine-core crate.</p><p><strong>Generic: it knows no feature.</strong> Each feature (a wake, a delivery, a schedule run, an approval) configures it by implementing the trait with its own types and transition table. Wake states exist only inside the wake implementation, in S4a.</p>
+<pre><code>pub trait StateMachine {
+    type Facts;      // what it reads before deciding
+    type Event;
+    type Command;    // what to do after commit
+    type Refusal;
+    fn step(&amp;self, facts: &amp;Self::Facts, event: Self::Event, ids: &amp;mut impl IdSource, now: Timestamp)
+        -&gt; Result&lt;Plan&lt;Self::Command&gt;, Self::Refusal&gt;;
+    fn transitions() -&gt; &amp;'static [TransitionSpec];   // the machine's configuration
+}</code></pre>
+<p>It is a new pure crate with no dependencies on central crates, added to <code>PURE_CRATES</code> and <code>LAYER_POLICY</code> with zero module cycles. It also provides <code>Plan</code>, the command durability marker, a Mermaid generator driven by <code>transitions()</code>, and test helpers (an event-sequence runner and path generation).</p></section>
+<h2 id="trace">Trace for this deliverable</h2>
+<table><thead><tr><th>R</th><th>U</th><th>E</th><th>Owner</th><th>Interface</th><th>State</th><th>Failure</th><th>Proof</th></tr></thead><tbody>
+<tr><td>R1 A pure, exhaustive reducer contract</td><td>U1, U5</td><td>—</td><td>P1</td><td>StateMachine trait</td><td>—</td><td>typed refusal</td><td>V1</td></tr>
+<tr><td>R5 Both hosts behave the same</td><td>U5</td><td>—</td><td>P1–P4</td><td>both hosts</td><td>—</td><td>—</td><td>V1–V4</td></tr>
+</tbody></table>
+</ex-document>
+<script type="application/json" data-ex-records>
+[{"kind":"program-design","id":"P1","title":"state-machine-core crate","specifications":["R1"],"bodyRef":"p1-body","summaryRef":"p1-summary"}]
+</script>
+<script type="application/json" data-ex-design-collection>
+{"version":1,"identity":"70836fa558d891cbb75a97460ed06dc50408bb075144e9effc28c315f21eaff5","records":[{"record":{"kind":"need","id":"U1","title":"A pure reducer for every central state machine","capability":"core","bodyRef":"u1-body","summaryRef":"u1-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u1\">U1 · A pure reducer for every central state machine\u003c/h3>\u003cp id=\"u1-summary\">Every central state machine is one pure function, transition(state, event), returning the next state and the effects to run. Enums and an exhaustive match make an unhandled case fail to compile. There is no tokio or I/O in the core, and effects run asynchronously for each host.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"fn transition(state: State, event: Event) -&gt; Result&lt;(State, Vec&lt;Effect&gt;), TransitionError&gt; … No Tokio dependency in the core. You can implement the effect handler for either environment.\"\u003c/td>\u003ctd>owner, 2026-11-15 (this session)\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Every central state machine is one pure function, transition(state, event), returning the next state and the effects to run. Enums and an exhaustive match make an unhandled case fail to compile. There is no tokio or I/O in the core, and effects run asynchronously for each host."},{"record":{"kind":"need","id":"U5","title":"The same on both hosts","capability":"core","bodyRef":"u5-body","summaryRef":"u5-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u5\">U5 · The same on both hosts\u003c/h3>\u003cp id=\"u5-summary\">Central behaves the same on Cloudflare and on the self-hosted Tokio central.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"launchable Rust central + non-Cloudflare sign-in\"\u003c/td>\u003ctd>owner, 2026-10-26 (self-hosted Tokio central is core)\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Central behaves the same on Cloudflare and on the self-hosted Tokio central."},{"record":{"kind":"specification","id":"R1","title":"A pure, exhaustive reducer contract","needs":["U1","U5"],"bodyRef":"r1-body","summaryRef":"r1-summary"},"page":"specification.html","bodyHtml":"\u003ch3 id=\"r1\">R1 · A pure, exhaustive reducer contract\u003c/h3>\u003cp id=\"r1-summary\" data-ex-part=\"rule\">The shared core MUST define one state-machine contract: a pure step(facts, event, now) that returns a plan (the state change, the answer and the commands) or a typed refusal. It MUST have no async runtime, storage or clock inside, and take time and new IDs as inputs. Each machine MUST declare its transitions, and a test MUST check the declared table against step.\u003c/p>\u003cp>\u003cstrong>Reference:\u003c/strong> owner reducer design, 2026-11-15. \u003cstrong>Serves:\u003c/strong> U1, U5.\u003c/p>","summary":"The shared core MUST define one state-machine contract: a pure step(facts, event, now) that returns a plan (the state change, the answer and the commands) or a typed refusal. It MUST have no async runtime, storage or clock inside, and take time and new IDs as inputs. Each machine MUST declare its transitions, and a test MUST check the declared table against step."},{"record":{"kind":"specification","id":"R5","title":"Both hosts behave the same","needs":["U5"],"bodyRef":"r5-body","summaryRef":"r5-summary"},"page":"specification.html","bodyHtml":"\u003ch3 id=\"r5\">R5 · Both hosts behave the same\u003c/h3>\u003cp id=\"r5-summary\" data-ex-part=\"rule\">Every obligation above MUST hold on Cloudflare (workers-rs) and on the self-hosted Tokio central, proven by the same test cases on both.\u003c/p>\u003cp>\u003cstrong>Reference:\u003c/strong> owner, 2026-10-26. \u003cstrong>Serves:\u003c/strong> U5.\u003c/p>","summary":"Every obligation above MUST hold on Cloudflare (workers-rs) and on the self-hosted Tokio central, proven by the same test cases on both."},{"record":{"kind":"program-design","id":"P1","title":"state-machine-core crate","specifications":["R1"],"bodyRef":"p1-body","summaryRef":"p1-summary"},"page":"program-design.html","bodyHtml":"\u003ch3 id=\"p1\">P1 · state-machine-core crate\u003c/h3>\u003cp id=\"p1-summary\">state-machine-core crate.\u003c/p>\u003cp>\u003cstrong>Generic: it knows no feature.\u003c/strong> Each feature (a wake, a delivery, a schedule run, an approval) configures it by implementing the trait with its own types and transition table. Wake states exist only inside the wake implementation, in S4a.\u003c/p>\n\u003cpre>\u003ccode>pub trait StateMachine {\n    type Facts;      // what it reads before deciding\n    type Event;\n    type Command;    // what to do after commit\n    type Refusal;\n    fn step(&amp;self, facts: &amp;Self::Facts, event: Self::Event, ids: &amp;mut impl IdSource, now: Timestamp)\n        -&gt; Result&lt;Plan&lt;Self::Command&gt;, Self::Refusal&gt;;\n    fn transitions() -&gt; &amp;'static [TransitionSpec];   // the machine's configuration\n}\u003c/code>\u003c/pre>\n\u003cp>It is a new pure crate with no dependencies on central crates, added to \u003ccode>PURE_CRATES\u003c/code> and \u003ccode>LAYER_POLICY\u003c/code> with zero module cycles. It also provides \u003ccode>Plan\u003c/code>, the command durability marker, a Mermaid generator driven by \u003ccode>transitions()\u003c/code>, and test helpers (an event-sequence runner and path generation).\u003c/p>","summary":"state-machine-core crate."},{"record":{"kind":"scenario","id":"V1","title":"Reducer contract","specifications":["R1","R5"],"bodyRef":"v1-body","summaryRef":"v1-summary"},"page":"verification.html","bodyHtml":"\u003ch3 id=\"v1\">V1 · Reducer contract\u003c/h3>\u003cp id=\"v1-summary\">Proven by \u003ccode>cargo nextest run -p state-machine-core\u003c/code>: unit tests, a property test, and the transition-table check.\u003c/p>\u003cp>\u003cstrong>Passes when:\u003c/strong> Random event sequences never reach an illegal state, and the declared table matches step.\u003c/p>","summary":"Proven by cargo nextest run -p state-machine-core: unit tests, a property test, and the transition-table check."}]}
+</script></body>
+</html>

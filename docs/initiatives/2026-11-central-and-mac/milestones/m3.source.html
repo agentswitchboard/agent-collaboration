@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M3 · Sessions Read, Storage, Search &amp; Two-Mac TUI MVP (D127) — Central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <ex-milestone-overview src="../initiative.generated.json" milestone="M3">
+      <div slot="intro"><p><strong>Outcome &amp; Checkable Proof of Done (<code>initiative/D104</code>, <code>initiative/D127</code>):</strong> On two Macs on your network, turns from Claude (ACP), Cursor, and Antigravity save live to SQLite (with batched streaming text and search index), stream fast like local into the unchanged OpenCode TUI on the second Mac (list, open, live text, scroll back, switch, search), and read straight back after a Router restart without starting the agent. Reserves wire and SQLite hooks for M4 commands, canonical <code>D124</code> <code>SessionRef</code>, and multi-app daemon framing; live two-Mac serving stays strictly gated on M2 admission + <code>approvals/DEL-08</code> (<code>D104</code>). <strong>Who can read remotely:</strong> Workspace membership and <code>read_sessions</code> apply from day one (<a href="../projects/2026-11-session-stream/decisions.html#D43">Session Stream D43</a>). Both <code>sessions/DEL-22</code> (Person ListSessions) and <code>sessions/DEL-23</code> (Central short-lived signed person session-access ticket) are now authored, registered, and mapped in M3 core (with independent Sol-reviewed implementation plans <code>ready</code>); the older organization-owner proposal is historical. Note: <code>approvals/DEL-16</code> is registered in M2b for Part 1 <code>D119</code> (<code>session_admission</code> + <code>session_full_access</code>); the approved M3 per-session Person approval listing (<code>sessionId</code> on <code>RequestSummary</code> + optional <code>session_id</code> filter on <code>ListPersonApprovals</code>) is now registered as <strong><code>approvals/DEL-17</code></strong> (mapped in M3 core and wired into <code>daemon-gateway-tui/DEL-02</code>&rsquo;s typed <code>blockedBy</code> list). <strong>M3 Verification Standards Gate (<a href="../verification-standard.md">Verification Standard</a>, audited 2026-12-07):</strong> Before closing M3, M3 Lead must (1) bootstrap <code>agentswitchboard-tui</code> repo scaffolding in a separate pure rules/skills/CI PR (<code>AGENTS.md</code>, base-branch <code>REVIEW.md</code>, <code>AUTOMATIONS.md</code>, <code>.agents/skills/{verify-tui,review-tui}/</code>, <code>.claude/skills/</code> symlinks, <code>.github/workflows/</code>); (2) bind Tier&nbsp;5 lasting journeys (<code>V1, V2, V10&ndash;V19, V32, V33, V38</code>) into <code>verify-tui</code> &amp; <code>verify-codex-router</code>, add <code>lasting</code>/<code>temporary</code> lifetimes on <code>session-stream</code> <code>V12&ndash;V15</code>, and name concrete test targets on <code>daemon-gateway-tui</code> <code>V5</code>/<code>V6</code>; (3) enforce <code>ReachTracker</code> (Router PR <code>#535</code>) + <code>hegel-review H1&ndash;H12</code> on <code>V22</code>, <code>V30</code>, <code>V5</code>, <code>V16</code>; (4) add explicit wrong-build falsifiers on <code>session-stream</code> <code>V11&ndash;V15</code> &amp; <code>daemon-gateway-tui</code> <code>V2</code>; and (5) keep pure rules/skills/docs PRs split from product code PRs. See <a href="../projects/2026-11-session-stream/m3-whole.html"><strong>M3, Whole</strong></a>.</p><p><strong>Decision evidence:</strong> <a href="../decisions.html#initiative/D127">Approved milestone cut (D127)</a> · <a href="../decisions-2026-12-01-owner-review.html#initiative/D104">Live-serving gate (D104)</a> · <a href="../decisions-directory.html?milestone=M3">Decisions for M3</a>.</p><p><a href="../milestones.html#M3">Earlier milestone detail and evidence</a> · <a href="../milestones-directory.html">All milestones</a></p></div>
+    </ex-milestone-overview>
+
+    <h2 id="parallel-execution-waves">Parallel Execution Waves</h2>
+    <p>All <strong>10/10</strong> <code>session-stream</code> and <code>daemon-gateway-tui</code> M3 implementation plans passed independent Sol review (<code>ready</code>, 35/35 verification checks clear at the plan level). Execution runs in four parallel waves across <code>codex-router</code> and <code>agentswitchboard-tui</code>, with cross-project Central/Mac seams marked explicitly.</p>
+    <ex-mermaid id="m3-parallel-waves" data-width="canvas">
+flowchart LR
+  subgraph W1["Wave 1 · Parallel (2 Repos)"]
+    S11["ss/DEL-11 · ACTIVE\ncodex-router.session-m3"]
+    G03["gw/DEL-03 · READY\ntokio-quiche link\nagentswitchboard-tui"]
+  end
+
+  subgraph W2["Wave 2 · Parallel After ss/DEL-11"]
+    S12["ss/DEL-12\nACP Projections &amp; Hub\ncodex-router worktree A"]
+    S13["ss/DEL-13 (Steps 1–7)\nSQLite Session Log\ncodex-router worktree B"]
+    G01["gw/DEL-01\nTUI Cutover &amp; Local Gateway\n(also needs mc/DEL-11)"]
+  end
+
+  subgraph W3["Wave 3 · Parallel After Wave 2 + Seams"]
+    G07["gw/DEL-07\nBounded Cache &amp; TUI Search\n(needs G01 + mc/DEL-11)"]
+    S14["ss/DEL-14\nRouter Read Service M20\n(needs S12 + S13 + mc/DEL-11;\nM2b/D43 live gate)"]
+    G08["gw/DEL-08\nCentral Intro &amp; Daemon Auth\n(needs G03 + sessions/DEL-22/23\n+ mc/DEL-15 verifier)"]
+  end
+
+  subgraph W4["Wave 4 · Two-Mac Live Integration"]
+    G02["gw/DEL-02\nStage 2 First Live Link\n+ Z10 Quinn Retirement\n(needs D12 launcher + approvals/DEL-17)"]
+    G04["gw/DEL-04\nMulti-Session Switching\n&amp; Stale Tabs"]
+  end
+
+  S11 --> S12
+  S11 --> S13
+  S11 --> G01
+  S12 --> G01
+  S12 --> S14
+  S13 --> S14
+  G01 --> G07
+  G03 --> G08
+  G01 --> G02
+  G03 --> G02
+  G07 --> G02
+  G08 --> G02
+  S14 --> G02
+  G02 --> G04
+  G07 --> G04
+    </ex-mermaid>
+  </ex-document>
+</body>
+</html>

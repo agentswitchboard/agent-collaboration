@@ -1,0 +1,139 @@
+<h2 id="router">What the Router has for each of these, on main today</h2>
+<p>Read from Router <code>main</code> at <code>7259892</code>, not from the design branch, whose code is older. A helper built the tables; I opened the anchors marked ✓ myself.</p>
+
+<ex-mermaid id="router-today" label="Where a tool call's detail is lost today, and the types that are waiting for it"><script type="text/plain">
+flowchart TB
+  agents["Claude · Cursor · Antigravity<br/>send name, input, output<br/>and diffs over ACP"]
+  acp["The Router's ACP client<br/>keeps id, kind, status, title"]
+  old["Old item in every event<br/>one text field"]
+  hub["Session hub<br/>numbers events per session<br/>keeps the latest per item"]
+  newitem["Typed item on main<br/>action, state, output, diffs,<br/>plan, usage<br/>no code fills it yet"]
+  agents --> acp --> old --> hub
+  acp -. "not built" .-> newitem
+  class agents slot1
+  class acp,old,hub slot2
+  class newitem slot4
+</script></ex-mermaid>
+
+<ex-callout title="The typed item is types only" tone="risk">
+<p>The item this whole map relies on exists on main (<code>crates/switchboard-session-payloads/src/session_item.rs</code>, <code>tool_call.rs</code> ✓), and so do the watch-position types. No production crate depends on either (✓: only their own <code>Cargo.toml</code> files name them). Every session event still carries the old one-text item. So Stage 1's "full tool rows" waits on the work that makes the ACP client fill the item.</p>
+</ex-callout>
+
+<h3 id="router-commands">Each thing the screen can ask, against what the Router can do</h3>
+<ex-markdown id="router-ops" label="The screen's commands and the Router's operations on main"><script type="text/markdown">
+| The screen sends | The Router has | The gap |
+|---|---|---|
+| Prompt, delivered now (steer) | Prompt with delivery auto, queue or steer (`collaboration-protocol/src/message_content.rs:75` ✓). Steer names the running turn and answers injected, started a new turn, prompt required or failed (`collaboration-contracts/src/session_command_port.rs:38-53`). | The screen makes the message id before sending. The Router accepts a caller-made input id only on internal paths; its MCP prompt has no such field (`switchboard-harness-contracts/src/input_identity.rs` ✓, `conversation_session_operations.rs:280`). |
+| Prompt, after this turn (queue) | Queue add, list, outcome and cancel (`session_command_port.rs:205-238` ✓). A queued entry starts its own turn when the running one ends. | None for add and cancel. |
+| Move a waiting prompt between queue and steer | Nothing. No operation changes a queued entry. | A new command, or not offered. |
+| Interrupt | Cancel by session, and cancel by operation id. Cancel of one named turn exists only inside the session owner (`provider-session-machines/src/session_owner.rs:119-133`). | A front door that takes the turn. The TUI specification requires a stale interrupt never to hit another turn. |
+| Answer an approval | Refused on this build: every approval is answered "unavailable" (`codex-router-host/src/host_request_policy.rs:48-65` ✓). Approvals go through Central: list for a session, read one, decide with an offered option id. Answers: saved, already decided, too late, person required, invalid, not visible, conflict (`approval-request-protocol/src/parent_session_calls.rs:15-145`). | OpenCode's once, always and reject must be matched to the options that were offered. Who calls Central for a TUI session is not established. |
+| Answer a question | The same Central call, with a question answer. Today questions are answered "cancelled". | Same. |
+| Switch model, effort, mode | Settings set for Mode, Model, Effort and Fast, and a catalog of modes and options from inspect (`provider_settings_contract.rs:7-28`, `provider_session_inspect.rs:44-68`). The result says what is in effect. | The screen sends a model switch before every prompt when its picker differs; a refusal must not strand the prompt. |
+| Compact | A compact command on the session port (`session_command_port.rs:205-238` ✓). | None. |
+| Start a session | Create with harness, folder, model, mode, effort; answers created, created without settings, or pending. | The screen's "new session" has no harness or folder picker. |
+| Run a command, pick a skill | A skill view per session on one internal door; the agent's command list arrives as a text notice. | No typed command or skill list a client can read. |
+| Rename | Codex sessions only. | Other harnesses. |
+| Fork, undo, shell mode, move | Nothing. | Not offered. |
+| Watch | The old observe call: numbered events, bounded pages, epoch. The new watch-start types exist and are unused. | Serving the read slice, which waits on sessions and approvals in Central. |
+</script></ex-markdown>
+
+<h3 id="agents">The four agents</h3>
+<ex-mermaid id="agents-picture" label="Three agents share one ACP path today; Codex is outside it"><script type="text/plain">
+flowchart TB
+  claude["Claude<br/>ACP adapter around its SDK"]
+  cursor["Cursor<br/>ACP"]
+  agy["Antigravity<br/>ACP, executable agy"]
+  codex["Codex<br/>its own app-server control"]
+  acp["One ACP client, one projection<br/>plus a small behavior file per agent"]
+  events["Session events<br/>numbered, typed turn start and end, settings, state"]
+  raw["Raw frames passed through<br/>no numbering"]
+  claude --> acp
+  cursor --> acp
+  agy --> acp
+  acp --> events
+  codex --> raw
+  class claude,cursor,agy slot1
+  class acp,events slot2
+  class codex,raw slot5
+</script></ex-mermaid>
+<ex-markdown id="agents-matrix" label="What reaches a session event today, by agent"><script type="text/markdown">
+| Fact the screen draws | Claude | Cursor | Antigravity | Codex | Slot in the typed item |
+|---|---|---|---|---|---|
+| Assistant text | Whole text so far on each update | Same | Same | Raw frames | Message |
+| Thinking | Text | Same | Same | Raw frames | Thinking |
+| Tool name, input, output, diff | Dropped | Dropped | Dropped | Raw frames | Tool call: action, state, output, exit code, files |
+| Plan entries | Rendered into text; priority lost | Text, plus its own to-do list | Text | Raw frames | Plan entries with state and priority |
+| Usage | JSON written into text: used, size, cost | Same | Same | Raw frames | Usage reading |
+| Approval, question | Refused on this build | Same | Same | Refused | None; they come from Central |
+| Model, mode, effort | Typed settings event; catalog from inspect | Same | Same; model and thinking level are plain options with no metadata | Its own inspect | Setting change, as text |
+| Turn start and end | Typed, with a Router-made turn id and the input id | Same | Same; a turn ends with the last of its overlapping prompts | Raw frames | The item's turn |
+| Sub-agent link | Not found | Not found | Not found | Its own thread list | Sub-agent with the child session |
+| Compaction | A tool row of kind "contextCompaction", from Claude's own hint | Not found | None; "/compact" is sent as a prompt | Raw frames | None |
+</script></ex-markdown>
+<p>Antigravity-specific, from its behavior file (<code>crates/acp-provider-adapters/src/antigravity_behavior.rs</code> ✓): it steers with a second prompt during the turn and rejects the Router's steering call; its modes are default, accept-edits, auto and plan; which of its commands are skills is not established, so a selected skill is refused; it uses the Mac's own Antigravity sign-in. The harness list used for remote starts names Codex, Claude and Cursor only (<code>fleet-identity-protocol/src/remote_start.rs:25-35</code>).</p>
+
+<h2 id="types">Types: Rust first, through Specta</h2>
+<p>You decided the types come from Rust through Specta. The Router already does this for Central's contracts; the session crates do not yet.</p>
+<ex-mermaid id="types-chain" label="One Rust definition becomes the TypeScript the shim compiles against"><script type="text/plain">
+flowchart TB
+  rust["Rust types on main<br/>item, watch positions, commands and their outcomes"]
+  feat["A wire-export feature on each session crate<br/>derive specta::Type beside serde"]
+  test["An export test<br/>writes contracts/*.ts and fails when the file is stale"]
+  ts["Generated TypeScript<br/>tagged unions follow serde's kind tag"]
+  client["Gateway client package in the TUI repo"]
+  shim["Shim<br/>maps these types onto OpenCode's pinned types"]
+  oc["OpenCode's own types at 521ceac"]
+  rust --> feat --> test --> ts --> client --> shim
+  oc --> shim
+  class rust,feat,test slot2
+  class ts,client slot3
+  class shim slot4
+  class oc slot1
+</script></ex-mermaid>
+<ex-markdown id="types-facts" label="What exists and what is missing"><script type="text/markdown">
+| Fact | Where |
+|---|---|
+| Specta is pinned: specta 2.0.0-rc.28, specta-serde 0.0.15, specta-typescript 0.0.15 | `Cargo.toml:243-245` ✓ |
+| Eleven crates have the wire-export feature, among them the approval protocol, the Central link protocol and the shared ids | each crate's `Cargo.toml` |
+| The pattern: derive `specta::Type` under the feature, and an integration test that writes `contracts/*.ts` and compares it with the committed file | `approval-request-protocol/tests/integration/typescript_export.rs:8-71` |
+| 64-bit integers cannot be exported; fields are given as a bounded number or a string | `fleet-identity-protocol/src/identity_values.rs:87-99` |
+| The session item and watch types already write their 64-bit values as decimal text | `switchboard-session-payloads/src/decimal_count.rs`, `switchboard-session-calls/src/position_number.rs` |
+| No session crate has wire-export: item, watch calls, events, harness contracts, command port | their `Cargo.toml` files ✓ for the first two |
+| The TUI repo today generates its client from JSON Schema, not from Specta | `packages/agentstudio-gateway-client/scripts/generate-contract.ts` |
+</script></ex-markdown>
+<p>Not established: how run-time checks of incoming data are produced. Specta writes types, not validators, and the TUI repo's own decision is Effect for validation. That needs a small experiment on real Rust-encoded payloads before it is designed.</p>
+
+<h2 id="order">Order, numbers and clocks</h2>
+<ex-mermaid id="order-picture" label="One counter per session orders everything inside it; links between sessions are named, not timed"><script type="text/plain">
+flowchart TB
+  subgraph a["Session A · one writer"]
+    direction TB
+    a1["event 41 · tool call starts a sub-agent"]
+    a2["event 42"]
+    a1 --> a2
+  end
+  subgraph b["Session B, the sub-agent · one writer"]
+    direction TB
+    b1["event 1"]
+    b2["event 2"]
+    b1 --> b2
+  end
+  a1 -. "the tool call names session B" .-> b1
+  screen["The screen<br/>applies events in the order they arrive<br/>never sorts by number"]
+  a2 --> screen
+  b2 --> screen
+  class a1,a2,b1,b2 slot2
+  class screen slot6
+</script></ex-mermaid>
+<ex-markdown id="order-facts" label="What orders what today"><script type="text/markdown">
+| Question | Answer | Where |
+|---|---|---|
+| Who numbers a session's events? | One hub per session: a history number that starts at 0 and a counter that starts at 1 and resets when history is reset. | `switchboard-session-events/src/provider_session_event_hub.rs:34-61` |
+| Does an event carry a wall-clock time? | No. The typed item has "first seen at" in milliseconds, in the crate nothing uses yet. | `switchboard-session-payloads/src/session_item.rs` ✓ |
+| Does the screen order by number? | No. It logs the number and applies events as they arrive. | `client/src/solid/connection.ts:127-133` ✓ |
+| Does the screen order by id anywhere? | Once: undo drops every row whose id sorts after a message. We do not offer undo. | `client/src/solid/data.ts:1265-1281` ✓ |
+| How does OpenCode itself number? | A plain counter per session log, with a "caught up" marker. | `schema/src/event.ts:17-34`, `event-log.ts:8-15` ✓ |
+| Is there a Lamport or hybrid clock in the Router? | No. A search of every crate found none. | search of `crates/` on main |
+</script></ex-markdown>
+<p><strong>On Lamport timestamps.</strong> A Lamport clock orders events from several writers that share no counter. Inside a session there is one writer, so the counter we have is already that order; a Lamport clock there would be the same number. Between sessions, what the screen needs is the link itself (this tool call started that session; this message came from that one), and the typed item already has a slot for the child session. I recommend no logical clock in the event number. If a merged timeline across sessions or machines becomes a need, a clock field can be added to events then without changing the numbering. Not checked: how Central orders messages between machines.</p>

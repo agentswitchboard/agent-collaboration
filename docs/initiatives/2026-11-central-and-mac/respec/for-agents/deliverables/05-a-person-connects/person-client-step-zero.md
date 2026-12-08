@@ -1,0 +1,31 @@
+# Delivery 5 · Person client step zero
+
+Base `5835d9a86`. Central already accepts a person's upgrade and lists the organization's workspaces. The missing piece is a Rust command that uses the owner's existing Fleet login, opens the Sign-in WebSocket, and keeps listing workspaces when its authority expires. [Central dispatch](https://github.com/agentswitchboard/agent-collaboration/blob/5835d9a86eb75112110ee7ab169354c39838f462/crates/central-person-link/src/lib.rs), [Connection design](/Users/shravansunder/code/projects/codex-router.design-central-and-mac/docs/initiatives/2026-11-central-and-mac/respec/for-agents/the-connection-to-central.md:63).
+
+## The owner's login today
+
+The Owner CLI is a Node program whose checkout entry is `scripts/verify-auth/owner-cli.ts fleet-login`. Its Fleet login uses authorization code, S256 and a loopback callback. On macOS it keeps the **refresh credential and ES256 private key** together in the login Keychain for the issuer and Owner Fleet client. It refreshes a short-lived `person-fleet` access token for the Central admin audience. The token's key binding matches that same key. The Owner CLI's separate management bearer cache does not supply this login. [Entrypoint](https://github.com/agentswitchboard/switchboard/blob/05150c7e8ae689bbfd6047b8046f82c94c8f1e18/packages/sign-in-owner-cli/src/owner-cli.ts#L51), [Fleet credential](https://github.com/agentswitchboard/switchboard/blob/05150c7e8ae689bbfd6047b8046f82c94c8f1e18/packages/sign-in-owner-cli/src/fleet/fleet-credential.ts#L98), [Keychain ownership](https://github.com/agentswitchboard/switchboard/blob/05150c7e8ae689bbfd6047b8046f82c94c8f1e18/packages/sign-in-owner-cli/src/fleet/proof-key-store.ts#L13), [Management cache](https://github.com/agentswitchboard/switchboard/blob/05150c7e8ae689bbfd6047b8046f82c94c8f1e18/packages/sign-in-owner-cli/src/owner-cli-login.ts#L72).
+
+For Sign-in PR #25 the CLI sends `Authorization: DPoP <access token>` and signs a fresh proof for the **GET to Sign-in's HTTPS person-link URL**, including the token hash. The existing admin proof signs a different request. Sign-in checks the live person and organization, then forwards the upgrade to Central with its own 60-second `person-link` bearer. That bearer opens the socket and stays on the Sign-in-to-Central hop. [Sign-in route](https://github.com/agentswitchboard/switchboard/blob/05150c7e8ae689bbfd6047b8046f82c94c8f1e18/packages/sign-in-core/src/better-auth/person-link-route-edge.ts#L77), [forwarding](https://github.com/agentswitchboard/switchboard/blob/05150c7e8ae689bbfd6047b8046f82c94c8f1e18/packages/sign-in-core/src/central-link/central-link-upgrade.ts#L12).
+
+## Crate and types
+
+A new `central-person-link-client` crate owns the person's credential adapter, upgrade and connection machine. A thin `codex-router central workspaces` command reads the approved Fleet target and formats results. The Mac link keeps its machine enrollment and delivery job. Reuse the existing macOS Fleet credential through its own adapter, including saving the provider's rotated refresh credential in the same Keychain item. A prior Fleet login is a prerequisite. The new client runs entirely in Rust, with no second credential store, login flow or generated schema. The small implementation depends on that existing credential contract. [Existing CLI command boundary](https://github.com/agentswitchboard/agent-collaboration/blob/5835d9a86eb75112110ee7ab169354c39838f462/crates/codex-router-cli/src/central_command/arguments.rs#L29).
+
+One `state-machine-core` machine owns the socket lifetime and at most one pending read. The driver runs its effects.
+
+| State | Transition |
+| --- | --- |
+| `Connecting` | Upgrade accepted → `Connected`. Upgrade refused → `Refused(reason)`. |
+| `Connected` | Match the outstanding reply by correlation. Central's typed reconnect close → `ClosedByLifetime`, retaining the pending read. |
+| `ClosedByLifetime` | Retire the old socket. Reconnect for the pending or next read. The close code covers both expiry and a changed authorization revision. |
+| `Reconnecting` | Obtain a current Fleet access token and sign a fresh upgrade. On success resume the read with a fresh correlation. A refusal returns a typed error. |
+| `Refused(reason)` | Return the reason to the command and stop. |
+
+Send the existing Rust `ListOrganizationWorkspacesRpc` envelope for the organization, with an operation ID, cursor and validated limit. Read `OrganizationWorkspacePage` or the existing typed refusal from `CentralCallReply`. Continue through the returned cursor and emit each answered page once. Central can end authority earlier than five minutes, and an idle expiry may surface only on the next real frame. [Rust call and result](https://github.com/agentswitchboard/agent-collaboration/blob/5835d9a86eb75112110ee7ab169354c39838f462/crates/central-link-protocol/src/person_link_rpc.rs#L11), [Central lifetime check](https://github.com/agentswitchboard/agent-collaboration/blob/5835d9a86eb75112110ee7ab169354c39838f462/crates/collaboration-central-tokio/src/workspace_person_socket.rs#L93).
+
+## Watched run and local proof
+
+Proposed command `codex-router central workspaces --target <Fleet target>`. It prints the workspace names, stays open, and lets the owner press Return after minute five to list them again without a reconnect prompt. The owner's Sign-in session must still be valid.
+
+Locally, a test Sign-in mints the same token profile and forwards to real Tokio Central. Advance the injected clock past the authority deadline, issue another read on the same client, and require Central's reconnect close, a second authenticated upgrade, and the expected workspace rows once. Staging proof awaits PR #25's deployed route and bindings. The fixture leaves real Owner CLI login, Keychain access and refresh, live Sign-in DPoP admission, and the staging forwarding hop unproven. No tests or deployment probes were run in step zero. [Existing Central conformance fixture](https://github.com/agentswitchboard/agent-collaboration/blob/5835d9a86eb75112110ee7ab169354c39838f462/crates/collaboration-central-conformance/src/signin_fixtures/person_link.rs#L23), [Sign-in PR #25](https://github.com/agentswitchboard/switchboard/pull/25).

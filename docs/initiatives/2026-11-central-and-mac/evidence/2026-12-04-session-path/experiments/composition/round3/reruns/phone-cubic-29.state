@@ -1,0 +1,7 @@
+quinn,cubic,phone,full,29,device,0,generation=2,focus_seq=5,focus_session=0,log_a=714,log_b=274,text_a=59358,text_b=9194,page_rows=17,staged_logical_bytes=4069441,stream_accounts=23,page_writers=19,queued_down=0,queued_up=0,peak_bulk=65536,peak_urgent=8132,resets=4,cold_text_base_a=59351,cold_text_base_b=0,peak_control_down=586,peak_control_up=1024,replica_inline=280
+quinn,cubic,phone,full,29,confirmed,0,log_a=713,text_a=59282,log_b=270,text_b=9194
+quinn,cubic,phone,full,29,device,1,generation=1,focus_seq=3,focus_session=0,log_a=714,log_b=712,text_a=59398,text_b=59398,page_rows=1,staged_logical_bytes=29093,stream_accounts=3,page_writers=1,queued_down=0,queued_up=0,peak_bulk=29389,peak_urgent=2032,resets=0,cold_text_base_a=21802,cold_text_base_b=0,peak_control_down=586,peak_control_up=180,replica_inline=280
+quinn,cubic,phone,full,29,confirmed,1,log_a=714,text_a=59358,log_b=712,text_b=59358
+quinn,cubic,phone,full,29,session,0,entries=714,volatile_fragments=59408,entry_inline=16,fragment_time_inline=8
+quinn,cubic,phone,full,29,session,1,entries=712,volatile_fragments=59408,entry_inline=16,fragment_time_inline=8
+quinn,cubic,phone,full,29,layout,0,action_keys=2,action_key_inline=48,outcome_inline=16,cuts_inline=16,page_inline=56,debit_inline=80,page_writer_inline=48,focus_inline=24

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central's path: the records</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the project</a></p>
+    <h1>Central's path: the records</h1>
+    <p>Each record of this milestone, by id, with a link to the passage that explains it on <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html">the plan page</a>. The milestone is central's own code on the path of one message between two Macs: sign-in trust, machine login, the write transaction and the alarm, and central standing on each staging host. Written by the central Lead on 21 November 2026. The messages themselves are the <a href="../2026-11-messages/index.html">messages milestone</a>.</p>
+
+    <h2 id="needs">What it is for</h2>
+    <h2 id="decisions">Decisions</h2>
+    <h3 id="D8">D8 · Central's wire types reach TypeScript consumers through Specta</h3>
+<p data-design-record="central-path/D8"></p>
+
+    <p>Decided by the owner on 21 November 2026. To me: "if we an sue spe3cta zod and get 90% ther ths tgodo right /" and "teh rest can just use trnasforms in teh ts side for authtenticaiton?". To the Sign-in Lead, relayed by it word for word: "wehrse the drift comign from.  we sue youse the sepctra rukst to ts generator for central main to what we need no?" and "specta ask the oteh rlead and use specta get his help with imelmetor to do soemthign".</p>
+    <p>What it means: sign-in's TypeScript for central's wire was written by hand and drifted; its change-record reader rejected kinds central writes. From now on those types are generated from central's Rust types by Specta, with Zod schemas where Specta can produce them. Reaching most of the way by generation is the target; rules generation cannot express are written as transforms on the TypeScript side. Central's JSON Schema export with fixtures and negatives stays.</p>
+    <ex-callout title="What I got wrong first, and what was measured" tone="changed">
+      <p>Minutes before the owner's words reached me I had recorded this as "one export, JSON Schema, and no second emitter". That was my call and it is withdrawn.</p>
+      <p><strong>Measured on 21 November by a helper and by the Verifier, on scratch crates and the real wire types (their runs; I read the reports):</strong> Specta 2's TypeScript output carries these types faithfully. Its Zod output does not get far enough: it rejected 96 of 149 values central's schema refuses and does not compile under sign-in's strict optional-property setting. Its JSON Schema output rejected 244 of 317. Central's existing JSON Schema, read by Zod 4 on the TypeScript side, rejected 734 of 762 and, after three small reshapes of the schema that change no accepted value, 746 of 762. The 16 left are limits counted in UTF-8 bytes, which sign-in writes by hand.</p>
+      <p><strong>So the route is:</strong> the types come from Specta; the run-time checks come from central's JSON Schema through Zod 4; the byte limits are transforms on the TypeScript side, as the owner said. Each hand-written transform is tested against central's negatives, so a rule that exists only by hand cannot drift unseen.</p>
+    </ex-callout>
+    <ex-callout title="Measured on 21 November, and what follows from it" tone="done">
+      <p>You also said that day: "yes i fien with sepcta was using in antoehr proejct rc is fine for 2" and "we will sue v2" (to me); and, relayed word for word by the Sign-in Lead: "JSON Schema 🧪 Experimental specta-jsonschema Draft 7/2019-09/2020-12, generics, Serde can be treid", "with zod v4 json to zod will wrok", "if nto speta-ts is good enoguht", and "i think this works with zod and transfor sfor any unhiq changes they can be very tykpesafe".</p>
+      <ex-markdown id="d8-measured" label="Each route, run on central's own good and bad values. All Helper's report: a builder's, the Verifier's and the Sign-in Lead's runs, not mine"><script type="text/markdown">
+| Route | Valid values accepted | Known bad values rejected | Other |
+| --- | --- | --- | --- |
+| TypeScript types from Specta 2 | 16 of 16 type-check under sign-in's strict settings | Types cannot reject values | Marked stable by its project |
+| Zod from Specta's Zod exporter | 16 of 16 | 96 of 149 | Does not compile under sign-in's strict settings; cannot agree with the TypeScript exporter on 64-bit numbers; marked experimental |
+| JSON Schema from Specta's exporter | 43 of 43 | 244 of 317 | Fails to generate when the TypeScript number overrides are present, so one derive cannot serve both; marked experimental |
+| Central's existing JSON Schema (schemars) with a standard validator | 116 of 116 | 762 of 762 | Needs that validator at sign-in's edge |
+| Zod 4's built-in conversion of central's existing JSON Schema | 116 of 116 | 734 of 762 today; 746 of 762 after three reshapes in central that change nothing the schema accepts | No new dependency for sign-in. The 16 left are limits counted in UTF-8 bytes, which Zod's converter cannot express |
+</script></ex-markdown>
+      <p><strong>What is built, following your words:</strong> the TypeScript types come from Specta 2 at exact pinned versions, kept out of every production build. Run-time validation, when sign-in does it, is Zod built from central's existing JSON Schema, with transforms on sign-in's side for the 16 byte limits and for its own branded types. Central makes the three reshapes so Zod keeps the rules it can. Specta's own Zod and JSON Schema exporters are not used; schemars stays the source of the JSON Schema.</p>
+      <p><strong>One thing found on the way:</strong> a list of allowed workspaces with the same workspace twice is accepted by central's decoder and by its schema. Nothing rejects it today. Whether it should be rejected is not decided.</p>
+    </ex-callout>
+
+    <h3 id="D11">D11 · A Mac silent for 60 days is no longer enrolled</h3>
+<p data-design-record="central-path/D11"></p>
+
+    <ex-card id="D11-decided" title="Decided by you: 60 days" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>"Let's set it to 60 days"</p>
+      <footer>An enrollment ends in three ways: you remove the machine; you enroll that same Mac again; or the Mac makes no credential request for 60 days. Every renewal restarts the count, so a Mac that talks to central at all stays enrolled. Main had 30 days. A Mac that was silent that long must be approved again; per <code>initiative/D111</code> (4 December 2026), ending the old enrollment fences its previous host attachment immediately so the old enrollment cannot act, while portable <code>central_session_id</code> identities (and their wakes, schedules, and roles) survive and can re-attach after re-enrollment via Owner-authorized <code>AuthorizeSessionReattachmentRpc</code> + <code>ReattachSessionRpc</code>. Central being down, the network dropping, a Router restart, sleep, or an expired token never end an enrollment. Built in machine login (<a href="../2026-11-central-foundation/index.html#DEL-03">DEL-03</a>).</footer>
+    </ex-card>
+
+<h3 id="D13-source">D13 · Decided by you: the duty to tell sign-in lives in the engine's existing tables</h3>
+<p data-design-record="D13"></p>
+<p>Your review 6e5cc417 of <a href="../../work-logs/worklog-2026-11-25.html#W3">the work log of 25 November</a> selected option A of Decision 3: in the engine's existing tables. It carries out sign-in D16, where you chose that central tells sign-in and keeps trying until sign-in confirms. Not built. Not yet read: whether an engine effect may call another service.</p>
+
+<h2 id="assumptions">Assumptions the work relies on</h2>
+    <h2 id="rules">Rules</h2>
+    <h2 id="checks">Planned checks</h2>
+    <h2 id="delivery">Deliverables</h2>
+    <ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+  
+    </ex-document>
+</body>
+</html>

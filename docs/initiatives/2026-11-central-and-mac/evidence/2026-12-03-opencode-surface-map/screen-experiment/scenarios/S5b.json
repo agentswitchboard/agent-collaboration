@@ -1,0 +1,29 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "active": {
+    "ses_exp0001": {
+      "type": "running"
+    }
+  },
+  "steps": [
+    {
+      "capture": "0-active-at-connect",
+      "delay": 1000
+    },
+    {
+      "capture": "1-active-at-connect-later",
+      "delay": 2000
+    }
+  ],
+  "name": "S5b",
+  "sessionID": "ses_exp0001"
+}

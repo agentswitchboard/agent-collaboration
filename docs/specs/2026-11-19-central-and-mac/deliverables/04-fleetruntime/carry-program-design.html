@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FleetRuntime onto main: the carry design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="index.html">Back to this set's home</a></p>
+    <h1>FleetRuntime onto main: the carry design</h1>
+    <p>Program design, written by the central Lead on 20 November 2026. It is an addendum to your FleetRuntime design and changes none of its requirements or obligations: <a href="../../../owner-designs-2026-11-17/2026-11-17-fleet-runtime/requirements.html">Requirements</a> (U1 to U5), <a href="../../../owner-designs-2026-11-17/2026-11-17-fleet-runtime/specification.html">Specification</a> (R1 to R7, E1 to E6), <a href="../../../owner-designs-2026-11-17/2026-11-17-fleet-runtime/program-design.html">Program design, revision 3</a>. Revision 3 was written for the branch. This page says how the same split is made on today's main, with your decisions of 20 November.</p>
+
+    <ex-callout title="Where this page stands" tone="tldr">
+      <p><strong>Draft, part 1 of 4, second version. Re-reviewed on 20 November and still not sound: the same three contracts are each only partly closed. Slices S4 and S4b are not built from it. The page below is not corrected yet.</strong> What the second review found:</p>
+      <ul>
+        <li><strong>The alarm provider.</strong> The provider handed down, the cold start and the stamp check inside the statement are sound. But the page sends the engine's health read upward for the raw text, and its table of alarm choices, which it calls complete, leaves out a warm start and the link's recompute.</li>
+        <li><strong>The two notice units.</strong> The contract for timed rows now fits. The notice units still leave two notice-specific roles written into the engine, under your ruling for a generic driver. The reviewer's point: notice code can stay as it is and still plug into a generic whole-unit driver, so keeping notice branches in the engine would need an explicit exception from you. I will redesign it as generic, not ask for the exception.</li>
+        <li><strong>Discard and the request planner.</strong> The message writer, the cadence plan and the timer cleanup now have owners. The discard finisher has no signature and does not account for how main reads and finishes a discarded timer in one batch. The request planner's "cannot commit" is asserted, not shown by what it is handed.</li>
+      </ul>
+      <p>The review, with exact replacement sentences: <code>codex-router.collab-improvements/tmp/2026-11-19-unravel/carry-part1-review-2.md</code>.</p>
+      <p>History of this version:</p>
+      <p>The first version was reviewed on 20 November and found not sound: the direction held, three contracts were open, and several statements were wrong. This version is rewritten against that review. It closes the three contracts with one pattern, corrects the statements, and says for each fact whether I read the code myself or took it from the reviewer's or a helper's reading. Slices S1 and S2 do not depend on this page and are being built: <a href="plan.html">the plan</a>.</p>
+    </ex-callout>
+
+    <h2 id="answer">The answer in short</h2>
+    <p>Each timed job becomes its own crate: wakes, schedules, notices, and messages inside mail. A job's crate owns its table's code, its state machine and its own piece of the engine's alarm statement. The engine keeps what is the same for every job: the driver that runs due work, the record of failed attempts, and the generic runner for one state machine.</p>
+    <p>Four things today need to know every job at once: the alarm statement, the list of due work, the request that sets or cancels a timer, and an admin's discard. Each gets the same treatment. <strong>A small interface is defined low down, one composition module implements it by naming every job, and that implementation is handed down to whoever needs it.</strong> No crate reaches up, and no job's crate knows another job's.</p>
+    <aside class="design-item" id="D1" data-design-item="decision" data-authority="owner-accepted" data-source="decisions.html#decided; Lead work log entries-lead-e69c260f.jsonl, rows 116 and 117, 20 November 2026 (chat)">
+      <p>A crate for each job in central; the split is fixed while FleetRuntime is carried onto main.</p>
+      <blockquote>no i wnat b</blockquote>
+      <p>B's wording was mine and you accepted it: wakes, schedules and notices each land as their own crate plugging into FleetRuntime's traits, the engine keeps only the generic driver, and nothing lands on main in the branch's shape to be moved later. It settles those three jobs. It does not settle how they plug in, which is this page, and it says nothing about approvals or sessions.</p>
+    </aside>
+
+    <h2 id="today">Today: the engine knows every job</h2>
+    <p>On main, central's behaviour is in one crate, <code>collaboration-central-core</code>. The two hosts and the pure model crates are separate crates around it. Inside the core, a wake is spread over two places. Setting and cancelling one is planned in the mail code. Firing one is the engine's: the state machine, the code that reads and writes the wake's row, the query that lists due wakes, and the wake's line in the alarm statement all sit in the engine. Schedules have the same shape. Notices are not written as a state machine: they run as two special units inside the engine's due batch, calling notice code that lives in mail.</p>
+    <ex-mermaid id="today-engine" data-width="canvas" label="TODAY, on main, inside collaboration-central-core. The engine's code names every timed job"><script type="text/plain">
+flowchart TB
+  drv[ENGINE<br/>due batch driver,<br/>fixed order of kinds]
+  reg[ENGINE<br/>query registry:<br/>the alarm statement and<br/>each due list, as SQL]
+  run[ENGINE<br/>run_machine_unit,<br/>the generic runner]
+  att[ENGINE<br/>attempts ledger]
+  wk[ENGINE<br/>wake and schedule<br/>machines and stores]
+  dm[ENGINE<br/>direct message and<br/>message expiry<br/>machines and stores]
+  lg[ENGINE<br/>two notice units:<br/>windows, drains]
+  tp[MAIL<br/>set and cancel a wake,<br/>set and disable<br/>a schedule]
+  nt[MAIL<br/>notice windows,<br/>drains, cadence]
+  ms[MAIL<br/>messages: send, rows,<br/>offers, Ack, status]
+  drv --> reg
+  drv --> run
+  drv --> lg
+  run --> wk
+  run --> dm
+  lg --> nt
+  tp --> att
+  class drv,reg,run,att slot1
+  class wk,tp slot4
+  class dm,ms slot2
+  class lg,nt slot3
+</script></ex-mermaid>
+    <p><strong>What I read myself</strong>, on main at <code>c6c2b13c5</code>, under <code>crates/collaboration-central-core/src/</code>: all of <code>engine/alarm_source.rs</code>, <code>engine/query_registry.rs</code>, <code>engine/port.rs</code>, <code>engine/store_adapter.rs</code>, <code>engine/alarm_decision.rs</code> and <code>engine_wiring.rs</code>; the request entry in <code>central_mail_requests.rs</code>, lines 1 to 215; the shared message writer <code>central_mail_rows.rs</code>, lines 1 to 100; the cold start in <code>central_organization_identity.rs</code>, lines 35 to 49; and every place that chooses an alarm update, found by search. <strong>What I took from others:</strong> the four machines' transitions and admin's discard come from the reviewer's reading, which gives file and line; I mark those sentences.</p>
+    <p>The FleetRuntime branch moved the engine and mail into their own crates on an older base. It does not have main's direct-message and message-expiry machines, their inputs to the alarm, or the hook that offers a committed message, and it uses older table names. So the branch shows where a cut can go; main is what is carried.</p>
+
+    <h2 id="crux">What makes this hard: one statement feeds the alarm</h2>
+    <p>The engine's alarm is fed by one SQL statement, <code>ALARM_INPUTS</code>. It is built at compile time from fixed text. Main's own comment says why: "The closed registry owns SQL literals. Time and caps are bound values; no statement is generated or leaked to acquire a static lifetime."</p>
+    <p>The statement returns <strong>two</strong> times, not one. The first is the earliest due time across the timed machines: wakes, schedules, queued direct messages at their cancel mark, and queued notices and outcomes at their window's end. The second is the earliest across the two notice units: notice windows and workspace drains. Both are empty unless the organization is provisioned, which the statement checks itself by counting the sign-in stamp row. A separate decision in the engine then turns the two times into the alarm, using the time now, when the last batch started, and whether work was left over (<code>engine/alarm_decision.rs</code>).</p>
+    <ex-mermaid id="alarm-statement" data-width="canvas" label="TODAY, on main. What the one alarm statement reads, and what becomes of its two answers"><script type="text/plain">
+flowchart LR
+  w[automation_wakes]
+  s[automation_schedules]
+  d[mail_messages:<br/>queued direct,<br/>queued notice<br/>or outcome]
+  a[engine_work_attempts<br/>joined to each]
+  p[signin_organization_identity<br/>one row means<br/>provisioned]
+  nw[mail_notification_windows,<br/>mail_workspace_drains]
+  q[ALARM_INPUTS<br/>one statement,<br/>two answers]
+  g[earliest timed<br/>machine]
+  l[earliest<br/>notice unit]
+  dec[the alarm decision:<br/>clear, set at a time,<br/>or cannot publish]
+  w --> q
+  s --> q
+  d --> q
+  a --> q
+  p --> q
+  nw --> q
+  q --> g --> dec
+  q --> l --> dec
+  class q,dec slot1
+  class w,s slot4
+  class d slot2
+  class nw slot3
+</script></ex-mermaid>
+    <h3 id="alarm-sites">Not every write sets the alarm</h3>
+    <p>I listed every place in the core that chooses an alarm update. There are two groups.</p>
+    <ex-markdown id="alarm-sites-table" label="Every place on main that chooses an alarm update, by what it chooses. Paths are under crates/collaboration-central-core/src/"><script type="text/markdown">
+| Choice | Where | After the split, in |
+| --- | --- | --- |
+| Attaches the statement to its batch | A central request's commit and its replay repair (`central_mail_requests.rs:79`, `:201`) | Mail's request entry |
+| | Ending a message whose sender cannot be resolved, during a delivery read (`central_mail_delivery_read.rs:189`) | Mail |
+| | A cold start with no organization stamp (`central_organization_identity.rs:44`) | Sign-in |
+| | Provisioning: its replay and its commit (`organization_provisioning_plans.rs:121`, `:183`) | Sign-in |
+| | A drain's commit, and its preset by the reviewer's reading (`workspace_drain.rs:155`, `:24`) | Notices |
+| | An engine commit that carries a receipt (`engine/effects.rs:107`) | Engine |
+| | An admin retry (`organization_engine_admin_plans.rs:226`) | Admin |
+| Publishes it alone, with no other write | The engine's completion step after every event (`engine/alarm_source.rs:186`, `:201`); admin's re-arm after a discard (`organization_engine_admin_plans.rs:280`) | Engine; admin |
+| Leaves the alarm unchanged | Seventeen places: a due machine's own batch, which is how a wake fires (`engine/effects.rs:105`, `:156`); a due notice window's batch (`engine/alarm_source.rs:603`); the engine's control and failure records; a system acknowledgement; machine login and revocation; admin's other answers; actor and directory writes; the request gate; the test probes | Each with its code |
+</script></ex-markdown>
+    <p>So the rule on main is: a request that can create or change timed work attaches the statement to its own batch, due work does not, and the completion step that follows every event publishes it. What has to stay true is your R5: a future alarm exists while runnable work is pending. The carry keeps each place's choice exactly as it is, including the places that leave the alarm alone.</p>
+    <p>"A crate per job" therefore cannot mean that each crate runs its own alarm query. The store's interface is frozen: one batch of statements with one alarm update taken from one query. Several queries would be several reads outside that batch.</p>
+
+    <h2 id="alternatives">Four ways to cut it, and the one chosen</h2>
+    <ex-markdown id="alternatives-table" label="The alternatives"><script type="text/markdown">
+| | What it is | What it gains | What it costs, and who pays |
+| --- | --- | --- | --- |
+| **1. Each job owns its piece; one module joins them at compile time** (chosen) | The engine exports the generic row shape, which joins a job's table to the attempts ledger, as macros. Each job's crate defines its own piece from it, and its own due list. The composition module joins the pieces, in today's order, into `ALARM_INPUTS` | The engine names no job's table. The statement stays one statement, attached to the same batches, and can be compared with main's exactly | SQL text is assembled across crates by macros, which is harder to read than one file. A new job is added in two places in the composition module, and forgetting one must be caught by a test. The central lane pays |
+| 2. Each job answers its own earliest time at run time | The engine asks each job, then sets the alarm | The simplest code to read | With the frozen store interface, separate reads are not in the write's batch. Doing it safely means redesigning that interface on both hosts, against R4. Every user of central pays in risk |
+| 3. The engine keeps the registry | The engine goes on naming every job's table in its SQL, in its own crate | The least code moves | The engine still knows wakes, schedules, messages and notices, and a change to one job's table still edits the engine. It is not "the engine keeps only the generic driver". Whoever changes a job next pays |
+| 4. A separate crate holds all the SQL | A pure crate below the engine and the jobs owns the whole statement and every due list | One plain file of SQL, no macros across crates, and a cold start can depend on it directly | Every job's table is known in one shared crate, so a job no longer owns its own SQL. It trades the engine's knowledge for another crate's. Whoever changes a job next pays |
+</script></ex-markdown>
+    <aside class="design-item" id="D2" data-design-item="decision" data-authority="author">
+      <p>Alternative 1 is chosen: each job's crate owns its piece of the alarm statement and its due list, and the composition module joins them at compile time into the statement main has.</p>
+      <p>The check that the joined statement equals main's, character for character, is my chosen proof. R4 asks for unchanged behaviour, and identical text is the strongest cheap evidence of it; it is not itself a requirement of yours.</p>
+      <p>What would reopen it: the joined text cannot be made identical to main's in both build modes; or the macros cannot be used from the Cloudflare build.</p>
+    </aside>
+    <p><strong>Tested before proposing.</strong> I built a two-crate workspace in which one crate exports a row-shape macro and the other defines its own piece and joins two pieces into one constant; its one test passes. That shows only that the idea compiles. The reviewer went further in an experiment of its own: with the macros' paths changed so they work across crates, it reproduced main's exact statement in both build modes, 11,823 characters normally and 16,321 with the test-only kinds. That result is the reviewer's, not mine, and neither experiment ran on the Cloudflare runtime.</p>
+    <aside class="design-item" id="A1" data-design-item="assumption" data-authority="author">
+      <p>The same macro composition builds for the Cloudflare (wasm32) target. It is done at compile time, so I expect no difference. Not tested.</p>
+      <p>Depends on it: <a href="#D2">D2</a>, <a href="#trace">the R2 row of the trace table</a>.</p>
+    </aside>
+    <p>The macros cannot be moved "with the same text". By the reviewer's experiment: an exported macro has to name its own crate when it calls another macro of that crate, and a job's macro that calls an engine macro needs a public name for the engine crate. The text they produce is what stays identical. The test-only kinds are joined inside the first answer, after the four real ones, and exist only in a build with test support.</p>
+    <aside class="design-item" id="D3" data-design-item="decision" data-authority="contract" data-source="../../../owner-designs-2026-11-17/2026-11-17-fleet-runtime/specification.html, R3">
+      <p>A job's crate depends on the engine crate for the generic pieces. The engine depends on no job's crate. R3 gives the order: "from hosts to FleetRuntime's composition, to features, to the engine, to shared contracts and the pure model".</p>
+    </aside>
+
+    <h2 id="target">Target: who owns what</h2>
+    <ex-mermaid id="target-components" data-width="canvas" label="TARGET, not on main. An arrow is a dependency. Only the composition module knows the whole list of jobs"><script type="text/plain">
+flowchart TB
+  comp[composition module<br/>names every job once:<br/>the joined alarm statement,<br/>the list of timed kinds,<br/>request and discard dispatch]
+  wk[wakes crate]
+  sc[schedules crate]
+  ml[fleet-mail<br/>messages and their<br/>two machines]
+  nt[notices crate]
+  si[fleet-signin<br/>the stamp, cold start]
+  eng[fleet-engine<br/>driver, runner,<br/>attempts ledger,<br/>row-shape macros]
+  con[fleet-contracts<br/>the small interfaces,<br/>the shared message writer]
+  comp --> wk
+  comp --> sc
+  comp --> ml
+  comp --> nt
+  comp --> si
+  comp --> eng
+  wk --> eng
+  sc --> eng
+  ml --> eng
+  nt --> eng
+  wk --> con
+  sc --> con
+  ml --> con
+  nt --> con
+  si --> con
+  eng --> con
+  class comp slot1
+  class wk,sc slot4
+  class ml slot2
+  class nt slot3
+  class eng,con,si slot6
+</script></ex-mermaid>
+    <ex-markdown id="components-table" label="Each part: its one job, what it owns, who uses it"><script type="text/markdown">
+| Part | Its one job | Owns | Used by | Changes when |
+| --- | --- | --- | --- | --- |
+| Engine (`fleet-engine`) | Run due work safely | The due batch driver and its policy; the generic runner for one state machine; the attempts ledger and its SQL; the control gate; the two whole-unit runs; generic engine admin; the row-shape macros | The composition module; every timed job's crate | The rules for running, retrying or retiring work change |
+| Wakes crate | Everything about a wake | Planning set and cancel; the wake row and its codec; the wake state machine and its store; its piece of the alarm statement and its due list; its finishing writes for admin; its tests | The composition module | Wake behaviour changes |
+| Schedules crate | Everything about a schedule | The same for a schedule | The composition module | Schedule behaviour changes |
+| Mail (`fleet-mail`) | Messages | The central request entry; sending, message rows, offers, acknowledgement and settlement, status; the direct-message and message-expiry state machines, their stores, pieces and due lists; ending a queued message at its 24-hour deadline | The composition module; the link | Message behaviour changes |
+| Notices crate | Notices | Windows, drains, cadence; planning a due window and draining a due workspace; their pieces of the alarm statement | The composition module; workspace requests, through the existing drain interface | Notice behaviour changes |
+| Sign-in (`fleet-signin`) | The organization's identity | The stamp and its one-row check as a piece of the alarm statement; the cold start | The composition module; machine login; admin | Provisioning changes |
+| Contracts (`fleet-contracts`) | Shared shapes with no behaviour | The small interfaces below; the one writer of a queued message row; the batch result | Every crate above it | A shape shared by two crates changes |
+| Composition module | Knowing the whole set | The joined `ALARM_INPUTS`; the closed list of timed kinds, their order and the match from a kind to its machine and store; request dispatch; discard dispatch | The hosts | A job is added or removed |
+</script></ex-markdown>
+    <p>The composition module is <code>collaboration-central-core</code> while the split is in progress, as revision 3's section 6 says, and <code>fleet-application</code> once the last slice lands.</p>
+    <aside class="design-item" id="D4" data-design-item="decision" data-authority="author">
+      <p>The direct-message and message-expiry state machines belong to <code>fleet-mail</code>, because they are the lifecycle of a message. This supersedes revision 3 on one point: it placed the direct-message machine in the engine. The expiry machine is not in revision 3 at all; it is on main, and this binds it.</p>
+    </aside>
+    <aside class="design-item" id="D5" data-design-item="decision" data-authority="author">
+      <p>Working names for the three new crates: <code>fleet-wakes</code>, <code>fleet-schedules</code>, <code>fleet-notices</code>.</p>
+    </aside>
+    <aside class="design-item" id="A2" data-design-item="decision" data-authority="contract" data-source="../../../owner-designs-2026-11-17/2026-11-17-fleet-runtime/program-design.html, revision 3, and specification R4">
+      <p>Table names and stored kind names do not change in the move. <code>automation_wakes</code> and <code>automation_schedules</code> keep their names although they will belong to two crates. Revision 3 and R4 settle this; no rename is decided or proposed here.</p>
+    </aside>
+
+    <h2 id="contract">The contract: four small interfaces, one implementation of each</h2>
+    <p>Each of the four is defined in a crate low enough that everyone who needs it can see it, implemented once in the composition module, and handed down as a generic value. Calls are generic and not erased, as revision 3 requires. Two of the four already exist on your branch.</p>
+    <ex-markdown id="seams-table" label="The four interfaces"><script type="text/markdown">
+| Interface | Defined in | Exists today? | What the composition's one implementation does | Who is handed it |
+| --- | --- | --- | --- | --- |
+| The alarm update, `AlarmRecompute` | `fleet-contracts` | On your branch, same shape | Returns "set the alarm from this query", with the joined statement | Mail's request entry, sign-in's cold start and provisioning, notices' drain, the engine, admin |
+| The timed rows, working name `TimedRows` | `fleet-engine` | New | Lists the timed kinds in order and runs one due row through the engine's generic runner with that kind's machine and store | The engine's driver |
+| The notice units, `DueWorkSource` | `fleet-contracts` | On your branch; carried with main's return value | Passes through to the notices crate | The engine's driver |
+| The request planner and the discard finisher, working names `CentralOperationPlanner`, `AttemptFinisher` | `fleet-contracts` | New | Matches on the operation, or on the kind of work, and calls that job's planner | Mail's request entry; the engine's admin |
+</script></ex-markdown>
+
+    <h3 id="contract-alarm">1. Who supplies the alarm statement</h3>
+    <ex-code title="On your branch, fleet-contracts/src/engine_attempts.rs. Carried unchanged" lang="rust"><script type="text/plain">
+pub trait AlarmRecompute: Send + Sync {
+    fn alarm_update(&self) -> AlarmUpdate;
+}
+</script></ex-code>
+    <ex-code title="PROPOSED. In the composition module: the one implementation" lang="rust"><script type="text/plain">
+/// The whole statement, joined from each job's piece in main's order.
+pub const ENGINE_ALARM_INPUTS: &str = /* concat! of the pieces */;
+
+/// Carries no state, so it can be built before any runtime exists.
+#[derive(Clone, Copy)]
+pub struct ComposedAlarm;
+
+impl AlarmRecompute for ComposedAlarm {
+    fn alarm_update(&self) -> AlarmUpdate {
+        AlarmUpdate::SetEngineFromQuery {
+            query: central_engine_model::next_due_sql(ENGINE_ALARM_INPUTS),
+        }
+    }
+}
+</script></ex-code>
+    <p>Every place in the first two rows of <a href="#alarm-sites">the table of alarm choices</a> takes an <code>&amp;impl AlarmRecompute</code> from its caller and calls it where it calls <code>alarm_update()</code> today. No crate imports the composition module to get it, so nothing depends upward.</p>
+    <ul>
+      <li><strong>A cold start.</strong> On main, <code>prepare_central_alarm(host)</code> is a free function that needs only the store. After the split it is sign-in's and takes the alarm as a second argument. The host's opening code passes <code>ComposedAlarm</code>, which it gets from the composition module. No runtime has to exist first.</li>
+      <li><strong>The engine's completion step</strong> publishes the same update in a batch with no other statement. When the organization is not provisioned it clears the alarm with its own fixed query, as today.</li>
+      <li><strong>The stamp check inside the statement</strong> is sign-in's piece: the count of the stamp row, which appears in both answers. It stays inside the statement; reading it beforehand would move it out of the batch's snapshot.</li>
+      <li><strong>The raw text</strong> is exported by the composition module for the two places that read it without setting anything: admin's health read, and the Cloudflare host's link check. Both sit above the composition module.</li>
+    </ul>
+
+    <h3 id="contract-rows">2. How a due row reaches its job</h3>
+    <p>On main the driver holds a private list of kinds and a match from each kind to its machine and store (<code>engine/alarm_source.rs</code>, lines 60 to 91, 237 to 244 and 346 to 404). Those move to the composition module. Everything else in the driver stays in the engine: the gate on each kind's source before its list is read, the cutoff, the cap and the leftovers, eight units at a time, the stop when central's store is down, and the record of each unit's start in test builds.</p>
+    <ex-code title="From main, engine/alarm_source.rs lines 495 to 511. The generic runner a job's crate is run through; it becomes a public item of fleet-engine" lang="rust"><script type="text/plain">
+/// One due machine instance as its own unit: `(done, central_down)`.
+async fn run_machine_unit<M, Adapter>(
+    &self,
+    adapter: &Adapter,
+    row: DueRow,
+    due_column: &'static str,
+    due_event: fn(EngineTime) -> M::Event,
+) -> (bool, bool)
+where
+    M: central_engine_model::Machine,
+    M::State: Send + Sync,
+    M::Event: Send + Sync,
+    M::Effect: Send + Sync,
+    M::Error: Send + Sync,
+    Adapter: super::store_adapter::StoreAdapter<M>,
+</script></ex-code>
+    <ex-code title="PROPOSED. Defined in fleet-engine, implemented once by the composition module" lang="rust"><script type="text/plain">
+/// Which time a kind's due list is cut at. Main has exactly these two.
+pub enum DueCutoff {
+    /// Now plus the look-ahead: wakes, schedules, direct messages, the test probe.
+    Horizon,
+    /// Now: message expiry, which must wait for the boundary that closes its window.
+    BatchNow,
+}
+
+pub struct TimedKind {
+    pub machine_kind: MachineKind,
+    pub due_list_sql: &'static str,
+    pub cutoff: DueCutoff,
+}
+
+/// What one unit did: main's `(AlarmResult, bool)`, with names.
+pub struct UnitRun {
+    pub work: AlarmResult,
+    pub central_down: bool,
+}
+
+pub trait TimedRows: Send + Sync {
+    /// The closed list of kinds, owned by the composition module.
+    type Kind: Copy + Send + Sync + 'static;
+    /// The order the driver visits them in. Today: wake, schedule, direct
+    /// message, message expiry, and the probe in test builds.
+    const ORDER: &'static [Self::Kind];
+
+    fn describe(kind: Self::Kind) -> TimedKind;
+
+    /// Run one due row through `run_machine_unit` with this kind's machine and
+    /// store, and count it as main does.
+    fn run_row<R: EngineHost>(
+        &self,
+        engine: &Engine<'_, R>,
+        kind: Self::Kind,
+        row: DueRow,
+    ) -> impl Future<Output = UnitRun> + Send;
+}
+</script></ex-code>
+    <ex-code title="PROPOSED. One arm of the composition module's match. The column name, the event and the count are main's" lang="rust"><script type="text/plain">
+Kind::Wake => {
+    let (done, central_down) = engine
+        .run_machine_unit::<fleet_wakes::WakeTimer, _>(
+            &fleet_wakes::WakeStore::new(engine.store_access()),
+            row,
+            "automation_wakes.due_at",
+            |occurrence| fleet_wakes::Event::Due { occurrence },
+        )
+        .await;
+    let mut work = AlarmResult::default();
+    work.wakes_fired = usize::from(done);
+    UnitRun { work, central_down }
+}
+</script></ex-code>
+    <p>Three things in that example are new and are named so they can be checked:</p>
+    <ul>
+      <li><strong><code>store_access()</code>.</strong> On main a store is built from the engine's whole host (<code>WakeStore(self.0)</code>). A job's store needs less: the store's read and batch, the clock, the id source and the observer. Proposed: that part of the engine's host interface becomes its own small interface in <code>fleet-engine</code>, and a job's store is generic over it. No job's store sees the due-batch state or another job.</li>
+      <li><strong>The counters.</strong> <code>AlarmResult</code> has four named counts and is part of what the hosts and tests read, so its shape does not change. It lives in <code>fleet-contracts</code>. The composition module says which count a kind adds to; the engine only sums. Direct messages, message expiry and the probe add to none, as today.</li>
+      <li><strong>The test-only kinds.</strong> The probe is a kind in the list only in a test build. The second test table has a piece in the alarm statement and nothing else: no list and no runner. It appears only where the statement is joined.</li>
+    </ul>
+    <p>An exhaustive match catches a kind with no arm. It does not catch a kind whose arm, list and piece of the statement disagree. That is caught by tests: the joined statement against main's, the order against main's, and for each kind that its description's machine kind equals its store's.</p>
+    <aside class="design-item" id="D6" data-design-item="decision" data-authority="author">
+      <p>The closed list of timed kinds, their order, the match and the joined statement live in one composition module. That it is one trait per need, and a match, is my choice; nothing of yours specifies it. It serves R3 and keeps R4 and R5.</p>
+    </aside>
+
+    <h3 id="contract-units">3. The two notice units</h3>
+    <p>After the timed rows, main's driver always adds two whole units: due notice windows, and due workspace drains. They are not rows and have no state machine. The engine already runs them through two calls on its host, and your branch already made those calls an interface:</p>
+    <ex-code title="DueWorkSource, as carried: your branch's interface with main's return value for a window plan (main: engine/port.rs lines 23 to 34)" lang="rust"><script type="text/plain">
+pub trait DueWorkSource: Send + Sync {
+    /// The statements that deliver every due window, and the messages they queue.
+    fn plan_due_windows(
+        &self,
+        now: EngineTime,
+    ) -> impl Future<
+        Output = Result<(Vec<GuardedStatement>, Vec<MailDeliveryReady>), LegacyUnitOutcome>,
+    > + Send;
+
+    /// Drain every due workspace; returns how many.
+    fn drain_due_workspaces(
+        &self,
+        now: EngineTime,
+    ) -> impl Future<Output = Result<usize, LegacyUnitOutcome>> + Send;
+}
+</script></ex-code>
+    <p>The notices crate implements it. The engine keeps everything around the two calls, exactly as on main (<code>engine/alarm_source.rs</code>, lines 407 to 492 and 577 to 617):</p>
+    <ex-markdown id="units-table" label="The two whole units: what the engine does and what notices does"><script type="text/markdown">
+| | Notice windows | Workspace drains |
+| --- | --- | --- |
+| Gate, with the notice units' own retirement threshold | Engine, on the subject `legacy_notice_windows` / `all` | Engine, on `legacy_workspace_drains` / `all` |
+| Turn | Engine tries to take the central turn without waiting. Busy means skipped for this batch, with no failure recorded | None taken by the engine; the drain takes what it needs |
+| The work | Notices plans. The engine adds the delete of the observed attempt, commits one batch that leaves the alarm unchanged, then offers each queued message, all before it releases the turn | Notices does it and returns a count |
+| After | Engine clears the control, counts windows fired | Engine clears the control, counts workspaces drained |
+| A failure | Engine records it against the unit's subject, naming the affected workspaces | The same |
+</script></ex-markdown>
+    <aside class="design-item" id="D7" data-design-item="decision" data-authority="author">
+      <p>In the carry, the two notice lifecycles move as the two units they are today, behind <code>DueWorkSource</code>. The engine therefore still names two notice units and two of the four counts. That is the cost, and it ends when notices are rewritten as explicit state machines, which is its own change after the carry.</p>
+      <p>Why not now: R4 forbids changing what central does or what its tests prove during the move. A rewrite of the notice code is a change of behaviour that needs its own proof.</p>
+    </aside>
+    <p>Two things on main's engine host have to change for any of this to be an interface a job's crate may depend on. It returns a Tokio lock guard from <code>try_central_turn</code>, which R1 forbids; your branch has a guard type owned by the runtime, and that is carried. And the offer of a committed message is a call on the host today; it becomes an injected sink for main's <code>MailDeliveryReady</code>, called at the same moments.</p>
+
+    <h3 id="contract-writers">4. One owner for each shared write</h3>
+    <ex-markdown id="writers-table" label="Writes that more than one job needs, and their one owner after the split"><script type="text/markdown">
+| Write | On main | One owner after the split | How the others reach it |
+| --- | --- | --- | --- |
+| A queued message row | `central_mail_rows.rs`, which says of itself that it names no runtime. Called by a direct send, by the wake and schedule stores, by the direct-message store for a sender's outcome, and by the notice window plan | `fleet-contracts`, carrying main's file, with main's deadlines. It is pure encoding | A plain function call downward. Your branch has an older copy of this file in the same place; main's replaces it |
+| Ending a queued message at its 24-hour deadline | The message-expiry machine's store (by the reviewer's reading) | `fleet-mail` | The engine runs it as a timed row |
+| A notice window's rows | Notice code in mail | Notices | Notices only. Notices does not keep a second copy of the message deadline |
+| A session's notice cadence | The request entry writes the actor row and re-dates that actor's windows, in one batch (`central_mail_requests.rs:104-137`) | Workspace access plans the actor row; notices plans the window rows | The request planner, below, joins the two plans into the one batch |
+| Setting or cancelling a wake, setting or disabling a schedule | `plan_timer_request` in mail's code; it deletes the attempt record with a statement from the engine (`central_timer_plans.rs:88`, `:189`) | Wakes; schedules | The request planner; the delete comes from the engine through `EngineAttemptControl`, which is on your branch |
+| The attempts ledger | Engine | Engine | `EngineAttemptControl` |
+| Finishing a wake or schedule that an admin discards | Finishing stores in the engine (by the reviewer's reading: `engine/admin.rs`, `finish_store.rs`, `lifecycle_finish.rs`) | Wakes; schedules | The discard finisher, below |
+</script></ex-markdown>
+    <p><strong>The request entry stays one function, in mail.</strong> I read it: it takes the central turn first, admits the caller, answers an exact replay from the ledger and repairs the alarm, refuses a bad time, plans the operation, and commits one batch holding the plan, the retained answer and the alarm update; then it offers a queued message, and completion runs outside the turn. Revision 3 says admission comes before the turn. Main does the reverse, and main is the behaviour to keep; I record that as a difference in revision 3's text, not a change.</p>
+    <ex-code title="PROPOSED. Defined in fleet-contracts, implemented once by the composition module" lang="rust"><script type="text/plain">
+/// What one operation contributes to the request entry's single batch.
+pub struct OperationPlan {
+    pub statements: Vec<GuardedStatement>,
+    pub answer: CentralMailAnswer,
+    /// Set only by a direct send: the message to offer after the commit.
+    pub delivery_ready: Option<MailDeliveryReady>,
+}
+
+pub trait CentralOperationPlanner: Send + Sync {
+    /// Called under the central turn the request entry already holds.
+    fn plan(
+        &self,
+        caller: &WorkspaceCaller,
+        actor: &ActorIdentityId,
+        request_id: &RequestId,
+        operation: &CentralMailOperation,
+        now: Timestamp,
+    ) -> impl Future<Output = Result<Result<OperationPlan, CentralMailRefusal>, StoreFailure>> + Send;
+}
+</script></ex-code>
+    <p>The composition module's implementation matches on the operation: a send goes to mail, a cadence change to access and notices, a wake to wakes, a schedule to schedules. A planner never opens a turn, never writes the ledger and never commits. That keeps the exact replay and the single batch where they are.</p>
+    <p><strong>Discard.</strong> By the reviewer's reading of main, the engine's admin finds the attempt, checks it, and for a wake or a schedule writes that job's finishing state in the same batch as the authorization and the retained answer; direct messages, message expiry, the notice units and the source controls refuse a discard. Proposed: the engine keeps the lookup, the checks, the one batch and the classification of the result, and asks an <code>AttemptFinisher</code> for the finishing statements of the kind it found. The composition module implements it with a match over the kinds that can be discarded; every other kind answers "refused", as today. The public list of kind names and its order, and what health hides, do not change.</p>
+    <aside class="design-item" id="A3" data-design-item="assumption" data-authority="author">
+      <p>The discard path is as the reviewer described it. I read where admin calls the engine's discard and re-arms afterwards (<code>organization_engine_admin_plans.rs</code>, lines 240 to 307). I did not read the engine's side or the finishing stores.</p>
+      <p>Depends on it: the discard finisher's shape. What would settle it: my own reading of <code>engine/admin.rs</code> and the two finishing files before the slice that moves them.</p>
+    </aside>
+
+    <h2 id="calls">One path, today and proposed: a wake comes due</h2>
+    <ex-mermaid id="wake-due-sequence" data-width="canvas" label="PROPOSED. A wake comes due. ADDED and MOVED mark what differs from main; every other step is unchanged"><script type="text/plain">
+sequenceDiagram
+  participant H as Host alarm
+  participant E as Engine driver
+  participant C as Composition module
+  participant W as Wakes crate
+  participant S as Central store
+  H->>E: the alarm fired
+  E->>C: ADDED which kinds, in what order, and each one's list and cutoff
+  E->>S: gate on the wake source, then read the wake due list
+  S-->>E: due rows
+  E->>C: ADDED run this row of kind Wake
+  C->>E: MOVED run_machine_unit with the wake machine and store
+  E->>W: load the wake row
+  W->>S: read automation_wakes
+  E->>W: the Due event, through the wake state machine
+  W-->>E: next state and the queue-message effect
+  E->>S: one batch: save the row, insert the message, delete the prior attempt. Alarm unchanged
+  S-->>E: applied, or a typed failure
+  E-->>C: finished, or store down
+  C-->>E: MOVED count it as a wake fired
+  E->>S: after all units: completion publishes the alarm from the joined statement
+</script></ex-mermaid>
+    <p>The contents of that one batch, and that it leaves the alarm unchanged, are from the reviewer's reading of <code>engine/effects.rs</code>; that completion publishes afterwards I read myself.</p>
+    <ex-markdown id="wake-due-delta" label="What changes on this path"><script type="text/markdown">
+| Step | On main | Proposed | Status |
+| --- | --- | --- | --- |
+| Which kinds, and their order | A private list inside the engine (`alarm_source.rs:237-244`) | `TimedRows::ORDER`, from the composition module | changed owner, same order |
+| The due-list SQL and the cutoff | The engine's registry, and a comparison inside the driver (`alarm_source.rs:258-262`) | The wakes crate's constant, same text; `DueCutoff` in the kind's description | moved |
+| Choosing the machine and store | A match inside the engine (`alarm_source.rs:361-368`) | The same match in the composition module | moved |
+| The gate, the cap, eight at a time, the stop on store down | The engine's driver | The same | intentionally unchanged |
+| Running the state machine, the batch, the attempt record | `run_machine_unit` and `handle` in the engine | The same | intentionally unchanged |
+| Counting what fired | In the engine (`alarm_source.rs:397-404`) | In the composition's arm | moved |
+| Publishing the alarm afterwards | Completion, from the engine's own statement | Completion, from the `AlarmRecompute` it was handed | changed source, same statement |
+| Setting or cancelling a wake | Planned in mail's code (`central_timer_plans.rs`) | Planned in the wakes crate, called by the request planner under the same turn, in the same batch | moved |
+</script></ex-markdown>
+
+    <h2 id="states">The state machines, written and unwritten</h2>
+    <p>The wake and schedule rows are from a helper's source reading; the other four are from the reviewer's. None is from mine, and each is to be read again by whoever designs that job's slice.</p>
+    <ex-markdown id="states-table" label="Each lifecycle in this part"><script type="text/markdown">
+| Lifecycle | Written as a state machine on main? | States and moves, as read | Owner after the carry |
+| --- | --- | --- | --- |
+| Wake | Yes, `WakeTimer` | Active, carrying the row. Done and Disabled are final. A due event for the current occurrence queues one wake message and moves to Done. A moved or finished occurrence is stale and does nothing | Wakes crate |
+| Schedule | Yes, `AutomationTimer` | Active, carrying the row. Done and Disabled are final and keep how far the schedule was evaluated. A matching due event queues one message, records how far it was evaluated, and sets or clears the next due time | Schedules crate |
+| Direct message | Yes, `DirectMessage` | Queued to Cancelled at its cancel mark. Queued to Delivered or Failed on an acknowledgement. Cancelled to Delivered on a late accepted acknowledgement. Only Delivered and Failed are final. A move may tell the sender the outcome | `fleet-mail` |
+| Message expiry | Yes, `SystemMessageExpiry` | A queued notice or outcome becomes Cancelled at its window's end, with the 24-hour reason and no effect | `fleet-mail` |
+| Notice window | No. A unit of the due batch | Absent; then accumulating, with items and a deadline; then due; then deleted with one queued notice, or deleted with none when there is no route. Removing its items can delete an empty window | Notices crate |
+| Workspace drain | No. A unit of the due batch | A cursor with no pending mark; then a preset due mark; then due; then the cursor advances and the mark clears in one guarded write. A pending mark survives a busy turn or a commit that did not apply | Notices crate |
+</script></ex-markdown>
+    <p>Two request paths on main do not go through a state machine, and the carry keeps them as they are. Cancelling a wake or disabling a schedule writes the row's state directly, guarded on it being active, and deletes the attempt record even when the row was already disabled. And by the reviewer's reading, a request's disable leaves the schedule's next due time stored, where the machine's own disable would clear it. Both are recorded here so the wakes and schedules designs decide them deliberately.</p>
+    <aside class="design-item" id="D8" data-design-item="decision" data-authority="owner-words" data-source="Said to the Mac Lead on 20 November 2026 and relayed to the central Lead; Lead work log entries-lead-e69c260f.jsonl, row 121">
+      <p>Implicit state machines count as state machines.</p>
+      <blockquote>also implcit state machiesn are state machines</blockquote>
+      <p>I read this as: the two notice lifecycles are named, drawn and property-tested as state machines although the code does not write them as one. It settles that they are in the lifecycle proof. It does not say where their code lives or that they are rewritten in the move.</p>
+    </aside>
+
+    <h2 id="failure">What can go wrong, and what catches it</h2>
+    <ex-markdown id="failure-table" label="Failures this part can introduce"><script type="text/markdown">
+| What goes wrong | How it is kept out | Kind of guard |
+| --- | --- | --- |
+| A kind is in the list but the match has no arm for it | The match is exhaustive over a closed enum, so it does not compile | The type system |
+| A job's piece is left out of the joined statement, or the pieces are joined in another order, or a piece's text drifts | The joined text is compared with main's text exactly, in both build modes | An automated test |
+| A kind's description names one machine kind and its store another | A test per kind compares the two | An automated test |
+| The order of kinds in a batch changes | `ORDER` is compared with main's order; the host suites that depend on equal-time ordering keep running | An automated test |
+| A place that attached the alarm now leaves it, or the reverse | The table of alarm choices above is the list to keep; each moved place's tests move with it and are run on both hosts. A dropped update on a request can be hidden by completion re-arming, so the request's own batch is inspected in a focused test, not only the outcome | An automated test per place, named in the slices part |
+| A planner opens its own turn or commits its own batch | The planner interface returns statements only; it is given no way to commit | The interface's shape |
+| One unit fails | Unchanged from main: the unit fails alone, its failure is recorded against its own subject, and the batch goes on | Existing behaviour, moved |
+| Central's store is down during a unit | Unchanged from main: the runner reports it and the driver stops taking new units; units already started may finish | Existing behaviour, moved |
+| A job's crate comes to depend on another job's crate, or the engine on a job | The layer test rejects it, as R3 requires | A static rule |
+| Test-only kinds reach a shipped build | The test feature is passed down explicitly through the composition, the engine and both host test builds; the shipped build's dependency tree is checked for its absence | A build check, in the slices part |
+</script></ex-markdown>
+    <p>Nothing here adds a retry, a timer, a registry object or a new failure answer. Every failure rule is main's, in a new home.</p>
+
+    <h2 id="bindings">Where each thing in the specification lives</h2>
+    <ex-markdown id="bindings-table" label="Entity bindings for this part"><script type="text/markdown">
+| E | Semantic owner | Package home | Schema or type home | Shape at each boundary | Disposition | Storage and migrations | Convention |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| E1 FleetRuntime | The runtime: one per organization per activation | `fleet-runtime` (new on main; exists on the branch) | The same crate | Unchanged by this part: revision 3, section 3 | derived: nothing survives an activation; the central store and the workspace stores are the durable truth | Central's SQLite through the injected `CentralStore` port (existing boundary, settled in revision 3) | Rust traits with closed error enums (revision 3) |
+| E2 Injected dependency | The runtime's ports | `fleet-runtime-ports` (new on main, slice S1) | The six frozen files; injected time, ids, stores, observers and turns | Unchanged by this part. Changed for the engine: main's Tokio guard gives way to the runtime-owned guard; the offer of a message becomes an injected sink | derived | none | The same |
+| E3 Host | Each host | `collaboration-central-tokio`, `collaboration-central-cloudflare` (existing, modified) | Their own crates | Changes: a host's opening code passes the alarm provider to the cold start, and its entries are wired to the composition's implementations. Unchanged: the alarm driver and the physical publication | derived | Each host's existing driver, unchanged | The same |
+| E4 Feature crate | Each job | `fleet-engine`, `fleet-mail`, `fleet-signin` (new on main); `fleet-wakes`, `fleet-schedules`, `fleet-notices` (new); the composition in `collaboration-central-core` (existing, modified) then `fleet-application` (new) | `TimedRows`, `StoreAdapter`, `UnitRun` in `fleet-engine`; `AlarmRecompute`, `DueWorkSource`, `EngineAttemptControl`, `CentralOperationPlanner`, `AttemptFinisher`, `AlarmResult`, the message writer in `fleet-contracts`; each job's machine and row in its own crate | The four interfaces above | The crate is code; what it persists is its tables | Each job's table and `engine_work_attempts`, in the same store. The migration files stay together in `fleet-storage-schema`, main's bytes; no schema change. Attempt rows are keyed by text, decoded into closed kinds | Rust enums for stored kinds, decoded and rejected explicitly; no CHECK constraints except booleans (repository rule) |
+| E5 Test case | The crate whose code it tests | A test beside its code moves with it. The hosts' real-path suites stay in the hosts | Its own file, same name | A named mapping from each case on main to its case after: same name, same isolation, same assertions | not stored | none | Revision 3's test-move rule |
+| E6 Fuzz run | The engine for its random-sequence run; each job for its machine's property tests | The engine's run stays a native-host test on the real host; each machine's tests in its job's crate | The same | The same seed and the same number of cases | not stored | none | Hegel, as R5 requires. gap: the same run on the Cloudflare runtime is not established |
+</script></ex-markdown>
+
+    <h2 id="trace">Each obligation, to its owner and its proof</h2>
+    <ex-markdown id="trace-table" label="One row per obligation of the specification, for this part. Every proof is planned; nothing has been run"><script type="text/markdown">
+| U | R | E | Owner | Interface | Shape and home | State | Failure | Proof |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| U1 | R1: nothing platform-specific inside FleetRuntime or a feature | E1, E2, E4 | The runtime's ports; the engine | The engine's host interface and `store_access` | The runtime-owned turn guard and the injected offer sink replace main's Tokio guard and host call | none: no state | none: a compile-time property | Each fleet crate builds for wasm32, and its dependency tree shows no Tokio runtime feature and no Worker crate. A name search alone does not prove this. gap: a third, test-only host is in the slices part |
+| U1 | R2: the same core on both hosts | E3, E4 | The composition module | The four interfaces, each implemented once | In the composition module | none: no state | A host carrying its own list of kinds would be a second implementation; the layer test forbids a host depending on a job's crate directly | Planned: both hosts' builds and suites run the one composition; the joined statement compiles in both. Not shown yet |
+| U2 | R3: one job per crate, dependencies one way, no cycle | E4 | Each job's crate; the engine; contracts | `StoreAdapter`, `run_machine_unit`, the macros, the four interfaces | Engine and contracts below the jobs; the composition above | none: no state | A job depending on another job, the engine on a job, or contracts on anything above | The layer test with the new crates registered and a wrong-direction case for each rule; the cycle ratchet; the test builds' own dependency graph checked separately |
+| U3 | R4: behaviour and existing tests unchanged | E4, E5 | Each job for its table; the composition for the set; mail for the request entry | The four interfaces; the table of alarm choices | As above | The moves in the state table, unchanged | A changed statement, order or cutoff; an alarm choice changed at any listed place; a request planned outside its turn or committed in two batches; an offer made before its commit | The joined statement and the order compared with main's; per listed place, its batch's alarm choice; for each touched request and admin path, the same turn, the same single batch with its receipt, the same guard and uncertain answers, and offers only after commit; the named case mapping; both hosts' real-path suites |
+| U4 | R5: property tests for every state machine, and the engine's random-sequence run | E4, E6 | Each job for its machine; the engine for the run | Each machine's transition function; the two notice lifecycles through their real entry | Each job's crate | The six lifecycles in the state table | A build whose request drops its alarm update; a build that breaks the spacing floor | Each machine's property tests move with it. The two notice lifecycles gain property tests that drive the real window and drain code; a model tested on its own would prove nothing about that code. The engine's run today drives the wake and the probe with four checks after every step; it does not exercise every input of the statement, so the per-place alarm tests above cover what it cannot. Discard's finish has a finite enumeration today, not a property test; it is kept and named |
+| U4 | R6: network fuzz with Turmoil | none in this part | The link's proof | Not in this part | Part 2 | none | none | Belongs to the link part and its verification design, which carries the amended R6 and E6 |
+| U5 | R7: every gate green | E4, E5 | The central lane | none: a delivery condition | none | none | A slice that leaves either host red | Each slice's gates are in <a href="plan.html">the plan</a>; all of R7's gates are carried there |
+</script></ex-markdown>
+
+    <h2 id="not-written">Parts not written yet</h2>
+    <ul>
+      <li><strong>Part 2, where the link's code goes.</strong> Who the caller is and how that is checked under a held turn; one dispatcher for a frame in place of the two host copies; who settles a delivery; when completion runs for each kind of entry, status included; and what a status read may show.</li>
+      <li><strong>Part 3, machine login and admin.</strong> The Sign-in Lead's half is written: <a href="signin-machine-login-and-admin.html">what the login tables and the issuer's answers mean</a>. After your ruling that a machine is in one organization only, the claim has two drafts under one review: <a href="machine-claim-central.html">central's half</a> and <a href="signin-machine-claim.html">the sign-in service's</a>. The rest of central's half, the checks, the commands and where they are mounted, is not written.</li>
+      <li><strong>Part 4, the slices and their proof.</strong> S1 and S2 are in <a href="plan.html">the plan</a>. Still to write: how S4 and S4b are cut with a crate per job, which tests move in which slice, and the three proofs owed at the end: a third, test-only host; the random-sequence run on the Cloudflare runtime; and the shipped build carrying no test code.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

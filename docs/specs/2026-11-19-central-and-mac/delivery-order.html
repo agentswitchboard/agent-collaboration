@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central and the Mac: delivery order</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Delivery order</h1>
+    <p>The agreed order of work and the dependencies between deliverables.</p>
+    <p><a href="overview.html">Back to the overview</a></p>
+    <h2 id="order">Delivery order</h2>
+    <p>The work is not one line. It is three stretches, each with lanes that run at the same time: to the first proof, the other features, and to the switch. Every box starts with its deliverable number from <a href="overview.html#progress">the progress table</a> and ends with its state today. Every arrow says what kind of dependency it is:</p>
+    <ul>
+      <li><strong>design:</strong> the box at the head is built against a reviewed design or contract from the box at the tail. Work on the head can be prepared before; it cannot be integrated before.</li>
+      <li><strong>lands in:</strong> the code is written inside crates the tail provides.</li>
+      <li><strong>same code:</strong> both change the same files, so they merge in this order. Mapping and preparation can overlap.</li>
+      <li><strong>proof needs</strong> (shortened to "needs" in the third picture): the proof or gate at the head cannot be accepted without the tail.</li>
+    </ul>
+    <p>Two labels are not dependencies and are there for orientation: "base for" (today's main is what both tracks integrate onto) and "informs" (the local proof teaches the hosted one and does not gate it). A "design" arrow from the Sign-in Lead means more than a signed contract: the Mac's link driver cannot be integrated until a usable token source exists.</p>
+    <p>What these pictures do not show, and a real plan needs: pull request 291 and the interface it changes; the notices-with-boards proof; each box's proof owner and accepted result, tied to a head. That index is one of the three things every review has said is missing.</p>
+    <p>Colour says whose it is: blue is the Central Lead's, teal the Mac Lead's, purple the Sign-in Lead's, pink is a design or a proof the Leads share, green is merged. Where a box sits on the drawing is the tool's layout and means nothing about dates.</p>
+    <h3 id="order-agreed">Agreed with the Mac Lead on 20 November</h3>
+    <p>You asked the two of us to agree the sequence before more coding. The Mac Lead proposed an order from measured file overlaps; I answered its six questions; it agreed with corrections. This list is that agreement. The three pictures below are drawn to it; if they ever differ, the list is right.</p>
+    <ex-markdown id="agreed-order" label="The agreed order for code on the Mac, and what each step needs"><script type="text/markdown">
+| Step | What | Needs first | Kind |
+| --- | --- | --- | --- |
+| 1 | 3c · the old message store deleted (pull request 314), mine | Done: merged 20 November | |
+| 2 | 12a · the Schema Lead's codec-only slices | 3c merged. Two files overlap, and a reviewed head should not move | same code |
+| 3 | 11a · session control (pull request 291). It merges main once, then its full gate, live runs, acceptance and review each run once. You merge it | 3c and 12a merged | same code |
+| 4 | 12b · the Schema Lead's notification slice, redone inside the session owner's settings path | 11a | same code |
+| 5 | 3d · the session registry deleted, rebuilt on 3c's merged commit and built beside 11a | 3c is a hard predecessor; lands after 11a. A second builder waits for your go | same code |
+| 6 | 11b · the two Codex gates | 11a, 3c, and the Schema Lead's generated Codex bindings | same code and design; the switch needs it |
+| 7 | 6, part one · the machine database with `machineId`, the token source, a link driver that connects and renews. No outbox or inbox | 3d; the token-source contract; the identity cutover's design, which carries decisions of yours | design |
+| 8 | 6, part two · outbox, inbox, the Saved and Shown receipts, the notice to a session, message tools | 6 part one; the messages design; the wire change for Shown | design, same code |
+| 9 | 7 · Proof 1 | 6 part two; central's message states | proof needs |
+| 10 | The Mac halves, in this order: 9a board tools, 9b with 11d delegates, 8c approvals, 8a wakes, 8b schedules | Each takes central's half as its design and 6 as the code it extends | design, same code |
+</script></ex-markdown>
+    <p>Central's order, which is mine to set and which the Mac halves follow: message states for the first proof; then board tools, whose central side is already on main; then the session directory and per-session secrets, because approvals need a session's parent and authority; then approvals and questions; then wakes; then schedules and runs. The notice isolation slice is central-only and can go at any time.</p>
+    <p>Two rules we agreed for old branches. None merges as it stands. None is thrown away unexamined: the plan for deliverable 6 says, for pull requests 300 and 307 and the two token-source branches, what is carried, the tests first, and what is rewritten and why. The same goes for the 15 November registry branch. And one home: this page holds the order; the Mac Lead's plan pages link to it.</p>
+    <p>Not placed yet: 11c, "summary and differences" on every session answer. The Mac Lead asked you whether it comes before the switch and has no answer.</p>
+    <h3 id="order-proof">To the first proof: one message between two Macs</h3>
+    <ex-mermaid id="lanes" data-width="canvas" label="Stretch 1: what the first proof depends on"><script type="text/plain">
+flowchart TB
+  base[MERGED<br/>old central removed,<br/>link's central half,<br/>Mac wakes,<br/>boards deleted]
+  d56[5, 6 · BOTH LEADS<br/>DESIGN: messages<br/>across the link<br/>STATE: two<br/>pages, set<br/>not written]
+  f4a[4 · CENTRAL<br/>FleetRuntime<br/>slices 1 to 4b<br/>on main<br/>STATE: on<br/>a branch; slice<br/>map not ruled on]
+  m3c[3c · CENTRAL<br/>old message store<br/>deleted<br/>STATE: MERGED 20 Nov]
+  s12a[12a · SCHEMA<br/>codec-only slices<br/>STATE: on branches]
+  s11a[11a · MAC<br/>session control, PR 291<br/>STATE: switch-over<br/>committed locally]
+  m3d[3d · MAC<br/>session registry<br/>deleted<br/>STATE: built<br/>15 Nov, never<br/>merged]
+  wire[5 · CENTRAL<br/>link wire change<br/>for Shown<br/>STATE: not started]
+  c5[5 · CENTRAL<br/>message states in<br/>fleet-mail, fleet-engine<br/>STATE: not started]
+  idc[6 · MAC · DESIGN<br/>identity cutover<br/>carries your<br/>decisions<br/>STATE: not<br/>written]
+  m6a[6 part one · MAC<br/>machine database,<br/>machineId,<br/>token source,<br/>connect and renew<br/>STATE: on 307 and<br/>the token branches]
+  m6b[6 part two · MAC<br/>outbox, inbox,<br/>receipts, notice<br/>to a session, tools<br/>STATE: partly<br/>on 300, 307]
+  x2[SIGN-IN and<br/>CENTRAL<br/>token-source<br/>contract<br/>STATE: Contract 1<br/>agreed; the Mac's<br/>end unwritten]
+  reh[7 · BOTH LEADS<br/>apparatus rehearsed<br/>on one Mac<br/>STATE: plan only]
+  p1[7 · PROOF 1, local<br/>two admitted Macs;<br/>five things seen<br/>separately]
+  base -- "base for" --> f4a
+  base -- "base for" --> m3c
+  d56 -- design --> wire
+  d56 -- design --> c5
+  d56 -- design --> m6b
+  wire -- design --> c5
+  wire -- design --> m6b
+  f4a -- "lands in" --> c5
+  m3c -- "same code" --> s12a
+  s12a -- "same code" --> s11a
+  m3c -- "same code" --> m3d
+  s11a -- "same code" --> m3d
+  m3d -- "same code" --> m6a
+  x2 -- design --> m6a
+  idc -- design --> m6a
+  m6a -- "same code" --> m6b
+  c5 -- "proof needs" --> p1
+  m6b -- "proof needs" --> p1
+  reh -- "proof needs" --> p1
+  class base slot6
+  class f4a,m3c,wire,c5 slot1
+  class m3d,m6a,m6b,s11a,idc slot3
+  class d56,reh,p1 slot5
+  class x2,s12a slot4
+</script></ex-mermaid>
+    <p>What this says: three things can run now and side by side, the FleetRuntime carry (4), the old-mail deletion (3c) and the messages design (5 and 6). On the Mac, 3c is the head of a chain: the Schema Lead's codec slices land after it, then session control merges main once and gates once, and the registry deletion is built beside session control and lands after it. Part one of the Mac core, which is identity, the token source and a link that connects and renews, does not wait for the messages design; it waits for the registry deletion, the token-source contract, and the identity cutover's design, which carries decisions of yours. Part two waits for the messages design, which is not written. The 3d box sits below 11a because it lands after it; it is built at the same time.</p>
+    <p>The proof asserts five separate things, not "a message arrived": the sender's outbox, central's admission, Router B's Saved, Shown in the real provider, and the sender's status. Then expiry, a restart, a replay and late evidence.</p>
+    <h3 id="order-features">The other features</h3>
+    <ex-mermaid id="lanes-features" data-width="canvas" label="Stretch 2: wakes, schedules, approvals, notices, board tools, sessions"><script type="text/plain">
+flowchart LR
+  dw[8a · DESIGN wakes<br/>seven sets, 15 Nov]
+  ds[8b · DESIGN schedules<br/>half written]
+  da[8c · DESIGN approvals<br/>one page]
+  dn[8d · DESIGN notices<br/>inside the engine set]
+  d9[9a, 9b · DESIGN<br/>board tools; sessions<br/>a baseline; requirements]
+  f4a[4 · CENTRAL<br/>FleetRuntime crates<br/>on main]
+  m6a[6 · MAC<br/>the Mac core]
+  cw[8a · CENTRAL<br/>wakes<br/>STATE: a timer only]
+  csr[8b · CENTRAL<br/>schedules and runs<br/>STATE: a timer only]
+  ca[8c · CENTRAL<br/>approvals, questions<br/>STATE: nothing]
+  cn[8d · CENTRAL<br/>notices<br/>STATE: live; one slice owed]
+  rs[9b · CENTRAL<br/>session directory<br/>STATE: not started]
+  tw[8a, 8b · MAC<br/>wake, schedule tools<br/>STATE: not started]
+  ta[8c · MAC<br/>prompt and answer<br/>STATE: refused for now]
+  tb[9a · MAC<br/>board tools<br/>STATE: paused]
+  ts[9b · MAC<br/>register sessions; start<br/>one on the other Mac<br/>STATE: not started]
+  dw -- design --> cw
+  ds -- design --> csr
+  da -- design --> ca
+  dn -- design --> cn
+  d9 -- design --> rs
+  d9 -- design --> tb
+  f4a -- "lands in" --> cw
+  f4a -- "lands in" --> csr
+  f4a -- "lands in" --> ca
+  f4a -- "lands in" --> cn
+  f4a -- "lands in" --> rs
+  cw -- design --> tw
+  csr -- design --> tw
+  ca -- design --> ta
+  rs -- design --> ts
+  m6a -- "same code" --> tw
+  m6a -- "same code" --> ta
+  m6a -- "same code" --> tb
+  m6a -- "same code" --> ts
+  class dw,ds,da,dn,d9 slot5
+  class f4a,cw,csr,ca,cn,rs slot1
+  class m6a,tw,ta,tb,ts slot3
+</script></ex-mermaid>
+    <p>What this says: none of these waits for the first proof. Read it left to right: a reviewed design, then central's half in the fleet crates, then the Mac's half. The agreed order, which the picture does not show: central builds message states, then the session directory, then approvals, then wakes, then schedules; the Mac halves follow as board tools (9a, whose central side is already on main), sessions with delegates (9b, 11d), approvals (8c), wakes (8a), schedules (8b). Each "design" arrow from central to the Mac is a contract on the link, break 1, which I write. Each Mac tool also needs the Mac core. Each feature has its own proof on the real path.</p>
+    <h3 id="order-switch">To the switch</h3>
+    <ex-mermaid id="lanes-switch" data-width="canvas" label="Stretch 3: staging and the production switch"><script type="text/plain">
+flowchart TB
+  f4a[4 · CENTRAL<br/>FleetRuntime<br/>slices 1 to 4b]
+  x2s[SIGN-IN<br/>staging sign-in<br/>STATE: not ready]
+  p1[7 · PROOF 1,<br/>local]
+  fp[8a to 9b<br/>every feature's<br/>own proof]
+  g[11b · MAC<br/>two gates<br/>Codex settings<br/>have a home;<br/>unsafe reopens<br/>refused<br/>after 11a and 3c]
+  rh[10 · rehearsal<br/>backup, reset,<br/>fresh id,<br/>enrol, upgrade]
+  f4b[4 · CENTRAL<br/>slices 5 and 6:<br/>login, admin,<br/>application;<br/>old crate<br/>deleted<br/>STATE: designed]
+  p1h[9c · CENTRAL<br/>central on<br/>staging;<br/>PROOF 1, hosted,<br/>real sign-in<br/>STATE: not<br/>started]
+  stg[9c · staging<br/>accepted<br/>kept data, load,<br/>hibernation,<br/>recovery]
+  sw[10 · THE SWITCH<br/>off 0.1.125<br/>run by you]
+  f4a -- "same code" --> f4b
+  x2s -- design --> p1h
+  p1 -- informs --> p1h
+  f4b -- needs --> stg
+  p1h -- needs --> stg
+  fp -- needs --> stg
+  stg -- needs --> sw
+  g -- needs --> sw
+  rh -- needs --> sw
+  class f4a,f4b,p1h slot1
+  class x2s slot4
+  class g slot3
+  class p1,fp,stg,rh,sw slot5
+</script></ex-mermaid>
+    <p>What this says: the local proof and the hosted proof are two milestones. The local one uses a central you run yourself with the test sign-in and can happen long before staging. The hosted one needs central deployed and the Sign-in Lead's staging service. Staging acceptance needs more than a message: slices 5 and 6, every feature's proof, kept data, and behaviour under load and after hibernation. The switch is yours to run, after a rehearsal and both of the Mac Lead's gates.</p>
+    <ex-markdown id="joins" label="What each join needs, in words"><script type="text/markdown">
+| Step | Needs before it can be integrated |
+| --- | --- |
+| 5 · Message states in central | The reviewed messages design; the wire change agreed; the fleet mail, engine, runtime and contracts crates on main, with the composition they run in |
+| 6 part one · Machine database, `machineId`, token source, connect and renew | The identity cutover designed, with your decisions on old sessions and discovery; the token-source contract; the registry deletion merged. Its migrations are additive so part two extends the same database |
+| 6 part two · Outbox, inbox, receipts, notice to a session, message tools | Part one; the messages design and the wire change for Shown; session readiness and what Shown means for each provider, both inside the Mac lane |
+| 7 · Proof 1, local | Both Macs admitted; the apparatus rehearsed; each of the five observations made separately; whether sessions are really registered or stood in for, said plainly |
+| 8a to 8d · Wakes, schedules, approvals, notices | Each one's own reviewed design and typed contract; its own proof on the real path once its Mac half exists |
+| 9b · Start a session on the other Mac | Who may ask; the target Mac admitted; the Mac Lead's build; central's reserve, create, register and retry |
+| 9c · Staging | Central deployed; a real issuer; the gates in the picture |
+| 10 · The switch | Every feature proof; both MCP gates; a rehearsed backup, reset, fresh id, enrolment and upgrade |
+</script></ex-markdown>
+    <p>On 20 November you settled two things here: FleetRuntime goes onto main now, beside the Mac deletions, without shortcuts; and new message states are built in the fleet crates. Nothing in stretch 2 waits for the first proof.</p>
+
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Wakes across central · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>Wakes across central · Verification design</h1>
+    <p><strong>Milestone:</strong> M2 · Autonomous Agents (<code>DEL-01</code>, <code>DEL-02</code>) · <strong>5-Tier Verification Design (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> agents schedule, inspect, list, cancel, pause, resume, reconcile, discard, and receive reliable wakes across Macs through Central with atomic due-time firing (50 s <code>DueBatchPolicy::DEFAULT.look_ahead</code> on base <code>V1</code>), all 11 canonical S4a operations (<code>d5</code>–<code>d10</code>) plus the scoped 12th <code>wake_wait_first_fire</code> helper on both <code>/mcp/coordination</code> and CLI, exact <code>jiff 1</code> timezone/DST calendar math, <code>CO1</code>–<code>CO2</code> expiry/coalescing boundaries, and Central-owned 5-level <code>D99</code> keep-warm precedence (<code>session → machine+provider → workspace+provider → org+provider → compiled default</code>) on both Tokio and Cloudflare.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Honest current reality (recorded <code>DEL-01</code> <code>V1</code> receipt + 30 Nov Lead acceptance vs <code>0 / 2</code> typed <code>acceptances</code> hold):</strong> For <code>DEL-01</code>, independent Verifier execution recorded Tokio + Workerd <code>V1</code> <code>3/3</code> passing at <code>cd0659f22</code> (<code>del-01-central-wake-storage-base.ts</code>, <code>2026-11-30-prod-cutover-and-m2-kickoff.html</code>, and <code>decisions-2026-11-30-m2-unblock.html</code>) alongside a 30 November recorded Lead acceptance; however, <code>wakes/design.ts</code> currently keeps <code>acceptances: []</code> (<code>0/2</code> in the typed <code>acceptances</code> projection, projecting <code>DEL-01</code> as <code>ready-for-acceptance</code> under the recorded audit hold pending reconciliation), while the broader Tier 2/3 fault matrix and joined delivery proof remain planned. Substantial <code>DEL-02</code> slices have shipped on <code>codex-router</code> <code>origin/main</code>: <code>45f43fc07</code> (PR #489: re-verification hardening), <code>9219be91e</code> (PR #492: <code>DEL-02</code> Slice 1 Central-to-Mac wake delivery offer, 24 h expiry, Mac admission, <code>D99</code> keep-warm), <code>94d8c09aa</code> (PR #496: Slice 2b <code>jiff 1</code> + single embedded <code>jiff-tzdb 1.0.0</code>), <code>8cf7b4682</code> (PR #497: Slice 2c S4a pure wake &amp; delivery rules, state machines, Hegel proofs), and <code>9d7922dd3</code> (PR #500: Slice 2d S4a wake wire contract, correlated link RPCs, <code>/mcp/coordination</code> &amp; CLI tool ports exposing 12 tool names: the 11 canonical S4a operations plus <code>wake_wait_first_fire</code>). <code>DEL-02</code> acceptance remains <strong>open</strong>.</p>
+      <p><strong>5-Tier Verification Plan (Planned Uplift — Building on Shipped Slices):</strong> Covers all 1 Need (<code>N1</code>), 2 Rules (<code>R1</code>, <code>R2</code>), 2 Realizations (<code>M1</code>, <code>M2</code>), and 2 Checks (<code>V1</code>, <code>V2</code>; 2 exact local check-to-rule pairs): (1) Tier 1 core Rust unit tests + <code>jiff 1</code> DST/IANA boundary tests + 5-level <code>D99</code> precedence checks, (2) Tier 2 pure Rust <code>Hegel</code> PBT (building directly on PR #497 Slice 2c) covering all 11 canonical S4a operations + <code>wake_wait_first_fire</code>, <code>jiff 1</code> recurrence/DST math, forced two-order <code>CO1</code>–<code>CO2</code> cancel/replace/expiry races, and all 5 simultaneous <code>D99</code> keep-warm tiers against an independent spec oracle, (3) Tier 3 <code>Hegel</code> + <code>Turmoil</code> deterministic cross-Mac link-drop / 24 h expiry / offer-retry / reconnect simulation (independent simulator vs real-host per-cell floors) plus dual-host (<code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code>) exact pre-/post-image <code>SIGKILL</code> reopen parity, (4) Tier 4 real local &amp; two-Mac (<code>Mac A ↔ Mac B</code>) staging wake delivery over <code>/mcp/coordination</code> and CLI, and (5) Tier 5 a planned cold-start <code>verify-codex-router</code> M2 <code>wakes</code> journey.</p>
+      <p><strong>Explicit N/A boundaries:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>wakes</code> is a pure Rust Central timer, link-delivery, and <code>/mcp/coordination</code> + CLI subsystem with no browser UI.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>wakes</code> spans Central wake storage and base 50 s look-ahead firing (<code>R1</code>, <code>M1</code>, <code>V1</code>) and Central-to-Mac link offers, the 11 canonical S4a operations (<code>d5</code>–<code>d10</code>) plus the scoped 12th <code>wake_wait_first_fire</code> helper, <code>jiff 1</code> calendar math, <code>CO1</code>–<code>CO2</code> semantics, and 5-level <code>D99</code> keep-warm resolution (<code>R2</code>, <code>M2</code>, <code>V2</code>). Every tier is declared explicitly below.</p>
+
+    <ex-mermaid id="wk-tiers-diagram" data-width="canvas" label="Five-tier verification map for Wakes across central"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust Unit &amp; jiff 1<br/>Base 50s look-ahead, DST/IANA transitions,<br/>5-level D99 precedence (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel · builds on PR #497)<br/>11 S4a ops + wait helper, 2-order CO1-CO2 races,<br/>5-tier D99 oracle vs independent pure spec"]
+  t3["Tier 3: Hegel + Turmoil &amp; Dual-Host PBT<br/>Per-cell floors: link-drop/24h expiry Turmoil +<br/>exact pre/post-image SIGKILL on Tokio &amp; Workerd"]
+  t4["Tier 4: Local &amp; Two-Mac Staging E2E<br/>/mcp/coordination + CLI 11+1 wake tools &amp;<br/>Mac A to Mac B staging (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>Planned cold-start M2 wakes journey<br/>over /mcp/coordination and unified CLI"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Calendar Edge Tests</td>
+            <td>Rust <code>cargo test</code> + embedded <code>jiff-tzdb 1.0.0</code> unit checks.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — pure Rust Central timer, link offer, and <code>/mcp/coordination</code> + CLI backend with no browser UI.</em></td>
+            <td>Base <code>V1</code> 50 s <code>DueBatchPolicy::DEFAULT.look_ahead</code> boundary (<code>due_at - 51s</code> not fired vs <code>due_at - 50s</code> eligible, kept strictly separate from S4a occurrence/expiry &amp; offer lifetime), unknown-session <code>SetWake</code> refusal, <code>jiff 1</code> spring-forward gap / fall-back fold / leap-day / IANA zone edge cases, all 11 S4a + <code>wake_wait_first_fire</code> wire codecs, and exact 5-level <code>D99</code> precedence (<code>session → machine+provider → workspace+provider → org+provider → compiled default</code>) including provider/key isolation and adopted disabled/default behavior.</td>
+            <td><strong>Shipped (slices on <code>origin/main</code>):</strong> PR #489 (<code>45f43fc07</code>), PR #492 (<code>9219be91e</code>), PR #496 (<code>94d8c09aa</code>), PR #497 (<code>8cf7b4682</code>), and PR #500 (<code>9d7922dd3</code>) landed unit/codec proofs; <code>DEL-01</code> has recorded <code>V1</code> <code>3/3</code> at <code>cd0659f22</code> while <code>wakes/design.ts</code> holds <code>acceptances: []</code> and <code>DEL-02</code> acceptance stays open.</td>
+            <td><ex-badge tone="note">Shipped slices · V1 3/3 receipt recorded; DEL-02 open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> pure wake &amp; S4a state-machine suite (building directly on PR #497 <code>8cf7b4682</code>)</td>
+            <td>Generates arbitrary compound sequences across all <strong>11 canonical S4a operations</strong> (<code>wake_send</code>, <code>wake_list</code>, <code>wake_show</code>, <code>wake_cancel</code>, <code>wake_pause</code>, <code>wake_resume</code>, <code>wake_delivery_list</code>, <code>wake_delivery_show</code>, <code>wake_delivery_reconcile</code>, <code>wake_delivery_discard</code>, <code>wake_operation_show</code>) plus the scoped 12th <code>wake_wait_first_fire</code> helper, <code>jiff 1</code> timezone/DST recurrences, forced two-order <code>CO1</code>–<code>CO2</code> cancel/replace &amp; expiry races, and simultaneous 5-tier <code>D99</code> override removal against an <strong>independently written pure spec oracle</strong> (zero production helper or SQL-view imports), recording seeds and independently tabulated expected response, exact effects, and state at every step.</td>
+            <td><strong>Partially Shipped:</strong> PR #497 (<code>8cf7b4682</code>) shipped S4a pure wake &amp; delivery state-machine Hegel proofs on <code>origin/main</code>; independent-oracle audit and full 5-tier <code>D99</code> / two-order race / 11+1 operation floors remain part of acceptance.</td>
+            <td><ex-badge tone="note">Partial (PR #497 shipped; full oracle uplift planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br><code>Hegel</code> + <code>Turmoil</code> &amp; Dual-Host Storage PBT</td>
+            <td>Rust <code>hegeltest</code> + <strong><code>Turmoil</code></strong> deterministic network/clock simulator (driving the production Central-to-Mac wake delivery offer &amp; correlated link RPC path) + real dual-host <strong><code>Tokio+SQLite</code></strong> &amp; persistent local <strong><code>Workerd DO/SQLite</code></strong> (independent simulator vs real-host per-cell floors)</td>
+            <td>(1) <strong><code>Turmoil</code> deterministic cross-Mac link simulation (<code>V2</code>):</strong> link drops during wake offer, lost write answers &amp; <code>wake_operation_show</code> recovery, reconnect offer retries, shipped 5-minute grid-mark delivery cutoff (first 5-minute grid mark at or after <code>created_at + 24h</code>, with strict <code>now &lt; stored_deadline</code> offer selection across on-grid and off-grid creation, raw <code>+24h</code>, last eligible instant before <code>stored_deadline</code>, <strong>strictly ordered two-step equality check at <code>now == stored_deadline</code></strong> — Step 1 holding the expiry alarm &amp; competing receipts so the row stays <code>state = 'queued'</code> when the offer/reconnect read hits <code>read_windowed_page.sql</code> and returns zero offer, Step 2 releasing the alarm or submitting a separately correlated late receipt to persist <code>expired24Hours</code> — and reconnect after <code>stored_deadline</code>), <code>wake_delivery_reconcile</code> / <code>wake_delivery_discard</code> under repeated offers, and eligible-path positive control rejecting delay-past-window / synthetic never-delivered targets.<br>(2) <strong>Dual-host atomic firing &amp; exact pre-/post-image crash recovery (<code>V1</code>, <code>V2</code> — valid check-owned tuples only):</strong> <code>V1</code> covers base wake persistence &amp; timer firing ONLY (<code>SetWake</code>, <code>CancelWake</code>, <code>FireDueWakes</code>); <code>V2</code> owns S4a wake/delivery &amp; override writes (<code>wake_send</code>, <code>wake_cancel</code>/<code>wake_pause</code>/<code>wake_resume</code>, <code>due_fire_to_offer</code>/reconcile/discard, <code>D99_override_write</code>). Per actual owning writer process and host (recording which local <code>workerd</code> process owns the persistent DO store and reporting hosted-eviction limits separately since simulated DO restart is not real <code>workerd</code> process death), each valid tuple runs separate mid-write fault, pre-commit barrier placed explicitly <strong>after a dependent write and before commit</strong> + unclean <code>SIGKILL</code> of the <strong>actual owning writer process</strong> with independent OS exit evidence (proving no supervisor-only kill while writer survives) + <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact <strong>pre-image</strong>, and post-commit reply-withheld durable commit barrier + unclean <code>SIGKILL</code> of the <strong>actual owning writer process</strong> with independent OS exit evidence + <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong> (rows, identities, debts), followed by single-effect idempotent retry convergence.</td>
+            <td><strong>Unbuilt (Planned):</strong> No <code>Turmoil</code> 5-minute grid-mark delivery-cutoff / offer-retry campaign and no dual-host exact pre-/post-image <code>SIGKILL</code> per-cell matrix exist yet.</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real Local &amp; Two-Mac Staging E2E</td>
+            <td>Real compiled Router + Central across local &amp; two-Mac (<code>Mac A ↔ Mac B</code>) staging over <code>/mcp/coordination</code> &amp; unified CLI.<br><em><code>Bombadil</code> browser UI E2E PBT: <strong>N/A</strong> — pure Rust agent/CLI/MCP wake subsystem with no browser UI.</em></td>
+            <td>Agent on <code>Mac A</code> drives all 11 canonical S4a operations + <code>wake_wait_first_fire</code> on both served <code>/mcp/coordination</code> and unified CLI targeting a session on <code>Mac B</code>; Central fires at due window, offers across live link, <code>Mac B</code> hands over to target session, and Central records final delivery outcome; verifies 5-level <code>D99</code> keep-warm chosen cadence &amp; actual renewal boundary and confirms <code>/mcp/workspace</code> &amp; <code>/mcp/session</code> do not expose wake tools.</td>
+            <td><strong>Unrun / Open:</strong> End-to-end two-Mac (<code>Mac A ↔ Mac B</code>) staging wake delivery receipt has not been run or accepted yet.</td>
+            <td><ex-badge tone="risk">Open (Two-Mac staging unrun)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>A planned lasting cold-start M2 <code>wakes</code> journey driving compiled <code>/mcp/coordination</code> and CLI against live Central across local and two-Mac staging with readiness checks, exact wake ID/outcome assertions, and owned cleanup.</td>
+            <td><strong>Needed / Planned:</strong> Zero cold-start M2 <code>wakes</code> journeys are registered in <code>verify-codex-router/SKILL.md</code> today.</td>
+            <td><ex-badge>Needed · Planned</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (5-Level D99 Oracle, 11+1 S4a Catalog, Per-Cell Floors &amp; Exact Pre-/Post-Image Crash Separation)</summary>
+      <ul>
+        <li><strong>Pure Tier 2 generators &amp; independent oracle logging (strictly in-memory):</strong> Multi-session, multi-Mac generator emitting all <strong>11 canonical S4a operations</strong> (<code>wake_send</code>, <code>wake_list</code>, <code>wake_show</code>, <code>wake_cancel</code>, <code>wake_pause</code>, <code>wake_resume</code>, <code>wake_delivery_list</code>, <code>wake_delivery_show</code>, <code>wake_delivery_reconcile</code>, <code>wake_delivery_discard</code>, <code>wake_operation_show</code>) plus the scoped 12th helper <code>wake_wait_first_fire</code> (counted explicitly as a bounded wait helper alongside the 11 canonical S4a operations per <code>origin/main:crates/switchboard-coordination-ports/src/wake_tools/wake_tool_text.rs</code>), arbitrary IANA timezones across DST spring-forward gaps &amp; fall-back folds (<code>jiff 1</code> + <code>jiff-tzdb 1.0.0</code>), forced two-order <code>CO1</code>–<code>CO2</code> cancel/replace/expiry races, and simultaneous 5-level <code>D99</code> override candidates against an <strong>independently written pure spec oracle (zero production helper or SQL-view imports)</strong>, recording generator seeds and independently tabulated expected response, exact effects, and state at every step.</li>
+        <li><strong>Structural compound rules (zero <code>assume()</code> starvation):</strong> Composite rules build decisive boundary &amp; race cases structurally from oracle state: (a) <strong>5-level <code>D99</code> cascade</strong> generating all 5 simultaneous candidates in exact adopted order <strong><code>session → machine+provider → workspace+provider → org+provider → compiled default</code></strong>, then removing each winner in turn while checking provider/key isolation, adopted disabled/default behavior, chosen cadence, and actual renewal boundary; (b) <strong>both race orders</strong> for <code>wake_cancel</code> vs due fire, <code>wake_send --on-existing replace</code> vs due fire, and occurrence expiry vs delivery offer (pinning exact winner AND fate of old delivery); (c) <strong>base <code>V1</code> 50 s look-ahead</strong> (<code>due_at - 51s</code> vs <code>due_at - 50s</code>) tested strictly separately from S4a occurrence expiry and the shipped <strong>5-minute grid-mark queued-wake delivery cutoff</strong> (<code>stored_deadline = aligned_at_or_after(created_at + 24h, 5m)</code> per <code>10e66917e:fleet-mail/src/message_deadline.rs</code> &amp; <code>fleet-wakes/src/timing.rs</code>, with offer selection strictly <code>now &lt; stored_deadline</code> per <code>read_windowed_page.sql</code>); (d) DST nonexistent gap hour and ambiguous fold hour; (e) lost write answer recovered via <code>wake_operation_show</code> + idempotent replay, plus <code>wake_delivery_reconcile</code> and <code>wake_delivery_discard</code>.</li>
+        <li><strong>Pure Tier 2 run-level coverage floors (in-memory only):</strong> Minimum <code>&gt;= 300</code> sequences with nonzero per-cell assertion floors requiring every one of the 11 canonical S4a operations + <code>wake_wait_first_fire</code> to hit both accepted and refused outcomes, all 5 <code>D99</code> cascade removal levels + provider-isolation + disabled/default cells, on-grid &amp; off-grid 5-minute grid-mark cutoff calculations, and both race orders for cancel/replace/expiry. Zero SQLite/DO/network faults are placed in Tier 2.</li>
+        <li><strong>Tier 3 independent per-cell floors &amp; exact pre-/post-image crash discipline (strictly separated from Tier 2):</strong> Simulator and real-host denominators stay strictly independent, counting a scenario <strong>only after its planned barrier and deciding assertion have run</strong>: (a) <strong><code>Turmoil</code> simulator cells</strong> (driving the real Central-to-Mac wake delivery offer &amp; correlated link RPC path): <code>&gt;= 5</code> assertion-bearing hits per cell across <code>{eligible_delivery_positive_control, link_drop_before_offer_ack, lost_write_answer_op_show_recovery, reconnect_reoffer_dedup, on_grid_vs_off_grid_raw_24h_still_eligible, last_instant_before_grid_mark_eligible, alarm_held_queued_at_exact_grid_mark_no_offer, post_step1_alarm_or_late_receipt_expired24Hours, reconnect_after_grid_mark_expired, reconcile_and_discard_under_reoffer}</code> — pinning on-grid creation (<code>stored_deadline == created_at + 24h</code>) AND off-grid creation (<code>stored_deadline == first 5-minute mark &gt;= created_at + 24h</code>), raw <code>+24h</code> (where an off-grid wake is STILL eligible and offered before its stored 5-minute grid mark), last eligible instant strictly before <code>stored_deadline</code>, <strong>strictly ordered two-step equality at <code>now == stored_deadline</code></strong> per <code>10e66917e:read_windowed_page.sql:4–6</code> &amp; <code>system_receipt_settlement.rs:218–247</code>: <em>Step 1 (alarm-held offer-predicate check while still <code>Queued</code>):</em> hold the expiry alarm AND any competing receipt until an offer/reconnect read reaches the real <code>read_windowed_page.sql</code> selection query with that exact row <strong>still <code>state = 'queued'</code> at <code>now == stored_deadline</code></strong>, requiring <strong>zero offer</strong> there (binding the inclusive <code>&lt;=</code> wrong-build mutant strictly to this alarm-held <code>Queued</code>-at-equality step so an early alarm cannot mask a broken predicate); <em>Step 2 (durable expiry settlement):</em> only AFTER Step 1 returns zero offer, release the expiry alarm (or submit a separately correlated late receipt hitting <code>ReceiptWindow::Closed</code>) and assert persisted <strong><code>expired24Hours</code></strong> disposition on owning-store readback — plus reconnect after <code>stored_deadline</code> (never offered late); delay-past-window or synthetic never-delivered target MUST fail the eligible-path positive control (note: if strict raw <code>+24h</code> without 5-minute grid alignment is ever intended as a new S4a requirement differing from shipped <code>fleet-mail/message_deadline.rs</code> &amp; <code>fleet-wakes/timing.rs</code>, that is an open design delta requiring an explicit governing ruling); (b) <strong>Real-host storage/crash cells (explicit valid <code>(check, operation_family, store_owner, participating_central_host, fault_cut)</code> tuples — zero invalid cross-check Cartesian cells):</strong> across <strong>BOTH</strong> <code>Tokio+SQLite</code> and persistent local <code>Workerd DO/SQLite</code> (recording which local <code>workerd</code> process owns the persistent DO store and explicitly reporting hosted-eviction limits separately), <code>&gt;= 3</code> assertion-bearing hits per valid tuple across <code>fault_cut ∈ {mid_write_fault, pre_commit_SIGKILL, post_commit_reply_withheld_SIGKILL}</code>: <strong><code>V1</code></strong> → base wake persistence &amp; timer firing ONLY (<code>SetWake</code>, <code>CancelWake</code>, <code>FireDueWakes</code>; store owner: Central wake store writer on Tokio &amp; Workerd); <strong><code>V2</code></strong> → S4a wake/delivery &amp; override writes (<code>wake_send</code>, <code>wake_cancel</code>/<code>wake_pause</code>/<code>wake_resume</code>, <code>due_fire_to_offer</code>/reconcile/discard, <code>D99_override_write</code>; store owner: Central wake/delivery store writer on Tokio &amp; Workerd). At the <strong>pre-commit cut</strong>, the barrier stops explicitly <strong>after a dependent write and before commit</strong>, records independent OS exit evidence of the <strong>actual owning writer process</strong> (no orderly shutdown, no supervisor-only kill while writer survives), and runs the <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact <strong>pre-image</strong> rows/identities/debts; at the <strong>post-commit cut</strong>, the barrier stops at a durable commit barrier with reply withheld, records independent OS exit evidence of the <strong>actual owning writer process</strong>, and runs the <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong> rows/identities/debts, followed by single-effect idempotent retry convergence.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate in isolated scratch: (1) fire base <code>V1</code> wake 1 s before look-ahead window or ignore unknown-session refusal (<code>V1</code>), (2) drop <code>CancelWake</code> guard so cancelled wake fires (<code>V1</code>), (3) <strong>omit the <code>machine+provider</code> tier</strong> OR <strong>swap <code>machine+provider</code> above <code>session</code></strong> in <code>D99</code> resolution (<code>V2</code>), (4) <strong>two independent delivery-cutoff mutants:</strong> (a) cut off an off-grid wake early at raw <code>+24h</code> before its stored 5-minute grid mark, AND (b) change the offer predicate in <code>read_windowed_page.sql</code> to inclusive <code>&gt;=</code> / <code>&lt;=</code> at exact equality (bound strictly to the <strong>Step 1 alarm-held <code>state = 'queued'</code> at <code>now == stored_deadline</code></strong> cell so an expiry alarm cannot hide it, plus continued offer after <code>stored_deadline</code>; alongside delaying an eligible wake past its window or allowing a stale replaced delivery to land) (<code>V2</code>), (5) break replay/reconcile/discard on any of the 11+1 tools on either <code>/mcp/coordination</code> or CLI (<code>V2</code>), (6) commit fired status without delivery offer on pre-commit <code>SIGKILL</code> or lose committed wake/offer on post-commit <code>SIGKILL</code> (<code>V1</code>, <code>V2</code>); verify each named test turns red and restores green on revert.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N1</code>), rule (<code>R1</code>, <code>R2</code>), realization (<code>M1</code>, <code>M2</code>), and planned check (<code>V1</code>, <code>V2</code>) from <code>wakes/design.ts</code> (<strong>2 exact local check-to-rule pairs, 0 extras</strong>) is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule, Need &amp; Realization</th>
+            <th scope="col">Planned Check &amp; Deliverable</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>N1</strong>; realized by <strong>M1</strong>; governed by <code>initiative/D87</code>)<br>Central persists wakes and fires due wake rows atomically (incl. base 50 s <code>DueBatchPolicy::DEFAULT.look_ahead</code>, idempotent firing, reopen continuity)</td>
+            <td><strong>V1</strong> (<code>DEL-01</code>)</td>
+            <td>T1, T2, T3, T5</td>
+            <td>Base 50 s <code>DueBatchPolicy::DEFAULT.look_ahead</code> firing rule (kept strictly separate from S4a occurrence/expiry &amp; delivery-offer lifetime) + atomic due-batch &amp; cancellation oracle + dual-host exact pre-/post-image crash parity.</td>
+            <td><code>SetWake</code> for a known session persists in <code>automation_wakes</code>, does not fire before <code>due_at - 50s</code>, and fires exactly once when injected clock enters the look-ahead window (exact wake ID and fired row on both Tokio+SQLite and Workerd DO/SQLite); <code>CancelWake</code> before firing transitions to cancelled with zero fired record at <code>due_at</code>; <code>SetWake</code> for an unknown session is refused explicitly with zero row stored; Tier 3 per-cell mid-write fault, pre-commit <code>SIGKILL</code> (exact pre-image on first read-only reopen before retry), and post-commit reply-withheld <code>SIGKILL</code> (exact complete post-image on first read-only reopen before retry, then single-effect retry convergence) pass on both hosts.</td>
+            <td>Fire wake early before <code>due_at - 50s</code>, fire a wake twice across restart, fire a cancelled wake, silently store an unknown-session wake, leave partial fired state on pre-commit <code>SIGKILL</code>, or lose committed wake/fired row on post-commit <code>SIGKILL</code>: <code>V1</code> fails red on both hosts and restores green on revert.</td>
+            <td><ex-badge tone="note">V1 3/3 receipt at cd0659f22 · design.ts acceptances: [] hold</ex-badge> Independent Verifier recorded Tokio + Workerd <code>V1</code> <code>3/3</code> passing at <code>cd0659f22</code> (<code>del-01-central-wake-storage-base.ts</code>, 30 Nov kickoff &amp; M2 unblock records) with 30 Nov recorded Lead acceptance, and PR #489 (<code>45f43fc07</code>) added re-verification hardening; <code>wakes/design.ts</code> currently holds <code>acceptances: []</code> (<code>0/2</code> typed projection, <code>ready-for-acceptance</code> pending audit reconciliation), and the broader Tier 2/3 exact pre-/post-image crash matrix remains planned.</td>
+          </tr>
+          <tr>
+            <td><strong>R2</strong> (serves <strong>N1</strong>; realized by <strong>M2</strong>; governed by <code>D1</code>, <code>D2</code>, <code>initiative/D86</code>, <code>initiative/D87</code>, <code>initiative/D99</code>)<br>Central delivers fired wakes across the link with all 11 canonical S4a operations (<code>d5</code>–<code>d10</code>) plus scoped <code>wake_wait_first_fire</code>, <code>jiff 1</code> calendar/timezone math, <code>CO1</code>–<code>CO2</code> semantics, and 5-level <code>D99</code> keep-warm defaults + sparse Central SQL <code>keep_warm_overrides</code></td>
+            <td><strong>V2</strong> (<code>DEL-02</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Complete 11 canonical S4a operation catalog (<code>wake_send</code>, <code>wake_list</code>, <code>wake_show</code>, <code>wake_cancel</code>, <code>wake_pause</code>, <code>wake_resume</code>, <code>wake_delivery_list</code>, <code>wake_delivery_show</code>, <code>wake_delivery_reconcile</code>, <code>wake_delivery_discard</code>, <code>wake_operation_show</code>) + scoped 12th helper <code>wake_wait_first_fire</code> + <code>jiff 1</code>/<code>jiff-tzdb 1.0.0</code> oracle + forced two-order <code>CO1</code>–<code>CO2</code> race spec + shipped 5-minute grid-mark delivery-cutoff spec (<code>aligned_at_or_after(created_at + 24h, 5m)</code> with strict <code>now &lt; stored_deadline</code> offer selection per <code>fleet-mail/message_deadline.rs</code>, <code>read_windowed_page.sql</code>, and <code>fleet-wakes/timing.rs</code>) + 5-level <code>D99</code> precedence oracle (<code>session → machine+provider → workspace+provider → org+provider → compiled default</code>).</td>
+            <td>Every one of the 11 canonical S4a operations plus <code>wake_wait_first_fire</code> is bound to its exact typed response/refusal and stored/returned effect on <strong>BOTH</strong> served <code>/mcp/coordination</code> and unified CLI (including operation replay, lost-answer recovery via <code>wake_operation_show</code>, <code>wake_delivery_reconcile</code>, <code>wake_delivery_discard</code>, and <code>jiff 1</code> DST gaps/folds); forced two-order cancel/replace &amp; expiry races verify exact winner and fate of old delivery with zero late firing; 5-level <code>D99</code> cascade (<code>session → machine+provider → workspace+provider → org+provider → compiled default</code>) with all 5 simultaneous candidates removed in turn verifies provider/key isolation, disabled/default behavior, chosen cadence, and actual renewal boundary; Tier 3 <code>Turmoil</code> proves eligible-path positive delivery (rejecting delay-past-window / never-delivered targets), reconnect re-offer dedup, and the shipped <strong>5-minute grid-mark delivery cutoff</strong> pinning on-grid &amp; off-grid creation, raw <code>+24h</code> (off-grid wake still eligible and offered before its stored 5-minute mark), last eligible instant before <code>stored_deadline</code>, <strong>strictly ordered two-step equality at <code>now == stored_deadline</code></strong> (Step 1: hold expiry alarm &amp; competing receipts so the row remains <code>state = 'queued'</code> when the offer/reconnect read hits <code>read_windowed_page.sql</code> and returns zero offer; Step 2: only after Step 1 returns zero offer, release the expiry alarm or submit a separately correlated late receipt via <code>system_receipt_settlement.rs</code> and verify persisted <code>expired24Hours</code> on owning-store readback), and reconnect after <code>stored_deadline</code>; Tier 3 dual-host exact pre-/post-image <code>SIGKILL</code> checks pass on <code>V2</code>'s owned operations; Tier 4 two-Mac (<code>Mac A ↔ Mac B</code>) staging delivers wake end-to-end with recorded Central delivery outcome.</td>
+            <td>Omit <code>machine+provider</code> or swap <code>machine+provider</code> above <code>session</code> in <code>D99</code>, skip any of the 11 canonical S4a ops or break CLI-vs-MCP parity, <strong>cut off an off-grid wake early at raw <code>+24h</code> before its stored 5-minute grid mark</strong> OR <strong>use an inclusive <code>&lt;=</code> / <code>&gt;=</code> offer predicate at exact equality while the row is still <code>state = 'queued'</code> under Step 1's held alarm (or continue offering after <code>stored_deadline</code>)</strong> (two independent cutoff mutants), allow an old replaced delivery to land, delay an eligible wake past its window (failing the eligible-path control), miscompute a <code>jiff 1</code> DST transition, expose wake tools off <code>/mcp/coordination</code>, or fail <code>V2</code> pre-/post-image crash cuts: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Active slices on main (PR #492, #496, #497, #500); DEL-02 ACC open</ex-badge> Full 11+1 served-surface verification, 5-level <code>D99</code> cascade proofs, Tier 3 <code>Turmoil</code> 5-minute grid-mark cutoff / link-drop sim, dual-host crash matrix, two-Mac staging E2E, and Tier 5 cold-start journey remain open.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped against <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>. No M2 <code>wakes</code> cold-start journey exists yet; the planned journey is declared explicitly below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>M2 <code>wakes</code> cold-start journey</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing cold-start script with <code>--help</code>; readiness via Router <code>/mcp/coordination</code> ServiceManifest v4 health + Central Tokio/Workerd health check</td>
+            <td>Exercises all 11 canonical S4a operations plus <code>wake_wait_first_fire</code> on compiled <code>/mcp/coordination</code> and unified CLI with <code>jiff 1</code> timestamps, verifies <code>CancelWake</code> non-firing, unknown-session refusal, 5-level <code>D99</code> override precedence &amp; actual renewal boundary, and cross-Mac (<code>Mac A ↔ Mac B</code>) wake fire → link offer → Mac handover → recorded Central delivery outcome.</td>
+            <td>Stops owned Router &amp; Central processes, removes temp SQLite/DO roots, confirms pre-existing production Router untouched (recording qualified executable path, <code>--router-root</code>, <strong>PID + process start time</strong> — never PID alone — paired with a <strong>same-PID / different-birth-time negative control</strong> where a mutated PID-only checker falsely reports unchanged identity and is failed by the negative-control harness while the healthy PID + start-time checker detects replacement), and writes evidence outside Git.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Expand PR #497 (<code>8cf7b4682</code>) pure <code>hegeltest</code> suite with an independently written pure oracle (zero production imports) covering all 11 canonical S4a ops + <code>wake_wait_first_fire</code>, <code>jiff 1</code> DST gaps/folds, forced two-order <code>CO1</code>–<code>CO2</code> races, and 5-level <code>D99</code> override cascade (<code>session → machine+provider → workspace+provider → org+provider → compiled default</code>)</td>
+            <td>Tier 2</td>
+            <td><code>R1</code>, <code>R2</code> · <code>V1</code>, <code>V2</code></td>
+            <td>Lasting</td>
+            <td>M2 / Central Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build Tier 3 per-cell <code>Hegel</code> + <code>Turmoil</code> link-drop / 5-minute grid-mark cutoff (on-grid, off-grid, raw <code>+24h</code>, <code>&lt; stored_deadline</code>, <code>== stored_deadline</code>, post-deadline reconnect) / offer-retry / eligible-path-control simulation AND dual-host (<code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code>) valid check-owned mid-write + exact pre-/post-image <code>SIGKILL</code> reopen parity suite</td>
+            <td>Tier 3</td>
+            <td><code>R1</code>, <code>R2</code> · <code>V1</code>, <code>V2</code></td>
+            <td>Lasting</td>
+            <td>M2 / Central &amp; Mac Leads / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Reconcile <code>wakes/design.ts</code> audit hold on <code>DEL-01</code> (<code>cd0659f22</code>, where independent <code>V1</code> <code>3/3</code> and 30 Nov Lead acceptance are recorded), execute real two-Mac (<code>Mac A ↔ Mac B</code>) staging wake delivery E2E, and register lasting cold-start M2 <code>wakes</code> script in <code>verify-codex-router/SKILL.md</code></td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>N1</code>, <code>R1</code>, <code>R2</code> · <code>V1</code>, <code>V2</code></td>
+            <td>Lasting</td>
+            <td>Cross-Family Verifier + M2 Lead / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>0 / 2</code> typed <code>acceptances</code> in <code>wakes/design.ts</code> vs recorded <code>DEL-01</code> <code>V1</code> <code>3/3</code> receipt &amp; 30 Nov Lead acceptance at <code>cd0659f22</code></td>
+            <td><code>del-01-central-wake-storage-base.ts</code>, <code>2026-11-30-prod-cutover-and-m2-kickoff.html</code>, and <code>decisions-2026-11-30-m2-unblock.html</code> record independent Tokio + Workerd <code>V1</code> <code>3/3</code> passing and 30 Nov Lead acceptance at <code>cd0659f22</code>, while <code>wakes/design.ts</code> holds <code>acceptances: []</code> (projecting <code>DEL-01</code> as <code>ready-for-acceptance</code> pending audit reconciliation); <code>DEL-02</code> slices (PRs #492, #496, #497, #500) remain in active delivery toward joined proof.</td>
+            <td>M2 Lead + Cross-Family Verifier</td>
+          </tr>
+          <tr>
+            <td>No Tier 3 per-cell <code>Turmoil</code> 5-minute grid-mark cutoff / link-drop simulation, valid check-owned dual-host exact pre-/post-image <code>SIGKILL</code> reopen matrix, or hosted DO eviction proof (plus raw <code>+24h</code> design-delta note)</td>
+            <td>Pure S4a state machines landed in PR #497 and wire/tool ports landed in PR #500, but deterministic link-drop offer retries and dual-host exact pre-/post-image crash recovery have not been built yet; local Workerd process kill remains distinct from Cloudflare hosted DO eviction limits. Shipped <code>fleet-mail/message_deadline.rs</code> &amp; <code>fleet-wakes/timing.rs</code> align queued-wake expiry to the first 5-minute grid mark at or after <code>created_at + 24h</code> (with strict <code>now &lt; stored_deadline</code> selection in <code>read_windowed_page.sql</code>); if a strict raw <code>+24h</code> cutoff without grid alignment is ever intended as a new S4a requirement, that remains an open design delta requiring an explicit governing ruling naming the source for each path.</td>
+            <td>Central &amp; Mac Leads (<code>DEL-01</code>, <code>DEL-02</code>)</td>
+          </tr>
+          <tr>
+            <td>No two-Mac (<code>Mac A ↔ Mac B</code>) staging wake receipt or cold-start Tier 5 <code>verify-codex-router</code> script</td>
+            <td>End-to-end staging wake delivery across enrolled Macs has not been driven or automated in <code>verify-codex-router/SKILL.md</code> yet.</td>
+            <td>Verifier + M2 Lead</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

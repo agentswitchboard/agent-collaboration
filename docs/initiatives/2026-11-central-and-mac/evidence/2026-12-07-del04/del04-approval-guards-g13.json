@@ -1,0 +1,55 @@
+{
+  "receiptKind": "approval-guard-witnesses",
+  "sourceCommit": "d3a5e2a5f46475f17f3717693ea0b01030f57f17",
+  "overlayPaths": [],
+  "manifest": "verification/tooling/approval-guard-witnesses.json",
+  "selection": [
+    "G13"
+  ],
+  "groupCounts": {
+    "anchor_error": 0,
+    "compile_error": 0,
+    "zero_match": 0,
+    "multiple_matches": 0,
+    "baseline_failed": 0,
+    "runner_error": 0,
+    "wrong_signal": 0,
+    "failed_to_catch": 0,
+    "sealed_by_invariant": 0,
+    "fault_model_proven": 0,
+    "proven": 1
+  },
+  "removalCounts": {
+    "anchor_error": 0,
+    "compile_error": 0,
+    "zero_match": 0,
+    "multiple_matches": 0,
+    "baseline_failed": 0,
+    "runner_error": 0,
+    "wrong_signal": 0,
+    "failed_to_catch": 0,
+    "sealed_by_invariant": 0,
+    "fault_model_proven": 0,
+    "proven": 1
+  },
+  "guards": [
+    {
+      "id": "G13",
+      "title": "provider route admission",
+      "status": "proven",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "provider session ended",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise",
+          "status": "proven",
+          "durationMs": 12078,
+          "excerpt": "FAIL fleet-approvals::integration scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.00s\n    thread 'scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise' (28707235) panicked at crates/fleet-approvals/tests/integration/scope.rs:91:9:\n    assertion `left == right` failed: a first raise from an unavailable provider session was not refused as session ended\n      left: Raise(Receipt { receipt: RaiseReceipt { request_id: ApprovalRequestId(\"019ac19f-aa00-7000-8000-000000000004\"), window: ApprovalWindow(ApprovalWindowFields { raised_at: 1970-01-01T01:00:00Z, deadline: 1970-01-01T02:00:00Z }) } })\n     right: Raise(SessionEnded)"
+        }
+      ]
+    }
+  ]
+}

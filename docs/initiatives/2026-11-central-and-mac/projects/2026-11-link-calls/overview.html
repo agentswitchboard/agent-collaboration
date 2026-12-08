@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The Mac and central call each other</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M1">M1 · Enrolled Macs: Staging, Messaging &amp; Board Tools</a> (<code>DEL-04</code> accepted) · <a href="../../milestones.html#M2">M2 · Autonomous Agents</a> (<code>DEL-13</code> <code>CallMac</code>, <code>DEL-14</code> Sign-in <code>429/5xx</code> backoff) · <a href="../../milestones.html">All milestones</a></p>
+    <h1>The Mac and central call each other</h1>
+    <p>The Mac makes a typed call to central and answers one from central, and its run is registered after every welcome.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="link-work" data-width="canvas" label="This project's deliverables and what each waits on"><script type="text/plain">
+flowchart LR
+  link_calls_DEL_04["DEL-04 · One link driver,<br/>admitted and renewed<br/>accepted"]
+  link_calls_DEL_13["DEL-13 · The Mac's connection<br/>to central<br/>being built"]
+  link_calls_DEL_14["DEL-14 · Sign-in transient<br/>429/5xx backoff hardening<br/>ready to build"]
+  link_calls_DEL_04 --> link_calls_DEL_13
+  link_calls_DEL_04 --> link_calls_DEL_14
+  class link_calls_DEL_13 slot3
+  class link_calls_DEL_14 slot1
+  class link_calls_DEL_04 slot6
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 1 December 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="note">being built</ex-badge> <ex-badge tone="done">accepted</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-13 · The Mac's connection to central · being built · <a href="moved-records.html#DEL-13">Open deliverable</a></li>
+      <li>DEL-04 · One link driver, admitted and renewed · accepted · <a href="moved-records.html#DEL-04">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="link_calls_DEL_13" title="DEL-13 · The Mac's connection to central" tone="note">
+      <p><strong>Where it stands:</strong> being built.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-03 · Machine login, with the typed close code (accepted); DEL-04 · One link driver, admitted and renewed (accepted).</p>
+      <p><strong>Holds up:</strong> Approvals · DEL-12 · The approval core on the Mac.</p>
+      <p><strong>Work:</strong> 7 of 9 done.</p>
+      <ul>
+        <li>Open: The Mac holds its enrollment credential</li>
+        <li>Done: Host the link driver for dialing, reconnects, and typed refusals</li>
+        <li>Done: Typed calls to Central with not reached and answer lost</li>
+        <li>Done: Typed calls from Central answered once</li>
+        <li>Done: Run registered after each welcome</li>
+        <li>Done: Work waits until the run is registered</li>
+        <li>Done: Link state and its reason shown in status</li>
+        <li>Done: Nothing but housekeeping written before the run is registered</li>
+        <li>Open: Journey on one real Mac against staging</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="moved-records.html#DEL-13"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="link_calls_DEL_04" title="DEL-04 · One link driver, admitted and renewed" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-03 · Machine login, with the typed close code (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-13 · The Mac's connection to central; Sessions in central · DEL-16 · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link; Messages across the link · DEL-03 · Sending: the outbox on the minute mark; Messages across the link · DEL-04 · Receiving: the inbox and the hand-over to a session; Board and work-log tools · DEL-01 · thread_show MCP and CLI over CentralToolPort; The Mac cutover · DEL-14 · Three MCP endpoints (/mcp/session, /mcp/coordination, /mcp/workspace) and thin domain port crates (pulled into M1).</p>
+      <p><strong>Work:</strong> 3 of 3 done.</p>
+      <ul>
+        <li>Done: One link driver in the host</li>
+        <li>Done: Token renewed on the open connection</li>
+        <li>Done: Reconnect without an operator</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="moved-records.html#DEL-04"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html#decisions-list">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

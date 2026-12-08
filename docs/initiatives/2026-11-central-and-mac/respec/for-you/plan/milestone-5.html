@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Milestone 5 · Lifecycles are state machines where it matters</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a></p>
+<h1>Milestone 5 · Lifecycles are state machines where it matters</h1>
+<ex-callout title="What you can do at the end" tone="tldr">
+<p>Nothing new on screen: fewer places where two writers can disagree.</p>
+</ex-callout>
+<h2 id="order">Its deliveries, in order</h2>
+<p>An arrow means the next delivery cannot start before the one it comes from. Boxes with no arrow between them can be built at the same time.</p>
+<ex-mermaid id="pic" label="Milestone 5: deliveries and the order the code forces"><script type="text/plain">
+flowchart LR
+  d_msgpath_machines["5.1 · The message<br/>path's three<br/>hand-written<br/>lifecycles"]
+  d_session_fix["5.2 · A turn is not<br/>over until it is<br/>recorded"]
+  d_turn_lost["5.3 · A turn lost with<br/>its owner"]
+  d_twelve_stored["5.4 · The twelve<br/>stored<br/>lifecycles with<br/>more than one<br/>writer"]
+  d_session_fix --> d_turn_lost
+  d_msgpath_machines --> d_twelve_stored
+  class d_msgpath_machines,d_session_fix slot2
+  class d_turn_lost,d_twelve_stored slot3
+</script></ex-mermaid>
+<ex-mermaid id="key" label="Colours"><script type="text/plain">
+flowchart LR
+  k1["On main today"]
+  k2["Partly built"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+<h2 id="deliveries">The deliveries</h2>
+<ex-markdown id="deliveries-table" label="Tracking: one line per delivery. Design written, built, on main, and how many decisions are yours"><script type="text/markdown">
+| | Delivery | Design page written | Built | On main | Yours to decide | |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5.1 | The message path's three hand-written lifecycles | yes | partly | no | none | [open 5.1](delivery-5-1.html) |
+| 5.2 | A turn is not over until it is recorded | **no** | partly | no | 1 | [open 5.2](delivery-5-2.html) |
+| 5.3 | A turn lost with its owner | **no** | no | no | 1 | [open 5.3](delivery-5-3.html) |
+| 5.4 | The twelve stored lifecycles with more than one writer | yes | no | no | 1 | [open 5.4](delivery-5-4.html) |
+</script></ex-markdown>
+<h2 id="accept">What you do to accept this milestone</h2>
+<p>Read the list of machines generated from the code.</p>
+<p>The exact steps, with what you should see at each, are written on this page before the milestone is offered to you. They are not written yet.</p>
+</ex-document>
+</body>
+</html>

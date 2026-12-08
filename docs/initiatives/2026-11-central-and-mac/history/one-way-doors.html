@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One-way doors</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../overview.html">Project overview</a> · <a href="session-life.html">The life of a session</a> · <a href="../work-logs/worklog-2026-11-24.html">Work logs</a></p>
+<h1>One-way doors</h1>
+<p>Written by the Lead, Tuesday 24 November 2026, 20:53 Eastern. Each choice that is yours is a box you can answer on this page, with a picture where one helps. Each says why it cannot be cheaply undone, what I recommend, and what happens while it waits. Silence never releases anything and never touches production.</p>
+
+<ex-callout title="Read this first: most of this page is superseded (25 November, 04:00 Eastern)" tone="changed">
+<p>The boxes below are kept as the record of what you reviewed on the evening of 24 November. Do not answer them again. After your review I read what your Router already does, and most of these choices came from designs of mine that should never have reached you. Where each one stands:</p>
+<ul>
+<li><strong>1 · New table for session starts.</strong> You chose A, one table, and that is still your decision; I have not changed it and cannot. What happened after: I found the Router has saved every session create since September (the <code>provider_operations</code> table), so I parked the builder&#39;s work on the new table and, on my own judgment, deleted the separate start machine that sat unused on main (pull request 439, one commit, reversible). I then wrote a different shape for you to read on the session-control page: one more state in the session machine you already have, with one open question, where central&#39;s id and secret for a session are kept. Nothing is built either way until you say which.</li>
+<li><strong>2 and 2b · Strict mode, and refusing Cursor sessions.</strong> <strong>Withdrawn.</strong> Your settings load as they are. The problem only existed because a debug Router and your production Router ran side by side on this Mac under two names.</li>
+<li><strong>3 · A credential visible on the command line.</strong> <strong>Withdrawn</strong> with the private address and secret per session. No such secret exists; a session is identified the way your Router does it today.</li>
+<li><strong>4 · Who may start a session.</strong> You chose A. Stands.</li>
+<li><strong>8 · How a Codex session is told it has a message.</strong> My three options are <strong>withdrawn</strong>. Your Router already starts a turn or steers into the running one. The idle-only "busy" rule is removed from the notice path (pull request 438, merged). Codex&#39;s own notice is not built yet. One thing measured on staging that you have not ruled on: a notice steered into a running Claude turn stops the answer the agent was writing (three runs of three; the rest of the answer was not written).</li>
+<li><strong>9 · How sign-in learns a Mac was removed.</strong> You chose A: central tells sign-in and keeps trying. Not built yet.</li>
+<li><strong>10 · Where the browser page gets its call shapes.</strong> Generated from Rust with Specta, as you said on 22 November and again on the 24th. My recommendation of hand-written shapes was wrong.</li>
+<li><strong>5, 6, 7</strong> (how an enrollment is renewed, the switch to one id, a release) are unchanged and still wait only for your word.</li>
+</ul>
+<p>Your own later direction, 24 November: staging verification that agents can run without you is <strong>Focus 2b</strong>, after Focus 2.</p>
+</ex-callout>
+
+<ex-callout title="Changed after your comment tonight" tone="decision">
+<p>You marked "the Mac sends central's existing create and bind calls back to back" as slop. You are right. Central has two calls because in the old order the Mac asked central <em>before</em> launching and did not yet know the harness's session id; the second call supplied it. With your order (make the session, then register it) the id is known at the first call. Two calls are a leftover, and they cost four extra states and a failure case (the first call committed, the second lost) that should not exist. <strong>I am changing it: one "register" call in central, one commit, and the old two are deleted.</strong> It is on staging only and can be undone in a day, so I am not asking; it is here so you can see it.</p>
+</ex-callout>
+
+<h2 id="starts">Session starts</h2>
+
+<ex-choice id="D1" title="1 · A new table on every Mac for session starts">
+<ex-option id="D1-table" title="**A · One table, `session_start_records`, in the Mac's core database** (recommended)">
+<template slot="summary">
+- **What it is:** one row per session start, keyed by the id the Router mints for that start. It holds the state, the harness's session id once known, and central's secret for the session, sealed.
+- **Gain:** it is the "one saved record" you asked for. A crash at any step leaves a row that says exactly where the start was.
+- **Cost:** a new table. Your rule is that a new table is yours to approve.
+- **One-way because:** it is stored data. Once Macs hold rows in this shape, every change is a migration on every Mac.
+</template>
+</ex-option>
+<ex-option id="D1-existing" title="**B · Put the columns on an existing table**">
+<template slot="summary">
+- **What it is:** add the start's state to the table that already lists managed sessions.
+- **Gain:** no new table.
+- **Cost:** a start that never produced a session (refused, or launch outcome unknown) has no row to live on, so that table would have to hold things that are not sessions.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>While it waits:</strong> builders build against A. The migration is the last commit merged, after 09:00 Eastern on Wednesday 25 November, unless you answer otherwise.</p>
+
+<ex-mermaid id="load-pic" label="What a Claude session the Router runs loads today, and in strict mode"><script type="text/plain">
+flowchart TB
+  subgraph Today["Today"]
+    S1["Claude session<br/>run by the Router"]
+    S1 --> R1["the Router's own tools"]
+    S1 --> P1["production Router's tools<br/>from your Claude settings"]
+    S1 --> O1["your other MCP servers"]
+  end
+  subgraph Strict["Strict mode"]
+    S2["Claude session<br/>run by the Router"]
+    S2 --> R2["the Router's own tools<br/>only"]
+  end
+  class P1 slot3
+  class R2 slot1
+</script></ex-mermaid>
+
+<ex-choice id="D2" title="2 · What a session the Router runs may load">
+<ex-option id="D2-list" title="**A · Strict, plus a list of servers you name** (recommended)">
+<template slot="summary">
+- **What it is:** the Router starts Claude with only the servers the Router hands it: its own tools, and any servers on a list you keep in the Router's settings.
+- **Gain:** exactly one set of Router tools, so a session can never read mail through another Router. You keep the servers you care about.
+- **Cost:** you maintain a list; a server you forget is missing in Router-run sessions.
+- **One-way because:** agents and skills get written around whatever tools these sessions have.
+</template>
+</ex-option>
+<ex-option id="D2-strict" title="**B · Strict, nothing else**">
+<template slot="summary">
+- **What it is:** Router-run sessions get the Router's tools and no other MCP server.
+- **Gain:** simplest. Nothing to maintain.
+- **Cost:** those sessions lose DeepWiki, search and the rest.
+</template>
+</ex-option>
+<ex-option id="D2-open" title="**C · Not strict; remove the production Router from your Claude settings instead**">
+<template slot="summary">
+- **What it is:** sessions load everything in your settings, and the fix is that your settings no longer register a Router.
+- **Gain:** nothing changes for other servers.
+- **Cost:** it depends on every Mac's settings being right. One stale entry and a session talks to the wrong Router again, silently.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>While it waits:</strong> for Claude, strict with nothing else (B) is used on staging only, so the first message can be proven.</p>
+
+<ex-choice id="D2c" title="2b · Cursor sessions the Router runs">
+<ex-option id="D2c-off" title="**A · Not available until Cursor gives a way to know what a session will load** (what happens now)">
+<template slot="summary">
+- **What it is:** Cursor has no strict mode. It builds the list of servers for a session from nine places (company, user, project, extensions, team, plugins, defaults, provider, environment), and offers no way to ask for that list before the session starts. So the Router cannot know whether a second Router is in it. A Cursor start through the Router is refused with that reason.
+- **Gain:** a Router-run session never holds two Routers&#39; tools without anyone knowing. That fault is what sent the Claude session to the production Router.
+- **Cost:** no Router-run Cursor sessions for now. Cursor in a terminal is unaffected.
+- **One-way because:** it is the same choice as item 2: what a Router-run session is allowed to hold.
+</template>
+</ex-option>
+<ex-option id="D2c-trust" title="**B · Allow it, on your word that no other Router is in Cursor&#39;s settings**">
+<template slot="summary">
+- **What it is:** the Router starts Cursor sessions and does not check. You keep Cursor&#39;s settings free of any other Router.
+- **Gain:** Cursor works now, like Claude.
+- **Cost:** if a Router entry appears in any of the nine places, the session may read and write through the wrong Router and nothing reports it.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>While it waits:</strong> A. The builder read the installed Cursor bundle to establish this; the common rule that a session opens only after its own tool address has seen it connect is kept for both Claude and Cursor.</p>
+
+<ex-choice id="D3" title="3 · A session's tool credential is visible to other programs running as you">
+<ex-option id="D3-accept" title="**A · Accept it as a stated limit for now** (recommended)">
+<template slot="summary">
+- **What it is:** the Router gives each session its own tool address and a random value. Claude receives them as a process argument, which any program running under your account on that Mac can read.
+- **Gain:** nothing more to build. The value is useless off that Mac and dies with the session.
+- **Cost:** another program of yours on the same Mac could call the Router's tools as that session.
+- **One-way because:** it is a security boundary: it decides whether "a call on that address" proves which session is calling.
+</template>
+</ex-option>
+<ex-option id="D3-hide" title="**B · Do not ship beyond staging until it is hidden**">
+<template slot="summary">
+- **What it is:** hand the value over in a way other programs cannot see (a file only the session can read, or the environment), if the Claude adapter allows it. The builder is checking.
+- **Gain:** the address really proves the caller.
+- **Cost:** depends on what the adapter supports; may need a change upstream.
+</template>
+</ex-option>
+</ex-choice>
+
+<ex-choice id="D4" title="4 · Who may start a session">
+<ex-option id="D4-stub" title="**A · On staging, a start from your account counts as 'the Router's operator'; approval comes with your approval design** (recommended)">
+<template slot="summary">
+- **What it is:** central accepts a start from any enrolled Mac's operator without a person approving it. The place where the approval step goes is named in the code. This is your allowance of 23 November.
+- **Gain:** sessions can start and messages can be proven now.
+- **Cost:** on staging, any enrolled Mac can create sessions.
+- **One-way because:** it is a security boundary and a contract with central. It must not leave staging in this form.
+</template>
+</ex-option>
+<ex-option id="D4-now" title="**B · Design the approval step first**">
+<template slot="summary">
+- **What it is:** no session start reaches central until a person's approval is designed and built.
+- **Gain:** nothing unapproved ever exists, even on staging.
+- **Cost:** Focus 2 stops until that design is done.
+</template>
+</ex-option>
+</ex-choice>
+
+<h2 id="machines">The start, as a state machine, per harness</h2>
+<p>You asked that the state machine be drawn and designed for every harness. This is the one machine as built tonight (crate <code>switchboard-session-start</code>, on your state machine library), drawn once for Claude and Cursor and once for Codex. The only difference is inside "launching". The "registering" box becomes a single step with the one register call.</p>
+<ex-mermaid id="sm-acp" label="Claude and Cursor (through ACP): the session is held from the moment it launches"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Asked
+  Asked --> Refused: link to central down,<br/>or enrollment ended
+  Asked --> Launching: save "about to launch"
+  Launching --> LaunchUnknown: crash before the harness answered<br/>(never launched twice)
+  Launching --> Registering: harness answered with its id,<br/>session held, can do nothing yet
+  Registering --> Registering: link down, wait
+  Registering --> Blocked: central's answer contradicts the record
+  Registering --> Open: central registered it
+  Open --> Closing: ended for good,<br/>or enrollment ended
+  Registering --> Closing: enrollment ended
+  Blocked --> Closing
+  Closing --> Ended: harness closed and central told
+  Refused --> [*]
+  LaunchUnknown --> [*]
+  Ended --> [*]
+</script></ex-mermaid>
+<ex-mermaid id="sm-codex" label="Codex: a thread has no id central can use until its first message is taken"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Asked
+  Asked --> Refused: link down, enrollment ended,<br/>or the first message was lost in a crash
+  Asked --> Launching: save "about to launch"
+  Launching --> Allocated: Codex made the thread
+  Launching --> LaunchUnknown: crash before Codex answered
+  Allocated --> FirstInputIntended: save "about to send the first message"
+  Allocated --> LaunchUnknown: crash here
+  FirstInputIntended --> FirstInputIntended: crash, send the same message again
+  FirstInputIntended --> Registering: Codex took the first message
+  Registering --> Open: central registered it
+  Registering --> Blocked: central's answer contradicts the record
+  Open --> Closing
+  Registering --> Closing
+  Blocked --> Closing
+  Closing --> Ended
+  Refused --> [*]
+  LaunchUnknown --> [*]
+  Ended --> [*]
+</script></ex-mermaid>
+
+<h2 id="notice">Messages</h2>
+<ex-mermaid id="codex-notice" label="Why a notice cannot be guaranteed to land between turns in Codex"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant X as Codex thread
+  Note over X: a turn is running
+  R->>X: "start a turn" with the notice
+  Note over X: Codex has no "start only if idle".<br/>Its start joins the running turn (a steer)
+  Note over R,X: Your rule (Mac side D15):<br/>the Router never turns a queued write into a steer
+</script></ex-mermaid>
+<ex-choice id="D8" title="8 · How a Codex session is told it has a message">
+<ex-option id="D8-queue" title="**A · Use Codex's own queue; the sender reads 'queued'** (recommended)">
+<template slot="summary">
+- **What it is:** the notice is given to Codex's queue. It is shown when the thread is next idle. The sender reads "queued" until then.
+- **Gain:** nothing is steered. Codex sessions are told, as Claude and Cursor are.
+- **Cost:** "told at the minute" becomes "told when next idle" for Codex. The sender's wording differs by harness.
+- **One-way because:** it decides what "told once, when idle" means for a whole harness; agents get written around it.
+</template>
+</ex-option>
+<ex-option id="D8-hold" title="**B · Hold until Codex supports an idle-only start**">
+<template slot="summary">
+- **What it is:** nothing is written into a Codex session. It gets messages only by reading its inbox.
+- **Gain:** your rule holds exactly.
+- **Cost:** a Codex session is never told. Depends on a change upstream with no date.
+</template>
+</ex-option>
+<ex-option id="D8-own" title="**C · Run Codex so the Router controls every turn**">
+<template slot="summary">
+- **What it is:** the Router owns turn start for the sessions it runs, so it knows when a thread is idle.
+- **Gain:** exact timing.
+- **Cost:** much more machinery, and it does not cover a Codex you start in a terminal.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>While it waits:</strong> B. The Codex notice is held.</p>
+
+<h2 id="focus1">People reaching central (Focus 1)</h2>
+<ex-mermaid id="revoke-pic" label="Removing a Mac: today, and once the person talks to central directly"><script type="text/plain">
+flowchart TB
+  subgraph Today["Today, through the relay"]
+    P1["Person"] -->|"remove this Mac"| S1["Sign-in"]
+    S1 -->|"passes it on"| C1["Central<br/>ends the enrollment"]
+    C1 -->|"done"| S1
+    S1 --> X1["Sign-in switches off<br/>its own record for that Mac"]
+  end
+  subgraph After["After, over the websocket"]
+    P2["Person"] -->|"remove this Mac"| C2["Central<br/>ends the enrollment"]
+    C2 -.->|"how does sign-in find out?"| S2["Sign-in's record for that Mac<br/>still switched on"]
+  end
+  class S2 slot3
+</script></ex-mermaid>
+<ex-choice id="D9" title="9 · How sign-in learns that a Mac was removed">
+<ex-option id="D9-push" title="**A · Central tells sign-in over the private link, and keeps trying until sign-in confirms** (recommended)">
+<template slot="summary">
+- **What it is:** when central ends an enrollment it records "sign-in not yet told" and calls sign-in privately until sign-in answers.
+- **Gain:** works for a Mac that is switched off and never comes back.
+- **Cost:** one private call, and a small piece of saved "still owed" state in central.
+- **One-way because:** it is a contract between central and sign-in about a security event.
+</template>
+</ex-option>
+<ex-option id="D9-poll" title="**B · Sign-in asks central from time to time**">
+<template slot="summary">
+- **What it is:** sign-in reads a private list of ended enrollments and switches off its own records.
+- **Gain:** central owes nothing.
+- **Cost:** a delay you would have to name, and a position to remember in sign-in.
+</template>
+</ex-option>
+<ex-option id="D9-refresh" title="**C · Sign-in finds out when that Mac next tries to renew**">
+<template slot="summary">
+- **What it is:** nothing new. Central already refuses the Mac; sign-in switches its record off on the next refused renewal.
+- **Gain:** no new code.
+- **Cost:** a removed Mac that stays quiet looks alive in sign-in forever.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>While it waits:</strong> removing a Mac stays on the old relay, so the relay cannot be fully deleted. The other person calls keep moving.</p>
+
+<ex-mermaid id="shapes-pic" label="The browser page must know the shape of each call it sends to central"><script type="text/plain">
+flowchart TB
+  Page["Person page in the browser<br/>lives in the sign-in repository"]
+  SignIn["Sign-in<br/>checks who you are,<br/>then only passes bytes"]
+  Central["Central<br/>owns the calls and their shapes, in Rust"]
+  Question["Where do the shapes<br/>the page uses come from"]
+  Question --> Page
+  Page -->|"websocket"| SignIn
+  SignIn -->|"private link"| Central
+  class Question slot3
+</script></ex-mermaid>
+<ex-choice id="D10" title="10 · Where the browser page gets the shapes of its calls to central">
+<ex-option id="D10-hand" title="**A · A few hand-written shapes, only for the calls the page makes, checked against real central in a test** (recommended)">
+<template slot="summary">
+- **What it is:** the page has a small file describing the four or five calls it sends. A test runs the page's client against a real central and fails if they drift.
+- **Gain:** no generator and no generated TypeScript for person calls. Sign-in's server code knows nothing about them.
+- **Cost:** a new call means a few lines written by hand in the page.
+- **One-way because:** it settles which repository holds types for person requests, the choice that was never brought to you before. Every later person call follows it.
+</template>
+</ex-option>
+<ex-option id="D10-gen" title="**B · A small generator, for the page only**">
+<template slot="summary">
+- **What it is:** central's Rust types produce TypeScript that is copied into the page.
+- **Gain:** cannot drift.
+- **Cost:** keeps generated TypeScript and the copy step between two repositories, the thing you asked to remove, in a smaller form.
+</template>
+</ex-option>
+<ex-option id="D10-move" title="**C · The page moves out of sign-in; central serves its own page**">
+<template slot="summary">
+- **What it is:** sign-in keeps only sign-in pages. The organization page is served by central.
+- **Gain:** the caller and the calls live together.
+- **Cost:** central gains a web page to build and serve on both hosts; the largest change of the three.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>While it waits:</strong> the browser page is not started. The command-line path needs no TypeScript and is being built.</p>
+
+<h2 id="word">Waiting only for your word, no options</h2>
+<ul>
+<li><strong>5 · How a Mac's enrollment is renewed.</strong> One Mac's enrollment ended by itself today. Leading explanation, not confirmed: the renewal credential is used once and replaced, so one lost answer ends the Mac. I bring options with a picture when the cause is confirmed. Nothing is changed.</li>
+<li><strong>6 · When a working Router switches to one id.</strong> Stored keys and addresses change. Nothing is switched until the cutover, on your word.</li>
+<li><strong>7 · A release.</strong> Nothing merged this week is released. Homebrew and your production Router are unchanged. Only on your word.</li>
+</ul>
+
+<h2 id="decided">Decided by you on 24 November, recorded in your typed files</h2>
+<ul>
+<li>Only authentication goes through the authentication system; calls between central and it are internal private link calls (project D31).</li>
+<li>Central gets sign-in's keys over the private link (staging D8). Built, merged, deployed to staging.</li>
+<li>A person reaches central the same way a Mac does (sign-in D15). Built, merged, deployed to staging.</li>
+<li>The Router supplies a session's identity from the connection it set up (sessions D20).</li>
+<li>A session is made first, then registered with central; until then it is unauthenticated (sessions D21). For Codex: start, first message, then bind.</li>
+<li>A durable state machine with one saved record per start; no workflow engine (mac-side D46).</li>
+<li>Staging may always be deployed (project D33).</li>
+</ul>
+
+<h2 id="mine">Two-way doors I decided, said once</h2>
+<ul>
+<li>A session the Router runs and a sighting of the same id in Claude's own list are one session.</li>
+<li>The first Codex message's text is not stored on disk, only its fingerprint. If the Router dies before Codex has taken it, the start fails and is asked again.</li>
+<li>The Rust command-line tool for a person keeps its own sign-in and its own saved login. If a renewal's answer is lost, it says so and asks you to sign in again.</li>
+<li>The library the Router uses to talk to Claude and Cursor can print whole requests when debug logging is on. A session's tool credential is inside those requests, so the Router now removes it before anything is logged.</li>
+</ul>
+</ex-document>
+</body>
+</html>

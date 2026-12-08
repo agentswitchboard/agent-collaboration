@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "4 · FleetRuntime onto main", "href": "index.html", "icon": "stack" },
+    { "id": "carry-design", "title": "Carry design (part 1, draft, being corrected)", "href": "carry-program-design.html", "icon": "stack" },
+    { "id": "signin-s5", "title": "Sign-in · Machine login and admin", "href": "signin-machine-login-and-admin.html", "icon": "key" },
+    { "id": "plan", "title": "Plan (four job crates on main; tidy being built)", "href": "plan.html", "icon": "path" },
+    { "id": "checked-queries", "title": "For your review: client, service, repo, and explicit machines", "href": "checked-queries.html", "icon": "user" },
+    { "id": "claim-central", "title": "Machine claim · central's half (superseded, history)", "href": "machine-claim-central.html", "icon": "lock" },
+    { "id": "claim-signin", "title": "Machine claim · sign-in's half (superseded, history)", "href": "signin-machine-claim.html", "icon": "lock" },
+    { "id": "crate-cut", "title": "How the crates are cut, beside the target", "href": "crate-cut.html", "icon": "stack" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Decisions", "description": "Decided and open for FleetRuntime.", "icon": "user", "children": [
+      { "title": "Decided", "description": "Allowed workspace storage and timing.", "icon": "user", "target": { "page": "decisions", "fragment": "decided" } },
+      { "title": "Open", "description": "Feature crates and packaging.", "icon": "file", "target": { "page": "decisions", "fragment": "open" } }
+    ] },
+    { "title": "How a job plugs into the engine", "description": "The carry design, part 1: the crate cut for a crate per job.", "icon": "stack", "children": [
+      { "title": "The answer in short", "description": "What each crate owns and who joins them.", "icon": "book-open", "target": { "page": "carry-design", "fragment": "answer" } },
+      { "title": "Today: the engine knows every job", "description": "Where a wake's code sits on main.", "icon": "code", "target": { "page": "carry-design", "fragment": "today" } },
+      { "title": "The alarm is one statement", "description": "Why each crate cannot run its own alarm query.", "icon": "database", "target": { "page": "carry-design", "fragment": "crux" } },
+      { "title": "Three ways to cut it", "description": "The alternatives, their costs and the one chosen.", "icon": "path", "target": { "page": "carry-design", "fragment": "alternatives" } },
+      { "title": "Who owns what", "description": "The target parts and their dependencies.", "icon": "stack", "target": { "page": "carry-design", "fragment": "target" } },
+      { "title": "The contract", "description": "What the engine gives, what a job supplies, what the composition implements.", "icon": "plug", "target": { "page": "carry-design", "fragment": "contract" } },
+      { "title": "A wake comes due", "description": "One path, with what moves and what stays.", "icon": "path", "target": { "page": "carry-design", "fragment": "calls" } },
+      { "title": "The state machines", "description": "Which lifecycles are written as machines and which are not.", "icon": "gear", "target": { "page": "carry-design", "fragment": "states" } },
+      { "title": "What can go wrong", "description": "Each failure and the guard that catches it.", "icon": "shield-check", "target": { "page": "carry-design", "fragment": "failure" } },
+      { "title": "Bindings", "description": "Where each specification entity lives.", "icon": "database", "target": { "page": "carry-design", "fragment": "bindings" } },
+      { "title": "Trace", "description": "Each obligation to its owner and proof.", "icon": "test-tube", "target": { "page": "carry-design", "fragment": "trace" } },
+      { "title": "Parts not written yet", "description": "The link, machine login and admin, slices and proof.", "icon": "file", "target": { "page": "carry-design", "fragment": "not-written" } }
+    ] },
+    { "title": "One machine, one organization", "description": "The claim kept by the sign-in service and the one question central answers. Draft, not reviewed.", "icon": "lock", "children": [
+      { "title": "What the owner ruled", "description": "His words and what they settle.", "icon": "user", "target": { "page": "decisions", "fragment": "claim" } },
+      { "title": "The fence and the question", "description": "The table in each store, the request, the answer and how live is worked out.", "icon": "plug", "target": { "page": "claim-central", "fragment": "question" } },
+      { "title": "What the fence closes", "description": "A late call, a clock step back, a retry; and what it does not end.", "icon": "shield-check", "target": { "page": "claim-central", "fragment": "order" } },
+      { "title": "What will come to you", "description": "The decision as it now stands, after review.", "icon": "user", "target": { "page": "claim-central", "fragment": "owner" } },
+      { "title": "Where the code goes", "description": "Today and after the split.", "icon": "code", "target": { "page": "claim-central", "fragment": "where" } },
+      { "title": "The claim row and its rules", "description": "The sign-in service's table and the version each call carries.", "icon": "database", "target": { "page": "claim-signin", "fragment": "versions" } },
+      { "title": "The hard cases", "description": "Races, crashes, replays and a deleted organization.", "icon": "bug", "target": { "page": "claim-signin", "fragment": "cases" } },
+      { "title": "Planned checks", "description": "Central's and the sign-in service's.", "icon": "test-tube", "target": { "page": "claim-central", "fragment": "checks" } }
+    ] },
+    { "title": "Machine login and admin, from sign-in", "description": "What the login tables and the issuer's answers mean.", "icon": "key", "children": [
+      { "title": "The seven answers", "description": "Each rule in one line, carried or changing main.", "icon": "book-open", "target": { "page": "signin-s5", "fragment": "seven" } },
+      { "title": "Approval replay", "description": "A changed repeat is a conflict.", "icon": "path", "target": { "page": "signin-s5", "fragment": "replay" } },
+      { "title": "The global machine claim", "description": "The Sign-in Lead's four options, written before the owner ruled that a machine is in one organization only.", "icon": "user", "target": { "page": "signin-s5", "fragment": "claim" } },
+      { "title": "Idle expiry", "description": "At minting, carried; on a live link, new.", "icon": "clock", "target": { "page": "signin-s5", "fragment": "idle" } },
+      { "title": "Allowances: the table", "description": "The table, its writers and its readers.", "icon": "database", "target": { "page": "signin-s5", "fragment": "allowances" } },
+      { "title": "Permissions and factor", "description": "Who may do what, and when a fresh factor is needed.", "icon": "shield-check", "target": { "page": "signin-s5", "fragment": "factor" } },
+      { "title": "Key-set errors", "description": "Which key failures are retryable.", "icon": "key", "target": { "page": "signin-s5", "fragment": "keys" } },
+      { "title": "Admin operations", "description": "List, revoke, allow and withdraw.", "icon": "users", "target": { "page": "signin-s5", "fragment": "admin" } },
+      { "title": "Planned checks", "description": "Each check with a wrong build that must fail.", "icon": "test-tube", "target": { "page": "signin-s5", "fragment": "checks" } }
+    ] }
+  ]
+}

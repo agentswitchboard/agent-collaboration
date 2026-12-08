@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac and central can call each other · Program design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>The Mac and central can call each other · Program design</h1>
+<p>Written by the Lead, 25 November 2026, from the code on main at <code>97b37e636</code> and two unmerged branches. Fourth version, after three independent reviews; one correction after the fourth. Every file and line named here I opened myself.</p>
+<p><strong>The shape:</strong> almost every part this project needs is already written and not connected. A state machine for registering a run exists and nothing runs it. A signal "this connection is registered" exists and nothing feeds it. A call lane exists on a branch nobody merged. The work is to connect them, and to make the parts that write to central wait for the signal. The driver already has the right place to do the connecting: its scope for one enrollment, where token renewal lives.</p>
+
+<h2 id="today">What the code is today</h2>
+<ex-mermaid id="pd-today" label="Built and connected (plain), built and not connected (dashed), missing (red)"><script type="text/plain">
+flowchart TB
+  subgraph Above["Above the socket"]
+    custody["Message custody<br/>keeps and sends messages"]
+    status["Status people read"]
+    gate["Run gate machine<br/>registration as states"]:::unused
+    carrier["Something that runs the run gate"]:::missing
+  end
+  subgraph Driver["The socket driver"]
+    lane["Message lane<br/>opens everything at the welcome"]
+    calls["Call lane<br/>on an unmerged branch"]:::unused
+    reg["Signal: registered"]:::unused
+    adm["Signal: admitted"]
+  end
+  central["Central<br/>answers register-this-run"]
+  custody -->|"reads"| adm
+  status -->|"reads welcomed as connected"| adm
+  carrier -.-> gate
+  gate -.->|"one action: register"| calls
+  calls -.-> central
+  reg -.->|"nobody reads it"| custody
+  lane --> central
+  classDef unused stroke-dasharray: 5 5
+  classDef missing stroke:#c0392b,stroke-width:2px
+</script></ex-mermaid>
+<ex-markdown id="pd-today-facts" label="What exists, with where I read it"><script type="text/markdown">
+| Part | Where | What it is today |
+| --- | --- | --- |
+| **Contract** | `central-link-protocol`, with `fleet-rpc` beneath it | Frames for a call each way. Seventeen calls toward central (`link_typed_calls.rs:265-283`): ten for a Mac, seven for a signed-in person, which central refuses from a Mac as "wrong target" (`organization_dispatch.rs:291-300`). Two toward the Mac. Two families of reply check: shape and target only, or also valid for the request that was sent (`rpc_exchange.rs:14-29`; create and end a session, `session_lifecycle_rpc.rs:33-52, 89-108`). The protocol crate exports the call marker and not the two family traits (`lib.rs:27-30`) |
+| **Rules** | `central-link-client` | An admitted connection and a registered connection as different types (`ready_lane.rs:84-113`). A matcher that makes "registered" evidence only from the exact register frame that was written and its matching answer (`ready_lane.rs:115-185`). It may depend only on the protocol, identifiers, the workspace model, the clock and four small libraries (the pinned list, `central_link_dependency_policy.rs:52-61`) |
+| **Driver** | `switchboard-central-link` | One driver. It runs one scope per enrollment and leaves it when the enrollment changes under it (`link_driver.rs:219-246`). Inside, token renewal is a small exchange of its own: a number, a pure state step, one frame, a matched reply (`666-712`). It can close one exact connection (`211`). Reconnecting. After the welcome it writes "I handle no calls" and opens the message lane (`link_driver_receive.rs:77-85`, `admitted_lane_socket.rs:107-134`). Its lane offers users two signals, admitted and registered (`link_lane.rs:30-45, 259-266`); **the registered one is never set** (`_registered`, line 44). A message arriving before admission closes the connection (`admitted_lane_socket.rs:179-195`, `link_driver_receive.rs:262-268`). It refuses a call from central as unknown, and closes on a reply it did not ask for (`270-277`). It reads the socket only when there is room to hand an incoming message on (`socket_input.rs:48-62`, `admitted_lane_socket.rs:136-151`) |
+| **Message custody** | `switchboard-message-custody` | Reads the admitted signal for everything: keeping incoming messages, and also every write (outgoing messages, receipts, status questions), in nine places (`custody_link.rs:153-521`) |
+| **Run gate** | `switchboard-approval-holder`, `run_gate.rs`, 370 lines | A pure state machine for one run: awaiting dial, dialling, registration due, registering, ready, or ended (run retired, or enrollment ended). Its authority is an enrollment and a run id (`41-45`). It has one action that registers (`264-274`), one that retires a connection when central answers "run not registered" (`231-235`), and one that fences waiting approvals when it ends. **No crate uses it** except the architecture check. The build's layer rules do not let the message system depend on that crate |
+| **Call lane** | Branch `feat/mac-call-lane`, one commit of 23 November, 1,471 lines, 30 commits behind main, no pull request | A handle that takes any call toward central and a time limit; a state machine per call (offered, writing, written, settled); the writer's first-byte fence; eight calls at once; tests against real central. It opens at admission; it knows ten of today's seventeen calls; it ends a call at once on a reply that does not fit; and a call waiting in it has no time limit until it is taken up |
+| **Message system** | `switchboard-message-system` | Builds the driver (`message_unit.rs:204`). It is not rebuilt when the enrollment changes in place: the driver is handed the new enrollment and starts a new scope (the reviewer's reading of `message_unit.rs`; I read the driver's side). Owns the status people read, which shows "connected" at the welcome and "connecting" for a fault or an ended enrollment (`status.rs:44-49`). It already depends on the enrollment crates, so it knows the organisation and the full reason an enrollment ended |
+| **Central** | `central-link-call-composition`, both hosts | Sends the welcome and then at once the saved messages (`workspace_link.rs:228-245`; Worker `workspace_machine_link.rs:135-150`). Binds a run to the connection before it answers "registered" (`workspace_typed_link.rs:59-61`). Answers "run not registered" when the connection already carries another run (`approval_delivery.rs:158-164`). After refusing a call because authority lapsed, it closes the connection with a typed reason: revoked, expired or inactive (`workspace_typed_link.rs:121-124`, `link_close.rs:12-16`) |
+| **The Host** | `codex-router-host` | Builds the runtime that owns the message system, and rebuilds it inside the same process when the native schema changes (`collaboration_lifecycle.rs:121-127`). Nothing on the Mac makes a run id |
+| **Two enrollment-ending types** | `central-link-client` `link_state.rs:22-28` (four reasons the socket can see) and `switchboard-machine-enrollment` `enrollment_outcome.rs:21-32` (nine reasons) | The lease crate translates the first into the stored ending (`switchboard-link-lease/src/lib.rs:307-320`). The link's rules crate may not depend on the enrollment crate |
+</script></ex-markdown>
+
+<h2 id="verdicts">What we take, what we change, what we cut</h2>
+<p>That a thing exists does not make it right. Each existing part this design builds on has a verdict here, with what the verdict rests on.</p>
+<ex-markdown id="pd-verdicts" label="One verdict per existing part"><script type="text/markdown">
+| Part | Verdict | Why | What I read |
+| --- | --- | --- | --- |
+| Run gate machine (`run_gate.rs`, on main since pull request 365) | **Take as it is; move it to a small crate** | It is a pure machine with its transitions declared. It has a property test of 200 cases that only the current pending registration can open the gate, a test of each refusal, and a test that its 18 declared transitions are exactly the ones reachable. It was reviewed and merged | The machine whole; its tests' names and sizes, not each assertion |
+| The matcher for a registration answer (`PendingRunRegistration`) | **Take, with two changes** | It makes evidence only from the exact frame and its fitting answer, and leaves a non-fitting reply pending, which is your rule. But it returns only "registered or nothing": it throws away central's reason, and it has no time limit | Its code, lines 115 to 185 |
+| The "registered" signal on the lane | **Take as it is** | It is declared end to end and waiting for a value | Its declaration and the trait that offers it |
+| The driver's scope per enrollment, and renewal as an exchange | **Take as the pattern** | It already ends when the enrollment changes, keeps its own numbers and limits, and closes on a failed write | `run_binding` and the renewal branch |
+| The status people read (`status.rs`) | **Change** | It says "connected" at the welcome and "connecting" for a fault; both are wrong | Its mapping |
+| The unmerged call lane (`feat/mac-call-lane`) | **Take in piece 3, with five named changes. Not reviewed by anyone yet** | Its state machine per call, its use of the writer's first-byte fence and its tests against real central are sound in shape. It opens at the wrong gate; knows ten of seventeen calls; ends a call at once on a reply that does not fit; has no limit while a call waits; and would carry "register this run". It gets a real review when piece 3 is planned | The lane, the per-call machine, the write path; its tests' names. Not run |
+| The older session-only lane (`feat/mac-calls-central`) | **Cut** | It put session types into the link's rules crate, which the build forbids, and has no registration | Its file list, on 24 November |
+| Message custody reading the earlier signal for its writes | **Change, in piece 2** | It is today's behaviour and breaks your rule | A list of places in one file; the reviewer found more next interface |
+</script></ex-markdown>
+
+<h2 id="target">What it becomes</h2>
+<p><strong>Registration is one more exchange of the socket's own owner, beside token renewal, and the existing run gate machine decides it.</strong> The driver already runs one scope per enrollment and leaves it the moment the enrollment changes under it (<code>link_driver.rs:219-246</code>). Inside that scope it already renews the token as a small exchange of its own: a number, a pure state step, one frame, a matched reply, a time limit (<code>666-712</code>). Registration becomes the same kind of thing, in the same place. Everything it needs is local there: the exact connection, the exact frame it wrote, the reply, the clock, and the power to close that one connection.</p>
+<ex-mermaid id="pd-target" label="The same parts, connected. NEW marks what is written; everything else exists"><script type="text/plain">
+flowchart TB
+  subgraph Unit["Message system · rebuilt with the runtime"]
+    status["Status<br/>CHANGED: connected only when registered,<br/>and the reason when not"]
+    ways["NEW (piece 3) · Typed ways in<br/>for sessions and approvals"]
+  end
+  custody["Message custody<br/>CHANGED (piece 2): writes wait for registered;<br/>incoming is kept from admitted"]
+  subgraph Driver["Socket driver · one scope per enrollment"]
+    gate["Run gate machine<br/>existing; MOVED to a small crate of its own"]
+    reg["NEW · Registration exchange<br/>writes register, keeps the exact frame,<br/>matches the answer, keeps the time limit"]
+    watch["Signal: registered<br/>CHANGED: set from that answer"]
+    adm["Signal: admitted (unchanged)"]
+    calls["Call lane (piece 3, from the branch)<br/>opens at registered; never carries register"]
+  end
+  lease["Enrollment port<br/>CHANGED: also names the organisation to register with"]
+  central["Central"]
+  gate -->|"register (the only emitter)"| reg
+  reg --> central
+  central -->|"registered"| reg
+  reg --> watch
+  lease --> reg
+  watch --> custody
+  watch --> status
+  watch --> calls
+  adm --> custody
+  ways --> calls
+</script></ex-mermaid>
+<ex-mermaid id="pd-flow" label="One connection, from dial to work. The piece that builds each step is in brackets"><script type="text/plain">
+sequenceDiagram
+  participant K as Custody
+  participant G as Run gate (in the driver)
+  participant D as Driver
+  participant C as Central
+  D->>C: dial with the Mac's token
+  C-->>D: welcome
+  C-->>D: saved messages (central sends them at once)
+  D->>C: what I handle
+  Note over D: admitted. Incoming messages are handed to custody and kept
+  D->>G: welcomed on this connection
+  G-->>D: register this run [1]
+  D->>C: register this run (the exact frame is kept)
+  Note over K: custody writes nothing yet [2]
+  C-->>D: registered
+  D->>G: that frame's answer: registered
+  Note over D: sets "registered" for this connection [1]
+  D-->>K: registered
+  K->>C: receipts and waiting messages go out [2]
+  Note over D: a typed call is accepted from here [3]
+</script></ex-mermaid>
+<ex-markdown id="pd-owners" label="Who owns what. One owner for each fact"><script type="text/markdown">
+| Fact | Its one owner | Everyone else |
+| --- | --- | --- |
+| Which run this is | The driver's scope for one enrollment. It makes the run id when the scope starts | Reads it from the registered connection, which carries it. The approvals holder, when built, reads it there and never registers |
+| "Register this run" is sent | The run gate machine's one register action, carried out by the driver's registration exchange | Nobody else can: the call lane refuses "register this run" |
+| This connection is registered | The driver, from the exact frame it wrote and that frame's answer (the existing matcher, `ready_lane.rs:115-185`) | Read the signal |
+| When to try registering again | The driver's registration exchange, on its own timer | |
+| Which organisation to register with | The enrollment port the driver already asks for tokens (`lease_source.rs:32-41`) | The driver stays ignorant of what an organisation is; it carries the answer |
+| Why the Mac is not connected, in words a person reads | The message system's status: it combines the driver's link state with the enrollment's own ending reason | A refused call carries that status |
+</script></ex-markdown>
+
+<h3 id="bindings">Where each thing of the Specification lives</h3>
+<ex-markdown id="pd-bindings" label="One row per thing. Names in code style exist on main unless marked"><script type="text/markdown">
+| Thing | Who owns its truth | Where its code lives | Where its type lives | Shape where it crosses a boundary | Kept how |
+| --- | --- | --- | --- | --- | --- |
+| E1 Mac | Dedicated `chmod 0600` `credentials.sqlite` (`initiative/D110`; moved out of queues-only `machine_local.sqlite`) | `switchboard-machine-core-store` / `codex-router-secret-store` | `workspace-ids`, `MachineId` (existing) | A machine id | Saved once in `credentials.sqlite` (`machine_identity` + `enrollment_sealed`, alongside `session_credentials`; zero secrets in `machine_local.sqlite`) |
+| E2 Enrollment | The enrollment client | `switchboard-machine-enrollment`, `-store` (existing) | The same crates; the nine-reason `EnrollmentEnd` (existing) | To the driver: an opaque binding it can only compare (existing) | Saved, sealed with the Keychain's key (existing) |
+| E3 Connection | The driver | `switchboard-central-link` (modified) | `central-link-client`: `ConnectionAttempt`, `AdmittedConnection`, `RegisteredConnection` (all existing) | Two signals on the lane: admitted, registered (existing; the second is new to carry a value) | In memory |
+| E4 Run | The driver's scope for one enrollment | `switchboard-central-link`, `run_binding` (modified, piece 1) | `RouterRunId` (existing); `RunAuthority` in the run gate (existing; moves with it) | A run id inside "register this run", and on the registered connection | In memory; central records it. A new one each time such a scope starts |
+| E5 Call | A call the Mac makes: the call lane writes and matches it; its meaning belongs to the caller. A call from central: the connection's handler table knows what became of its number; its effect belongs to the handler | From branch `feat/mac-call-lane` (piece 3); typed ways in, `switchboard-message-system` (new, piece 3). From central: `switchboard-central-link` (modified, piece 4) | `central-link-protocol` (existing); `CentralCallOutcome` and the per-call machine (on the branch). From central: a declared machine per number beside it, and the handed-over call with its one-use answer in `central-link-client` (new, piece 4) | A typed request; then a closed enum | In memory, per connection |
+| E6 Handled calls | Declared by whoever makes the lane; announced and checked by the driver | `switchboard-central-link` (modified, piece 4) | `HandledMacCalls` (existing) | A set of call kinds, fixed for the lane's life | In memory |
+| E7 Saved work | Its own project | `switchboard-message-custody` (modified, piece 2) | Not here | Not here | Existing stores, unchanged |
+| E8 Refusal | The message system for the link's own; central for central's | `switchboard-message-system` (modified, piece 3) | Its own status (extended); `LinkCallRefusal` (existing) | A closed enum: the status and the valid move | Not kept |
+</script></ex-markdown>
+
+<h2 id="registration">Registration, case by case</h2>
+<p>The run gate already decides most of this, and its transitions are tested. The driver turns what happens on the socket into the gate's events and carries out its three actions: register, retire this connection, and end.</p>
+<ex-markdown id="pd-registration" label="What happens on the socket · what the run gate does (existing) · what the driver does (new) · what status says"><script type="text/markdown">
+| What happens | Run gate (existing) | Driver (new) | Status |
+| --- | --- | --- | --- |
+| Admitted on a connection | Registration due | Writes "register this run" with a fresh number; keeps the exact frame and a time limit | welcomed, registering |
+| That frame is answered: registered | Ready | Sets "registered" for this connection; the wait starts over | connected |
+| Answered: run not registered (the connection already carries another run) | Asks to retire this connection; back to awaiting dial | Closes exactly that connection; dials again | connecting |
+| Answered: run retired | Ended | Closes, and dials no more for this scope. The enrollment is not ended | run retired: another run of this Router took over |
+| Answered: enrollment ended | Ended | The same. The enrollment record itself ends only by rule R3 | registration refused: central reports the enrollment ended |
+| Refused: authority lapsed (revoked, inactive or expired) | Back to registration due | Does **not** close: central follows with a typed close, and that close decides (expired: refresh and dial again; revoked or inactive: the enrollment ends). If none comes, tries again after the wait | registration refused: authority lapsed, with central's cause |
+| Refused: central fault | Back to registration due | Tries again on the same connection, with a new number, after a wait that grows | registration failed: central fault |
+| Refused: unknown call, wrong target, not permitted, session proof not accepted | Back to registration due | Tries again after a long wait. This needs a fix | fault: central refused registration, with the reason |
+| A reply with another number, or with the right number and the wrong kind or target | Nothing | **Nothing. It settles nothing**, as your check says; the existing matcher already leaves it pending. A right reply before the limit still registers | unchanged |
+| The frame was written whole and no fitting answer came by the time limit | Back to registration due | Drops the kept frame; tries again **on the same connection**, with a new number, after a wait that grows | registration timed out |
+| The frame was provably not written and the connection is still usable (the writer says "untouched") | Back to registration due | The same: tries again on the same connection | registration failed: not written, with why |
+| The frame was not written but bytes may be staged, or it may have been partly written (the writer says "discard" or "possibly written") | Told the connection is lost; back to awaiting dial | **Closes that connection at once and writes nothing more on it.** Registers the same run after a fresh dial. This is what renewal already does on a failed write (`link_driver.rs:704-707`) | connecting |
+| The connection is lost | Back to awaiting dial | Clears "registered"; dials | connecting |
+| The enrollment changes under the driver | The scope ends, and its gate with it | A new scope starts for the new enrollment, with a new run id. Nothing from the old scope can open the new one: the evidence names the exact connection | connecting |
+| The enrollment is ended by real evidence (rule R3) | Ended | As today | enrollment ended, with the enrollment's own reason |
+</script></ex-markdown>
+<p><strong>The rule in one line:</strong> try again on the same connection only when the last frame is known to be either fully written or not written at all with the connection intact. In every other case the connection is retired first. The writer already reports which of its four outcomes happened (flushed, untouched, discard untouched, possibly written).</p>
+<p>A second "register" for the same run on a connection that already carries it is answered "registered" again by both of central's hosts and records nothing new (the reviewer read this in central's code; I did not). So a lost acknowledgement costs one more try, not a redial.</p>
+
+<h2 id="gates">What may be written before "registered"</h2>
+<ex-markdown id="pd-frames" label="Every kind of frame, by direction, and its rule before this connection is registered"><script type="text/markdown">
+| Frame | Direction | Before registered | Where it is written today |
+| --- | --- | --- | --- |
+| What I handle | Mac to central | Allowed; it is what admits the connection | `link_driver_receive.rs:77-85` |
+| Register this run | Mac to central | Allowed, from the driver's registration exchange only | New |
+| Token renewal | Mac to central | Allowed | `link_driver.rs:666-712` |
+| Heartbeat | Mac to central | Allowed. It is the contract's own "ping" frame, sent as text | `link_driver.rs:731` |
+| Outgoing messages, receipts, status questions, immediate requests | Mac to central | **Held** (piece 2). Custody and its outbox read "registered" before preparing or writing any of them | `custody_link.rs`, `custody_outbox.rs`, through the lane's four commands (`link_lane.rs:268` on) |
+| Any other call | Mac to central | **Refused by the link** with the status (piece 3) | The call lane |
+| A reply to a call from central | Mac to central | **Not written** (piece 2). A call from central before registered is a broken central: the driver closes the connection | `link_driver_receive.rs:270-277` |
+| Welcome, renewal result, the answer to "register" | Central to Mac | Read | |
+| Saved messages | Central to Mac | Read, handed to custody, kept | `admitted_lane_socket.rs:179-195` |
+</script></ex-markdown>
+<p><strong>Between piece 1 and piece 2</strong> the status already tells the truth ("welcomed, registering" until registered) while messages still flow at the welcome as on main today. That is deliberate and stated; rules R1 and R15 are proven only at piece 2.</p>
+<p><strong>When incoming messages back up.</strong> The driver reads the socket only when it has room to hand a message on. If custody stops taking messages, nothing is read, the answer to "register" included. The existing stall fault then closes the connection; registration is tried on the next one, and central offers the saved messages again.</p>
+
+<h2 id="failure">When things go wrong, for calls (pieces 3 and 4)</h2>
+<ex-markdown id="pd-failure" label="Each failure, who notices, and what follows"><script type="text/markdown">
+| What happens | Who notices | What follows |
+| --- | --- | --- |
+| A call is asked while not registered | The call lane | Not sent. The typed way in reports "refused by the link" with the status and the valid move |
+| A call waits in the lane past its time limit without being written | The call lane | Not reached. The branch checks the limit only when it takes the call up; piece 3 adds the limit while it waits |
+| A call is written, or may have been, and the connection ends | The call lane | Answer lost. The link sends nothing again |
+| A reply that does not fit its call | The call lane and the call's own check | It settles nothing: the call stays open until a fitting reply or its limit, then ends as answer lost. The branch ends it at once as "contradicted"; piece 3 changes that to your rule and keeps the wrong reply as a recorded fault |
+| The lane is asked to carry "register this run" | The call lane | Refused. Only the driver registers |
+</script></ex-markdown>
+
+<h2 id="handler-table">A call from central: where it is handled, and how "once" is kept (piece 4)</h2>
+<p>Written 27 November 2026. This closes the two gaps this page listed for piece 4. Rules R7, R8 and R14 of the Specification decide the shape; what is mine inside it is listed under the tables. Two earlier plans for this piece were withdrawn; the second handled a call on the socket's own loop and remembered nothing, which R14 and R7 rule out.</p>
+<p><strong>In one sentence:</strong> the socket's loop checks an arriving call and puts it, with a one-use answer, among the waiting calls of that connection; whoever handles it takes it from there and works in its own task; the answer comes back to the same connection's handler table and is written by the loop when a write may start; the table, the waiting calls and every unused answer die with the connection.</p>
+<p>First reviewed on 27 November and found not ready (<code>evidence/2026-11-27-link-piece-4/program-design-review-1.md</code>): calls already handed over outlived their connection, the bounds could be passed, and "answered" hid two different moments. This text is the correction; it waits for its second review.</p>
+<ex-mermaid id="pd-handler-parts" data-width="canvas" label="One call from central. NEW marks what piece 4 writes; the handler itself belongs to the approvals project"><script type="text/plain">
+flowchart LR
+  central["Central"]
+  subgraph Conn["Socket driver · everything in this box belongs to ONE connection and ends with it"]
+    loop["The socket's loop<br/>the only reader and writer"]
+    table["NEW · Handler table<br/>every call number seen on this connection<br/>and what became of it"]
+    waiting["NEW · Waiting calls of this connection<br/>each with a one-use answer"]
+  end
+  handler(["The handler<br/>its own task, owned and stopped<br/>with the message system<br/>approvals project, to build"])
+  central -->|"call, with a number"| loop
+  loop -->|"1 checks and records"| table
+  loop -->|"2 puts it"| waiting
+  waiting -->|"3 taken while the connection lives"| handler
+  handler -->|"4 answers once, or drops it"| table
+  table -->|"5 answer, when a write may start"| loop
+  loop -->|"answer, same number"| central
+  class table,waiting slot1
+  class handler slot4
+</script></ex-mermaid>
+
+<h3 id="handler-arrives">What happens to a call that arrives, in this order</h3>
+<ex-markdown id="pd-handler-arrives" label="The first row that fits decides"><script type="text/markdown">
+| # | The call | What the loop does | Rule |
+| --- | --- | --- | --- |
+| 1 | The connection is not registered yet | Closes the connection. Nothing is answered (as on main today) | R1 |
+| 2 | Its number is already in this connection's handler table | Nothing. No second hand-over and no second answer, whatever the frame says this time | R7 |
+| 3 | The table already holds 4,096 numbers | Closes the connection, before recording anything. Central offers what it is still owed on the next one | none: a bound |
+| 4 | Its name is unknown to the Mac, or its kind was not announced on this connection | Answers "refused: unknown call" and records the number as refused (the refusal is as on main today, with today's writer) | R7, R8 |
+| 5 | It names another Mac, or it is an ending that names another run than the one registered on this connection | Answers "refused: wrong target" and records the number as refused | R7 |
+| 6 | 64 calls of this connection are handed over and not finished | Closes the connection | none: a bound |
+| 7 | Otherwise | Records the number as handed over and puts the call among this connection's waiting calls, with the connection it arrived on and a one-use answer. Putting it there never waits | R7, R14 |
+</script></ex-markdown>
+<p><strong>What counts as a call here:</strong> a valid frame from central that is a call, or a well-formed call whose name the Mac does not know (today the decoder refuses that one before anything else looks at it; both now go through this table first). A malformed frame, a wrong direction or an invalid number is a protocol failure and closes the connection as today. Replies, renewals and the Mac's own calls never touch this table: a call is "the same" by direction and number on one connection (E5).</p>
+<p>The link checks only what it owns: the Mac's own id, the run registered on this connection, and what it announced. Whether a call is for this organisation, this enrollment or this session is the handler's to decide, and it refuses with the same typed reasons.</p>
+
+<h3 id="handler-states">The handler table</h3>
+<ex-mermaid id="pd-handler-states" label="One call number on one connection"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Refused: refused by the link
+  [*] --> HandedOver: put among the waiting calls
+  HandedOver --> Writing: the loop took its answer, at a moment a write may start
+  Writing --> Written: flushed
+  Refused --> [*]: the connection ends
+  Written --> [*]: the connection ends
+  HandedOver --> [*]: the connection ends, or the handler dropped the answer and the loop closes the connection
+  Writing --> [*]: not flushed, so the loop closes the connection
+</script></ex-mermaid>
+<p>"Handed over" covers three moments the link treats alike: nobody has taken the call yet, a handler is working on it, and a handler has answered but the loop has not yet had a moment when a write may start. In all three the call counts toward the 64. The count goes down only when the loop takes the answer. "Written" means flushed to the transport; it does not mean central accepted it.</p>
+<ex-markdown id="pd-handler-owners" label="Who owns what"><script type="text/markdown">
+| Fact | Its one owner | How it is kept |
+| --- | --- | --- |
+| Which calls this Mac handles | Whoever makes the lane, once, when it is made | A fixed `HandledMacCalls` value on the lane. The loop announces that value at each welcome and checks each call against the same value. Production passes the empty set until the approvals project supplies a handler |
+| What became of each call number on this connection | The connection's own lane inside the driver (`AdmittedSocketLane`), in the handler table | In memory, as a declared state machine in our library's form, beside the one for calls the Mac makes (`central_call_policy.rs`). Dropped with the connection |
+| The calls waiting to be taken | The same connection | Opened when the connection registers and closed when it ends, the way the lane's intake for commands is opened at admission and closed at its end today (`link_lane.rs`, `CommandIntake`). A call nobody took before the connection ended is gone and is never started. Nothing waits across two connections |
+| The answer to one handed-over call | The handler, through its one-use answer | The answer's receiving end lives in the handler table's entry. When the connection ends the entry is dropped, so an answer given later has nowhere to go: it cannot reach another connection (R7). The one-use answer can be asked whether its connection is still there, and can be awaited for the moment it is not |
+| The task that handles | The message system that made the lane. It starts the handler's task and stops it where it stops the driver | A rebuilt runtime stops the old task with the old driver. This piece adds no handler to production; the approvals project wires the first one |
+| Writing the answer | The socket's loop, as one more of its inputs, in the same rotation as reading, the lease, commands and the Mac's own calls | The loop asks for a ready answer only when the Mac's own calls may be written too: registered, no lease being fetched, and a whole write fits before the link's next deadline (`link_driver_calls.rs`, `work_write_can_start`). Until then the answer stays in the table and the loop does not ask for it, so nothing spins; the loop's own timer wakes it at that deadline. It is written with the fenced writer those calls use. Not flushed closes the connection, with the transport's existing rule for bytes that must be discarded. Nothing is put back or carried to another connection |
+| An answer and a renewal at the same time | The socket's loop | An answer is treated exactly as one of the Mac's own calls is today. Before the renewal is sent, an answer that would not fit before it waits. While the renewal's reply is awaited, the next deadline is the old authority's end, and an answer that fits before that end may be written; it never crosses that end. The answer takes its place in the rotation after the Mac's own calls and before reading the socket (today: socket, lease, command, call, and round again; `link_driver.rs` 674 to 680), so a renewal reply is read after at most one of the Mac's calls and one answer, counted from the loop's next choice of input, when three things hold: the reply is the next frame to read, the loop is free to read (custody has room for an incoming message; the loop reads the socket only then), and the old authority has not ended. When custody has no room, reading waits as it does today, the Mac's calls and answers may go on being written meanwhile, and the existing stall rule closes the connection if custody stays full. An answer does not wait for the renewal to be accepted |
+| A dropped answer | The socket's loop, as an input of its own | Asked for always, not only when a write may start. A drop is a reason to close, not something to write, so it must not hide behind a closed write window. The loop closes the connection as soon as it sees it; answers still waiting in the table go with the connection |
+| The link's own refusals (rows 4 and 5) | The socket's loop | Written at once with the writer today's refusal uses, as on main. They do not wait for the window above. This is the one exception and it is today's behaviour |
+| The effect of handling | The handler | Its own record. After a cut, central offers the same debt again under a new number on the new connection; the handler must recognise it and answer without a second effect. The approval holder's machine does so for an ending whose claim it still holds (`waiting_request.rs`, `accept_ending`: an equal claim answers "received" and claims nothing again). That is a fact about that one state; a handler for notices, and a holder that has lost its state, are the approvals project's to prove |
+</script></ex-markdown>
+
+<h3 id="handler-shapes">The shapes that cross the lane</h3>
+<p>The call and its answer travel as the protocol crate's existing public types (<code>MacCall</code>, <code>MacCallReply</code>, <code>MacCallAddress</code>, <code>LinkCallRefusal</code>, <code>HandledMacCalls</code>), so no crate gains a dependency. Names are proposed; the kinds are fixed.</p>
+<ex-markdown id="pd-handler-shapes" label="New in central-link-client, beside RegisteredConnection, and reached by the message system through the driver's lane module as today"><script type="text/markdown">
+| Shape | Fields | Notes |
+| --- | --- | --- |
+| A handed-over call | the `RegisteredConnection` it arrived on (the connection attempt and the run); the `MacCall` as received; its one-use answer | The handler reads the target from the call itself |
+| The one-use answer | private: the expected address taken from the call (`MacCallAddress`), and the sending end | Two ways to use it, each consuming it: answer with a `MacCallReply`, or refuse with a `LinkCallRefusal`. An answer of the wrong kind or to another address than the call's is refused at this point with a typed error (`MacCallAddress::matches_reply`, existing) and counts as dropped; it never reaches the loop. It also answers "is my connection still there" |
+| What the table receives | answered with a reply, refused with a reason, or dropped | A closed enum |
+| Which kind a call is | In the protocol crate (new, small): a call's announceable kind, or none | The Mac's check must not depend on which test features a build turns on: the test-only probe call exists in some builds and not others. One exhaustive match where the call type is defined gives the same answer everywhere; a probe has no announceable kind and is refused as unknown |
+| Building a reply | In the protocol crate (new, small): the ending's request and reply types exported under their own names, and one constructor per call that makes the reply from the incoming target and the handler's answer | Today the two ending types are imported privately there, so a handler cannot name them through the link's protocol. Re-exports and constructors only; no new dependency in any crate |
+</script></ex-markdown>
+
+<h3 id="handler-failure">When things go wrong</h3>
+<ex-markdown id="pd-handler-failure" label="Each failure, who notices, and what follows"><script type="text/markdown">
+| What happens | Who notices | What follows |
+| --- | --- | --- |
+| A handler is slow, for seconds or minutes | Nobody on the link | The loop goes on reading, pinging and renewing (R14). The answer is written when it comes and a write may start. If central stopped waiting (it waits five seconds, counted from before it sent), central ignores the late answer. See the cost below |
+| The same number arrives again, at any point | The handler table | Nothing happens (R7) |
+| The handler drops its answer without using it | The loop, as an input it always asks for | The connection is closed at once, also while a lease is being fetched or no write may start. A call that will never be answered here can only be offered again on a new connection, so the link makes one |
+| The connection ends after the handler acted and before its answer was written | The handler table is dropped with the connection | No answer on any later connection. Central's attempt ends without an answer and the debt stays owed; it is offered again, under a new number, on a later connection that registers the same run. The handler's own record must show one effect |
+| The connection ends while a call waits untaken | The waiting calls are dropped with the connection | The call is never started |
+| The connection ends while a handler is working | The handler, if it asks its answer | It may still finish its effect; that is the row two above. A handler that checks first and finds its connection gone does nothing |
+| 64 calls are handed over and not finished | The loop, at the next call | The connection is closed. This is a saturation rule, not proof that a handler stopped: central frees one of its own 64 places after five seconds whether or not the Mac answered, so 64 handlers that each take longer than five seconds can meet a 65th call. Closing ends those 64 on this connection; central offers again what it is still owed |
+| 4,096 numbers were seen on this connection | The loop, at the next new number | The connection is closed and a new one is made. A healthy, busy connection reaches this in time; it is a reconnect, not a fault. The lane already does the same for the numbers it uses itself (`admitted_lane_socket.rs`, `CONNECTION_CORRELATION_LIMIT`) |
+| The runtime is rebuilt in the same process | The message system | It stops the old driver and the old handler task together; the old connection ends, and with it its table, its waiting calls and its answers. The new driver scope registers a new run. Proving that no old handler is reachable needs the Host's own rebuild, with a handler wired in: the approvals project's deliverable for the Mac |
+</script></ex-markdown>
+<p><strong>What the link shows when it closes for one of its own bounds or for a dropped answer:</strong> an ordinary reconnect. The Mac's own calls in flight end by the existing rules (not reached, or answer lost, by whether their bytes left). The reason is written to the log and is not a new state in the status people read. I judge that enough for rules R12 and U5, because the connection is back within a dial; if it is seen happening repeatedly on staging it gets a named fault then.</p>
+<p><strong>The cost that is not the link's to remove.</strong> A handler that answers after central stopped waiting has done its work, and central still counts the debt as owed until a later connection. Central also keeps that finished attempt in its list for the connection, which holds 96; while the list is full central offers no more approval work there. Space comes back when one of those debts is settled another way (the session reads the request, or the request ends); if none is, only a reconnect clears it. Rules R7 and R14 ask nothing about how quickly a handler answers, so the link allows it. The handlers planned are steps in memory, far inside five seconds. If a handler can be slower than that in real use, the remedy is in central (accept a late answer for an attempt it still lists) or in the handler, and it is the approvals project's to decide.</p>
+
+<h3 id="handler-ways">Where a handler runs: three ways</h3>
+<ex-markdown id="pd-handler-ways" label="The Specification rules out the first"><script type="text/markdown">
+| Way | What it is | Gain | Cost |
+| --- | --- | --- | --- |
+| On the socket's own loop | The loop waits for the handler, then writes | No table, nothing to bound | Ruled out by R14: a slow handler stops the heartbeat and the renewal. It is also how central answers a Mac's call, which is why I reached for it; central's handlers are short store calls and ours are not promised to be |
+| The driver starts a task for each call | The driver owns the handler's task | The lane carries nothing new | The driver would run the approvals project's code and own its cancellation; a stuck handler would be the driver's to kill |
+| **Chosen: waiting calls of the connection, each with a one-use answer** | The loop only checks, records and puts the call down; the user of the lane takes it and owns the work | The driver runs nobody's code. A waiting call and an answer cannot outlive their connection, by where they are kept | The handler table and its two bounds. A handler slower than central's five seconds leaves a debt owed until a later connection |
+
+**What would reopen it:** a call kind that must be answered within central's wait or not at all. Then that kind needs its own time limit on the Mac, and the table gains a state for it.
+</script></ex-markdown>
+
+<h3 id="handler-proof">Where each case can be proven, and where it cannot yet</h3>
+<ex-markdown id="pd-handler-proof" label="From the reviewer's reading of the test code; I have not opened these tests myself"><script type="text/markdown">
+| Case | Where it can be seen today | What is still missing |
+| --- | --- | --- |
+| Before registration; the same number twice (while waiting, after writing, after a refusal, and repeated under an unknown name); unannounced; another Mac or run; both bounds | The driver's own tests with a scripted central: it sends exact frames and reads exact answers, with the test's clock | Only the new cases themselves |
+| A handler held past two heartbeats and across a renewal | The same tests: the scripted central already plays ping, pong, registration and renewal on a manual clock | Only the new case. A handler run on the socket's loop must turn it red |
+| An answer and a renewal together | The same tests | Three cases: an answer ready before the renewal is sent that does not fit waits and is written after; an answer ready while the renewal's reply is awaited is written if it fits before the old authority's end, and the renewal is still accepted before that end; with several answers ready, the renewal's reply already arrived as the next frame, custody with room and the old authority still live, the reply is read after at most one answer (and at most one of the Mac's own calls, if one is waiting too). The case with custody full is not part of this bound: there the existing backpressure and stall-close tests keep their expectations. And one for "nothing spins": an answer ready while the lease is held back is written only after the lease arrives, with the driver idle in between by whatever idle check those tests already have; if they have none, the builder says so and does not invent a timing test |
+| A dropped answer while no write may start | The same tests, holding the lease back | The connection closes at once, before the lease arrives, and nothing is written |
+| Cut after the handler acted, part one: central's own record of the attempt | The simulated link, which runs the real native central with the real driver and can cut and reconnect; native central has a test-only caller that returns the typed outcome of one call | An announced ending sent through that caller to a handler double that holds its answer; the connection cut after the frame and before central's five seconds; the caller returns "answer lost"; the double then answers; a replacement connection is shown working by an ordinary exchange, and no answer frame appears on it. This proves the outcome and the no-leak rule. It does not create or recover a debt |
+| Cut after the handler acted, part two: the debt comes back and the effect is single | The same simulated link | It has no owed approval to offer today. Needed: an owed ending seeded in central, a handler double whose effect is seen independently of how often it was entered, and the same debt offered under a new number after the reconnect. Production central only logs a lost answer and keeps the debt; there is no stored "answer lost" row to read, which is why part one uses the typed caller. The Worker is not covered by either part; it meets the real driver only on staging |
+| Central sends only what was announced (the other half of R8) | Central's shared conformance scenarios, on both hosts | Nothing for endings. For notices: the change in central named below |
+| A rebuilt runtime: a new run, and no old handler reachable | A Host test already rebuilds the runtime in one process | A handler wired into the Host. That arrives with the approvals project; this piece cannot prove it and does not claim it |
+</script></ex-markdown>
+
+<p><strong>Mine, inside the rules:</strong> the order of the seven checks; that a repeated number gets nothing at all, also when the first one was refused; the two bounds and closing the connection at either (64 is the most central keeps waiting on one connection at a time; 4,096 is the lane's existing limit for numbers used on one connection); closing the connection when a handler drops its answer; no time limit on a handler on the Mac; an answer of the wrong kind is stopped where it is given; the link checks the Mac and the run, and the handler checks the rest; an answer waits in the table for a moment the Mac's own calls could be written, and the link's own refusals do not wait; an answer is ordered against a renewal exactly as the Mac's own calls are, and does not wait for the renewal to be accepted; a dropped answer is seen at once, whatever the write window.</p>
+<p><strong>What this piece guarantees, and what it does not.</strong> It guarantees the carrying: checks, once per number, the hand-over that dies with its connection, the answer on the same connection or nowhere. It does not guarantee that an approval ending is applied under the right authority. The approval holder's own step needs the exact enrollment, the dial and the run gate's state (<code>switchboard-approval-holder</code>, <code>step_under_gate</code>), and those live inside the driver's registration; a copy handed over with the call would not stay true while the handler works. How the holder is given that, and when it stops being valid, is designed in the approvals project's deliverable for the Mac, with this lane as its input. Until then nothing but a test double takes calls.</p>
+<p><strong>Before any Mac announces notices:</strong> central must offer a notice only on a connection whose run is registered. Today it offers them at the announcement, and the Mac closes on a call before registration. That change in central has its own plan (<code>../2026-11-approvals/plans/2026-11-27-central-offers-a-notice-only-on-a-registered-connection.md</code>). Until it is on main, the only kind a test may announce is the ending.</p>
+
+<h2 id="decision">The structure chosen, and what would reopen it</h2>
+<ex-markdown id="pd-decision-owner" label="Who registers the run: four ways. I have now tried three of them on paper"><script type="text/markdown">
+| Way | What it is | Gain | Cost |
+| --- | --- | --- | --- |
+| The driver registers by hand | My second version: the driver writes "register" with its own ad-hoc logic | One place | It ignored the run gate machine; the approvals holder would later run its own gate and register a second time |
+| An owner above the driver runs the gate through the call lane | My third version | The driver stays ignorant of runs | The review showed four new seams it needs: a way to learn the exact connection and enrollment without competing with custody for the lane's events; a handle pinned to one attempt; a way to close one exact connection; and evidence carried back from the lane. And the crate it would depend on is forbidden to it by the build's layer rules |
+| The approvals holder registers, when it is built | Leave it to project number 3 | Nothing now | Nothing would be "connected" until then |
+| **Chosen: the driver's scope for one enrollment runs the existing gate, as an exchange beside renewal** | The gate machine moves to a small crate the driver may depend on. The driver feeds it what happens and carries out its actions | Every input is already in that scope: the exact connection, the frame, the reply, the clock, the close. One gate, so one emitter. An enrollment changing in place ends the scope and its run with it, which the code already does | The driver learns one new thing through its enrollment port: which organisation to register with. A new small crate and two new allowed arrows in the build's rules (driver to gate; approvals holder to gate) |
+
+**What would reopen it:** the approvals project needing to drive the gate from outside the driver. It needs one input, "central refused this run's authority on an approval call"; that can arrive as a command on the lane.
+</script></ex-markdown>
+<ex-markdown id="pd-decision-gate" label="What waits for registration: three ways"><script type="text/markdown">
+| Way | What it is | Gain | Cost |
+| --- | --- | --- | --- |
+| Move the whole message lane behind registration | One gate | Simple | Central sends saved messages straight after the welcome; the Mac closes the connection on a message it is not open for |
+| Gate only typed calls | Messages flow at the welcome as today | Smallest change | "Connected" would mean two things; your rule would not hold for messages |
+| **Chosen: incoming kept from admitted; every write waits for registered** | Custody reads the registered signal where it prepares and writes, and the admitted one for keeping incoming | Your rule holds as written; central does not change; both signals already exist | Messages now depend on registration. If central cannot answer "register", messages stop going out until it can, and status says why |
+
+**What would reopen it:** registration proving less reliable than messages on staging. Then the second row is the fallback.
+</script></ex-markdown>
+
+<h2 id="trace">Every rule, to who carries it and where it is seen</h2>
+<p>"gap" is design not done, with the piece that needs it. A row with a gap is not ready to build.</p>
+<ex-markdown id="pd-trace" label="Need · rule · thing · owner · interface · shape and home · state · failure · where it is seen"><script type="text/markdown">
+| Need | Rule | Thing | Owner | Interface | Shape and home | State | Failure | Seen at |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| U5 | R16 one emitter; each way registration can end | E4 E8 | Run gate (existing) and the driver's registration exchange (new) | The gate's events and actions | `RunGateEvent`, `RunGateEffect` (existing, moved); `PendingRunRegistration` made from the frame as written (existing) | the gate's six phases | The table above | The real driver against real central, one case per row, with the test's clock |
+| U3 | R2 same run on redial; new run when the owner or the enrollment changes | E4 | The driver's scope for one enrollment | Where the scope starts | `RunAuthority` (existing) | per scope | none | A cut; the Host rebuilding the runtime; the enrollment replaced in place |
+| U1 U5 | R12 the link's state is readable, with its reason | E2 E3 E4 E8 | Driver for the link's state; message system for the words | The driver's status signal; `status.rs` | `LinkStatus` gains "registering", "registration failed, with why" and "run retired" (modified); `status.rs:44-49` stops calling "welcomed" connected (modified) | each state | none | Status read at each point, and again after a socket loss |
+| U1 U3 | R1 only housekeeping before registered | E3 E4 | Each writer, by waiting on the signal | The registered signal (`watch_registered`, existing) | `RegisteredConnection` (existing) | admitted to registered | The frame table above | Piece 2: registration held; the frames central received |
+| U3 | R15 messages during the wait | E3 E7 | Custody | Which signal it reads | `custody_link.rs`, `custody_outbox.rs` (modified, piece 2). gap: the full list of places; I have nine in one file, and the reviewer found more next interface. Read before piece 2 | none | A failed registration loses nothing | Piece 2: a message each way; the backlog case |
+| U1 U5 | R3 what ends an enrollment | E2 | Enrollment for the record; the driver's four reasons through the lease crate | The stored ending | Existing | enrolled to ended | A passing fault does not end it | Existing tests reported passing this morning; not opened by me |
+| U3 | R4 renewal on the open connection | E3 | Driver | Renewal | Existing | none | A refused renewal keeps the last deadline | The same report |
+| U2 U5 | R5, R6 a call's endings; nothing carried over | E5 E8 | Call lane; typed ways in | The lane's handle; `call`, `call_checked` | `CentralCallOutcome`, `CentralCallPolicy` (branch) | offered to settled | The calls table above | Piece 3 |
+| U2 | R9 a reply that does not fit settles nothing | E5 | For registration: the existing matcher. For calls: the lane and the call's own check | The matcher; the expectation | `PendingRunRegistration::observe_reply` (existing); `CentralReplyExpectation` (branch, ten of seventeen calls; extended in piece 3) | none | The call or registration stays open | Wrong-then-right before the limit; wrong-then-limit |
+| U2 U5 | R7 a call from central handled once | E5 E6 | The connection's lane in the driver, for the number on this connection; the handler, for its effect across connections | The handler table; the one-use answer | A declared machine per call number beside `central_call_policy.rs` (new); the handed-over call and its answer in `central-link-client` (new); `MacCall`, `MacCallReply`, `MacCallAddress`, `LinkCallRefusal` (existing) | refused; or handed over, then writing, then written | Unknown call or wrong target refused; a repeat gets nothing; a waiting call and an answer never outlive their connection; a dropped answer closes the connection | Piece 4: the same number twice; another run; a cut after the handler acted (central's side of that needs the simulated link extended, see the section) |
+| U2 | R8 the Mac announces what it handles, and central sends only those | E6 | Whoever makes the lane, for what is announced; central, for sending only that | The announcement; the same value checked at each call | `HandledMacCalls` (existing), fixed on the lane (new) | announced | A kind not announced is refused | Piece 4 for the Mac's half. Central's half: its shared conformance scenarios, which hold for endings today; for notices after the change in central named in the section |
+| U4 | R10 the contract names no transport | none: a build rule | The build's dependency check | Allowed arrows | The pinned lists (existing; two arrows added in piece 1) | none | The build fails | The architecture check |
+| U3 | R11 an ending ends no run and no saved work | E3 E4 E7 | Driver and custody | Reconnect | Existing | closed, run kept | none | A cut, with a message saved |
+| U6 | R13 the credential is never plain | E2 | Enrollment store | Sealed read and replace | Existing | none | A locked Keychain is an error | A search of what the Router wrote |
+| U3 | R14 a slow handler does not stop the link | E5 | The user of the lane runs the handler in its own task; the driver only hands over and later writes | The calls handed over on the lane; the answer as one more input of the socket's loop | The connection gains its waiting calls (new); the loop gains two inputs: a ready answer, asked only when a write may start, and a dropped answer, always asked (modified) | none | 64 unfinished calls, or a dropped answer, close the connection | Piece 4: a handler held past two heartbeats and across a renewal; an answer ready at the renewal boundary |
+| U7 | R17 identity only from the enrollment and the Mac's record | E1 E2 | Message system | What it hands the driver | Existing | none | none | Central welcomes the enrolled machine beside old files that name another |
+</script></ex-markdown>
+<p><strong>Read this table for readiness:</strong> piece 1 builds R16, R2 and R12, and R9 for registration. None of those rows has a gap. R15 has one (the full list of custody's writing places), closed before piece 2. R7 and R14 had one each; both are written on 27 November in <a href="#handler-table">the section on a call from central</a>. They count as closed only when that section passes its independent review; piece 4 is not planned before.</p>
+
+<h2 id="pieces">The pieces, in order</h2>
+<ex-markdown id="pd-pieces" label="Five pieces. Each is a deliverable"><script type="text/markdown">
+| # | Piece | Waits on | Builds | Does not change |
+| --- | --- | --- | --- | --- |
+| 1 | **The run registers on every connection, and status tells the truth** | Nothing | The run gate machine moved to its own small crate, with the two new allowed arrows. The driver's registration exchange. The enrollment port naming the organisation. "Registered" set. The link's status and the words people read. Rules R2, R12, R16; R9 for registration | Custody, so messages still flow at the welcome. The call lane is not needed |
+| 2 | **Nothing but housekeeping before "registered"** | 1 | Custody and its outbox read "registered" wherever they prepare or write. A call from central before registered closes the connection. Rules R1, R15 | What any message means |
+| 3 | **Sessions and approvals can call central** | 1 | The unmerged call lane brought to main: opens at registered; refuses "register"; knows all seventeen calls; a time limit while a call waits; a reply that does not fit settles nothing. The two typed ways in, in the message system. Rules R5, R6, R9 | The driver's registration |
+| 4 | **The Mac answers a call from central, once** | 1 | The handler table and the announcement. Rules R7, R8, R14 | The caller |
+| 5 | **The joined check on staging** | 1 to 4 | One real Mac: enroll, connect, register, call and be called, across a restart and a cut | Nothing. It is also the first time the real driver meets the real Worker |
+</script></ex-markdown>
+<p>Pieces 2, 3 and 4 do not wait on each other. The initiative's first meeting, "a Claude session registered with central", needs pieces 1 and 3.</p>
+
+<h2 id="items">What I decided, what I assumed, and what I have not read</h2>
+<ex-markdown id="pd-items" label="Each is mine unless it says otherwise. Say so if one is wrong"><script type="text/markdown">
+| Item | Whose | Rests on |
+| --- | --- | --- |
+| Registration lives in the driver's scope for one enrollment, beside renewal, run by the existing gate machine | Mine. My third try at this question; the table above says why the other two fail | I read `run_binding` and the renewal exchange today |
+| The gate machine moves to a small crate of its own; the build's rules gain two arrows | Mine. It is a change to the pinned architecture lists, made in the same piece | The message system may not depend on the approvals crate (the layer rules, read by the reviewer; I read the driver's pinned list, not the layer file whole) |
+| The run id is made when the driver starts a scope for an enrollment | Mine, from your check of 22 November | Central refuses one run id under a second enrollment (the reviewer's reading), so a new enrollment must be a new run |
+| Registration is tried again on the same connection, with a new number, only after a frame that was fully written or provably untouched; otherwise the connection is retired first | Mine; the second half is the fourth review's correction | The existing machine allows a retry on the same link; the writer's four outcomes say when the link is still safe to write on |
+| The fourth review's notes "for the plan" are inputs to piece 1's plan | The reviewer's; I accept them | They are kept in `evidence/2026-11-25-reading-and-checks/review-link-4.md`: which gate events to feed and when; what the gate's move must make public; the organisation from the exact enrollment key; a parked state for a retired run that does not end the enrollment; one publication of status; one match decision for a reply |
+| A reply that does not fit settles nothing | **Yours**, 22 November. I had chosen "ends at once"; the review held me to your wording, and I have gone back to it, for registration and for calls | The existing matcher already behaves this way |
+| A retired run closes and dials no more until the Router's link owner is rebuilt | Mine | One Mac runs one Router. The enrollment is untouched |
+| A refusal for lapsed authority does not close the connection | Mine | Central sends a typed close after it |
+| Incoming messages kept from admitted; every write waits for registered | Mine, following your rule of 22 November | The cost is in the table |
+| The typed ways in live in the message system | Mine | Only it can say why the Mac is not connected |
+| A call in flight is not carried to the next connection | Yours, 22 November. I withdrew my question | |
+| What both of central's hosts do with a second "register" | The reviewer's reading | Not read by me. Proven in piece 1's own case |
+| The unmerged call lane | Read, not run | Now piece 3, not piece 1 |
+| How "handled once" is remembered, and where a handler runs | Designed 27 November, mine inside R7, R8 and R14: a handler table per connection, and the call put among that connection's waiting calls with a one-use answer. Reviewed once and found not ready; corrected the same evening; waits for its second review | I read the socket's loop, the lane, registration, central's side on both hosts' shared code, and the approval holder's ending step at main `5f8b1b96d`. Two earlier plans were withdrawn; the reviews are in `evidence/2026-11-27-link-piece-4/` |
+| The existing tests for R3, R4 and R13 pass | A checker's report of this morning | I read the report, not the tests |
+</script></ex-markdown>
+
+<h2 id="auth-5xx-flow"><code>DEL-14</code> — Header-first sign-in <code>429/5xx</code> classification, 300s rotation replay &amp; link-lease recovery</h2>
+<p>Moved cleanly out of <code>approvals/DEL-15</code> (2026-12-05) into <code>link-calls/DEL-14</code>. Check status headers <em>before</em> reading body chunks in <code>SignInClient::request</code> and map <code>429/500/502/503/504</code> unconditionally in <code>sign_in_answers::decode_poll</code> so transient edge responses do not themselves latch permanent <code>RenewalFacts.fault</code>.</p>
+
+<ex-mermaid id="auth-5xx-pic" data-width="canvas" label="DEL-14 — Header-first transient classification (discover/start/poll/refresh) and RefreshOwner/lease_worker recovery (D39)"><script type="text/plain">
+flowchart LR
+  subgraph http_layer["SignInClient::request (discover / start / poll / refresh)"]
+    resp["HTTP Response Headers<br/>(status + Retry-After)"] --> check{"Status in<br/>429, 500, 502, 503, 504?"}
+    check -->|"Yes (before body read)"| unavail["SignInFailure::Unavailable<br/>(HTTP/1 reuse opportunistic)"]
+    check -->|"No (200 / 400 / 501 / other)"| read["Read &lt;= 64 KiB body<br/>&amp; strict JSON decode"]
+  end
+  subgraph refresh_layer["Refresh Settlement &amp; Link Recovery"]
+    unavail -->|"RefreshAnswer::Unavailable"| settle["RenewalFacts::settle<br/>self.fault stays None<br/>self.backoff = Retry-After (if any)"]
+    settle --> lease["lease_worker<br/>fallback 30s if headerless"]
+    lease --> driver["LinkDriver<br/>Dial loop: wait retry_after.max(1s)<br/>Welcomed socket: RenewalUnavailable -&gt; Refused<br/>(existing lease deadline drives re-acquisition)"]
+    read -->|"200 valid"| ok["Commit successor generation"]
+    read -->|"400 invalid_grant / client"| retire["Retire enrollment (unchanged; incl. >300s replay)"]
+    read -->|"&gt;64 KiB non-transient"| oversized["OversizedRefreshReply (distinct; does not latch fault)"]
+    read -->|"Malformed 200 / 501"| fault["Invalid fault (latches RenewalFacts.fault)"]
+  end
+  class resp,check slot1
+  class unavail,settle,lease,driver slot6
+  class ok slot3
+  class read,oversized slot2
+  class retire,fault slot5
+</script></ex-mermaid>
+
+<p data-design-record="M1"></p>
+
+<ex-section id="decided-by-agent" title="Lead structural choices" holds="decided-by-agent"></ex-section>
+<ex-section id="settled" title="Settled owner choices" holds="settled"></ex-section>
+<ex-section-item record="D39">
+  <ex-choice>
+    <ex-option data-option="retry-429-and-transient-5xx">
+      <template slot="summary"><strong>Gain:</strong> transient deploy/Worker <code>500</code> and proxy <code>502/503/504</code> (even &gt;64 KiB HTML) do not themselves latch a permanent renewal fault (post-rotation response loss past Sign-in&rsquo;s 300 s replay window can still return <code>400 invalid_grant</code>). <strong>Cost:</strong> a genuinely persistent server <code>500</code> retries indefinitely at the 30 s <code>lease_worker</code> fallback cadence instead of halting the Mac; early return makes HTTP/1 keep-alive reuse opportunistic.</template>
+    </ex-option>
+    <ex-option data-option="retry-502-503-504-only">
+      <template slot="summary">Retry only <code>429</code>, <code>502</code>, <code>503</code>, and <code>504</code>; keep HTTP <code>500</code> as permanent <code>self.fault</code> until Router restart.</template>
+      <template slot="details"><p>Halts immediately on persistent server <code>500</code>, but any transient BetterAuth/D1 <code>500</code> blip during deploys bricks enrolled Macs until manual restart.</p></template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+</ex-document>
+</body>
+</html>

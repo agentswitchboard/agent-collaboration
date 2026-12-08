@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Assumptions</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Assumptions: what the design rests on, and how sure we are</h1>
+
+<p><strong>Every assumption the design depends on, with where it comes from and whether it has been checked.</strong> "Verified" means someone opened the code or the platform docs and quoted them. "Unverified" means nobody has checked yet; each has the check that would settle it. "Lead's call" means I chose it and you haven't reviewed it; any of these can be overturned. "Your decision" means you have decided it, or are being asked to.</p>
+
+<ex-callout title="What matters most" tone="risk" icon="bell">
+<p><strong>The three platform assumptions that carry weight are now measured locally</strong> (Advisor P0 prototype on local workerd, 2026-11-07). An alarm wakes a hibernated object with its socket and attachment intact (P3). An alarm written inside a transaction commits and rolls back with it (P4). A Rust panic resets Rust state, including co-resident Rust objects, while committed storage survives (P8, narrowed). <strong>Still unobserved:</strong> hosted Cloudflare, the full Rust storage adapter, and pending I/O during a panic. Those are checked when D4 runs on staging. Cost, latency and wake counts aren't measured yet (X1).</p>
+</ex-callout>
+
+<h2 id="platform">Cloudflare and workers-rs</h2>
+<table>
+<thead><tr><th>#</th><th>Assumption</th><th>Status</th><th>Source, or the check that settles it</th><th>If it's wrong</th></tr></thead>
+<tbody>
+<tr><td>P1</td><td>A protocol Ping from the Router gets an automatic Pong; the object isn't woken or billed</td><td>Verified</td><td>Cloudflare websockets best practices, "Automatic ping/pong handling"; pricing page</td><td>Keepalive would wake objects; we'd use workers-rs <code>set_websocket_auto_response</code> instead</td></tr>
+<tr><td>P2</td><td>An object hibernates after about 10 s idle, only with no timers, no unfinished I/O and no running event</td><td>Verified</td><td>Durable Object lifecycle page</td><td>—</td></tr>
+<tr><td>P3</td><td>An alarm wakes a hibernated object and its sockets and attachments are still there</td><td><strong>Measured locally</strong> (Advisor P0, local workerd, 2026-11-07): after a natural 30 s idle the alarm rebuilt the object (generation 1 → 2), the same client socket stayed open (one open, zero closes), and its attachment, socket id and later echo both ways matched. Hosted Cloudflare not yet observed</td><td><a href="../../../tmp/2026-11-07-do-platform-probe/report.html">P0 report</a> (sha256 8f25579f…)</td><td>The alarm event would have to re-find sockets differently</td></tr>
+<tr><td>P4</td><td>An alarm written inside <code>storage.transaction</code> commits and rolls back with the rows</td><td><strong>Measured locally</strong> (P0): after eviction, commit and rollback read back the exact alarm and marker for an async KV transaction, a synchronous SQL transaction, and async SQL plus an outer <code>storage.setAlarm</code> (the shape <code>sqlx-durable-object</code> uses). The full Rust adapter wasn't run</td><td><code>durable_object_store.rs:108–128</code>; <a href="../../../tmp/2026-11-07-do-platform-probe/report.html">P0 report</a></td><td>"Accepted work arms its own wake" would need the recompute as its only guarantee</td></tr>
+<tr><td>P5</td><td>A socket attachment holds up to 16,384 bytes; ours is far smaller</td><td>Verified</td><td>Websockets limits</td><td>—</td></tr>
+<tr><td>P6</td><td>Frame order on one socket isn't guaranteed by the docs</td><td>Verified (undocumented)</td><td>Research <code>r2-platform-facts.md</code> #9</td><td>The design already doesn't rely on it</td></tr>
+<tr><td>P7</td><td>At most one live instance of an object exists at a time, and another event runs only at an <code>await</code></td><td>Verified for the single instance (Cloudflare's core guarantee); interleaving at awaits from the input-gate docs</td><td>Durable Objects concepts; research #9</td><td>The batch claim would need storage</td></tr>
+<tr><td>P8</td><td>A Rust panic resets the object's in-memory Rust state</td><td><strong>Measured locally, narrowed</strong> (P0): a panic made the SDK rebuild Rust state on the next calls, <em>including a second Rust object in the same isolate</em>; committed storage survived; the panicking request got no answer and hit the client's deadline (6 s, 2 s). It doesn't show a whole-object restart, per-object fault isolation or memory erasure</td><td><a href="../../../tmp/2026-11-07-do-platform-probe/report.html">P0 report</a></td><td>Holds for design 2 because storage is truth (H1): a reset loses only the batch claim, which is safe to lose. A panicking request is answered by nobody, so the sender's deadline and resend (30 s backoff) cover it. <em>Design 2 assumption, awaiting D4 on staging:</em> another object's reset costs it only its own caches. P0 didn't test pending I/O or concurrent work during a panic</td></tr>
+<tr><td>P9</td><td>Alarms are at-least-once, retried 6 times from 2 s, and not delivered at an exact time during maintenance</td><td>Verified</td><td>Alarms API; SQLite storage <code>setAlarm</code></td><td>—</td></tr>
+<tr><td>P10</td><td>workers-rs 0.8.7 has the hibernation, attachment and alarm APIs; not the auto-response timestamp</td><td>Verified</td><td><code>worker/src/durable.rs:368–622</code></td><td>—</td></tr>
+</tbody></table>
+
+<h2 id="code">Today's code</h2>
+<table>
+<thead><tr><th>#</th><th>Assumption</th><th>Status</th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>C1</td><td>A Router answer carries only the frame id of the request it answers</td><td>Verified</td><td><code>session_frame.rs:275</code>, <code>delivery_push.rs:14–20</code></td></tr>
+<tr><td>C2</td><td>Receivers drop a repeated mail item by its id, so resending is safe</td><td>Assumed from today's behavior; not re-checked for this design</td><td>Check: the Router's inbox insert on a duplicate item id</td></tr>
+<tr><td>C3</td><td>The delivery report runs from the recipient Router to central; central drops <code>_fleet_sync_reports</code></td><td>Verified</td><td><code>report_task.rs:60–85</code>, <code>relay_schema.rs:27</code></td></tr>
+<tr><td>C4</td><td>The Router already answers a status publication with <code>Published(Applied)</code></td><td>Verified</td><td><code>server_calls.rs:133–149</code></td></tr>
+<tr><td>C5</td><td>Notices have no answer; the Router saves its cursor locally and polls every 60 s</td><td>Verified</td><td><code>session_frame.rs:303</code>, <code>session_client.rs:294</code>, <code>machine_session.rs:40–41</code></td></tr>
+<tr><td>C6</td><td>Today a push waits in memory for its answer with a <code>setTimeout</code></td><td>Verified</td><td><code>holder_reply_hub.rs</code>, <code>reply_deadline.rs</code>, <code>fleet_runtime.rs:554–577</code></td></tr>
+<tr><td>C7</td><td>Every event runs migrate, initialize and feed pruning first; the read path also prunes</td><td>Verified</td><td><code>object_shell.rs:289–296</code>, <code>fleet_runtime.rs:252–305</code>, <code>fleet_read_step.rs:39</code></td></tr>
+<tr><td>C8</td><td>Register, Claim, moves, import and enrollment drive every due operation before answering</td><td>Verified</td><td><code>registry_lease_calls.rs:117</code> and five others</td></tr>
+<tr><td>C9</td><td>Retention values: mail 60 days, notices 7 days, feed 30 days, staged parts 1 day, forwarded posts 30 s, 16 pending per machine</td><td>Verified (kept unchanged)</td><td><code>record_retention.rs:14</code>, <code>machine_notice_store.rs:18</code>, <code>fleet_feed_store.rs:194</code>, <code>copy_staged_parts.rs:12</code>, forwards</td></tr>
+<tr><td>C10</td><td>The long-operation engine can report its earliest due time, and runs at most 8 operations at once</td><td>Verified</td><td><code>storage.rs:194</code>, <code>operation_engine.rs:20</code></td></tr>
+<tr><td>C11</td><td>The link-health Router sends protocol Pings</td><td>Verified for link health; the first Router on D1 central (0.1.134) carries it, so 0.1.125 is out of scope</td><td><code>reqwest_session_transport.rs:198</code>. Without pings there are simply no wakes; a dead connection still surfaces as a socket close</td></tr>
+</tbody></table>
+
+<h2 id="lead">My calls (you haven't reviewed these)</h2>
+<table>
+<thead><tr><th>#</th><th>Choice</th><th>Why</th><th>Alternative</th></tr></thead>
+<tbody>
+<tr><td>L1</td><td>Design 2 doesn't wait for design 1: long operations stay on today's engine, unchanged, behind one seam</td><td>You said changes to 1 don't need to work on 2</td><td>Wait for design 1 and move long operations in the same change</td></tr>
+<tr><td>L2</td><td>A long operation's holder wait stays in memory inside its step, bounded by a deadline</td><td>Keeps today's behavior until design 1 gives a stored wait</td><td>A stored wait now, which is design 1's job</td></tr>
+<tr><td>L3</td><td>Requests that start a long operation drive only their own operation (<code>drive_one</code>, a new agent-fleet-sync call)</td><td>So no request waits behind someone else's move</td><td>Answer at once and let the batch drive it (adds a Router retry delay)</td></tr>
+<tr><td>L4</td><td>The batch claim is in memory; losing it costs one extra batch</td><td>Nothing to store, nothing to expire</td><td>A stored claim (needs storage and expiry)</td></tr>
+<tr><td>L5</td><td>500 items per kind per batch; a 60 s limit per batch; stuck after 3 failed attempts</td><td>Keeps one event short; flags trouble early</td><td>Other numbers</td></tr>
+<tr><td>L6</td><td>Due work keeps its due time on its own rows; no shared jobs table</td><td>One shared table is what froze on Nov 5</td><td>One table of due items (one place to look; can drift from the rows)</td></tr>
+<tr><td>L7</td><td>A new admin health read on central (<code>/admin/v1/health</code>)</td><td>You asked for health to be visible</td><td>Health only in logs</td></tr>
+<tr><td>L8</td><td>Calls from other objects skip the due batch and set the alarm to now. Basis: your rule was about websocket events ("since its websocket we can also check to see if any work needs to be done and move out the alarm"); object-to-object calls aren't websocket events. Written into U3 and R4</td><td>So a batch never delays a call's answer</td><td>Run it in the call (slower answers)</td></tr>
+<tr><td>L9</td><td>Repeated failures are retired after 24 h of real failures</td><td>So nothing retries forever or keeps a slot; an admin can retry or discard</td><td>Another time, or an attempt count</td></tr>
+<tr><td>L10</td><td><code>central_work_attempts</code> has no foreign key</td><td>Subjects live in several tables, some agent-fleet-sync's; integrity by same-transaction create/delete and a health orphan check</td><td>Per-table failure tables with FKs (only covers central's own tables)</td></tr>
+</tbody></table>
+
+<h2 id="owner">Your decisions</h2>
+<table>
+<thead><tr><th>#</th><th>Decision</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>O1</td><td>Cadence 30 s; resend 30 s doubling to 10 min</td><td>Decided 2026-11-07</td></tr>
+<tr><td>O2</td><td>Batches of one request type in a known order; UUIDv7 send ids on every answer</td><td>Decided 2026-11-07</td></tr>
+<tr><td>O7</td><td><code>applied_through</code> column for the notice acknowledgment</td><td>Decided 2026-11-07</td></tr>
+<tr><td>O3</td><td>Storage: one <code>central_work_attempts</code> table; UUIDv7 keys on two agent-fleet-sync tables</td><td>Decided 2026-11-07</td></tr>
+<tr><td>O4</td><td>Notice acknowledgment on the wire; Router polls removed</td><td>Decided 2026-11-07</td></tr>
+<tr><td>O5</td><td>Cutover: keep project data, drop in-flight work</td><td>Decided 2026-11-07</td></tr>
+<tr><td>O6</td><td>Window of 32 unanswered pushes per connection</td><td>My proposal; tell me if you want a different number</td></tr>
+</tbody></table>
+
+<h2 id="unmeasured">Not yet measured</h2>
+<table>
+<thead><tr><th>#</th><th>What</th><th>How it gets measured</th></tr></thead>
+<tbody>
+<tr><td>X1</td><td>Cloudflare cost, wake counts and latency under the new model</td><td>J14, J15 and J24 on staging</td></tr>
+<tr><td>X2</td><td>Whether production job rows convert cleanly</td><td>The cutover rehearsal on staging with production-shaped data (J12)</td></tr>
+<tr><td>X3</td><td>Drain speed of a large backlog through a window of 32 (and through option A's one-per-pair rule)</td><td>J6b and J16</td></tr>
+</tbody></table>
+</ex-document>
+</body>
+</html>

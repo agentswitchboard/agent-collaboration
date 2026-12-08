@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M3 Stage 1 · Real session data for the TUI</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="../../milestones.html#M3">Milestone M3</a> ·<a href="where-we-are-going.html">Where we are going</a> · <a href="step-a-the-typed-item.html">The typed item</a> · <a href="../../decisions-2026-12-01-owner-review.html">Your 30 Nov decision on live streaming</a></p>
+    <h1>M3 Stage 1: real session data for the TUI</h1>
+    <ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+      <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+    </ex-callout>
+<ex-callout title="Superseded on 2 December 2026" tone="risk">
+  <p>You asked for an event-log based system, with the view and the search derived from it (<a href="specification.html#D26">D26</a>). The parts of this page about the kept view, its tables, its writer and "in doubt" describe the design that was replaced. They stay for history. The current design is on <a href="event-log.html">the event log page</a> and the <a href="specification.html">specification</a>.</p>
+</ex-callout>
+
+    <p>Written by the M3/M4 Milestone Lead (Claude Opus, session <code>d4d5c3ad</code>) overnight 30 Nov → 1 Dec 2026, for your review. An independent Antigravity reviewer checked it against the code overnight. All nine of its findings are fixed in this version (<a href="#review">what it found</a>). Revised on the morning of 1 Dec during your review: the <a href="#session-pipeline">session pipeline from harness trait to session port</a>, <a href="#four-agents">the four agents</a> with the Codex choice, and <a href="#tui-gateway-daemon">how the TUI reaches a session</a> are now shown, and the diagrams are drawn top to bottom so they fit. No code has been written, and none will be until you sign off.</p>
+
+    <ex-callout title="The answer in short" tone="tldr">
+      <p>Today the Router throws away the structure of what a tool call did (its input, output, exit code and file changes) and moves rows around when they update, and the TUI was built against made-up sample data. Stage 1 fixes the data inside the agent's harness, in front of the one harness trait, so the new item reaches the rest of the session pipeline without anything agent-specific in it. It designs the session port clients will read through, like coordination's, which is built in Stage 2 with its first user. It records real Claude, Cursor and Antigravity turns on the debug Router, and publishes them as the official examples. The TUI then draws those real recorded turns through its own gateway. Live streaming stays off until the approvals work in M2 is finished, as you decided on 30 Nov.</p>
+    </ex-callout>
+
+    <ex-callout title="What I need from you" tone="question">
+      <ul>
+        <li><strong>Decide:</strong> should the Router's internal events and the TUI's published format share <em>one</em> definition of what an agent reported? (<a href="#decide-one-definition">below</a>. I recommend yes. If you have no preference, I go ahead with yes.)</li>
+        <li><strong>Decided 1 Dec:</strong> Codex and Claude's SDK each get their own milestone after M4, running in parallel (<a href="#codex-in-m3">the harness milestones</a>). M3 Stage 1 covers the three ACP agents: Claude, Cursor and Antigravity. The Initiative Lead is redrawing the milestone map.</li>
+        <li><strong>Do:</strong> Claude's part of the real-turn recording needs a Claude login on the debug Router. Nobody signs in for you. I will give you the exact command (<a href="#risks">risks</a>). Claude stays on ACP for M3, as you said on 1 Dec, and its SDK harness replaces it in M5 (<a href="#four-agents">the four agents</a>).</li>
+        <li><strong>Sign off:</strong> do you agree with what Stage 1 covers and its order? If so, I write the formal design records, get them reviewed, and then the Opus implementer starts.</li>
+      </ul>
+    </ex-callout>
+
+    <h2 id="what-you-see">What you will see at the end of Stage 1</h2>
+    <p>You open the TUI and pick a recorded session. It shows a real Claude turn, a real Cursor turn and a real Antigravity turn, each with the commands that ran, their output and exit codes, and the before-and-after of files the agent edited. A tool call that finished late stays in the row where it started. The data reaches the screen through the TUI's own gateway and socket, in the exact format the Router publishes, from turns the Router itself recorded. The one thing it can't do yet is watch a session <em>live</em>, because that switch waits for Central sessions and approvals.</p>
+
+    <ex-mermaid id="path-today-vs-stage-1" label="Where a turn's data goes today, and after Stage 1"><script type="text/plain">
+flowchart TB
+  subgraph today["Today"]
+    direction TB
+    a1["Agents over ACP<br/>report input,<br/>output, diff"] --> r1["Router keeps<br/>only id, kind,<br/>status, title"]
+    r1 --> m1["Session hub<br/>moves a row<br/>on each update"]
+    f1["Made-up<br/>sample data"] --> t1["TUI<br/>text-only rows"]
+  end
+  subgraph after["After Stage 1"]
+    direction TB
+    a2["Agents over ACP<br/>Claude, Cursor,<br/>Antigravity"] --> r2["Router keeps<br/>input, output,<br/>exit code, files"]
+    r2 --> m2["Session hub<br/>each row stays<br/>where it began"]
+    m2 --> x2["Published format<br/>plus real<br/>recorded turns"]
+    x2 --> t2["TUI<br/>full tool rows<br/>via its gateway"]
+  end
+  class a1,a2 slot1
+  class r1,r2,m1,m2 slot2
+  class x2,f1 slot3
+  class t1,t2 slot6
+</script></ex-mermaid>
+    <p>Blue is the agent, amber is the Router, teal is the data the TUI builds against, green is the TUI.</p>
+
+    <h2 id="session-pipeline">The session pipeline: one harness trait in, one session port out</h2>
+    <p>Every agent reaches the Router's sessions through one Rust trait, and every client should read them through one port. Between the two sits a single session pipeline that shouldn't need to know which agent it is serving. Stage 1 keeps the way in clean for the new item. It also names the way out: the session port is designed here and built in Stage 2, together with the first code that uses it. Added on 1 Dec after your question: "all harnesses go through a harness trait → individual harnesses inject it → this allows the session pipeline to work."</p>
+    <ex-mermaid id="session-pipeline-diagram" label="The session pipeline from harness trait to session port, and what each stage adds"><script type="text/plain">
+flowchart TB
+  subgraph harnesses["Harnesses: each implements the one trait"]
+    direction TB
+    acp["ACP client harness<br/>Cursor and Antigravity for good,<br/>Claude until its SDK harness<br/>Stage 1 fills the item here"]
+    later["Harnesses still to build,<br/>each its own milestone after M4:<br/>Codex app-server, Claude SDK"]
+  end
+  trait["Harness trait<br/>switchboard-harness-contracts<br/>every event is a SessionEvent"]
+  owner["Session owner in the Router<br/>takes each session's events in order"]
+  memory["Session hub<br/>rows keep their place: piece 4"]
+  store["Kept store: M4<br/>history survives a restart"]
+  port["Session port: Stage 2, proposed<br/>switchboard-session-ports<br/>inspect, load, watch"]
+  mcp["/mcp/session<br/>served from Stage 2"]
+  acp --> trait
+  later -.-> trait
+  trait --> owner
+  owner --> memory
+  memory -.-> store
+  memory -.-> port
+  store -.-> port
+  port -.-> mcp
+  class acp,later slot1
+  class trait,port slot3
+  class owner,memory,store slot2
+  class mcp slot6
+</script></ex-mermaid>
+    <p>Solid lines exist or are built in Stage 1. Dotted lines come later: M5 harnesses, the session port and serving in Stage 2, and the kept store in M4.</p>
+    <p><strong>The session hub</strong> is the Router's record of each running session's items, in order, kept in memory while the Router runs. Clients read a session from it. It is lost when the Router restarts until M4 adds the kept store on disk. (In the code it is the provider session event hub.) The kept store is a SQLite database, not a JSONL file, as you decided on 26 Nov. The hub acts as the buffer in front of it: one writer per session saves the hub's latest state of each item in short batches, off the path clients read from. Which tables it uses is your open choice (<a href="storage-the-tables.html">the tables page</a>), and it is M4 work. Compression, search inside sessions and images are compared on <a href="storage-options.html">the storage options page</a>. Stage 1 uses only the hub.</p>
+
+    <h3 id="pipeline-entry">The way in: the harness trait</h3>
+    <ul>
+      <li><strong>What exists.</strong> The trait is on main in <code>switchboard-harness-contracts</code>. A harness implements <code>HarnessProvider</code> and an owner binding, and reports what it sees through an event port and a callback entry. The trait doesn't choose the event type. The Router does, and it chose one shared <code>SessionEvent</code> for every harness. The Router's session owner receives those events through both entries.</li>
+      <li><strong>Who uses it today.</strong> One harness implements the trait: the Router's ACP client. It carries three agents: Cursor and Antigravity, and Claude through the official Claude ACP adapter, which wraps the Claude Agent SDK. Codex is driven through the Router's own Codex app-server control, outside the trait (<a href="#four-agents">the four agents</a>). M5 also moves the session controller out of the Router host, so the controller stops depending on the ACP harness. The host stays the place where harnesses are plugged in.</li>
+      <li><strong>Older agent-specific code already sits past the trait.</strong> The shared event model still holds some Codex, Cursor and ACP wire helpers, and the session hub reads a session title that the ACP harness encoded as text. Neither crate depends on the ACP harness's code; the knowledge is copied in. Stage 1 doesn't touch these older paths. Cleaning them up belongs with M5's harness work.</li>
+      <li><strong>What Stage 1 changes, and where.</strong> The tool-detail loss happens inside the ACP harness, in front of the trait. Piece 3 fixes it there, so the new item is filled by the harness and arrives through the trait already complete.</li>
+      <li><strong>The rule for the new item.</strong> Nothing agent-shaped enters it. Each harness turns its own protocol into the shared item, and every stage after the trait reads the item without knowing the agent. An M5 harness then plugs in by implementing the trait and filling the same item, with no change to the session owner, the session hub, the kept store or the port. That is also why one shared definition (<a href="#decide-one-definition">the decision below</a>) matters: it makes the event that crosses the trait and the item clients read the same thing.</li>
+    </ul>
+
+    <h3 id="four-agents">The four agents: today, and after M5</h3>
+    <p>Your target is four harnesses behind the one trait: Codex through its app-server, Claude through its SDK, and Cursor and Antigravity through ACP. Today two of the four are already on their final path.</p>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th>Agent</th><th>Today</th><th>After M5</th><th>Stage 1 covers it?</th></tr></thead>
+        <tbody>
+          <tr><td>Cursor</td><td>ACP client, behind the trait</td><td>Same</td><td>Yes, recorded</td></tr>
+          <tr><td>Antigravity</td><td>ACP client, behind the trait</td><td>Same protocol. The Router taking over its sign-in, and its proof on its largest model, come in M5.</td><td>Yes, recorded</td></tr>
+          <tr><td>Claude</td><td>ACP client, through the Claude ACP adapter around the SDK</td><td>Its own SDK harness behind the trait, speaking the Router's own small protocol</td><td>Yes, recorded, on ACP for now. Its SDK harness, in its own milestone after M4, replaces it and must fill the same item.</td></tr>
+          <tr><td>Codex</td><td>The Router's Codex app-server control, outside the trait. Its turns never reach the session hub.</td><td>Its own app-server harness behind the trait</td><td>No. Its own milestone after M4 builds its harness, fills the same item and records Codex Luna turns (<a href="#codex-in-m3">your 1 Dec choice</a>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>You decided on 24 Nov that Claude goes through its SDK, not ACP, and on 25 Nov that the Router talks to it in its own small protocol. That harness isn't built yet. On 1 Dec you said: keep Claude on ACP for now and replace it in a later milestone, but plan it. So Stage 1's fix goes in the ACP client, which carries Claude for M3 and M4 and Cursor and Antigravity for good.</p>
+    <p>On 1 Dec you also said all three ACP agents must happen in M3: Antigravity, Cursor and Claude. One fix in the ACP client covers all three, and each gets its own recorded turns.</p>
+    <ex-callout title="Decided 1 Dec: Codex and Claude's SDK each get their own milestone after M4" tone="decision">
+      <p id="codex-in-m3">Codex is different. It runs through the Router's own Codex control, outside the trait, and its turns never reach the session hub, so the TUI has nothing to read for it. Moving Codex behind the trait was planned early, but it was never built. Its deliverable, "Codex behind the provider interface", hasn't started. It waits on "one interface between the controller and a harness", which is three of four parts done. The milestone map then put both in M5, and my first draft followed the map without checking it with you. There are three ways:</p>
+      <ul>
+        <li><strong>A · Pull Codex's harness forward into M3 Stage 1 (recommended, since you expected it already).</strong> Finish the last part of the one-interface work, then build Codex's app-server harness behind the trait, filling the same item as the ACP client. Codex then gets recorded turns like the other three. Cost: Stage 1 grows by a harness, and that harness's design must be signed off first; it was gated as M5 design work. Codex joins in parallel: the three ACP agents' TUI work doesn't wait for it. Its test turns would run on Codex Luna, which your standing debug permission allows.</li>
+        <li><strong>B · Codex waits for M5.</strong> M3 ships with three agents. Nothing is built twice. Cost: no Codex in the TUI until M5.</li>
+        <li><strong>C · A Codex stopgap in M3.</strong> Translate Codex's app-server messages into the item inside today's Codex control, then replace it in M5, like Claude on ACP. Cost: unlike Claude's ACP route, this code doesn't exist yet. It would be written only to be thrown away.</li>
+      </ul>
+      <p><strong>What you settled on 1 Dec:</strong> after weighing these, you said "let's do claude sdk and codex sdk as their own milestones … they are parallel works after M4". Codex already works well through its app-server today, so it doesn't hold M3 up. Two milestones follow M4 in parallel: Codex's app-server harness and Claude's SDK harness. Each sits behind the trait, fills the same item and records its own example turns (Codex on Luna, Claude on Haiku). Both need the last part of the one-interface work first. The Initiative Lead is redrawing the map and will give them their numbers. M3 Stage 1 covers the three ACP agents.</p>
+    </ex-callout>
+    <ex-callout title="Planned: Claude moves from ACP to its SDK in its own milestone after M4" tone="decision">
+      <p>The replacement is the planned deliverable "Claude through its SDK" in the harness project, now its own milestone after M4. The Initiative Lead has added three things to it. It fills the same item with the same tool detail. It re-records Claude's examples through the SDK. It retires the Claude ACP adapter route once the SDK route passes. Codex's app-server harness, in its own parallel milestone, fills the same item too (<a href="#codex-in-m3">your 1 Dec choice</a>).</p>
+    </ex-callout>
+
+    <h3 id="pipeline-exit">The way out: a session port, like coordination has</h3>
+    <p>You asked whether sessions have domain ports like coordination and workspace. Not in the same way. Sessions do have traits today, but they sit in an older shared crate that also carries async runtime types, and part of <code>/mcp/session</code> calls concrete code with no trait at all. Proposed: a <code>switchboard-session-ports</code> crate with the same shape as coordination's, built in Stage 2.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead><tr><th></th><th>Coordination today</th><th>Workspace today</th><th>Sessions today</th><th>Sessions, proposed</th></tr></thead>
+        <tbody>
+          <tr><td>Ports crate</td><td><code>switchboard-coordination-ports</code>: the message tools' contracts and <code>MessageUnitPort</code></td><td><code>switchboard-workspace-ports</code>: the board tools' contracts</td><td>None. The read types sit in two types-only crates with no trait.</td><td><code>switchboard-session-ports</code>: the session read port trait and the tools' wrappers; the wire types stay in the two read type crates</td></tr>
+          <tr><td>The trait the tool ends at</td><td><code>MessageUnitPort</code>, which the message unit implements</td><td><code>CentralToolPort</code>, in the <code>central-tool-port</code> crate</td><td>Observation and conversations: <code>SessionEventHub</code> and <code>ProviderConversationBackend</code>, in the older shared <code>collaboration-contracts</code> crate. Listing and Codex control: concrete code, no trait.</td><td>The session read port, implemented by the session hub in Stage 2 and backed by the kept store in M4</td></tr>
+          <tr><td>What it may depend on</td><td colspan="2"><code>central-tool-port</code> and the shared id and model types</td><td>Read types depend on shared ids only</td><td>The two read type crates and shared ids only, with no async runtime</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>Why Stage 2 and not Stage 1.</strong> In Stage 1 nothing would implement or call the port, and three parts of its signature can't be settled yet: the approval waiting ticket and caller admission (both Stage 2 inputs), and how <code>watch</code> hands over live updates from a crate that may not use an async runtime. Building an empty trait now would mean guessing those and rewriting it. So Stage 1 builds only the wire types (piece 2) and the port's design. Stage 2 builds the crate, its first implementation and its first caller together.</li>
+      <li><strong>Stage 2:</strong> the session hub implements the port, and <code>/mcp/session</code>'s inspect, load and watch tools call it.</li>
+      <li><strong>Proposed for M4 and M5:</strong> the kept store backs the same port. Driving a session (prompt, steer, interrupt, answer approvals) joins the same crate as a second port. The older observation and conversation traits and the Codex control tools move behind it as M5 puts every agent behind the harness trait.</li>
+    </ul>
+
+    <h2 id="why">What is wrong today, checked in the code</h2>
+    <ul>
+      <li><strong>Tool detail loses its structure in one place.</strong> Cursor, Antigravity and, for now, Claude talk to the Router through ACP, the open protocol for coding agents. When an agent reports a tool call, the Router keeps its id, kind, status and title, and drops its input, output, exit code, file changes and file paths (<code>acp-client-runtime/src/provider_item_projection.rs:355–423</code>). A Claude shell title happens to contain the command as plain text, but nothing structured survives. Plans and usage are flattened into one text string. The agents do send this detail: on 27 Nov a real Cursor turn sent the command and the full file edit.</li>
+      <li><strong>Rows move.</strong> The session hub keeps only the latest version of each item and sorts by when it last changed (<code>switchboard-session-events/src/provider_session_event_hub.rs:92–100</code>, written through <code>provider_session_event_hub_inbox.rs:411–431</code>), so a tool call that finishes after the next message jumps below it.</li>
+      <li><strong>The good format exists but nothing uses it.</strong> The rich item agreed on 26 Nov is on main (<code>switchboard-session-payloads</code>), with its schema and written examples. No part of the Router produces it, and nothing reads it.</li>
+      <li><strong>The TUI is wired to the old shapes.</strong> It reads the old fixture format with the old three-part session name, rejects any gap in position numbers, and its number reader rewrites any number under certain field names, even inside a tool's own input. Its three draft pull requests are evidence of what works, not something to merge.</li>
+    </ul>
+
+    <h2 id="pieces">The six pieces of Stage 1</h2>
+    <p>Four pieces are on the Router side, one records real turns, and one is the TUI switching over. The published format comes out once, at one revision, after the reading answers and the recorded turns both exist.</p>
+
+    <ex-mermaid id="stage-1-order" label="The six pieces and what each waits for"><script type="text/plain">
+flowchart TB
+  answers["2 · The reading answers<br/>inspect, load and watch<br/>replies as types"]
+  agents["3 · Agents fill the item<br/>the ACP client keeps<br/>every detail"]
+  place["4 · Rows keep their place<br/>where a row is drawn vs<br/>where a reader has got to"]
+  record["5 · Real recorded turns<br/>debug Router: Haiku,<br/>Grok and Hydrogen"]
+  publish["Publish once<br/>one schema plus examples<br/>at one revision"]
+  fallback["1 · Safe row for<br/>older clients<br/>in parallel, blocks nothing"]
+  tui["6 · TUI switches over<br/>reads the published format,<br/>draws the recorded turns"]
+  agents --> place
+  place --> record
+  answers --> publish
+  record --> publish
+  publish --> tui
+  class answers,agents,place,fallback slot2
+  class record,publish slot3
+  class tui slot6
+</script></ex-mermaid>
+
+    <h3 id="piece-1">1 · A safe row for older clients</h3>
+    <p>When the Router later adds a new kind of row or tool action, a client built for the earlier format would refuse the whole record today. The fix: the Router keeps a small table of which format version introduced each kind. When a client asks for version 1, anything newer is sent as the generic "other" row the format already has, keeping its id, its place and its group, so the client draws a plain row in the right spot. A client asking for a version the Router doesn't serve is still refused outright.</p>
+    <p>Only version 1 exists today and nothing is served in Stage 1, so this piece blocks nothing. It runs alongside the others and finishes the item's last open rule. It is logic, and the published type crates are kept free of logic by rule, so it goes in a small Router-side function tested against the published examples.</p>
+
+    <h3 id="piece-2">2 · The reading answers</h3>
+    <p>The read slice has three calls: <strong>inspect</strong> (what is this session and can it be read), <strong>load</strong> (bring a saved session back) and <strong>watch</strong> (the history, then live updates). Today only parts exist as types: the two load requests, and how a watch starts and resumes. Piece 2 adds the inspect request, the one "not allowed" answer, and every reply: inspect's result, load's result, a watch record, how a watch call's records are numbered, and how a watch ends. The rules for those answers were decided on 22 Nov: every watch ends in exactly one of three ways (continue from here, start again with a reason, or stop with a reason), the end of history is marked, and a dropped connection is none of these. These are wire types only. The session port that will serve them (<a href="#pipeline-exit">the way out</a>) is built in Stage 2. The Router does not <em>serve</em> any of this in Stage 1. Load's result isn't needed for the recorded turns, but it ships now so version 1 is published complete.</p>
+    <ex-mermaid id="watch-endings" label="How one watch call runs and ends"><script type="text/plain">
+stateDiagram-v2
+  [*] --> History: watch admitted
+  [*] --> StartAgain: resume position is from an old history
+  History --> Live: end-of-history marker
+  History --> Continue: page ends early
+  Live --> Continue: call ends, more to come
+  History --> StartAgain: history lost or reset
+  Live --> StartAgain: Router restarted or reader too far behind
+  History --> Stop: session closed or unavailable
+  Live --> Stop: session closed or unavailable
+  Continue --> [*]: next call resumes from the exact position
+  StartAgain --> [*]: reader rebuilds from a fresh view
+  Stop --> [*]
+</script></ex-mermaid>
+    <p><strong>Approvals inside a watch wait for Stage 2.</strong> A watch can carry two things from the approvals system: the ticket a caller holds while its read waits for approval, and the list of approvals this session has been asked to decide. Central's approval summary type is on main, but the ticket isn't defined anywhere yet. Both only matter once reads are served behind approvals, so they join the format in Stage 2. Nothing in Stage 1 stands in for them.</p>
+
+    <h3 id="piece-3">3 · Agents fill the item</h3>
+    <p>Each agent kind has its own adapter inside its harness, in front of the harness trait (<a href="#pipeline-entry">the way in</a>), and the adapter is where that agent's way of reporting is understood. For each tool call it keeps the merged latest state: a field the agent reports replaces the old value, a field it leaves out keeps the old value, and an explicit empty value is kept as empty. From that state it fills the rich item:</p>
+    <ul>
+      <li>what the tool was asked to do: a shell command, a file change, a file read, a search, a fetch, or "other" with the raw input kept so nothing is hidden;</li>
+      <li>how it ended: running, completed, failed or declined, with the output and exit code when the agent reports them;</li>
+      <li>the files it touched, and "not reported" when the agent says nothing.</li>
+    </ul>
+    <ex-mermaid id="cursor-edit-example" label="What Cursor sent for a file edit on 27 Nov, and where it lands in the item"><script type="text/plain">
+flowchart TB
+  subgraph sent["Cursor sent, in order (real capture, 27 Nov)"]
+    direction TB
+    s1["1 · tool_call<br/>kind: edit, title: Edit File"]
+    s2["2 · update<br/>path in raw input and locations"]
+    s3["3 · update<br/>status completed,<br/>diff: old and new text"]
+    s1 --> s2 --> s3
+  end
+  adapter["Cursor adapter<br/>merges the three reports<br/>into one latest state"]
+  item["Rich item<br/>action: file change, path,<br/>old and new text<br/>state: completed<br/>files touched: notes.txt"]
+  s3 --> adapter
+  adapter --> item
+  class s1,s2,s3 slot1
+  class adapter slot2
+  class item slot3
+</script></ex-mermaid>
+    <p>Long tool output and diffs are kept up to a size limit and marked as cut, and oversized raw input is kept as "too large" with its size, so nothing is silently dropped. The exact limits, the merge rules and how Cursor's new-file diff headers are cleaned up are pinned in the formal design before any code. The fix is in the ACP client, so it covers every agent that talks ACP today: Cursor, Antigravity, and Claude, which stays on ACP until its SDK harness replaces it. The Claude SDK and Codex harnesses fill the same item when their own milestones after M4 build them (<a href="#codex-in-m3">your 1 Dec choice</a>).</p>
+
+    <h3 id="piece-4">4 · Rows keep their place</h3>
+    <p>The first attempt at this, on 26 Nov, failed an independent review because it used one number for two jobs. They are two different things:</p>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th>Number</th><th>What it means</th><th>When it changes</th></tr></thead>
+        <tbody>
+          <tr><td>Where the row is drawn</td><td>The row's place in the transcript, under its group (one assistant message on screen)</td><td>Set when the Router first sees the item, with the time it was first seen. Updates never change it.</td></tr>
+          <tr><td>Where a reader has got to</td><td>The last version of anything this reader was sent</td><td>Grows with every update the Router hands out.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>A fresh view sorts rows by where they are drawn. A reader who reconnects continues from where it got to and receives the newer version of a row it has already drawn, which updates in place. Where an agent reports separate steps, each gets its own group. Otherwise the Router makes one group per turn, including a turn with tools and no text.</p>
+    <ex-mermaid id="late-tool-example" label="A tool call that finishes late stays in its row"><script type="text/plain">
+sequenceDiagram
+  participant Agent
+  participant Hub as Session hub
+  participant TUI
+  Agent->>Hub: tool A starts
+  Hub->>TUI: row A, drawn at place 1
+  Agent->>Hub: text B
+  Hub->>TUI: row B, drawn at place 2
+  Agent->>Hub: tool A finishes
+  Hub->>TUI: row A updated, still at place 1
+</script></ex-mermaid>
+    <p><strong>Ids.</strong> Every row has one id that is unique in the session across all kinds of rows. The agent's own id is used only where it is unique and stable. Otherwise the Router makes one and keeps the agent's id beside it, so an approval can still point at the tool call. A tool call and a message that happen to share an agent id get different row ids.</p>
+    <p><strong>The limit in Stage 1.</strong> Places and Router-made ids hold within one history held in memory. A Router restart, a reset or a reload starts a new history, and a reader from the old one is told "start again". History that survives a restart is M4's job. The life of an item and the life of a session's view are each written down as a state machine with tests, as your rule asks.</p>
+
+    <h3 id="piece-5">5 · Real recorded turns become the examples</h3>
+    <p>On the debug Router only, never production: short Claude turns on Haiku and Cursor turns on Grok 4.6 low, as you allowed on 27 Nov, and Antigravity turns on Gemini 4 Hydrogen, low, which your standing debug permission already allows. Claude runs over ACP here, as you decided on 1 Dec. Antigravity runs on this Mac's existing Antigravity sign-in. They cover a command that succeeds, a command that fails with an error, a file created and then edited, a declined tool, and a turn where a tool finishes after the next message. The agents' raw messages are recorded, replayed through the real adapter and the session hub from pieces 3 and 4, and the resulting items are published as the official examples. This is also the proof that pieces 3 and 4 work on real input.</p>
+    <p>The 27 Nov attempt showed what has to change. The Router's automatic "allow once" rule only covers a short list of file commands (such as <code>cat</code> or <code>ls</code>) on absolute paths inside the session's scratch folder, with no shell syntax. Cursor's <code>printf</code> and <code>sh -c</code> commands were outside it and were refused. The recording uses commands inside that rule: <code>cat</code> of a file that exists for success, and <code>cat</code> of a missing file for an error with output. The Claude half could not start because the debug Router had no usable Claude login.</p>
+
+    <h3 id="piece-6">6 · The TUI switches over</h3>
+    <p>The TUI work starts from the most complete draft (pull request #4), not from the stale code on its main branch. It:</p>
+    <ul>
+      <li>generates its client from the Router's published format, not from the old fixture files;</li>
+      <li>reads numbers exactly by their place in the format, so a tool's own input is never rewritten. Positions in the new format are written as text, which removes most of the old problem;</li>
+      <li>turns each rich item into the OpenCode screen's rows: one assistant message per group, tool rows with their state, and a clear "no output reported" row where the stock screen would otherwise reject an empty one;</li>
+      <li>uses the two-part session name (machine and session) and accepts gaps in positions;</li>
+      <li>replays the recorded real turns through its gateway's test peer, so its whole path is exercised before live streaming exists.</li>
+    </ul>
+    <h3 id="tui-gateway-daemon">How the TUI reaches a session: TUI, gateway, daemon, Router</h3>
+    <p>The TUI never talks to the Router itself. Four processes form the path from the screen to a session, and each hop has one job. This is the design in the TUI repository's local gateway pages; the code read is the TUI's most complete draft.</p>
+    <ex-mermaid id="tui-path-stage-1-and-2" label="The four hops from the TUI to a session, and which ones run in each stage"><script type="text/plain">
+flowchart TB
+  tui["TUI<br/>OpenCode screen + shim<br/>turns items into rows"]
+  client["Generated client<br/>built from the published format"]
+  gw["Gateway, on the Mac running the TUI<br/>one source interface:<br/>inspect, observe"]
+  subgraph stage1["Stage 1 stand-ins"]
+    direction TB
+    fixture["Step 1: replay source<br/>inside the gateway"]
+    peer["Step 2: test peer<br/>over QUIC"]
+  end
+  subgraph stage2["Stage 2, live"]
+    direction TB
+    daemon["Daemon<br/>on the session's machine"]
+    router["Router /mcp/session<br/>inspect, load, watch"]
+  end
+  tui --> client
+  client -->|"private socket"| gw
+  gw --> fixture
+  fixture ~~~ peer
+  gw -->|"QUIC"| peer
+  gw -.->|"QUIC"| daemon
+  daemon -.->|"owner-only socket"| router
+  class tui,client slot6
+  class gw slot5
+  class fixture,peer slot3
+  class daemon,router slot2
+</script></ex-mermaid>
+    <p>Solid lines run in Stage 1. Dotted lines switch on in Stage 2.</p>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th>Hop</th><th>What it does</th><th>Where it is today</th></tr></thead>
+        <tbody>
+          <tr><td>TUI</td><td>The OpenCode screen plus a small shim that turns each item into the screen's rows. It knows nothing about sockets or machines.</td><td>Draft pull request #4</td></tr>
+          <tr><td>Generated client</td><td>Typed calls made from the published format, so the TUI and the Router can't drift. After piece 6 it reads exact numbers by their place in the format.</td><td>Draft, generated from the old sample shapes</td></tr>
+          <tr><td>Private socket</td><td>HTTP on a Unix socket only this user can open, with a wire version checked before the body is read, and hard size limits.</td><td>Draft</td></tr>
+          <tr><td>Gateway</td><td>A Rust process on the Mac running the TUI. It holds one source interface (inspect a session, observe it) and doesn't care what is behind it.</td><td>Draft, with a built-in sample source. A QUIC source sits beside it in the draft's proof crate.</td></tr>
+          <tr><td>Daemon</td><td>Runs on the machine that runs the session. Central tells the gateway which machine. The gateway sends it framed calls over QUIC, and the daemon calls that machine's Router over its owner-only socket. It also joins the Router's bounded watch calls into one continuous stream for the TUI, passes on the end-of-history marker once, and cancels the Router call cleanly when the TUI closes.</td><td>Not built. A test peer in the draft stands in for it. The Mac design gives the gateway-to-daemon hop to Agent Studio.</td></tr>
+          <tr><td>Router</td><td>Serves inspect, load and watch on <code>/mcp/session</code> through the session port.</td><td>Not served until Stage 2</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>The steps in between, in order:</strong></p>
+    <ol>
+      <li><strong>Stage 1, inside the gateway.</strong> The gateway's replay source serves the Router's recorded real turns. The TUI draws them through its client and socket. This proves the screen, the client and the socket against real data.</li>
+      <li><strong>Stage 1, over QUIC.</strong> The same recordings are served by the test peer over QUIC, so the gateway's network hop, its cancellation and its limits are proven before a daemon exists.</li>
+      <li><strong>Stage 2, live.</strong> The daemon replaces the test peer and calls the Router, which serves from the session hub through the session port. What stays the same: the TUI's screen and its rows, the client and the private socket. What Stage 2 adds: the gateway gets a real QUIC source that asks Central which machine to call and checks the daemon's identity (the draft's QUIC source only reaches a test peer on this Mac), and the TUI learns to show a read waiting for approval and the session's pending approvals.</li>
+      <li><strong>M4.</strong> Driving a session (prompt, steer, interrupt, answer approvals) and history that survives a restart travel the same four hops.</li>
+    </ol>
+    <p><strong>Who builds it:</strong> the new <a href="../2026-11-daemon-gateway-tui/overview.html">Daemon, Gateway, and TUI</a> project. Its first deliverable is Stage 1: the TUI cutover and the local gateway serving the recorded turns. It waits only on this project's item and its examples. Its second is Stage 2: the daemon's QUIC bridge to the session port and live watching, which also waits on live serving and the approvals work. The gateway's interface today says "observe". Piece 6 moves it to the read slice's inspect, load and watch. The draft's slow-start timeouts are diagnosed in piece 6, not carried forward.</p>
+
+    <h2 id="data-flow">Data flow: one schema the TUI reads, and the only two places data is reshaped</h2>
+    <p><strong>The answer:</strong> the TUI needs one schema, the published session item (version 1, in <code>switchboard-session-payloads</code>). Data is reshaped in exactly two places. The agent's own messages become items inside its harness. Items become the OpenCode screen's events inside the TUI's small shim. Every hop in between, the session hub, the session port, the daemon, the gateway and the generated client, passes the item through unchanged. The hub adds only its id, its place and its reading position.</p>
+    <ex-mermaid id="data-flow-diagram" label="What each hop receives and hands on, and the two places data is reshaped"><script type="text/plain">
+flowchart TB
+  wire["Agent's own messages<br/>ACP tool_call and updates"]
+  t1["Reshape 1: the harness<br/>merges updates, fills the item"]
+  hub["Session hub<br/>adds id, place, group,<br/>reading position"]
+  pass["Session port → daemon →<br/>gateway → generated client<br/>item passes unchanged"]
+  t2["Reshape 2: the TUI's shim<br/>item → OpenCode events"]
+  screen["OpenCode screen<br/>message parts: text, tool, reasoning"]
+  wire --> t1 --> hub --> pass --> t2 --> screen
+  class wire slot1
+  class t1,t2 slot4
+  class hub,pass slot2
+  class screen slot6
+</script></ex-mermaid>
+    <h3 id="data-flow-hops">What each hop receives and hands on</h3>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead><tr><th>Hop</th><th>Receives</th><th>Hands on</th><th>Today</th></tr></thead>
+        <tbody>
+          <tr><td>Agent → harness</td><td>ACP <code>tool_call</code>, then partial <code>tool_call_update</code>s for the same tool-call id: kind, title, status, raw input, raw output, content (text, a diff with path and old and new text, a terminal), file locations</td><td>One merged state per tool call</td><td>Only id, kind, status and title are kept</td></tr>
+          <tr><td>Harness → trait (reshape 1)</td><td>The merged state</td><td>The item: what the tool was asked to do (shell command and folder; file changes with old and new text; file read; search; fetch; a sub-agent; or "other" with the raw input), how it ended (pending, running with output so far, completed with output and exit code, failed, declined), the files touched. Long text is kept up to the limits <a href="#data-flow-size">below</a> and marked cut.</td><td>Not built: piece 3</td></tr>
+          <tr><td>Session hub</td><td>Items, in order, from the session owner</td><td>The same item with its row id, its place, its group and the time first seen; a reading position on every version it hands out</td><td>Keeps only the latest per row and re-sorts on update: piece 4 fixes it</td></tr>
+          <tr><td>Session port, daemon, gateway, client</td><td>Watch records: the item plus its position, and one of three endings</td><td>The same records. The daemon joins several watch calls into one stream; the gateway frames them on its socket</td><td>The gateway's own wire is text-only today (user, agent and notice text, no tools): piece 6 replaces it with the item</td></tr>
+          <tr><td>TUI shim → screen (reshape 2)</td><td>Items</td><td>OpenCode's own session events: text started and ended; for a tool, "input started" with id and name, "called" with its input, then "success" with content or "failed" with an error</td><td>Text only: piece 6</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 id="data-flow-size">How big an item can get: one item always fits one frame</h3>
+    <p><strong>Proposed, for your review.</strong> Every item, once cut to its limits, fits in a single watch frame, so no hop ever has to split or reassemble one. The frame limit is 512 KiB and an item is at most 384 KiB, which leaves room for the frame's own envelope.</p>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th>Part of an item</th><th>Kept at most</th><th>When it's longer</th></tr></thead>
+        <tbody>
+          <tr><td>Output while a tool runs</td><td>16 KiB, the latest</td><td>Older output drops off; the final output replaces it</td></tr>
+          <tr><td>Finished output</td><td>64 KiB: the first 48 KiB and the last 16 KiB</td><td>Marked cut, with the full size in bytes</td></tr>
+          <tr><td>A tool's raw input</td><td>64 KiB</td><td>Kept as "too large" with its size</td></tr>
+          <tr><td>All file diffs in one item, together</td><td>192 KiB</td><td>Files are taken in the agent's order. Each file's diff is kept whole while it fits the remaining budget; a file that doesn't fit keeps its path, what kind of change it was and its size, marked cut. Every file stays listed.</td></tr>
+          <tr><td>Everything else (ids, titles, paths)</td><td>The remainder, up to the 384 KiB item total</td><td>An item over the total is a bug the harness's tests must catch</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>These numbers follow what T3 Code and Orca do with tool output (whole or a large head, with diffs cut around 32 KiB). They are a proposal until you accept them, and the formal Specification will hold them as rules with tests.</p>
+    <h3 id="data-flow-tui-schema">What the OpenCode screen needs, and how an item maps to it</h3>
+    <p>The stock OpenCode screen draws a tool as a part with an id, a tool name, input fields, sometimes metadata, and a state that is streaming, running, completed or error. A completed tool must carry at least one piece of content: OpenCode refuses an empty one. Each item maps to one part (a change to many files is one <code>patch</code> part; a plan is a <code>todowrite</code> part). The binding mapping table, read from what each OpenCode screen component actually reads at <code>521ceac</code>, lives on the <a href="../2026-11-daemon-gateway-tui/specification.html#screen">Daemon, Gateway, and TUI specification</a>. Nothing the TUI needs requires a change to the item.</p>
+    <h2 id="decide-one-definition">For you to decide: one definition of what an agent reported, or two?</h2>
+    <p>Inside the Router, each agent's adapter reports what it saw: a message, thinking, a tool call, a plan, a usage reading. The session hub then gives each report its id and place, and the TUI reads the result in the published format. The question is whether the adapter builds the <em>same</em> definitions the TUI reads, or its own definitions that a translation step turns into the published ones.</p>
+
+    <ex-mermaid id="one-or-two" label="One shared definition versus two with a translation"><script type="text/plain">
+flowchart TB
+  subgraph one["A · One definition (recommended)"]
+    oa["Agent adapter builds<br/>the published message, tool call,<br/>plan or usage, with no place"] --> om["Session hub adds its id,<br/>place and group"]
+    om --> ot["TUI reads the<br/>same definitions"]
+  end
+  subgraph two["B · Two definitions"]
+    ta["Agent adapter builds<br/>the Router's own versions"] --> tm["Translation into<br/>the published versions"]
+    tm --> tt["TUI reads the<br/>published versions"]
+  end
+  class oa,ta slot1
+  class om,tm slot2
+  class ot,tt slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead><tr><th></th><th>A · One definition</th><th>B · Two definitions with a translation</th></tr></thead>
+        <tbody>
+          <tr><td>What is shared</td><td>Every kind of report (message, thinking, tool call, plan, usage, notice), wrapped in one small new type that says whose it is but has no place yet. The session hub adds the place.</td><td>Nothing. The Router keeps its own copies.</td></tr>
+          <tr><td>What you gain</td><td>A new field is added once, and nothing can be lost in between. An earlier trial lost fields exactly by keeping two copies.</td><td>The published format can change without the agent adapters noticing, and the reverse.</td></tr>
+          <tr><td>What it costs</td><td>The adapters and the session hub may now use the published types. That changes a handful of dependency rules. There is no loop, because the published types depend only on our shared id types. A change to the published format touches the adapters.</td><td>Every change is made twice, and the translation can quietly drop a field.</td></tr>
+          <tr><td>The existing observation tool</td><td colspan="2">Unchanged either way. It keeps sending exactly what it sends today, derived at its own edge. Its schema is pinned byte for byte.</td></tr>
+          <tr><td>How hard to undo</td><td>Days. Nothing is stored in this shape yet, and the format is versioned.</td><td>The same.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ex-callout title="Recommended: A, one definition" tone="decision">
+      <p>It matches "each agent fills the item" literally. It also follows the earlier engineering ruling that every harness builds one shared event model. That ruling was a Lead's design call, not yours, and it was made because a second copy lost fields. This is easy to undo, so I'd normally just decide it. It's in front of you because it ties the Router's insides to the format clients depend on. If you have no preference, I go ahead with A when you sign off on Stage 1. Pieces 2, 5's setup and 1 don't wait on this answer; piece 3 does.</p>
+    </ex-callout>
+
+    <h2 id="not-in-stage-1">What Stage 1 does not do</h2>
+    <ul>
+      <li><strong>Live watching (Stage 2).</strong> The Router serves inspect, load and watch only once sessions go through Central and the whole approval system is accepted. That is your no-shortcuts rule, confirmed on 30 Nov.</li>
+      <li><strong>History that survives a Router restart (M4).</strong> It waits on your choice of storage tables.</li>
+      <li><strong>Driving a session from the TUI (M4):</strong> prompting, steering, interrupting and answering approvals. It is designed after the read side settles.</li>
+      <li><strong>The Claude SDK and Codex harnesses.</strong> Each has its own milestone after M4 (<a href="#codex-in-m3">your 1 Dec choice</a>) and fills the same item when it arrives.</li>
+    </ul>
+
+    <h2 id="risks">Risks, assumptions and what I have not checked</h2>
+    <ex-callout title="Claude's part of the recording needs a login" tone="risk">
+      <p>The debug Router had no usable Claude login on 27 Nov. The check failed with a keychain error, which also means it did not prove there is <em>no</em> login. Without one, the examples have Cursor and Antigravity turns only, and Claude's exit-code reporting stays unproven.</p>
+    </ex-callout>
+    <ul>
+      <li><strong>Cursor's shell output and exit codes have never been seen.</strong> Piece 5's commands stay inside the automatic allow-once rule so they run. If Cursor still asks, the refusal is recorded honestly and the gap stays named.</li>
+      <li><strong>The TUI work has its own project.</strong> The Initiative Lead registered <a href="../2026-11-daemon-gateway-tui/overview.html"><code>daemon-gateway-tui</code></a> (<code>DEL-01</code> Stage 1 TUI cutover + local gateway + QUIC test-peer replay, <code>DEL-02</code> Stage 2 daemon bridge + live watch) under M3 per <code>initiative/D109</code>. I own its design.</li>
+      <li><strong>Two different session names inside the Router.</strong> The session hub keys sessions by an older name (endpoint plus session), while the published format uses machine plus session. The session hub also numbers its history separately from the Router-run id that Central's link and approvals use. Joining both belongs to serving in Stage 2, and pieces 1–6 don't depend on it. I checked the sessions decisions: they don't redefine the Router-run id.</li>
+      <li><strong>Not checked:</strong> the cause of the TUI draft's slow-start timeouts. (OpenCode's empty-output rule is now checked in the vendored copy at <code>521ceac</code>, <a href="#data-flow-tui-schema">above</a>.) Nothing has been built or run for this page.</li>
+    </ul>
+
+    <h2 id="how-proven">How each piece will be proven</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead><tr><th>Piece</th><th>Proof</th></tr></thead>
+        <tbody>
+          <tr><td>1 · Safe row for older clients</td><td>An older-version client reads a newer record as a generic row with the same id, place and group. An unserved version is refused.</td></tr>
+          <tr><td>2 · Reading answers</td><td>Examples for every ending (continue, start again, stop), an empty history, repeated records and positions beyond JavaScript's safe number range. A deliberately weakened reader is caught by a test.</td></tr>
+          <tr><td>The way in (pieces 3–5)</td><td>Two checks, each catching a different thing. A dependency check fails if the shared event model, the session hub or the read type crates depend on the ACP harness's code. It can't see copied-in agent knowledge, so the item itself is held closed: its types refuse unknown fields, and schema and negative tests keep agent-specific fields out of it. The recorded turns pass through the trait's event port, not around it.</td></tr>
+          <tr><td>3 · Agents fill the item</td><td>Each recorded agent message produces the expected tool action and ending. Partial updates keep earlier fields. Oversized output is marked as cut.</td></tr>
+          <tr><td>4 · Rows keep their place</td><td>Property tests on the two state machines, including: A starts, B starts, A updates; a reader that had reached B reconnects and receives A's update, while a fresh view still draws A before B. Ids stay unique across kinds, including a tool call and a message with the same agent id, and stay the same within one history.</td></tr>
+          <tr><td>5 · Recorded turns</td><td>Each quoted message is found again in the raw recording by its tool-call id. The report names the build and each recorded agent's version, and nothing private is in it.</td></tr>
+          <tr><td>Publish once</td><td>The published schema and examples are regenerated from the code at one revision and must match byte for byte.</td></tr>
+          <tr><td>6 · TUI</td><td>The TUI draws each recorded turn through its gateway. The Sol verifier observes the screen against the examples.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Staffing, as you set it on 30 Nov: Claude Opus Lead and Implementer, OpenAI Sol Verifier, Antigravity Reviewer. Every pull request is approved by the Initiative Lead before merging.</p>
+
+    <h2 id="review">What the overnight review found</h2>
+    <p>A fresh Antigravity reviewer (Gemini 4 Neon, high) checked the first draft against the code at <code>62286940b</code> and the TUI draft at <code>2c09749</code>. Its verdict was "needs revision", with 4 high, 4 medium and 1 low finding and no critical ones. I checked each against the code and accepted all nine. This version fixes them:</p>
+    <ul>
+      <li>The decision now says exactly what is shared, that the observation tool is unchanged, whose ruling the earlier rule was, and what happens if you don't answer.</li>
+      <li>The dependency cost is stated honestly: a handful of rules, not one.</li>
+      <li>Piece 2 no longer claims the inspect request exists.</li>
+      <li>The TUI talks to its own gateway, not the Router. Only the daemon calls the Router, in Stage 2.</li>
+      <li>Ids, the in-memory limit and groups are now explained, and the recording uses commands the allow-once rule actually permits.</li>
+      <li>The safe-row piece no longer blocks the others, and publishing happens once, after the answers and the recorded turns exist.</li>
+    </ul>
+
+    <details>
+      <summary>Where each piece sits in the records (internal codes, for the agents)</summary>
+      <ul>
+        <li>Piece 1: session-stream DEL-11, issue "fallback by the version a client asked for" (rule R26, check V11, agent decision D14). Publishing once: DEL-11 issue "the item joins the read slice export at one revision".</li>
+        <li>Piece 2: mac-cutover DEL-11 (Stage 1 read slice types &amp; schema export; Stage 2 serving is split into mac-cutover DEL-15 behind sessions/DEL-03 and approvals/DEL-08). Design: mac-side del-11-read-slice.html. Adds InspectRequest, ReadRefusal, InspectResult, LoadResult, WatchRecord, WatchFrame, WatchEnd and versioned call names; <code>switchboard-session-calls</code> must be allowed to use <code>switchboard-session-payloads</code> (<code>workspace_boundaries.rs:178–181</code>). Approval shapes (approval-request-protocol RequestSummary, the waiting ticket) join in Stage 2.</li>
+        <li>Pieces 3–5: session-stream DEL-12 (rules R24, R25, R28; checks V13–V15; decisions D13, D15, D16; initiative D59 as an agent ruling, D61). Working notes: plans/2026-11-27-step-b-model-working-notes.md. Option A adds a placement-free reported-body type; dependency rows for <code>acp-client-runtime</code> and <code>switchboard-session-events</code> change, and governing <code>session-event-model</code> itself would require its 8 governed dependents to list it (<code>crate_layers.rs:158–178</code>). The legacy observation schema stays byte-pinned (<code>provider_observation_schema_test.rs:112–129</code>). In-folder rule: <code>acp-client-runtime/src/in_folder_allowance.rs</code>.</li>
+        <li>Piece 6: daemon-gateway-tui/DEL-01 (Stage 1 TUI cutover and local gateway, blocked by session-stream DEL-11, session-stream DEL-12, and Stage 1 mac-cutover DEL-11). Stage 2 daemon: daemon-gateway-tui/DEL-02 (blocked by DEL-01, session-stream DEL-14, Stage 2 mac-cutover DEL-15, sessions DEL-03, approvals DEL-08). Project recorded under initiative D109.</li>
+        <li>Owner decision: recorded as session-stream D20 once answered.</li>
+        <li>Session pipeline (added 1 Dec after owner feedback relayed on board post 01a2315b): harness trait <code>switchboard-harness-contracts/src/harness_lifecycle.rs:31–200</code> (payloads, callback ingress, <code>HarnessProvider</code>, <code>OwnerHarnessBinding</code>), <code>harness_reply_ports.rs:37</code> (<code>EventPort</code>); controller's payload choice <code>provider-session-machines/src/harness_lifecycle.rs:31–43</code> (<code>Event = SessionEvent</code>); only implementor <code>acp-client-runtime/src/owner_acp_lifecycle.rs:75,158</code>; owner entries <code>codex-router-host/src/session_owner_ingress.rs:53</code> (callback ingress) and <code>session_owner_lifecycle_reports.rs:131</code> (<code>EventPort</code>); controller's ACP coupling <code>codex-router-host/src/session_owner_door.rs:17</code>. Agent knowledge already past the trait: <code>session-event-model/src/managed_interaction_refusal.rs:25–114</code>, <code>session_profile_codec.rs</code>, <code>switchboard-session-events/src/provider_session_inventory_metadata.rs:32–48</code>. Ports: <code>collaboration-mcp/src/mcp_server.rs:116–128</code> (endpoint tool routers), <code>switchboard-coordination-ports/src/message_tools.rs:138</code> (<code>MessageUnitPort</code>), <code>collaboration-service/src/collaboration_application/message_operations.rs:86</code>, <code>central-tool-port/src/tool_port.rs:59</code> (<code>CentralToolPort</code>), <code>collaboration-contracts/src/session_event_hub.rs:56</code> and <code>provider_conversation_backend.rs:32</code>, <code>session_operations.rs:16–22</code>, <code>workspace-architecture-check/tests/integration/crate_layer_policy.rs:29–36, 374–385</code>. Proposed crate <code>switchboard-session-ports</code> (Stage 2, with session-stream DEL-14 and mac-cutover DEL-15) needs both a PURE_CRATES row and a LAYER_POLICY row (deps: <code>switchboard-session-calls</code>, <code>switchboard-session-payloads</code>, <code>workspace-ids</code>), plus allowed edges from <code>collaboration-service</code>, <code>codex-router-host</code> and SESSION_EVENTS. Its <code>watch</code> delivery must fit PURE_CRATES' ban on async runtime crates. Dependency check for the way in: a closed-edges check like <code>workspace_boundaries.rs:353</code>, not a LAYER_POLICY row for <code>session-event-model</code> (8 governed dependents). These files are unchanged between <code>62286940b</code> and <code>origin/main</code> <code>45f43fc07</code>.</li>
+        <li>Four agents and the TUI path (added 1 Dec during the owner's live review): Claude over ACP via <code>@agentclientprotocol/claude-agent-acp</code> around <code>@anthropic-ai/claude-agent-sdk</code> 0.3.280 (<code>acp-provider-adapters/src/claude_launch.rs:126,216</code>); Antigravity on the same ACP client (<code>antigravity_behavior.rs</code>, Router-owned sign-in later per harness-contract D75); Codex via <code>codex-native-integration</code>, publishing nothing into <code>ProviderSessionEventHub</code>. Decisions: harness-contract D54 (Claude through its SDK, owner, 24 Nov), initiative D40 (own protocol, owner, 25 Nov), harness-contract D82, initiative D93 (debug models: Luna, Haiku, Grok 4.6 low, Hydrogen; never Neon). Deliverables: harness-contract DEL-07 (3/4, in progress), DEL-02 Codex (0/5, blocked by DEL-07), DEL-11 Claude SDK, DEL-12 Antigravity, all M5 on <code>milestones.html</code>. Owner words of 1 Dec on Claude-on-ACP-for-now and Codex sent to the Initiative Lead for <code>initiative-decisions.ts</code>. TUI at <code>origin/phase-2b/fixture-transport</code> <code>2c09749</code>: <code>agentstudio-gateway/src/main.rs</code> (fixture source only), <code>session/session_source.rs</code> (inspect, observe), <code>unix_http/unix_gateway_server.rs:157–160</code> (wire-version header), <code>observation_response.rs</code> (event and byte limits); <code>agentstudio-gateway-proof/src/quinn_session_source.rs:70</code> (loopback only), <code>peer_transport.rs</code>. TUI design: <code>docs/projects/2026-11-agentstudio-tui/milestones/2026-11-local-gateway/router-overview.html:22–27,175</code>, <code>references/router-seam.md:14,48,57</code>. Reviews: <code>tmp/2026-12-01-m3-stage-1-design-review/reviewer-round-4/report.md</code>.</li>
+        <li>Stage 2: session-stream DEL-14 with mac-cutover DEL-15 serving, behind mac-cutover D34, approvals R14, sessions DEL-03, approvals DEL-08, and initiative D104.</li>
+        <li>Code anchors read at codex-router <code>62286940b</code>: payload item <code>switchboard-session-payloads/src/session_item.rs:10–95</code>, tool types <code>tool_call.rs:11–222</code>, ACP projection <code>acp-client-runtime/src/provider_item_projection.rs:355–423</code>, hub <code>switchboard-session-events/src/provider_session_event_hub.rs:92–100, 284–330</code> and <code>provider_session_event_hub_inbox.rs:411–431</code>. Review report: <code>codex-router.design-m3-tui-sessions-stream/tmp/2026-12-01-m3-stage-1-design-review/reviewer/report.md</code>.</li>
+      </ul>
+    </details>
+  </ex-document>
+</body>
+</html>

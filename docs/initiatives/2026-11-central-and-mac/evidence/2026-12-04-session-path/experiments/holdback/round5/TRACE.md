@@ -1,0 +1,15 @@
+# Tail recovery timing trace
+
+- OBSERVED — Predictions were written before running measurements. Read the Round 4 repair semantics and the earlier replacement race. The work is confined to this fixture.
+- INFERRED — Compare timing rules with the same bounded candidate and a wait-only counterfactual. Keep the old path eligible. A false launch is a launch on a non-forced case whose old-only control produced a useful target by a fixed observation horizon. This counts optional hedges even if one helps.
+- INFERRED — Use seeded fade masks keyed by time, direction and path profile, so creating a candidate does not shift the fade. Report the named case mix and denominators rather than treating imposed fades as population frequencies.
+- INFERRED — Use the observed advancement of a validated in-order focused prefix as a timer reset. A control receipt, transport ACK and application's fresh target are distinct observations. Test proactive scoped delivery separately from the trigger sweep.
+- OBSERVED — The inherited adapter initially treated Quinn endpoint stateless transmissions as invariant failures when this fixture reordered packets. Preserved the preflight receipts and binary. Forwarded the endpoint's actual response datagrams through the virtual access link and reran the matrix. These were fixture adapter failures. [Preflight](results/matrix) · [Forwarder](code/src/quinn_engine.rs)
+- OBSERVED — All main timing rows completed. Five quiche BBRv2 worse-phone cases reached the fixture cutoff before the action confirmation and have no post-confirmation sample. The reducer keeps their named receipts separately from the trigger outcomes. [Validation](validation.log)
+- OBSERVED — The short-attempt and scoped-first arms were run in separate signed binaries. The conservative hybrid adds only the four-second floor to the tested combined path. The assembled evidence includes 38,971 analyzed cases, matched wait controls, and the three exact executable replays. [Scope and fallback](TABLES.md#scoped-first-with-delayed-fallback)
+
+## Build and matrix identities
+
+- OBSERVED — repair-timing supplies the final primary, attempt and edge matrix. repair-timing-extra adds bounded4 and hybrid, and supplies the short-attempt controls. repair-timing-gate adds hybrid4. The three quick replay commands in FINDINGS.md use the original scored binary. [Pinned binaries and lock](build-hashes.txt)
+- OBSERVED — run-matrix.sh drives the main per-stack batches into results/final. run-extra.sh drives the early scoped-first and shorter limits into results/extra. The hybrid4 rows are under results/gate. Each file has the stack, link, seed range, phase rows and command receipt for that specific comparison. The first gate wrapper omitted its link variable in the filename. The corrected run names the link in both the arguments and file paths.
+- OBSERVED — Verified the three quick replays field for field against their matrix rows. Cleaned only the unused Round 5 Cargo release profile. The next filesystem sample showed 438,248 KiB more available. The signed binaries, sources and raw receipts remain. [Cleanup](cleanup.receipt) · [Replays](results/replays)

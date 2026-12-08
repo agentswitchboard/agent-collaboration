@@ -1,0 +1,758 @@
+# Part 0 rich: 48 steps
+negative control: {"P vs P":0,"E vs E":0,"E vs E, every intermediate state":0}
+
+## final state versus P: differences per delivery (value / key-present-as-undefined)
+E=4/2 C(1)=4/2 C(2)=4/2 C(3)=4/2 C(4)=4/2 C(5)=4/2 C(6)=4/2 C(7)=4/2 C(8)=4/2 C(9)=4/2 C(10)=4/2 C(11)=4/2 C(12)=4/2 C(13)=4/2 C(14)=4/2 C(15)=4/2 C(16)=3/2 C(17)=3/2 C(18)=3/2 C(19)=3/2 C(20)=3/2 C(21)=3/2 C(22)=3/2 C(23)=3/2 C(24)=3/2 C(25)=3/2 C(26)=3/2 C(27)=3/2 C(28)=3/2 C(29)=2/2 C(30)=2/2 C(31)=2/2 C(32)=2/2 C(33)=1/2 C(34)=1/0 C(35)=1/0 C(36)=1/0 C(37)=1/0 C(38)=1/0 C(39)=1/0 C(40)=1/0 C(41)=1/0 C(42)=1/0 C(43)=1/0 C(44)=1/0 C(45)=1/0 C(46)=1/0 C(47)=1/0 P=0/0
+
+### value differences at the end, and the deliveries that show them (k = steps already in the page; 0 = E)
+  k=0-15  .messages[msg_agree_a1].content[1:text].native: page={"textID":"native-text"} delivery="«absent»"
+  k=0-28  .messages[msg_agree_a1].snapshot.files: page=["filler-a.txt"] delivery="«absent»"
+  k=0-32  .messages[msg_agree_0033]: page={"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} delivery="«absent»"
+  k=0-47  .messages[msg_agree_0048].metadata: page={"trace":"m-idle"} delivery="«absent»"
+
+### key-present-as-undefined differences at the end, and the deliveries that show them (k = steps already in the page; 0 = E)
+  k=0-33  .messages[msg_agree_a2].metadata: page="«absent»" delivery="«undefined»"
+  k=0-33  .messages[msg_agree_a2].snapshot: page="«absent»" delivery="«undefined»"
+
+## burst delivery [] rows differing from settled: 0
+
+## client refetches after open {
+ "E": [
+  "after step 2 (model selected): GET /api/session/ses_agree_0001/message/msg_agree_0002",
+  "after step 4 (execution started): GET /api/session/ses_agree_0001",
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(1)": [
+  "after step 2 (model selected): GET /api/session/ses_agree_0001/message/msg_agree_0002",
+  "after step 4 (execution started): GET /api/session/ses_agree_0001",
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(2)": [
+  "after step 4 (execution started): GET /api/session/ses_agree_0001",
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(3)": [
+  "after step 4 (execution started): GET /api/session/ses_agree_0001",
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(4)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(5)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(6)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(7)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(8)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(9)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(10)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(11)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(12)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(13)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(14)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(15)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(16)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(17)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(18)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(19)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(20)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(21)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(22)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(23)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(24)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(25)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(26)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(27)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(28)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(29)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(30)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(31)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(32)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(33)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(34)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(35)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(36)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(37)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(38)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(39)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(40)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(41)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(42)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(43)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(44)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(45)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(46)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ],
+ "C(47)": [
+  "after step 48 (execution succeeded (+optional fields)): GET /api/session/ses_agree_0001"
+ ]
+}
+
+## reachability: 1176 (k,j) pairs, 1018 differ, 993 differ by value
+  .status
+      page="idle" events="running"
+      page cut k=0-3; seen at j=4-47 (4:execution started .. 47:shell ended); at end: false
+  .messages[msg_agree_a1].content[0:reasoning].text
+      page="" events="r0000001z "
+      page cut k=0-8; seen at j=9 (9:reasoning delta 1 .. 9:reasoning delta 1); at end: false
+  .messages[msg_agree_a1].content[0:reasoning].text
+      page="" events="r0000001z r0000002z"
+      page cut k=0-8; seen at j=10 (10:reasoning delta 2 .. 10:reasoning delta 2); at end: false
+  .messages[msg_agree_a1].content[0:reasoning].text
+      page="" events="r0000002z"
+      page cut k=9; seen at j=10 (10:reasoning delta 2 .. 10:reasoning delta 2); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000001z "
+      page cut k=0-12; seen at j=13 (13:text 1 delta 1 .. 13:text 1 delta 1); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000001z s0000002z "
+      page cut k=0-12; seen at j=14 (14:text 1 delta 2 .. 14:text 1 delta 2); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000002z "
+      page cut k=13; seen at j=14 (14:text 1 delta 2 .. 14:text 1 delta 2); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000001z s0000002z s0000003z"
+      page cut k=0-12; seen at j=15 (15:text 1 delta 3 .. 15:text 1 delta 3); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000002z s0000003z"
+      page cut k=13; seen at j=15 (15:text 1 delta 3 .. 15:text 1 delta 3); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000003z"
+      page cut k=14; seen at j=15 (15:text 1 delta 3 .. 15:text 1 delta 3); at end: false
+  .messages[msg_agree_a1].content[1:text].native
+      page={"textID":"native-text"} events="«absent»"
+      page cut k=0-15; seen at j=16-48 (16:text block 1 ended (+optional fields) .. 48:execution succeeded (+optional fields)); at end: true
+  .messages[msg_agree_a1].content[2:call_agree_1].state.input
+      page="" events="{\"filePath\":"
+      page cut k=0-17; seen at j=18 (18:tool 1 input delta 1 .. 18:tool 1 input delta 1); at end: false
+  .messages[msg_agree_a1].content[2:call_agree_1].state.input
+      page="" events="{\"filePath\":\"filler-a.txt\"}"
+      page cut k=0-17; seen at j=19 (19:tool 1 input delta 2 .. 19:tool 1 input delta 2); at end: false
+  .messages[msg_agree_a1].content[2:call_agree_1].state.input
+      page="" events="\"filler-a.txt\"}"
+      page cut k=18; seen at j=19 (19:tool 1 input delta 2 .. 19:tool 1 input delta 2); at end: false
+  .messages[msg_agree_a1].content[2:call_agree_1].state.metadata.progress
+      page="«absent»" events="g0000001z"
+      page cut k=0-21; seen at j=22 (22:tool 1 progress .. 22:tool 1 progress); at end: false
+  .messages[msg_agree_a1].content[3:text].text
+      page="" events="s0000004z "
+      page cut k=0-24; seen at j=25 (25:text 2 delta 1 .. 25:text 2 delta 1); at end: false
+  .messages[msg_agree_a1].content[3:text].text
+      page="" events="s0000004z s0000005z"
+      page cut k=0-24; seen at j=26 (26:text 2 delta 2 .. 26:text 2 delta 2); at end: false
+  .messages[msg_agree_a1].content[3:text].text
+      page="" events="s0000005z"
+      page cut k=25; seen at j=26 (26:text 2 delta 2 .. 26:text 2 delta 2); at end: false
+  .messages[msg_agree_a1].snapshot.files
+      page=["filler-a.txt"] events="«absent»"
+      page cut k=0-28; seen at j=29-48 (29:step 1 ended (+optional fields) .. 48:execution succeeded (+optional fields)); at end: true
+  .messages[msg_agree_0033]
+      page={"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} events="«absent»"
+      page cut k=0-32; seen at j=33-48 (33:skill activated .. 48:execution succeeded (+optional fields)); at end: true
+  .messages[msg_agree_a2].content[1:text].text
+      page="" events="s0000006z"
+      page cut k=0-39; seen at j=40 (40:text 3 delta 1 .. 40:text 3 delta 1); at end: false
+  .messages[msg_agree_0048].metadata
+      page={"trace":"m-idle"} events="«absent»"
+      page cut k=0-47; seen at j=48 (48:execution succeeded (+optional fields) .. 48:execution succeeded (+optional fields)); at end: true
+
+## omit one step (value differences in the final state)
+  - 1:agent selected: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_0001]: {"id":"msg_agree_0001","time":{"created":1800000001000},"type":"agent-switched","agent":"fixture-b","previous":"fixture"} | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 2:model selected: 5 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_0002]: {"id":"msg_agree_0002","time":{"created":1800000002000},"type":"model-switched","model":{"id":"fixture-b","providerID":"fixture"},"previous":{"id":"fixture","providerID":"fixture"}} | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 3:user prompt enqueued: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_u1]: {"id":"msg_agree_u1","time":{"created":1800000005000},"text":"prompt p0000001z p0000002z","type":"user"} | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 4:execution started: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 5:user prompt delivered: 6 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_u1].time.created: 1800000005000 | 1800000003000
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+      .pending[msg_agree_u1]: "«absent»" | {"id":"msg_agree_u1","sessionID":"ses_agree_0001","time":{"created":1800000003000},"type":"user","payload":{"text":"prompt p0000001z p0000002z"},"delivery":"steer"}
+  - 6:step 1 started (+optional fields): 3 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1]: {"id":"msg_agree_a1","metadata":{"trace":"m-step"},"time":{"created":1800000003500,"firstToken":1800000007000,"streamed":1800000028000,"completed":1800000029000},"type":"assistant","agent":"fixture","model":{"id":"fixture","providerID":"fixture"},"content":[{"type":"reasoning","text":"r0000001z r0000002z","native":{"signature":"sig-b"},"time":{"created":1800000008000,"completed":1800000011000}},{"type":"text","text":"s0000001z s0000002z s0000003z","native":{"textID":"native-text"}},{"type":"tool","id":"call_agree_1","name":"read","executed":true,"native":{"callID":"native-call","resultID":"native-result"},"state":{"status":"completed","input":{"filePath":"filler-a.txt"},"content":[{"type":"text","text":"o0000001z o0000002z"}],"metadata":{"lines":2}},"time":{"created":1800000017000,"ran":1800000021000,"completed":1800000023000}},{"type":"text","text":"s0000004z s0000005z"}],"snapshot":{"start":"snap_agree_a","end":"snap_agree_b","files":["filler-a.txt"]},"finish":"tool-calls","rawFinish":"tool_use","native":{"responseID":"native-step"},"cost":0.0125,"tokens":{"input":100,"output":10,"reasoning":1,"cache":{"read":7,"write":3}}} | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 7:step 1 first token: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].time.firstToken: 1800000007000 | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 8:reasoning started (+optional fields): 26 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[0:reasoning].type: "reasoning" | "text"
+      .messages[msg_agree_a1].content[0:reasoning].text: "r0000001z r0000002z" | "s0000001z s0000002z s0000003z"
+      .messages[msg_agree_a1].content[0:reasoning].native: {"signature":"sig-b"} | "«absent»"
+      .messages[msg_agree_a1].content[0:reasoning].time: {"created":1800000008000,"completed":1800000011000} | "«absent»"
+      .messages[msg_agree_a1].content[1:text].type: "text" | "tool"
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "«absent»"
+  - 9:reasoning delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 10:reasoning delta 2: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 11:reasoning ended (+optional fields): 6 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[0:reasoning].native.signature: "sig-b" | "sig-a"
+      .messages[msg_agree_a1].content[0:reasoning].time.completed: 1800000011000 | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 12:text block 1 started: 22 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].type: "text" | "tool"
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native.textID: "native-text" | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native.callID: "«absent»" | "native-call"
+      .messages[msg_agree_a1].content[1:text].native.resultID: "«absent»" | "native-result"
+      .messages[msg_agree_a1].content[1:text].id: "«absent»" | "call_agree_1"
+  - 13:text 1 delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 14:text 1 delta 2: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 15:text 1 delta 3: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 16:text block 1 ended (+optional fields): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 17:tool 1 input started: 13 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].content[2:call_agree_1].type: "tool" | "text"
+      .messages[msg_agree_a1].content[2:call_agree_1].id: "call_agree_1" | "«absent»"
+      .messages[msg_agree_a1].content[2:call_agree_1].name: "read" | "«absent»"
+      .messages[msg_agree_a1].content[2:call_agree_1].executed: true | "«absent»"
+      .messages[msg_agree_a1].content[2:call_agree_1].native: {"callID":"native-call","resultID":"native-result"} | "«absent»"
+  - 18:tool 1 input delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 19:tool 1 input delta 2: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 20:tool 1 input ended: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 21:tool 1 called (+optional fields): 0 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001/message?limit=20&order=desc;GET /api/session/ses_agree_0001
+      
+  - 22:tool 1 progress: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 23:tool 1 success (+optional fields): 0 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001/message?limit=20&order=desc;GET /api/session/ses_agree_0001
+      
+  - 24:text block 2 started: 6 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "s0000004z s0000005z"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].content[3:text]: {"type":"text","text":"s0000004z s0000005z"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 25:text 2 delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 26:text 2 delta 2: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 27:text block 2 ended: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 28:step 1 streamed: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].time.streamed: 1800000028000 | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 29:step 1 ended (+optional fields): 11 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].time.completed: 1800000029000 | 1800000034000
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.end: "snap_agree_b" | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_a1].finish: "tool-calls" | "«absent»"
+      .messages[msg_agree_a1].rawFinish: "tool_use" | "«absent»"
+  - 30:second prompt enqueued (queue): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 31:second prompt changed to steer: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 32:second prompt cancelled: 6 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+      .messages[msg_agree_u2]: "«absent»" | {"id":"msg_agree_u2","type":"user","text":"queued q0000001z","time":{"created":1800000030000}}
+      .pending[msg_agree_u2]: "«absent»" | {"id":"msg_agree_u2","sessionID":"ses_agree_0001","time":{"created":1800000030000},"type":"user","payload":{"text":"queued q0000001z"},"delivery":"steer"}
+  - 33:skill activated: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 34:step 2 started: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_a2]: {"id":"msg_agree_a2","time":{"created":1800000027500,"completed":1800000042000},"type":"assistant","agent":"fixture","model":{"id":"fixture","providerID":"fixture"},"content":[{"type":"tool","id":"call_agree_2","name":"read","executed":true,"state":{"status":"error","input":{"filePath":"filler-b.txt"},"error":{"type":"unknown","message":"synthetic failure f0000001z"},"content":[{"type":"text","text":"partial o0000003z"}],"metadata":{"lines":1}},"time":{"created":1800000035000,"ran":1800000037000,"completed":1800000038000}},{"type":"text","text":"s0000006z s0000007z"}],"finish":"stop","cost":0.025,"tokens":{"input":200,"output":20,"reasoning":2,"cache":{"read":14,"write":6}}} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 35:tool 2 input started: 12 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].type: "tool" | "text"
+      .messages[msg_agree_a2].content[0:call_agree_2].id: "call_agree_2" | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].name: "read" | "«absent»"
+  - 36:tool 2 input ended: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 37:tool 2 called: 6 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].state.input.filePath: "filler-b.txt" | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].time.ran: 1800000037000 | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 38:tool 2 failed (+optional fields): 0 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001/message?limit=20&order=desc;GET /api/session/ses_agree_0001
+      
+  - 39:text block 3 started: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_a2].content[1:text]: {"type":"text","text":"s0000006z s0000007z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 40:text 3 delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 41:text block 3 ended: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_a2].content[1:text].text: "s0000006z s0000007z" | "s0000006z"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 42:step 2 ended: 8 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_a2].time.completed: 1800000042000 | "«absent»"
+      .messages[msg_agree_a2].finish: "stop" | "«absent»"
+      .messages[msg_agree_a2].cost: 0.025 | "«absent»"
+  - 43:synthetic notice (+optional fields): 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0043]: {"id":"msg_agree_0043","metadata":{"source":"agreement-experiment"},"time":{"created":1800000043000},"text":"notice n0000001z","description":"synthetic notice","type":"synthetic"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 44:synthetic inbox item enqueued: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_n1]: {"id":"msg_agree_n1","time":{"created":1800000045000},"text":"inbox notice n0000002z","description":"queued notice","type":"synthetic"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 45:synthetic inbox item delivered: 6 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_n1].time.created: 1800000045000 | 1800000044000
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+      .pending[msg_agree_n1]: "«absent»" | {"id":"msg_agree_n1","sessionID":"ses_agree_0001","time":{"created":1800000044000},"type":"synthetic","payload":{"text":"inbox notice n0000002z","description":"queued notice"},"delivery":"steer"}
+  - 46:shell started (+optional fields): 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0046]: {"id":"msg_agree_0046","metadata":{"trace":"m-shell","background":true},"time":{"created":1800000046000,"completed":1800000047000},"type":"shell","shellID":"sh_agree_0001","command":"printf filler","status":"exited","exit":0,"output":{"output":"filler\n","cursor":7,"size":7,"truncated":false}} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 47:shell ended: 8 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0046].time.completed: 1800000047000 | "«absent»"
+      .messages[msg_agree_0046].status: "exited" | "running"
+      .messages[msg_agree_0046].exit: 0 | "«undefined»"
+  - 48:execution succeeded (+optional fields): 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048]: {"id":"msg_agree_0048","metadata":{"trace":"m-idle"},"time":{"created":1800000048000},"type":"idle","outcome":"succeeded"} | "«absent»"
+      .status: "idle" | "running"
+  no effect: 21:tool 1 called (+optional fields) | 23:tool 1 success (+optional fields) | 38:tool 2 failed (+optional fields)
+
+## swap neighbours (value differences in the final state)
+  - 1:agent selected <-> 2:model selected: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages.«order»: ["msg_agree_0001","msg_agree_0002","msg_agree_u1","msg_agree_a1","msg_agree_a2","msg_agree_0043","msg_agree_n1","msg_agree_0046","msg_agree_0048"] | ["msg_agree_0002","msg_agree_0001","msg_agree_u1","msg_agree_a1","msg_agree_a2","msg_agree_0043","msg_agree_n1","msg_agree_0046","msg_agree_0048"]
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 2:model selected <-> 3:user prompt enqueued: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 3:user prompt enqueued <-> 4:execution started: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 4:execution started <-> 5:user prompt delivered: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 5:user prompt delivered <-> 6:step 1 started (+optional fields): 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages.«order»: ["msg_agree_0001","msg_agree_0002","msg_agree_u1","msg_agree_a1","msg_agree_a2","msg_agree_0043","msg_agree_n1","msg_agree_0046","msg_agree_0048"] | ["msg_agree_0001","msg_agree_0002","msg_agree_a1","msg_agree_u1","msg_agree_a2","msg_agree_0043","msg_agree_n1","msg_agree_0046","msg_agree_0048"]
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 6:step 1 started (+optional fields) <-> 7:step 1 first token: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].time.firstToken: 1800000007000 | "«absent»"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 7:step 1 first token <-> 8:reasoning started (+optional fields): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 8:reasoning started (+optional fields) <-> 9:reasoning delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 9:reasoning delta 1 <-> 10:reasoning delta 2: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 10:reasoning delta 2 <-> 11:reasoning ended (+optional fields): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 11:reasoning ended (+optional fields) <-> 12:text block 1 started: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 12:text block 1 started <-> 13:text 1 delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 13:text 1 delta 1 <-> 14:text 1 delta 2: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 14:text 1 delta 2 <-> 15:text 1 delta 3: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 15:text 1 delta 3 <-> 16:text block 1 ended (+optional fields): 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "s0000001z s0000002z s0000003zs0000003z"
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 16:text block 1 ended (+optional fields) <-> 17:tool 1 input started: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 17:tool 1 input started <-> 18:tool 1 input delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 18:tool 1 input delta 1 <-> 19:tool 1 input delta 2: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 19:tool 1 input delta 2 <-> 20:tool 1 input ended: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 20:tool 1 input ended <-> 21:tool 1 called (+optional fields): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 21:tool 1 called (+optional fields) <-> 22:tool 1 progress: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 22:tool 1 progress <-> 23:tool 1 success (+optional fields): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 23:tool 1 success (+optional fields) <-> 24:text block 2 started: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 24:text block 2 started <-> 25:text 2 delta 1: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "s0000001z s0000002z s0000003zs0000004z "
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 25:text 2 delta 1 <-> 26:text 2 delta 2: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 26:text 2 delta 2 <-> 27:text block 2 ended: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].content[3:text].text: "s0000004z s0000005z" | "s0000004z s0000005zs0000005z"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 27:text block 2 ended <-> 28:step 1 streamed: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 28:step 1 streamed <-> 29:step 1 ended (+optional fields): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 29:step 1 ended (+optional fields) <-> 30:second prompt enqueued (queue): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 30:second prompt enqueued (queue) <-> 31:second prompt changed to steer: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 31:second prompt changed to steer <-> 32:second prompt cancelled: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 32:second prompt cancelled <-> 33:skill activated: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 33:skill activated <-> 34:step 2 started: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 34:step 2 started <-> 35:tool 2 input started: 12 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].type: "tool" | "text"
+      .messages[msg_agree_a2].content[0:call_agree_2].id: "call_agree_2" | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].name: "read" | "«absent»"
+  - 35:tool 2 input started <-> 36:tool 2 input ended: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 36:tool 2 input ended <-> 37:tool 2 called: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 37:tool 2 called <-> 38:tool 2 failed (+optional fields): 0 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001/message?limit=20&order=desc;GET /api/session/ses_agree_0001
+      
+  - 38:tool 2 failed (+optional fields) <-> 39:text block 3 started: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 39:text block 3 started <-> 40:text 3 delta 1: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 40:text 3 delta 1 <-> 41:text block 3 ended: 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_a2].content[1:text].text: "s0000006z s0000007z" | "s0000006z s0000007zs0000006z"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 41:text block 3 ended <-> 42:step 2 ended: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 42:step 2 ended <-> 43:synthetic notice (+optional fields): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 43:synthetic notice (+optional fields) <-> 44:synthetic inbox item enqueued: 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 44:synthetic inbox item enqueued <-> 45:synthetic inbox item delivered: 6 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_n1].time.created: 1800000045000 | 1800000044000
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+      .pending[msg_agree_n1]: "«absent»" | {"id":"msg_agree_n1","sessionID":"ses_agree_0001","time":{"created":1800000044000},"type":"synthetic","payload":{"text":"inbox notice n0000002z","description":"queued notice"},"delivery":"steer"}
+  - 45:synthetic inbox item delivered <-> 46:shell started (+optional fields): 5 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages.«order»: ["msg_agree_0001","msg_agree_0002","msg_agree_u1","msg_agree_a1","msg_agree_a2","msg_agree_0043","msg_agree_n1","msg_agree_0046","msg_agree_0048"] | ["msg_agree_0001","msg_agree_0002","msg_agree_u1","msg_agree_a1","msg_agree_a2","msg_agree_0043","msg_agree_0046","msg_agree_n1","msg_agree_0048"]
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  - 46:shell started (+optional fields) <-> 47:shell ended: 8 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0046].time.completed: 1800000047000 | "«absent»"
+      .messages[msg_agree_0046].status: "exited" | "running"
+      .messages[msg_agree_0046].exit: 0 | "«undefined»"
+  - 47:shell ended <-> 48:execution succeeded (+optional fields): 4 diffs refetch GET /api/session/ses_agree_0001/message/msg_agree_0002;GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].native: {"textID":"native-text"} | "«absent»"
+      .messages[msg_agree_a1].snapshot.files: ["filler-a.txt"] | "«absent»"
+      .messages[msg_agree_0033]: {"id":"msg_agree_0033","time":{"created":1800000033000},"type":"skill","skill":"skill_agree","name":"filler-skill","text":"skill text k0000001z"} | "«absent»"
+      .messages[msg_agree_0048].metadata: {"trace":"m-idle"} | "«absent»"
+  no effect: 1 of 47

@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For your review: the link under the TUI, and what is yours to decide</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>For your review: the link under the TUI, and what is yours to decide</h1>
+<p>You asked whether quiche with tokio-quiche and BBR v2 makes the queuing work on Linux and on a Mac, and what we have to add. This page answers that against the four things you said the link must do: be reliable, send the right thing first, switch session quickly, and stay responsive. Words used here are defined at the start of <a href="#glossary">section 2</a>.</p>
+
+<ex-callout title="The short answer" tone="tldr">
+<p><strong>You settled on stock tokio-quiche with BBR v2 on 6 December.</strong> The quinn results on this page are kept for comparison only.</p>
+<ul>
+<li><strong>Known:</strong> in the later setup, with a 256 KiB hand-over limit, stock tokio-quiche delivered all the history on the worse simulated link within 240 s in every run: 6 of 6 on the Mac, and 4 of 4 over loopback inside Fly Linux VMs.</li>
+<li><strong>Known:</strong> on that link its history was slower than quinn with BBR: median 80 against 53 s on the Mac, 110 against 55 s on Fly.</li>
+<li><strong>Not known:</strong> why. Our two test setups were built differently (section 2), so no test has separated the library from our own code.</li>
+<li><strong>Not known:</strong> whether it is fast enough. Every link was simulated, almost no run passed its own timing check, and no targets are set. On switching and live text neither library was ahead everywhere (sections 5 and 6).</li>
+<li><strong>What we add is the same on any library:</strong> our daemon decides what is handed over, shares the link between sessions and devices, and keeps room for what you are looking at, including history you scroll to.</li>
+</ul>
+</ex-callout>
+
+<ex-callout id="asks" title="Decisions needed from you" tone="decision">
+<p><strong>These block M3 stage 2:</strong></p>
+<ol>
+<li><a href="#dec-big-item">An item bigger than the credit (your D22)</a>: stage bytes as they arrive, reserve room for one whole frame, lower D22's limit, or send it in checked chunks (the verifier's fourth option).</li>
+<li><a href="#dec-bar">The bar</a>: the delays the Mac-to-Mac path must meet for live text, a switch, a page you scroll to, and catch-up. It has to be set before stage 2's performance is accepted.</li>
+</ol>
+<p><strong>Answered:</strong> <a href="#dec-agreed-path">M3's path</a> is Mac to Mac on your own network (you, 6 December).</p>
+<p><strong>These can wait for M4 or later:</strong> <a href="#dec-receipt">where a request's receipt is kept</a>; <a href="#dec-saved-first">saved before confirmed (D28)</a>; <a href="#dec-store-down">a store that cannot be written</a>; <a href="#dec-crash-extra">extra text after a crash</a>; <a href="#dec-m4-history">where M4's kept history starts</a>; <a href="#dec-no-route">no direct route</a>.</p>
+<p><strong>Mine to propose, as you said on 6 December:</strong> <a href="#dec-typing">sending a prompt in M3</a> and <a href="#dec-hardening">where the hardening steps go</a>. Any change from a watch-only M3 still changes the map.</p>
+</ex-callout>
+
+<h2 id="goals">1 · What the link has to do</h2>
+<p>The four goals below are yours. Each card says what the goal means at the TUI, how the tests measured it, and what they showed.</p>
+<ex-mermaid id="d-system" label="The system the tests stand in for. Text flows from the agents down to the screen through one QUIC connection per device and machine. Green: our code. Blue: the QUIC library. Amber: the link, which is thin and loses packets. Teal: OpenCode's TUI, which we do not change"><script type="text/plain">
+flowchart TB
+  subgraph machine["ON THE MACHINE"]
+    direction TB
+    ag["AGENTS<br/>write the text"]
+    ro["ROUTER<br/>the only writer of a session"]
+    da["OUR DAEMON<br/>decides what is handed over, and how much"]
+    li["QUIC LIBRARY: stock tokio-quiche<br/>orders the work it was handed and sets the sending speed;<br/>how packets are spaced depends on the platform"]
+    ag --> ro --> da --> li
+  end
+  ln["THE LINK<br/>thin, slow, lossy"]
+  subgraph device["ON THE DEVICE"]
+    direction TB
+    gw["GATEWAY<br/>tells the daemon what is on screen<br/>and how much more it can take"]
+    tui["OPENCODE TUI<br/>unchanged"]
+    gw --> tui
+  end
+  li --> ln --> gw
+  class ag,ro,da,gw slot6
+  class li slot1
+  class ln slot2
+  class tui slot3
+</script></ex-mermaid>
+<ex-grid cols="2" data-width="canvas">
+  <ex-card id="g-reliable" title="Reliable" tone="note" icon="shield-check" series="1" tag="Goal 1">
+    <p><strong>At the TUI:</strong> nothing is lost. After the link drops and returns, the session catches up fully.</p>
+    <p><strong>Measured as:</strong> did all the history arrive, and how long it took after the link came back.</p>
+    <p><strong>Result:</strong> in the later setup, stock quiche delivered all the history on the worse link in 6 of 6 runs on the Mac and 4 of 4 on Fly, as quinn did. quinn with BBR took less time, in a setup built differently (section 2).</p>
+  </ex-card>
+  <ex-card id="g-order" title="The right thing first" tone="note" icon="stack" series="2" tag="Goal 2">
+    <p><strong>At the TUI:</strong> what you are looking at goes first: live text on screen, and history you have scrolled to (you said on 6 December that this counts as on screen). Then what is only visible, then history nobody is looking at.</p>
+    <p><strong>Measured as:</strong> after the view changes, which bytes leave next.</p>
+    <p><strong>Result:</strong> in a probe on raw quiche with Cubic, quiche sent the newly preferred stream first. On quinn, raising a stream that already had data queued left the old order. On either one, our daemon has to do the deciding.</p>
+  </ex-card>
+  <ex-card id="g-switch" title="Fast switching" tone="note" icon="path" series="3" tag="Goal 3">
+    <p><strong>At the TUI:</strong> you switch to another session and its text appears.</p>
+    <p><strong>Measured as:</strong> from the click until the device receives text made after the daemon applied the switch. Painting it on screen comes after and was not measured.</p>
+    <p><strong>Result:</strong> stock quiche had the lower median on the Mac, quinn with BBR on Fly. A few runs each, none passing its timing check.</p>
+  </ex-card>
+  <ex-card id="g-live" title="Responsive" tone="note" icon="clock" series="4" tag="Goal 4">
+    <p><strong>At the TUI:</strong> the text of the session you are watching keeps up with the agent, even while history is being sent.</p>
+    <p><strong>Measured as:</strong> the delay that 99 in 100 pieces of live text stayed within. That is the tail a person notices.</p>
+    <p><strong>Result:</strong> neither library ahead everywhere; one result reversed in the next round. Two settings of ours moved it: the hand-over limit, and what the daemon believes the link's rate is.</p>
+  </ex-card>
+</ex-grid>
+
+<h2 id="test">2 · How the tests worked, and how far to trust them</h2>
+<ex-markdown id="glossary" label="Words used on this page, one line each"><script type="text/markdown">
+| Word | What it means here |
+|---|---|
+| **Congestion controller** | The part of the transport library that decides how fast to send |
+| **BBR v2** | The congestion controller we use in quiche: it estimates the link's rate and round-trip time and uses them to set how fast it sends |
+| **Cubic** | An older congestion controller that slows down when packets are lost; quinn's default |
+| **Pacing** | Spacing packets out in time instead of sending them in a clump |
+| **Hand-over limit** | Our cap on background data the daemon has handed to the library and the device has not yet confirmed |
+| **Credit and staging** | Credit: how many bytes a machine may hand a device before the device reports them. Staging: the device holds received bytes until an item is whole. In the Gateway design, credit comes back only for what is staged; whether by bytes or by whole frames is your D22 decision (section 9) |
+| **Stock tokio-quiche, raw quiche** | Stock: Cloudflare's quiche driven by its tokio-quiche wrapper, unmodified, the setup you settled on. Raw: quiche driven by a sending loop of our own, used in some tests only |
+| **Probe** | A short test program that checks one behaviour, such as which bytes leave first; it does not time what a person sees |
+| **Fly** | Your Fly.io account, where the Linux tests ran in small throwaway VMs |
+| **M3, M4** | M3: the first milestone, the TUI watching a real turn, Mac to Mac on your network. M4: the TUI drives sessions and history is kept across a restart |
+| **The Lead, the design partner, the verifier** | The Lead: me, the agent writing this page. The design partner: a separate agent at its highest effort that checks my work. The verifier: a Gemini model that checked this page on 6 December |
+</script></ex-markdown>
+<p><strong>The workload in every main run:</strong> six made-up sessions on one connection. When the link returns, each has 500,000 bytes of history and a made-up 100,000-byte catch-up range. The tests did not measure how much live text the outage itself lost.</p>
+<ex-grid cols="3" data-width="canvas">
+  <ex-stat value="3.0 MB" label="History to deliver" note="six sessions, 500,000 bytes each"></ex-stat>
+  <ex-stat value="0.6 MB" label="Catch-up to deliver" note="six sessions, a made-up 100,000 bytes each"></ex-stat>
+  <ex-stat value="47 a second" label="Live text pieces in the switched-to session" note="23 bytes each; the first session on screen sends 363 of 5 bytes"></ex-stat>
+</ex-grid>
+<p>Four of the six sessions write live text. None is made during the outage, and it stops 20 s after the link returns. Rates are from the stock quiche test program of round 19; the quinn program sent the same history and catch-up.</p>
+<ex-mermaid id="d-run" label="One test run, simplified. The switch comes a quarter of a second after the link returns, while history is being sent. The four measurements are marked"><script type="text/plain">
+sequenceDiagram
+  participant P as Person at the TUI
+  participant D as Device
+  participant L as Simulated link
+  participant M as Machine
+  M->>D: live text of four sessions
+  Note over L: 4 s in, the link goes down for 5 s
+  Note over L: the link returns
+  Note over M: 0.6 MB of catch-up and 3.0 MB of history are now ready to send
+  P->>D: 250 ms later, switches to another session
+  D->>M: this session is on screen now
+  Note over P,M: MEASURE 1: click until the daemon applies the switch
+  M->>D: first text made after the switch was applied
+  Note over P,M: MEASURE 2: click until that text is received
+  M->>D: live text of the switched-to session
+  Note over D,M: MEASURE 3: delay 99 in 100 of its pieces stayed within, from the click until 20 s after the link returned
+  M->>D: the last piece of history
+  Note over D,M: MEASURE 4: link's return until the last checked piece of history
+</script></ex-mermaid>
+<ex-grid cols="2" data-width="canvas">
+  <ex-card title="The phone link" tone="note" icon="globe">
+    <p>256 KiB a second, 150 ms each way, and 5% of packets lost in bursts. My stand-in for an ordinary day on a phone.</p>
+  </ex-card>
+  <ex-card title="The worse link" tone="note" icon="globe">
+    <p>128 KiB a second, 230 ms each way, and 14% of packets lost in bursts. My guess at a bad day. You have not named one, so this is not a target.</p>
+  </ex-card>
+</ex-grid>
+<p>Three setups appear in the main charts: <strong>stock quiche</strong> (stock tokio-quiche with BBR v2), <strong>quinn with BBR</strong> (quinn's own BBR, which its source marks experimental), and <strong>quinn with Cubic</strong>. The stock quiche and quinn setups differ in more than the library:</p>
+<ex-markdown id="t-setups" label="How the two test setups differed, from the round 19 test programs. Checked by the design partner (round 42)"><script type="text/markdown">
+| | Stock quiche setup | quinn setup |
+|---|---|---|
+| **Our caps on background data** | 256 KiB shared, plus **16 KiB per history or catch-up stream**; only the catch-up of the session in focus got 64 KiB. The 256 KiB ceiling was never reached in the sampled runs of rounds 18 and 19: the most held was 176 KiB | No cap on bytes handed over and not yet staged. Its send window was sized from the rate (below), and lower classes got 8 KiB less of it |
+| **Order of history** | All history ready at once when the link returns, taken in turns across streams | One writer; history mostly sent one stream after another |
+| **Told the link's rate** | No | Yes, in the main charts. Its send window was sized from it: about 75 KiB on the worse link |
+| **Starting window** | 10 packets, quiche's default | 240,000 bytes, quinn BBR's default (Cubic: 12,000) |
+| **Live text** | Outside our caps | Outside our caps, but inside the send window |
+</script></ex-markdown>
+<p>So the history gap mixes the library with how we built each test. The gap is not obviously ours either:</p>
+<ul>
+<li><strong>Our side:</strong> the 16 KiB cap is the design partner's most plausible cause in our code.</li>
+<li><strong>quiche's side:</strong> in round 18 on the Mac worse link, quiche's own congestion window was smaller than what our code had handed over in 93 to 98 of every 100 sampled seconds after the link returned (<a href="../2026-11-daemon-gateway-tui/quiche-lossy-link-history.html">the lossy-link page</a>). That points to quiche's window as the tighter limit for most of each run. It is not proof: our cap can still bind near the end.</li>
+<li><strong>Round 20</strong> has now compared runs with and without the 16 KiB cap. Its runs have not passed their own timing check, and its results are not on this page.</li>
+</ul>
+<ex-callout title="How far to trust the numbers" tone="risk">
+<ul>
+<li><strong>Every link is simulated.</strong> No real phone, no real Router, no two machines. Each Linux run was inside one Fly VM, two VMs in all.</li>
+<li><strong>The numbers show direction and do not rank.</strong> The main timed runs check that the machine's own timers fired on time. Few passed, on a busy Mac and on a small VM.</li>
+<li><strong>Each bar is the middle of a few runs:</strong> six on the Mac and four on Fly.</li>
+<li><strong>Fly was tested on the worse link only</strong> in the latest round.</li>
+<li><strong>Switching is measured at the device, not at the screen.</strong> Painting a checked view comes after, and was not measured.</li>
+</ul>
+</ex-callout>
+
+<h2 id="reliable">3 · Goal 1: reliable</h2>
+<p><strong>What we found:</strong> in the later setup stock quiche delivered all the history on the worse link in 6 of 6 runs on the Mac and 4 of 4 on Fly. quinn with BBR took less time. Why quiche is slower there is not known.</p>
+<ex-mermaid id="c-finished" label="Share of runs on the worse link that delivered all the history before the time limit. 64K is the first setup: a 64 KiB hand-over limit and about two minutes. 256K is the later setup: 256 KiB and four minutes. Mac: 10 runs at 64K and 6 at 256K. Fly: 2 and 4. The 64K and 256K limits apply to stock quiche. quinn with BBR finished every run in both setups"><script type="text/plain">
+xychart-beta
+  title "Worse link: percent of runs that delivered all the history"
+  x-axis ["Mac quiche 64K", "Mac quiche 256K", "Fly quiche 64K", "Fly quiche 256K", "Mac quinn BBR", "Fly quinn BBR"]
+  y-axis "percent" 0 --> 100
+  bar "percent finished" [60, 100, 0, 100, 100, 100]
+</script></ex-mermaid>
+<p>The two setups differ in several things at once: the limit, the time allowed and the pattern of loss. So the chart does not say which change made the difference.</p>
+<ul>
+<li><strong>The earlier listening limit:</strong> older test programs passed the receiver an 85 s limit. quinn's receiver applied it after the end message, within the outer time limit; stock quiche's does not read it.</li>
+<li><strong>Longer reruns:</strong> in round 10, four longer stock quiche runs at 64 KiB on the Mac all finished, including a loss pattern that had missed in the paired runs. One of the four was a control that kept the receiver running 1.5 s after it closed.</li>
+</ul>
+<ex-mermaid id="c-history" label="Blue: stock quiche. Amber: quinn with BBR. Teal: quinn with Cubic. Seconds to deliver all the history after the link came back. Lower is better. The middle of six runs on the Mac and four on Fly. Stock quiche at a 256 KiB hand-over limit with 16 KiB per stream; quinn was told the link's rate"><script type="text/plain">
+xychart-beta
+  title "Seconds to deliver all the history"
+  x-axis ["Mac phone link", "Mac worse link", "Fly worse link"]
+  y-axis "seconds" 0 --> 160
+  bar "quiche" [25.0, 79.9, 109.9]
+  bar "BBR" [24.6, 53.4, 54.6]
+  bar "Cubic" [50.6, 147.9, 145.5]
+</script></ex-mermaid>
+<ul>
+<li><strong>On the phone link the two were close:</strong> 25.0 against 24.6 seconds.</li>
+<li><strong>On the worse link quinn with BBR took less time:</strong> about 53 seconds against 80 on the Mac, and 55 against 110 on Fly.</li>
+<li><strong>quinn with its default, Cubic, took longer than stock quiche</strong> in every one of these three conditions.</li>
+<li><strong>Live text was not lost.</strong> In all 12 Fly runs every piece of live text counted after the switch arrived.</li>
+</ul>
+<ex-mermaid id="c-recover" label="After a 10 second loss of link, milliseconds until the session was useful again. Reused: the same connection carried on. From an earlier simulation on an injected clock, not real sockets, with its own simulated link: not the phone or worse link above, so these times cannot be set beside theirs. Lower is better"><script type="text/plain">
+xychart-beta
+  title "After a 10 s outage: milliseconds until useful again"
+  x-axis ["quinn reused", "quiche reused", "new connection"]
+  y-axis "milliseconds" 0 --> 11000
+  bar "milliseconds" [10967, 462, 100]
+</script></ex-mermaid>
+<p>In this simulated outage a new connection was the fastest way back. The design tries one beside the old connection when the route changes or nothing is moving (Gateway, section 5.3). A real phone changing network has not been tested.</p>
+<details>
+<summary>Why quiche is slower on the lossy link: what we tried, and what we do not know</summary>
+<ul>
+<li><strong>Small clumps were not enough.</strong> On Fly in the first setup, with groups of only 4 to 6 packets, quiche still did not finish. That does not clear spacing as part of the cause.</li>
+<li><strong>Not fixed by a sending loop of our own.</strong> Four versions with different timers all trailed quinn.</li>
+<li><strong>A hidden setting inside quiche's BBR v2 changed the result in a diagnostic.</strong> On our own sending loop on raw quiche, at a 256 KiB limit with a 120 s time limit, 6 of 6 runs finished in 48 to 59 seconds with the setting changed, against 1 of 6 with the default. It sits behind an experimental switch that tokio-quiche does not pass on, so we cannot ship with it, and the runs do not prove that setting was what acted.</li>
+<li><strong>What we would do:</strong> ask upstream for supported guidance. We do not depend on the hidden switch.</li>
+</ul>
+<p>Detail: <a href="../2026-11-daemon-gateway-tui/quiche-lossy-link-history.html">the lossy-link page</a> and <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html#results-why">Gateway, section 7.3</a>.</p>
+</details>
+
+<h2 id="order">4 · Goal 2: the right thing first</h2>
+<p><strong>What we found:</strong> the ordering that matters is decided by our daemon before the library sees the data. The libraries differ in what they do with data they already hold, and neither can recall what is already on its way.</p>
+<ex-mermaid id="d-lanes" label="Who decides what. Our daemon sorts work into lanes by what the device says you are looking at, and hands over a bounded amount. History you have scrolled to counts as on screen. The library only orders what it was handed"><script type="text/plain">
+flowchart TB
+  dev["DEVICE<br/>says what is on screen and what is visible"]
+  subgraph ours["OUR DAEMON: THE LANES, FIRST TO LAST"]
+    direction LR
+    l1["1 · control<br/>and repair"]
+    l2["2 · on screen<br/>including history<br/>you scrolled to"]
+    l3["3 · visible"]
+    l4["4 · background<br/>history nobody<br/>is looking at"]
+    l1 --> l2 --> l3 --> l4
+  end
+  lim["HAND-OVER LIMIT<br/>only so much is given to the library at a time,<br/>so a change of view still has something to reorder"]
+  lib["QUIC LIBRARY<br/>sends what it holds by stream rank"]
+  way["ON ITS WAY<br/>nothing can call this back"]
+  dev --> ours
+  ours --> lim --> lib --> way
+  class dev,l1,l2,l3,l4,lim slot6
+  class lib slot1
+  class way slot5
+</script></ex-mermaid>
+<ex-grid cols="2" data-width="canvas">
+  <ex-card title="quiche" tone="note" icon="stack">
+    <p>In a probe on raw quiche with Cubic, after the view changed, quiche sent the newly preferred stream first.</p>
+    <p><strong>Not shown:</strong> that this becomes a shorter delay at the screen.</p>
+  </ex-card>
+  <ex-card title="quinn (comparison)" tone="note" icon="stack">
+    <p>Raising the rank of a stream that already had data queued did nothing in the probe: the same 96 KiB of other work went first.</p>
+    <p>Lowering the stream that was in the way let the next stream through after about 1.4 KiB, in the probe with quinn's fairness on.</p>
+  </ex-card>
+</ex-grid>
+<ex-mermaid id="c-fair" label="Twenty made-up sessions on quinn for three seconds: KiB delivered to a session with ten streams and to a session with one. Left pair: the daemon's cap is set per stream, three runs; the ten-stream session got about ten times as much. Right pair: a cap per session with rotation, pooling two such policies (named above and both in the run files), three runs each, six in all; every session got 36 to 37 KiB. Spare Mac, real loopback sockets"><script type="text/plain">
+xychart-beta
+  title "KiB delivered to one session in three seconds"
+  x-axis ["per stream: ten", "per stream: one", "per session: ten", "per session: one"]
+  y-axis "KiB" 0 --> 280
+  bar "KiB" [254.5, 25.0, 36.8, 36.5]
+</script></ex-mermaid>
+<ul>
+<li><strong>Fairness between sessions is ours.</strong> quinn takes turns between streams, not sessions. With our cap set per stream, a session with ten streams got about ten times what a session with one stream got.</li>
+<li><strong>Room is separate from rank.</strong> On quinn, when the send window was full, a 128-byte write was blocked at every rank until an acknowledgement arrived. Our daemon has to keep room free for what you are looking at.</li>
+</ul>
+
+<h2 id="switch">5 · Goal 3: fast switching</h2>
+<p><strong>What we found:</strong> by the corrected measure, stock quiche had the lower median on the Mac and quinn with BBR on Fly. On the worse link much of the wait is the switch message reaching the daemon.</p>
+<ex-callout title="The earlier chart here measured the wrong thing" tone="risk">
+<p>It timed the first text of the session made after the click. That session was already streaming, so in most runs some of that text was made before the daemon had applied the switch. The verifier found this; the design partner confirmed it and recomputed the times from the raw events, counting only text made after the daemon applied the switch. Those are the numbers below. The partner has since recomputed quinn with Cubic too: it is in the first chart only. The second chart shows stock quiche and quinn with BBR.</p>
+</ex-callout>
+
+<ex-mermaid id="c-switch" label="Blue: stock quiche. Amber: quinn with BBR, told the link's rate. Teal: quinn with Cubic, told the rate. Milliseconds from the click until the device received text made after the daemon applied the switch. The design partner's recomputation from the raw events. Middle of six runs on the Mac and four on Fly; no run passed its timing check. Lower is better"><script type="text/plain">
+xychart-beta
+  title "Click to new text received (ms)"
+  x-axis ["Mac phone link", "Mac worse link", "Fly worse link"]
+  y-axis "milliseconds" 0 --> 3000
+  bar "quiche" [582, 1409, 1515]
+  bar "BBR" [777, 1841, 1290]
+  bar "Cubic" [1302, 2889, 2324]
+</script></ex-mermaid>
+<ex-mermaid id="c-apply" label="The first part of that wait: milliseconds from the click until the daemon applied the switch. Blue: stock quiche. Amber: quinn with BBR. Mac figures from the verifier, Fly from the design partner. Same runs and setups as the chart above; quinn with Cubic is not shown here"><script type="text/plain">
+xychart-beta
+  title "Click to switch applied (ms)"
+  x-axis ["Mac phone link", "Mac worse link", "Fly worse link"]
+  y-axis "milliseconds" 0 --> 2000
+  bar "quiche" [279, 1022, 557]
+  bar "BBR" [406, 971, 759]
+</script></ex-mermaid>
+
+<ul>
+<li><strong>Mac:</strong> stock quiche had the lower median on both links (582 against 777 ms on the phone link, 1,409 against 1,841 ms on the worse link).</li>
+<li><strong>Fly, worse link:</strong> quinn with BBR had the lower median (1,290 against 1,515 ms), though stock quiche's switch message reached the daemon sooner (557 against 759 ms).</li>
+<li><strong>quinn with Cubic</strong> had the highest median in all three: 1,302 and 2,889 ms on the Mac, 2,324 ms on Fly.</li>
+<li><strong>Caught up</strong> (a stand-in: from the click until the switched-to session's catch-up had arrived), Mac. Phone link: quinn with BBR lower, 1.43 against 2.32 s. Worse link: stock quiche lower, 6.43 against 12.60 s. Runs varied widely.</li>
+<li><strong>Not measured:</strong> text painted on the screen; and a page you scrolled to, which you said on 6 December must come as promptly as live text.</li>
+</ul>
+<ex-mermaid id="c-two" label="Two devices on one daemon, on quinn: milliseconds from a switch to first new text on the first device. This round already counted only text made after the switch was applied. Middle of three runs each; none of 31 runs passed its timing check. Spare Mac, a 128 KiB a second link with no added random loss"><script type="text/plain">
+xychart-beta
+  title "Switch to new text while another device catches up (ms)"
+  x-axis ["alone", "2nd device busy", "busy plus limit"]
+  y-axis "milliseconds" 0 --> 260
+  bar "milliseconds" [71, 237, 72]
+</script></ex-mermaid>
+<ul>
+<li><strong>One device's catch-up slowed another device's switch</strong> from about 70 to about 237 ms.</li>
+<li><strong>A limit on history across the whole daemon put it back</strong> to about 72 ms. The price: that history took 4.7 seconds in place of 3.6.</li>
+<li><strong>Applying a switch is not showing it.</strong> In a fast A, B, A, C sequence all 24 switches were applied in order, and only 3 of the 18 in-between ones delivered their new text before the next click. The design has to say what the screen shows meanwhile.</li>
+</ul>
+
+<h2 id="live">6 · Goal 4: responsive</h2>
+<p><strong>What we found:</strong> neither library is ahead. On the phone link the result reversed between two rounds run with the same simulator settings. Two settings of ours moved live text: how much the daemon hands over at once, and what it believes the link's rate is.</p>
+<ex-mermaid id="c-live" label="Round 18 on the Mac, run 3 on Fly. Blue: stock quiche. Amber: quinn with BBR. Teal: quinn with Cubic. The delay that 99 in 100 pieces of the switched-to session's live text stayed within, from the click until 20 s after the link returned, in milliseconds. Lower is better. The middle of six runs on the Mac and four on Fly. quinn was told the link's rate"><script type="text/plain">
+xychart-beta
+  title "Live text: delay 99 in 100 pieces stayed within (ms)"
+  x-axis ["Mac phone link", "Mac worse link", "Fly worse link"]
+  y-axis "milliseconds" 0 --> 3000
+  bar "quiche" [962, 1663, 2055]
+  bar "BBR" [790, 1880, 1930]
+  bar "Cubic" [1116, 2849, 1985]
+</script></ex-mermaid>
+<ul>
+<li><strong>Mac, phone link: reversed.</strong> In round 18 quinn with BBR had the lower median (790 against 962 ms). In round 19, with the same simulator settings, stock quiche did (803 against 876 ms for quinn told the rate). The same settings do not guarantee the same packets were lost.</li>
+<li><strong>Mac, worse link:</strong> stock quiche had the lower median in both rounds (1,663 against 1,880 ms; then 1,542 against 1,699 ms).</li>
+<li><strong>Fly, worse link:</strong> the three medians were between 1.93 and 2.06 seconds.</li>
+</ul>
+<h3 id="live-rate">What quinn was told about the link</h3>
+<p>In the main charts above, quinn's setup was told the link's true rate. A real daemon needs an estimate, or another way to bound what it hands over. Round 19 on the Mac compared a told rate with a measured one.</p>
+<ex-grid cols="2" data-width="canvas">
+<ex-mermaid id="c-hint-live" label="quinn with BBR: the delay that 99 in 100 pieces of live text stayed within, with the link's rate told and with it measured from the device's reports. Middle of six runs, Mac, round 19"><script type="text/plain">
+xychart-beta
+  title "Live text delay (ms): told against measured"
+  x-axis ["phone told", "phone measured", "worse told", "worse measured"]
+  y-axis "milliseconds" 0 --> 4000
+  bar "milliseconds" [876, 1190, 1699, 3767]
+</script></ex-mermaid>
+<ex-mermaid id="c-hint-hist" label="The same runs: seconds to deliver all the history. Measuring the rate made history faster and live text later"><script type="text/plain">
+xychart-beta
+  title "History (seconds): told against measured"
+  x-axis ["phone told", "phone measured", "worse told", "worse measured"]
+  y-axis "seconds" 0 --> 60
+  bar "seconds" [24.5, 21.1, 55.8, 42.2]
+</script></ex-mermaid>
+</ex-grid>
+<ul>
+<li><strong>The rate is a dial between history and live text.</strong> Our way of measuring it came out at nearly twice the true rate at the median, after the link returned. A larger rate meant a larger send window, so history finished sooner and live text waited longer. On the worse link the median count of packets dropped at the link's queue was about 1,200 with the measured rate and zero with the told rate.</li>
+<li><strong>Told half the true rate</strong> (three runs a link): history took about 1.3 times as long on the phone link and 1.25 times on the worse link, and the delay 99 in 100 pieces of live text stayed within was the same or slightly lower.</li>
+<li><strong>Against quinn measuring the rate, stock quiche had the lower median for live text on both links.</strong> quinn finished history sooner on all 12 runs.</li>
+<li><strong>This part is ours:</strong> a more careful way of measuring the rate, or a separate cap on history. Neither has been tested in this comparison.</li>
+<li><strong>The hand-over limit is the same kind of dial.</strong> On our own sending loop on raw quiche, on the phone link, widening it from 64 to 256 KiB made history faster on all three runs and live text's delay worse on all three.</li>
+</ul>
+
+<h2 id="platforms">7 · Mac and Linux</h2>
+<p><strong>What we found:</strong> the platforms differ in who spaces the packets out in time. Spacing them out did not close quiche's gap to quinn on the worse link.</p>
+<ex-mermaid id="d-platform" label="Who spaces the packets when the library is quiche. On Linux, on a route that supports it, stock tokio-quiche can stamp batches with send times for the kernel. On a Mac the stock wrapper does not enforce quiche's send times, unless we write the sending loop ourselves"><script type="text/plain">
+flowchart TB
+  q["QUICHE<br/>says when each packet may leave"]
+  subgraph lin["LINUX"]
+    direction TB
+    a1["on a route that supports it,<br/>stock tokio-quiche can stamp<br/>batches with send times"]
+    a2["the kernel can hold each packet<br/>until that time, on a route<br/>that supports it"]
+    a1 --> a2
+  end
+  subgraph mac["MAC"]
+    direction TB
+    b1["stock tokio-quiche does not<br/>enforce quiche's send times"]
+    b2["packets can leave in a clump"]
+    b3["OR a sending loop of our own<br/>that waits for each time"]
+    b1 --> b2
+    b1 -.- b3
+  end
+  q --> lin
+  q --> mac
+  class q slot1
+  class a1,a2 slot6
+  class b1,b2 slot2
+  class b3 slot5
+</script></ex-mermaid>
+<ex-mermaid id="c-clump" label="The largest group of packets entering the simulated link within one millisecond, on the phone link, from the first rounds at a 64 KiB hand-over limit. Mac own loop: our loop on Tokio's timer. Fly pacing off: stock quiche with the wrapper's pacing off. Lower is smoother"><script type="text/plain">
+xychart-beta
+  title "Largest clump in one millisecond (packets)"
+  x-axis ["Mac quinn", "Mac quiche", "Mac own loop", "Fly quiche", "Fly pacing off"]
+  y-axis "packets" 0 --> 60
+  bar "packets" [35, 52, 4, 9, 51]
+</script></ex-mermaid>
+<ul>
+<li><strong>Linux:</strong> on Fly, with the kernel's fair-queue in place, the largest clump on the phone link was 9 packets with the wrapper's pacing on and 51 with it off.</li>
+<li><strong>Mac:</strong> a sending loop of our own, on Tokio's timer, cut the largest clump from 52 to 4. It did not deliver history more reliably, and the version that waits for each send time showed a switched session's text later by the earlier measure. Neither the design partner's position nor mine now includes it.</li>
+<li><strong>In Mac round 18 the clumps were smaller:</strong> 7 to 8 packets for stock quiche and 19 to 32 for quinn with BBR.</li>
+<li><strong>Stock quiche's history was slower on Fly than on the Mac</strong> on each of the same four runs. The cause is open.</li>
+</ul>
+<h2 id="library">8 · The library under the link: what it gives us, what it costs, and how it works</h2>
+<p>The library is the QUIC code that turns what our daemon hands it into packets: it ranks the data it was handed, decides how fast to send, and says when each packet may leave. Whether those times are kept depends on the sending path (section 7). Whichever library carries the link, our daemon still decides what is eligible and how much to hand over, and the device still grants bytes and pays them back only for what it has staged (by bytes or by whole frames: your D22 decision, section 9).</p>
+<p>You settled on stock tokio-quiche with BBR v2 on 6 December. The quinn and noq columns below are for comparison only. Two constraints are fixed: OpenCode's TUI stays unchanged, with plugins as the only addition; and there are no forks of quiche, tokio-quiche or quinn, only their public interfaces.</p>
+<p>The numbers below are the ones charted in sections 3 to 7, with the same limits: simulated links, and almost no run passed its own timing check, so they show direction and do not rank. Switching times use the corrected measure from section 5.</p>
+
+<h3 id="lib-score">The candidates against your four goals</h3>
+<ex-markdown id="lib-scorecard" label="Each candidate against the four goals, from the charts in sections 3 to 6. Each cell names its measure. Mac figures are the middle of six runs, Fly of four; quinn was told the link's rate"><script type="text/markdown">
+| Goal and measure | Stock tokio-quiche, BBR v2 (settled) | quinn with BBR (comparison only) | quinn with Cubic (comparison only) |
+|---|---|---|---|
+| **Reliable:** runs that delivered all the history on the worse link within 240 s | 6 of 6 on the Mac, 4 of 4 on Fly, at a 256 KiB shared limit and 16 KiB per stream (64 KiB for the catch-up of the session in focus) | 6 of 6 on the Mac, 4 of 4 on Fly, with no cap per stream | 6 of 6 on the Mac, 4 of 4 on Fly |
+| **History time:** median seconds on the worse link | 80 s on the Mac, 110 s on Fly | 53 s on the Mac, 55 s on Fly | 148 s on the Mac, 145 s on Fly |
+| **The right thing first:** which bytes left first after a change of rank, in a probe | In a probe on raw quiche with Cubic, not the stock setup: the first packet carried only the newly preferred stream | Not probed separately | In a probe, raising a queued stream left the old order |
+| **Switching:** median ms from the click to receipt of text made after the daemon applied the switch (the design partner's recomputation) | Mac: 582 (phone link), 1,409 (worse link). Fly: 1,515 | Mac: 777 and 1,841. Fly: 1,290 | Mac: 1,302 and 2,889. Fly: 2,324 |
+| **Live text:** median ms that 99 in 100 pieces stayed within | Mac phone link: 962 in round 18, 803 in round 19. Mac worse link: 1,663. Fly: 2,055 | Mac phone link: 790 in round 18, 876 in round 19. Mac worse link: 1,880. Fly: 1,930 | Mac phone link: 1,116. Mac worse link: 2,849. Fly: 1,985 |
+| **What we own on top** | Ordering and limits in the daemon, the device's grants and staged credit, and fairness across sessions and devices. Stock tokio-quiche supplies the sending loop. On Linux, pacing depends on the route, so the daemon must tell which route it has (section 7) | The same ordering, limits, grants, credit and fairness | The same as quinn with BBR |
+| **Maintenance of the controller** | Not yet researched | Marked experimental in the source of the quinn version we pinned. A research helper reports that its maintainers advised Cubic | quinn's default, which its maintainers advised (same report) |
+| **Build and platform work** (TLS library, iPhone builds, signing) | Not yet researched | Not yet researched | Not yet researched |
+</script></ex-markdown>
+<h3 id="lib-who">Who does what</h3>
+<p>Green is ours, amber is the library's, blue is the device. The dotted arrow closes the loop: the device pays credit back only for what it has staged.</p>
+<ex-mermaid id="lib-roles" label="Who does what on the way out of the daemon: our daemon decides what is eligible and how much is handed over; the library ranks what it was handed, decides how fast to send and says when each packet may leave; the sending path and the link carry it to the device"><script type="text/plain">
+flowchart TB
+  dev["DEVICE<br/>says what is on screen<br/>grants bytes, reports what it staged"]
+  adm["OUR DAEMON: ADMISSION<br/>decides what is eligible and in what order<br/>hands over no more than the grant<br/>and the hand-over limit"]
+  subgraph lib["THE LIBRARY"]
+    direction TB
+    ord["RANKING<br/>ranks the data it was handed"]
+    cc["CONGESTION CONTROLLER<br/>decides how fast to send"]
+    pace["PACING<br/>says when each packet may leave"]
+    ord --> cc --> pace
+  end
+  os["THE SENDING PATH<br/>keeps to those times or not;<br/>on Linux the kernel's queue can hold<br/>a stamped packet until its time"]
+  link["THE LINK<br/>bytes in flight; nothing can recall these"]
+  dev -->|"focus, grants"| adm
+  adm -->|"a bounded amount"| ord
+  pace --> os --> link --> dev
+  dev -.->|"credit paid back for what is staged"| adm
+  class dev slot1
+  class adm slot6
+  class ord,cc,pace slot2
+  class os slot4
+  class link slot3
+</script></ex-mermaid>
+
+<h3 id="lib-switch">What happens inside when the person switches session</h3>
+<p>The two libraries differ in what a change of rank does to data they already hold. Both drawings are byte order from probes on an injected clock, not delays a person sees. The quiche probe ran raw quiche with Cubic. The quinn drawing shows three separate probes; the one that raised a queued stream ran quinn with Cubic. Neither library can recall bytes already on the way.</p>
+<ex-mermaid id="lib-switch-quiche" label="A switch from session A to session B, in a probe on raw quiche with Cubic. Both streams already had data queued. After the rank changed, the first packet quiche could build carried only B"><script type="text/plain">
+sequenceDiagram
+  participant Dev as Device
+  participant Dmn as Our daemon
+  participant Q as quiche
+  Note over Q: A and B both have data queued
+  Dev->>Dmn: focus moves from A to B
+  Dmn->>Q: change ranks so B is above A
+  Q->>Dev: the first packet it could build carries only B
+  Note over Q,Dev: A's bytes already on the way cannot be recalled
+</script></ex-mermaid>
+<ex-mermaid id="lib-switch-quinn" label="The same switch on quinn, as three separate probes with fairness on. Three streams were already queued: A, a guard stream, and B, the one wanted. Raising B changed nothing. Lowering A let the next-ranked stream through. Doing both still left about 49 KiB ahead of B"><script type="text/plain">
+sequenceDiagram
+  participant Dmn as Our daemon
+  participant Qn as quinn
+  participant Dev as Device
+  Note over Qn: A, a guard stream and B are already queued
+  alt Probe 1: raise B only
+    Dmn->>Qn: set_priority raises B
+    Qn->>Dev: the same 96 KiB of A and the guard go before B
+  else Probe 2: lower A only
+    Dmn->>Qn: set_priority lowers A
+    Qn->>Dev: the next-ranked stream follows after about 1.4 KiB
+  else Probe 3: raise B and lower A
+    Dmn->>Qn: both changes
+    Qn->>Dev: about 49 KiB still goes before B
+  end
+</script></ex-mermaid>
+<p>On quinn, then, the reordering on a switch is our admission's job: it stops handing over the demoted work and keeps room free for the session in focus. A fresh stream given its rank before its first write went first in a probe, but in the measured switching runs it arrived later than the existing stream on all three phone-link runs, so it is an option to test, not a win.</p>
+
+<h3 id="lib-cands">The four candidates, one by one</h3>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="lib-card-quiche-stock" title="1. Stock quiche through tokio-quiche, BBR v2, 256 KiB limit" tone="planned" icon="package" tag="Settled by you, 6 December" pick>
+<p><strong>What it is.</strong> Cloudflare's quiche, driven by its stock tokio-quiche wrapper, with its BBR v2 congestion controller. In the tests our daemon stopped handing over background data once 256 KiB was handed over and unconfirmed, shared across sessions, and capped each history or catch-up stream at 16 KiB; only the catch-up of the session in focus got 64 KiB. The least code of ours.</p>
+<p><strong>Good at.</strong></p>
+<ul>
+<li><strong>Ordering:</strong> after a change of rank, the first packet it could build carried only the newly preferred stream. That probe ran raw quiche with Cubic, not this setup.</li>
+<li><strong>Switching on a Mac:</strong> median from the click to receipt of text made after the switch was applied: 582 against 777 ms for quinn with BBR on the phone link, 1,409 against 1,841 ms on the worse link (six runs per link; the design partner's recomputation).</li>
+<li><strong>Live text on the Mac worse link:</strong> the median delay that 99 in 100 pieces stayed within was lower than quinn with BBR's in rounds 18 and 19. On the Mac phone link the two rounds disagreed.</li>
+<li><strong>Reliability:</strong> it finished 6 of 6 worse-link histories on the Mac and 4 of 4 on Fly Linux loopback, under the 240 s time limit used on the worse link.</li>
+<li><strong>Linux pacing:</strong> the stock wrapper hands the kernel timed batches. In the earlier Fly trials the largest group of packets within 1 ms was 9 on the phone link and 4 to 6 on the worse link with pacing on, against 51 and 57 with it off (one run per cell).</li>
+</ul>
+<p><strong>Weak at.</strong></p>
+<ul>
+<li><strong>History on a lossy link:</strong> on the Mac, 74 to 126 s on the worse link against quinn with BBR's 51 to 55 s. On Fly, median 110 s against 55 s (four runs); it took longer on Fly than on the Mac in every matching run. Why is not known; our 16 KiB cap per stream is one possible cause on our side (section 2).</li>
+<li><strong>Switching on Fly:</strong> median from the click to receipt of text made after the switch was applied: 1,515 ms against 1,290 ms for quinn with BBR, told the link's rate. Its switch message reached the daemon sooner (557 against 759 ms).</li>
+<li><strong>Mac pacing:</strong> on a Mac the pinned stock wrapper does not enforce quiche's release times. In the first Mac block it sent groups of up to 52 packets within 1 ms on the phone link.</li>
+<li>In the earlier trials, at a 64 KiB limit and time limits of 120 s on the Mac and 125 s on Linux, it missed: 6 of 10 finished on the Mac, 0 of 2 on Linux. In round 10, four longer runs at 64 KiB on the Mac all finished, including a loss pattern that had missed in the paired runs; one of the four was a control that kept the receiver running 1.5 s after it closed.</li>
+</ul>
+<p><strong>What we would build or own.</strong> Admission, grants, credit and staging, as for every library. On Linux, pacing depends on the route, so the daemon must tell which path it has and choose again when the route changes; on Linux the daemon can ask the kernel which queue the chosen route uses (the design partner's reading of source; not built). On a Mac the stock wrapper leaves quiche's send times unenforced; enforcing them needs a loop of our own (candidate 3).</p>
+<p><strong>Fits "no forks"?</strong> Yes. One setting that helped in a diagnostic, quiche's high-loss gate, sits behind a hidden experimental switch that tokio-quiche does not pass on; it is a diagnostic only, not an option. The proposed step is to ask upstream for supported guidance.</p>
+<p><strong>Not tested.</strong> A real network interface between two machines; an iPhone; a pair of runs that both passed the timing check; M3's Mac-to-Mac path.</p>
+</ex-card>
+
+<ex-card id="lib-card-quinn" title="2. quinn, with its BBR or its default Cubic" tone="planned" icon="stack" tag="Comparison only">
+<p><strong>What it is.</strong> quinn, with one active connection for each pair of device and machine, and our daemon's admission and grants on top. Its BBR is marked experimental in quinn's own source; its default controller is Cubic. In the tests it had no cap per stream and one writer, was told the link's rate. Its starting window was BBR's default of 240,000 bytes, or Cubic's of 12,000.</p>
+<p><strong>Good at.</strong></p>
+<ul>
+<li><strong>Reliability and history:</strong> with BBR it finished history in every reference run on both platforms: 9 of 9 worse-link runs across three rounds, in 54.7 to 61.4 s; on Fly, 4 of 4 with a median of 55 s.</li>
+<li><strong>Switching on Fly:</strong> median from the click to receipt of text made after the switch was applied: 1,290 against 1,515 ms for stock quiche, with the link's rate told.</li>
+<li><strong>Platforms:</strong> its BBR history times overlapped on the two platforms (52.7 to 60.3 s on Fly, 52.7 to 55.2 s on the Mac).</li>
+</ul>
+<p><strong>Weak at.</strong></p>
+<ul>
+<li><strong>Ordering:</strong> in a probe with Cubic, raising a stream that already has data queued did nothing until that entry was next serviced; our admission must do the reordering. In another probe it sent 1,297 bytes of the old stream first.</li>
+<li><strong>The rate it was told:</strong> every reference run told quinn the link's true rate, which a real daemon will not know. With the rate measured from the device's reports instead, history got faster but live text got worse: on the worse link the delay that 99 in 100 pieces stayed within was 3.8 s against 1.7 s (Mac, six runs per link).</li>
+<li><strong>The controller:</strong> across pairs of runs with the same simulator settings, the median ratio of Cubic's history time to BBR's was 2.05 on the phone link and 2.75 on the worse link (Mac). Cubic finished no worse-link history within 120 s of the link's return; that weighs against it only if 120 s is the bar.</li>
+<li><strong>Clumps:</strong> on the Mac, in three earlier rounds, its largest group entering the link within 1 ms while history and live text mixed was 20 to 42 packets, against 2 to 8 for our own loop on raw quiche. One outage schedule stalled it for about 10 s.</li>
+<li><strong>Its BBR's upkeep:</strong> see the scorecard row, from a research helper's reading of public threads.</li>
+</ul>
+<p><strong>Fits "no forks"?</strong> Yes: ranks, fairness and the controller hook are public.</p>
+</ex-card>
+
+<ex-card id="lib-card-own-loop" title="3. Our own sending loop on raw quiche" tone="planned" icon="code" tag="Not in either position">
+<p><strong>What it is.</strong> quiche without the stock wrapper. In the main variant our loop waits until quiche's release time for each packet (on a Mac, a kqueue timer in the same wait as the socket), then builds and sends it. Another variant does not wait.</p>
+<p><strong>Good at.</strong></p>
+<ul>
+<li><strong>Mac pacing:</strong> small groups. On the phone link, the largest group within 1 ms was 4 with Tokio's timer and 10 when waking early, against 52 for the stock wrapper (Mac, five runs each).</li>
+<li><strong>A precise Mac timer:</strong> a kqueue timer kept 99.6% of a 5 ms rate with four busy tasks beside it (timers only, no QUIC).</li>
+</ul>
+<p><strong>Weak at.</strong></p>
+<ul>
+<li><strong>History:</strong> the waiting loop took 78 to 164 s on the worse link where quinn took 56 to 59 s (Mac, three runs, 240 s time limit).</li>
+<li><strong>Switching:</strong> in the phone-link runs, by the earlier measure (section 5), the waiting loop's first new text came later than the stock wrapper's or quinn's in every run, and the loop that does not wait came into quinn's range. That measure can count text made before the switch was applied, so this is not a comparison.</li>
+<li>Its small groups did not bring history up to quinn's. From receiving a packet to building its acknowledgement, 99 in 100 of the daemon's took within 36 ms with quiche's default loss setting against 6 ms with the diagnostic one: our waiting loop can hold its acknowledgement-only packets.</li>
+</ul>
+<p><strong>What we would build or own.</strong> Everything the wrapper did: accepting devices, routing packets to connections, their deadlines, and closing.</p>
+<p><strong>Not tested.</strong> No run of our loop on Linux appears in these results.</p>
+</ex-card>
+
+<ex-card id="lib-card-noq" title="4. noq" tone="planned" icon="git-branch" tag="Comparison only">
+<p><strong>What it is.</strong> The iroh authors' hard fork of quinn, published separately (1.6.0), with a BBR v3 congestion controller, pacing driven by the controller, and several paths on one connection. A second path was validated on loopback with no iroh services.</p>
+<p><strong>Weak at.</strong></p>
+<ul>
+<li><strong>Reliability:</strong> on the worse link it finished 1 of 2 histories by 120 s from launch, against 2 of 2 for quinn with BBR; both finished 2 of 2 by 240 s. No run passed the timing check.</li>
+<li><strong>A cut path:</strong> in a loopback test where one path was cut, its multipath delivered no new text during the blackout. That test passed its timing check, but the test link's relay program failed our signing check.</li>
+</ul>
+<p><strong>Not tested.</strong> No Linux run appears in these results.</p>
+</ex-card>
+</ex-grid>
+
+<h3 id="lib-diff">Technical differences</h3>
+<ex-markdown id="lib-tech" label="Technical differences: how each library ranks, shares, fills its window, controls its rate and paces, and what the daemon has to do about it. quinn and noq are for comparison only"><script type="text/markdown">
+| | quiche (settled) | quinn (comparison) | noq (comparison) | What it means for us |
+|---|---|---|---|---|
+| **Priorities and re-ranking** | In a probe on raw quiche with Cubic, after a rank change the first packet carried only the newly preferred stream | Strict ranks, no weights. `set_priority` is stored; a queued entry keeps its earlier rank. Raising did nothing (96 KiB went first); with fairness on, lowering the stream in the way let the next through after about 1.4 KiB | A stream ranked before its first write led. Promoting late left 98,011 bytes ahead, and 293 other bytes in the same packet as the target. My notes only | On any library, bytes already on the way stay |
+| **Fairness between streams and sessions** | quiche takes turns among streams of equal urgency that are marked incremental. Fairness between sessions was not measured | Turns go to streams, not sessions: a ten-stream session got 20 of the first 58 frames, a one-stream session 2 | Not tested | Bound admission per session. A per-session cap plus rotation took 10 to 1 to about 1 to 1 on quinn |
+| **A full send window** | A full raw quiche connection with Cubic refused an urgent write until feedback arrived | A full 65,536-byte window blocked a 128-byte write at every tested rank until an acknowledgement; with room kept free it went at once | Blocking a stream stopped it; 4 KiB stayed held. My notes only | Keep room free for control and what you are looking at. Rank cannot create capacity |
+| **The congestion controller** | BBR v2. Its high-loss gate, made insensitive through a hidden switch in a diagnostic on our loop, finished 6 of 6 worse-link histories against 1 of 6 (120 s time limit); not shown to be the cause | BBR, marked experimental in its source; default Cubic | BBR v3 | You settled on quiche's BBR v2 |
+| **Pacing on Linux** | The stock wrapper hands the kernel timed batches. Earlier Fly trials: largest 1 ms group 9 (phone) and 4 to 6 (worse) with pacing on, 51 and 57 off | Its own pacer. On Fly with BBR on the worse link, the largest group while history and live text mixed was 18 to 19 | Not tested | With quiche the daemon must know its route, and choose again when it changes |
+| **Pacing on a Mac** | The pinned stock wrapper does not enforce release times. Largest 1 ms group: 52 for the stock wrapper on the phone link in the first trials; 7 to 8 for it in round 18; 2 to 8 for our own loop in three later rounds | 20 to 42 packets in 1 ms while history and live text mixed, in three earlier rounds | Not tested | Small groups alone did not make quiche finish history sooner |
+| **Told the link's rate in the tests** | No; held to the 256 KiB hand-over limit and 16 KiB per stream (64 KiB for the catch-up of the session in focus) | Yes, and sized its send window from it. Measured instead: history faster, live text worse (3.8 s against 1.7 s on the worse link); the estimate ran 1.89 and 1.93 times the true rate after the link returned | Its comparison setup was also told the rate and the base round-trip time | A daemon on quiche does not need the rate for these caps |
+</script></ex-markdown>
+
+<h3 id="lib-stand">Where the two of us stand</h3>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="lib-pos-partner" title="The design partner" tone="planned" icon="shield-check" tag="Stock tokio-quiche">
+<p>Keep stock tokio-quiche with BBR v2 and its public interfaces. Design who owns what now; test credit, streams and recovery before fixing their structure (round 42).</p>
+<p>Before your choice it would have kept quinn with BBR for this stage, because of its history lead in these setups (round 41). It now calls that advice superseded.</p>
+</ex-card>
+<ex-card id="lib-pos-lead" title="Me, the Lead" tone="planned" icon="robot" tag="Stock tokio-quiche">
+<p>Build on stock tokio-quiche, as you settled. The quinn results stay on this page only as a comparison.</p>
+<p>The history gap is still unexplained. I would test our own structure on quiche first, starting with the 16 KiB cap per stream.</p>
+</ex-card>
+</ex-grid>
+<ex-callout title="What comes next" tone="question" icon="test-tube">
+<p><strong>Your bar</strong> for the Mac-to-Mac path: the delays for live text, a switch, a page you scroll to, and catch-up (<a href="#dec-bar">decision</a>).</p>
+<p><strong>Tests of our own structure on stock tokio-quiche, on a Mac.</strong> Proposed by the design partner (round 42). Round 20 has run some of them as a screen; its results are being checked. Next, prove credit and the foreground scroll on the agreed Mac-to-Mac path. The list: whether credit comes back for whole frames or staged bytes (for D22); one stream per device, per session or per page; re-ranking at the switch; 16 against 64 KiB per history stream; a page you scroll to sent as foreground or background; and what to do when a page stalls after a route change. Each measures click to applied switch separately from receipt of the new text.</p>
+</ex-callout>
+<h2 id="decisions">9 · What is yours to decide</h2>
+<p>Eleven decisions are below, grouped by what waits on them; one is answered. Each one asks its question, lays out the options with what each gains and costs, and says where the design partner and the Lead stand. The library is settled: stock tokio-quiche (section 8).</p>
+
+<h3 id="dec-blocks-m3">Needed before the first milestone (M3) can finish</h3>
+<p>Two decisions block M3 stage 2: how an item bigger than the credit gets through, and the bar, which has to be set before stage 2's performance is accepted. The third, M3's path, you answered on 6 December: Mac to Mac on your own network.</p>
+
+<h4 id="dec-bar">What must work, on which paths, and how fast?</h4>
+<p>The Gateway design names four needs for an efficient TUI: live text on screen within a stated delay on a thin link; current text within a stated delay after switching session; scrolling back without stalling live text; and many sessions on several machines sharing one device's link by what is wanted. Nobody has set those delays, so no result can yet be called good enough.</p>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Which paths must work" tone="done" icon="path" tag="M3 answered">
+<p><strong>M3:</strong> Mac to Mac on your own network (you, 6 December).</p>
+<p><strong>Later:</strong> a daemon on a Fly Linux VM, an iPhone as the device, and bad links. The simulated phone and worse links stand in for those until you name them.</p>
+</ex-card>
+<ex-card title="The delays behind the four needs" tone="question" icon="clock">
+<p>How long live text, a switch of session, a page you scroll to and many sessions at once may take on the Mac-to-Mac path before the TUI counts as too slow. You said a page you scroll to must come as promptly as live text.</p>
+<p><strong>Today:</strong> no delay is set.</p>
+</ex-card>
+</ex-grid>
+<p><strong>Where we stand:</strong> The design partner says the bar is needed before anyone judges whether performance is acceptable, though timings limited to a stated scope can be reported without it. The Lead agrees.</p>
+<p>Drawn in full: <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html#decisions">Gateway, section 9</a> and <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html#why">Gateway, section 1</a></p>
+
+<h4 id="dec-agreed-path">Answered: in M3, the link runs from your Mac to another Mac</h4>
+<p>You answered on 6 December: "Mac to Mac, my own network is M3." M3 must prove stock tokio-quiche on that path: frames and reads with a limit, a watch that can be cancelled, control messages never starved, and no bad resume. Fly Linux and the iPhone come in later steps.</p>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="A Mac device to a Mac machine" tone="planned" icon="cpu" tag="Your answer" pick>
+<p>M3 proves the link between two Macs.</p>
+<p><strong>Gain:</strong> the smallest thing to prove.</p>
+<p><strong>Cost:</strong> Fly stays unproven.</p>
+</ex-card>
+<ex-card title="A Mac device to a Fly Linux machine" tone="planned" icon="cloud">
+<p>M3 proves the link from a Mac to a Fly Linux VM.</p>
+<p><strong>Gain:</strong> in the Lead's words, it proves what you will run.</p>
+<p><strong>Cost:</strong> it needs a real admitted connection between machines and proof of its route. The Linux runs so far were inside one VM, over loopback, and are not that proof.</p>
+</ex-card>
+</ex-grid>
+<p>The design partner's proposed M3 demo follows it: the unchanged OpenCode TUI on one Mac, through the gateway and daemon, to a real Router on the other.</p>
+<p>Drawn in full: <a href="milestone-design-proposal.html#yours">Milestones, section 5</a> and <a href="milestone-design-proposal.html#transport">Milestones, section 4</a></p>
+
+<h4 id="dec-big-item">How does an item bigger than the credit get through?</h4>
+<p>An item enters the device's copy only when it is whole (credit and staging: see the <a href="#glossary">glossary</a>). Your decision D22 allows one item to be 384 KiB, in a frame of up to 512 KiB, while the tests used a credit of 64 KiB. If credit came back only for whole items, such an item could never be sent. M3 has to prove that it gets through on the Mac-to-Mac path, and that has not been shown. The design partner proposes a short Mac test of whole-frame against staged-byte credit first; it has not run.</p>
+<ex-mermaid id="dec-big-item-drawing" label="Why a large item can stall: the first 64 KiB use up the credit, the frame is not yet whole, and if credit came back only for whole items nothing more could be sent. Blue: the device's side. Amber: the credit. Rose: the stall"><script type="text/plain">
+flowchart TB
+  bigItem["ONE ITEM: 384 KiB<br/>allowed by your D22"]
+  bigCredit["THE CREDIT: 64 KiB<br/>as in the tests"]
+  bigStage["THE DEVICE'S STAGE<br/>holds bytes until<br/>the frame is whole"]
+  bigStuck["STUCK<br/>if credit came back only<br/>for whole items, no more<br/>bytes could ever come"]
+  bigItem -->|"first 64 KiB"| bigCredit --> bigStage
+  bigStage -->|"frame not whole"| bigStuck
+  class bigItem,bigStage slot1
+  class bigCredit slot2
+  class bigStuck slot5
+</script></ex-mermaid>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Stage bytes as they arrive" tone="planned" icon="package" tag="Lead recommends">
+<p>The device holds a partial frame within a separate memory limit and pays credit back for each byte it stages; the item still enters the copy only when whole.</p>
+<p><strong>Gain:</strong> credit can come back before a frame of D22's size is whole, so the item keeps moving and D22 stays as it is. The 64 KiB case still needs proof.</p>
+<p><strong>Cost:</strong> memory set aside for each stream, and a partial frame that stalls must be dropped and fetched again. Paying credit back does not free the partial frame's memory until it is whole or dropped.</p>
+</ex-card>
+<ex-card title="Reserve room for one whole frame at a time" tone="planned" icon="stack">
+<p>Credit is set aside for one whole frame at a time.</p>
+<p><strong>Gain:</strong> simpler.</p>
+<p><strong>Cost:</strong> fewer pages at once.</p>
+</ex-card>
+<ex-card title="Lower D22's limit" tone="planned" icon="file">
+<p>Revise D22 so items are smaller.</p>
+<p><strong>Gain:</strong> it can reduce the memory needed for each item.</p>
+<p><strong>Cost:</strong> it cuts content, and a smaller limit is still not automatically under the credit.</p>
+</ex-card>
+<ex-card title="Send the item in checked chunks" tone="planned" icon="stack" tag="The verifier proposes">
+<p>The item travels in 16 KiB chunks and enters the copy only when all of it checks. Bytes on the wire and device memory get separate budgets, and the device can cancel a partial item.</p>
+<p><strong>Gain:</strong> after a network change, sending resumes from the last checked chunk.</p>
+<p><strong>Cost:</strong> the design partner: it changes one item per frame and adds chunk naming and assembly.</p>
+</ex-card>
+</ex-grid>
+<p><strong>Where we stand:</strong> The Lead recommended staging by bytes. Since then both checkers looked at D22 again:</p>
+<ul>
+<li><strong>The design partner</strong> now proposes testing staging by bytes with memory for each whole frame reserved before its body is accepted, with a whole-frame grant as the fallback.</li>
+<li><strong>The verifier</strong> finds staging by bytes as first written incomplete, and proposes checked chunks; its fallback is staging by bytes with the two budgets split and a way to cancel.</li>
+<li><strong>Both</strong> say paying credit back does not free staging memory, so memory needs its own bound.</li>
+</ul>
+<p>The choice is yours because D22 is yours. The hard cases and each checker's test are in <a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html#d22">the link draft, section 3.8</a>.</p>
+<p>Drawn in full: <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html#credit">Gateway, section 5.2</a> and <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html#decisions">Gateway, section 9</a></p>
+
+<h3 id="dec-saving">How a session is saved and what a device is told</h3>
+<p>The Router is the only writer of a session; a device never writes, it sends requests. These four decide what is saved, when, and what a device is told after something fails.</p>
+
+<h4 id="dec-receipt">Where does the Router keep the record of what became of a request?</h4>
+<p>A device sends a request, such as a prompt or an answer to a permission, under a key so a repeat is recognised. The reply can be lost. The device then asks what became of it by that key, and asking never sends the request again. The Router answers from the request's receipt: its key, its sender, the exact content the key stands for, its state, and its place in the history if it has one. Every home below leaves one honest answer in place: "may have happened", when the Router cannot rule out that the agent was asked.</p>
+<p><strong>Why A, D and B, with no C:</strong> an earlier decision page had an option C, keeping nothing lasting. The Session page (section 6) drops it as a home, because it is only an honest stand-in for a build that offers no requests.</p>
+<ex-mermaid id="dec-receipt-drawing" label="A request whose reply is lost. The device asks by its key, and the Router answers from the receipt without asking the agent again"><script type="text/plain">
+sequenceDiagram
+  participant D as Device
+  participant R as Router
+  participant K as The receipt
+  participant A as Agent
+  D->>R: one prompt, with a key
+  R->>K: saved: admitted, waiting
+  R->>A: the agent is asked
+  R--xD: the reply is lost
+  D->>R: an authorised lookup: what became of my key?
+  R->>K: look up the key
+  R->>D: what the surviving evidence supports
+  Note over D,R: asking never sends the request again
+</script></ex-mermaid>
+<ex-grid cols="3" data-width="canvas">
+<ex-card title="A: as events in the session's history" tone="planned" icon="book-open">
+<p>Each receipt is a numbered event, replayed to every reader of the session.</p>
+<p><strong>Gain:</strong> a receipt's change of state can be saved in one step with the related fact the Router records locally. A device catching up gets receipts with the events it already reads.</p>
+<p><strong>Cost:</strong> everyone who can read the session can read its receipts unless they are filtered, and filtering a numbered list leaves gaps to explain. Sealing, retention and restore can hide or erase a receipt. A full or blocked history refuses new requests. It changes what your D32 says the session's file holds.</p>
+</ex-card>
+<ex-card title="D: as private rows in the session's own database" tone="planned" icon="database" tag="Both recommend, for now">
+<p>Same file and same writer as the history, but not numbered and not replayed.</p>
+<p><strong>Gain:</strong> the same one-step save. A receipt with no public change uses no event number. Readers and search do not see who asked or what was refused. A queued request can outlive a turn without touching what is sealed.</p>
+<p><strong>Cost:</strong> a second lifecycle (expiry, recovery) inside the session's file, with its own status query. Privacy still depends on access rules, backups and indexes. A full or blocked file still refuses new requests. It changes what your D32 says the session's file holds.</p>
+</ex-card>
+<ex-card title="B: in a separate operations store" tone="planned" icon="hard-drives">
+<p>A file of its own, readable when the session's file is not.</p>
+<p><strong>Gain:</strong> status can be read while the session's file is damaged or being restored, if this store and its own authorisation survive. It keeps your D32 as it is.</p>
+<p><strong>Cost:</strong> two files can disagree after a crash or a restore, so a rule is needed to reconcile them. It needs its own authorisation and must not bring back a deleted history. It rebuilds, in a new form, the table your decision of 27 November said to drop.</p>
+</ex-card>
+</ex-grid>
+<p><strong>Where we stand:</strong> Both recommend D, provisionally, for private requests about a session's content. A remains possible for receipts that are meant to be public. The Lead first recommended A; the design partner showed that was wrong, and the Lead moved to D. None of the three has been run against the same failures; before one is adopted, the same kills, late copies, restores and refusals run on all three.</p>
+<p>Drawn in full: <a href="session-design-proposal.html#decision">Session, section 6</a> and <a href="session-design-proposal.html#receipt">Session, section 5</a></p>
+
+<h4 id="dec-saved-first">Is a lasting fact saved before any device is told it is confirmed?</h4>
+<p>A lasting fact is something the session keeps, such as an item opening or finishing; it gets the next number in the session's history. Live text is separate: it goes straight out with no save of its own and is never the record. Your open decision D28 asks which comes first for a lasting fact, the save or the showing. D12, an earlier decision made by an agent, says shown, then saved.</p>
+<ex-mermaid id="dec-saved-first-drawing" label="The two orders for one lasting fact. Saved first: the save completes before any device is told the fact is confirmed. Shown first: a crash between the telling and the save leaves the confirmed fact missing after the restart"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant S as Store
+  participant D as Device
+  A->>R: the item ends
+  alt Saved first
+    R->>S: save: item finished, number 6
+    S-->>R: saved
+    R->>D: 6 · item finished, confirmed
+  else Shown first
+    R->>D: item finished, confirmed
+    Note over R,S: a crash before the save
+    Note over S: after the restart the store does not have the fact
+  end
+</script></ex-mermaid>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Saved first" tone="planned" icon="shield-check" tag="Both recommend">
+<p>The fact, its place in the view and any search entry are saved in one step, then sent.</p>
+<p><strong>Gain:</strong> readers receive confirmation after the save completes, so a crash between telling and saving cannot leave them with a confirmed fact that was never saved. On a test store, readers that continued from the last number they saw got no gap and no repeat.</p>
+<p><strong>Cost:</strong> confirmation waits for the save, and a failed save has to be shown. On a test store a lasting save took 0.6 to 7.4 ms, and 171 to 176 ms when held on purpose behind another save; the real save path under load is not shown.</p>
+</ex-card>
+<ex-card title="Shown first" tone="planned" icon="clock">
+<p>Devices are told first and the save follows, as D12 has it today.</p>
+<p><strong>Gain:</strong> quicker.</p>
+<p><strong>Cost:</strong> a crash can take back something a person saw as final.</p>
+</ex-card>
+</ex-grid>
+<p><strong>Where we stand:</strong> Both recommend saving first. The design partner adds that live text stays separate, and that this is subject to your D28.</p>
+<p>Drawn in full: <a href="session-design-proposal.html#rules">Session, section 8</a> and <a href="session-design-proposal.html#paths">Session, section 2</a></p>
+
+<h4 id="dec-store-down">What happens when the session's store cannot be written?</h4>
+<p>The store can be full, busy or broken. D7, an earlier decision made by an agent, has the session carry on and record a gap. The Session design splits this into two separate questions, each with two answers. They can be answered independently.</p>
+<ex-mermaid id="dec-store-down-drawing" label="One situation, two independent questions. Each question has its own two answers, shown in the cards below"><script type="text/plain">
+flowchart TB
+  storeDown["THE STORE CANNOT BE WRITTEN<br/>full, busy or broken"]
+  storeQ1["QUESTION 1<br/>may a running agent's work<br/>still be shown?"]
+  storeQ2["QUESTION 2<br/>may a new request be accepted,<br/>or a lasting fact confirmed,<br/>without a save?"]
+  storeDown --> storeQ1
+  storeDown --> storeQ2
+  class storeDown slot5
+  class storeQ1,storeQ2 slot4
+</script></ex-mermaid>
+<p><strong>Question 1: may a running agent's work still be shown?</strong></p>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Yes, marked unsaved" tone="planned" icon="robot" tag="Lead recommends">
+<p>The work stays on screen, labelled as not saved.</p>
+<p><strong>Gain:</strong> the person still sees what the agent is doing.</p>
+<p><strong>Cost:</strong> unsaved output may be lost on a restart, and it needs a label.</p>
+</ex-card>
+<ex-card title="No, not until it is saved" tone="planned" icon="lock">
+<p>Work that cannot be saved is not shown.</p>
+<p><strong>Gain:</strong> the person is never shown a change that a restart could roll back.</p>
+<p><strong>Cost:</strong> while saves fail, the person cannot see new progress.</p>
+</ex-card>
+</ex-grid>
+<p><strong>Question 2: may a new request be accepted, or a lasting fact confirmed, without a save?</strong></p>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="No, and say so" tone="planned" icon="shield-check" tag="Lead recommends">
+<p>No new request is accepted and no lasting fact is confirmed without a save, and the device is told why.</p>
+<p><strong>Gain:</strong> every accepted request has a saved receipt to recover from.</p>
+<p><strong>Cost:</strong> requests that need a save are refused while writes fail.</p>
+</ex-card>
+<ex-card title="Yes, accept or confirm without a save" tone="planned" icon="file" tag="Proposed alternative">
+<p>New requests are accepted and lasting facts confirmed without a save; the gap is recorded once writing resumes.</p>
+<p><strong>Gain:</strong> requests keep working while the store cannot be written.</p>
+<p><strong>Cost:</strong> the record has a gap, and an accepted request may have no saved receipt.</p>
+</ex-card>
+</ex-grid>
+<p>D7 today lets work continue when the log cannot be written, and records the gap later. It does not cover accepting lasting requests without a receipt.</p>
+<p>What waits on this: rule S2 (saved before shown) and what a person sees on a bad disk.</p>
+<p><strong>Where we stand:</strong> The design partner says these are two questions, not one switch. The Lead recommends yes to the first, marked unsaved, and no to the second.</p>
+<p>Drawn in full: <a href="session-design-proposal.html#rules">Session, section 8</a> and <a href="session-design-proposal.html#paths">Session, section 2</a></p>
+
+<h4 id="dec-crash-extra">After a crash, a device had shown more text than was saved. What should it show now?</h4>
+<p>Live text reaches devices at once, but the Router saves an open item's text only on an interval. If the Router is killed, a device may have shown more than was saved. On restart, before serving anyone, the Router closes the open item as interrupted, with the last saved text, marked incomplete.</p>
+<ex-mermaid id="dec-crash-extra-drawing" label="The test case. Before the crash two devices had shown different amounts and the store held 460 bytes. After the restart both resume onto the saved 460 bytes"><script type="text/plain">
+sequenceDiagram
+  participant D1 as Device 1
+  participant R as Router
+  participant S as Store
+  participant D2 as Device 2
+  Note over D1: before the crash: 621 bytes shown
+  Note over D2: before the crash: 300 bytes shown
+  Note over S: before the crash: 460 bytes saved
+  Note over R: the Router is killed and starts again
+  R->>S: item closed as interrupted, 460 bytes
+  D1->>R: resumes
+  R->>D1: interrupted, the saved 460 bytes
+  D2->>R: resumes
+  R->>D2: interrupted, the saved 460 bytes
+  Note over D1: 161 bytes it had shown are not in the record
+</script></ex-mermaid>
+<p>On a test store with real kills and modelled devices, not real screens, both devices ended on the same 460 saved bytes. Letting a device keep its newer text as the record left two devices showing different text at the same place. Both options below keep the saved text as the record on every device; what must not happen is two devices holding different records.</p>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Drop the extra text" tone="planned" icon="file">
+<p>The device replaces what it showed with the saved text.</p>
+<p><strong>Gain:</strong> this item returns to the saved text.</p>
+<p><strong>Cost:</strong> the device visibly loses its last text, 161 bytes in the test. Whether that is acceptable is yours.</p>
+</ex-card>
+<ex-card title="Keep the extra text, marked unconfirmed" tone="planned" icon="chat-circle">
+<p>The device shows the saved text as the record and keeps its extra text beside it, visibly marked as unconfirmed.</p>
+<p><strong>Gain:</strong> it preserves what the device still holds, labelled unconfirmed.</p>
+<p><strong>Cost:</strong> the label, and a rule for when that text is removed.</p>
+</ex-card>
+</ex-grid>
+<p><strong>Where we stand:</strong> Both say the saved text is the one record for everyone. The design partner allows a device's extra text only as unconfirmed; the Lead says extra text may stay only if it is marked unconfirmed.</p>
+<p>Drawn in full: <a href="session-design-proposal.html#kill">Session, section 3</a> and <a href="session-design-proposal.html#rules">Session, section 8</a></p>
+
+<h3 id="dec-scope">Scope</h3>
+
+<h4 id="dec-typing">In M3, can a person send a prompt, or only watch?</h4>
+<p>Your names for these two milestones are "TUI MVP" and "TUI full driving", and the map titles M3 "watch a real turn". In M3, anything typed in the TUI stays a draft on the device, and the adapter (the part that lets OpenCode's TUI use the link) refuses commands that would drive the agent. Sending even one prompt safely needs most of what M4 builds: who admits it, the check where the agent is asked, what the client is told, and what happens to it across a restart.</p>
+<ex-mermaid id="dec-typing-drawing" label="What sending one prompt needs, in order. Watch-only M3 stops at the draft. The steps after it are what M4 builds; the narrow form would need most of them in M3. Green: in M3 as mapped. Amber: built in M4"><script type="text/plain">
+flowchart TB
+  typeDraft["A PERSON TYPES<br/>a draft on the device"]
+  typeAdmit["THE ROUTER ADMITS IT<br/>under a key, so a repeat is recognised"]
+  typeAsk["THE AGENT IS ASKED<br/>checked at that point"]
+  typeTell["THE DEVICE IS TOLD<br/>what became of it"]
+  typeRestart["ACROSS A ROUTER RESTART<br/>the request is not lost or repeated"]
+  typeDraft --> typeAdmit --> typeAsk --> typeTell --> typeRestart
+  class typeDraft slot6
+  class typeAdmit,typeAsk,typeTell,typeRestart slot2
+</script></ex-mermaid>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Watch only; drafts stay on the device" tone="planned" icon="terminal" tag="Both recommend">
+<p>M3 shows a real turn as it happens; nothing typed is sent.</p>
+<p><strong>Gain:</strong> M3 stays what the map says.</p>
+<p><strong>Cost:</strong> a person cannot send from the TUI until M4.</p>
+</ex-card>
+<ex-card title="The narrow form: one new prompt on an idle session" tone="planned" icon="chat-circle">
+<p>One new prompt to an idle session, checked where the agent is asked, with no automatic retry after a Router restart.</p>
+<p><strong>Gain:</strong> a person can send one prompt from the TUI in M3.</p>
+<p><strong>Cost:</strong> it changes the map, and it needs most of what M4 builds.</p>
+</ex-card>
+</ex-grid>
+<p><strong>Where we stand:</strong> Both recommend watch only: drafting yes, sending no, as the map has it. The Lead first recommended one prompt in M3; the design partner argued against it and the Lead agreed. On 6 December you said the milestone cut is the Lead's to propose; the design partner's proposed cut keeps sending and approvals for M4.</p>
+<p>Drawn in full: <a href="milestone-design-proposal.html#person">Milestones, section 1</a></p>
+
+<h4 id="dec-m4-history">When M4 starts keeping history, does it begin from what M3 held?</h4>
+<p>In M3 the Router serves a live watch from memory, and a device's position in it is good for one run only. M4 keeps history across a restart, under a new named history. An M3 position can never become a lasting one, so a device holding one is told to start again. What the new history starts from is open.</p>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Import a verified copy of what M3 held" tone="planned" icon="database">
+<p>An authorised, verified copy becomes the start of M4's kept history.</p>
+<p><strong>Gain:</strong> it preserves the M3 content that is available and verified.</p>
+<p><strong>Cost:</strong> the import has to be authorised and verified.</p>
+</ex-card>
+<ex-card title="Start with a history marked incomplete" tone="planned" icon="file">
+<p>M4's kept history begins without M3's content and says so.</p>
+<p><strong>Gain:</strong> no import step.</p>
+<p><strong>Cost:</strong> M3's content is not in the kept history.</p>
+</ex-card>
+</ex-grid>
+<p>In either case, what must not happen: a device treating an M3 position as lasting, or matching old rows to new ones by number.</p>
+<p><strong>Where we stand:</strong> The design partner says this must be chosen, not assumed. The Lead has no preference yet.</p>
+<p>Drawn in full: <a href="milestone-design-proposal.html#now">Milestones, section 3</a></p>
+
+<h4 id="dec-hardening">Where do the hardening steps go on the map?</h4>
+<p>You said on 5 December that bad links, and more devices and machines, come after M4 as hardening. On 6 December you said the milestone cut is the Lead's to propose. The Lead proposes three steps. They do not depend on each other. Their order, and whether each is a milestone, are not decided, and the Initiative Lead owns the map.</p>
+<ex-grid cols="3" data-width="canvas">
+<ex-card title="A bad link" tone="question" icon="globe" tag="Proposed">
+<p>A person does everything M4 allows on a phone-quality network within stated delays, and changes network without losing the session.</p>
+<p><strong>Proven by:</strong> the two test links with their delays agreed beforehand, then a real phone network.</p>
+</ex-card>
+<ex-card title="A second device and a second machine" tone="question" icon="users" tag="Proposed">
+<p>A person uses two devices on one session, and one device on several machines, within stated bounds on what each costs the other.</p>
+<p><strong>Proven by:</strong> real devices and machines, with the Session design's orderings forced.</p>
+</ex-card>
+<ex-card title="The other platforms" tone="question" icon="cloud" tag="Proposed">
+<p>The daemon runs on a Fly Linux VM, and an iPhone is the device.</p>
+<p><strong>Proven by:</strong> the same journeys on each.</p>
+</ex-card>
+</ex-grid>
+<p>The order of the three, and whether each is its own milestone, has not been worked out. What waits on this: which experiments run next.</p>
+<p><strong>Where we stand:</strong> Both say these are proposals only, and the Initiative Lead owns the map.</p>
+<p>Drawn in full: <a href="milestone-design-proposal.html#yours">Milestones, section 5</a> and <a href="milestone-design-proposal.html#person">Milestones, section 1</a></p>
+
+<h4 id="dec-no-route">What happens when a device cannot reach a machine directly?</h4>
+<p>Each device talks to each machine over one direct QUIC connection. Central, which decides who may reach what, keeps its own control connection to each side and never carries session text. When a device has no direct route to a machine, nothing is designed and no relay is assumed. An earlier test that fell back to TCP reached the same machine; it was not a relay.</p>
+<ex-mermaid id="dec-no-route-drawing" label="Solid: the direct QUIC connection. Dotted: control connections to Central, which never carry session text. Rose: a device with no direct route, which has no design. Violet: Central. Amber: a machine. Blue: devices"><script type="text/plain">
+flowchart TB
+  routeCentral["CENTRAL<br/>who may reach what;<br/>never carries session text"]
+  routeMachine["A MACHINE<br/>daemon and Router"]
+  routePhone["A DEVICE<br/>with a direct route"]
+  routeDesk["A DEVICE<br/>with no direct route"]
+  routeNone["NO DIRECT ROUTE<br/>not designed;<br/>no relay assumed"]
+  routeCentral -.-|"control"| routeMachine
+  routeCentral -.-|"control"| routePhone
+  routeCentral -.-|"control"| routeDesk
+  routePhone ==>|"QUIC"| routeMachine
+  routeDesk -.- routeNone
+  class routeCentral slot4
+  class routeMachine slot2
+  class routePhone,routeDesk slot1
+  class routeNone slot5
+</script></ex-mermaid>
+<ex-grid cols="2" data-width="canvas">
+<ex-card title="Say so plainly" tone="planned" icon="bell" tag="Both recommend">
+<p>The device is told there is no direct route, and nothing more is designed.</p>
+<p><strong>Gain:</strong> no relay to run, and the screen is honest about the route.</p>
+<p><strong>Cost:</strong> that device has no live access to that machine.</p>
+</ex-card>
+<ex-card title="Design a relay" tone="planned" icon="plug">
+<p>Design a way for a device with no direct route to reach the machine through a relay.</p>
+<p><strong>Gain:</strong> it could connect the two sides if both can reach it.</p>
+<p><strong>Cost:</strong> it adds infrastructure and carries session traffic. Whether it could see the content depends on its design.</p>
+</ex-card>
+</ex-grid>
+<p><strong>Where we stand:</strong> Both say it is not designed, and to say so plainly.</p>
+<p>Drawn in full: <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html#topology">Gateway, section 2</a> and <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html#decisions">Gateway, section 9</a></p>
+
+<h2 id="pages">The design pages behind this one</h2>
+<ul>
+<li><a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html">Gateway: the design proposal</a></li>
+<li><a href="session-design-proposal.html">Session: the design proposal</a></li>
+<li><a href="milestone-design-proposal.html">The milestones</a></li>
+<li><a href="review-2026-12-05.html">The first version of this page</a>, kept as the record the design partner agreed to line by line.</li>
+</ul>
+
+<h2 id="vetting">How this was checked</h2>
+<p>Every design page was attacked by a design partner, a separate agent at its highest effort, before you saw it. The first drafts of all three were rejected. It took 35 rounds to reach wording the partner agreed to, and it recomputed the Linux figures from the raw files itself. Agreeing on the wording is not a verdict on which library ships: its position and mine are in the library section above.</p>
+<p>On 6 December a second verifier, a Gemini model, found faults the partner and I had missed: the old switching measure, the 16 KiB cap per stream, the misplaced live-text marker, and the round 19 reversal. The design partner audited each finding (round 41). This version applies the ones it upheld, in its wording.</p>
+<details>
+<summary>What the partner rejected in the first drafts of each page</summary>
+<ex-markdown id="t-vetting" label="Every page was attacked by the design partner before this. The first drafts did not survive"><script type="text/markdown">
+| Page | First draft | Second draft |
+|---|---|---|
+| Gateway | "Revise; I do not concur as written." It had absolute claims (at once, cannot slow another), no contract for the link, a wrong timer row, and a counterexample to its own isolation claim | "Not yet": it still said pacing was ruled out, and compared the four options unfairly. Corrected over two more passes. **The partner now concurs** (round 14) |
+| Session | "Revise; I do not concur as written." It said "no record found" was safe to send again, and that two requests were safe on one device | "Not yet": the receipt drawing still allowed a resend that could repeat. Corrected over two more passes. **The partner now concurs** (round 14) |
+| Milestones | "Revise; I do not concur as written." It had M3 as one step with a prompt in it; the map has two stages and no prompt submission; drafts may stay local | "Not yet": it claimed every transport works on a good path, and it silently discarded M3's history at M4. Corrected. **The partner now concurs** (round 13) |
+</script></ex-markdown>
+</details>
+
+<h2 id="not-done">What is not done</h2>
+<ex-grid cols="2" data-width="canvas">
+  <ex-card title="No real path yet" tone="risk" icon="globe">
+    <p>No real phone, no real Router, no two machines. Every result on this page comes from test programs on a simulated link.</p>
+  </ex-card>
+  <ex-card title="No ranking of the libraries by time" tone="risk" icon="chart-line">
+    <p>Almost no run passed its own timing check, so the times show direction only.</p>
+  </ex-card>
+  <ex-card title="No record is changed" tone="planned" icon="file">
+    <p>You said review first. Each design page ends with the record changes it would need.</p>
+  </ex-card>
+  <ex-card title="Nothing is joined to the rest of the initiative" tone="planned" icon="git-branch">
+    <p>You said after your review.</p>
+  </ex-card>
+</ex-grid>
+<details>
+<summary>Every experiment that was run, with its result and where the data is</summary>
+<ex-markdown id="t-ran" label="Experiments, and what they cost"><script type="text/markdown">
+| What | Result | Where |
+|---|---|---|
+| Linux on Fly, run 1: stock tokio-quiche, pacing on and off | The kernel is given send times; clumps 9 against 51; history finished | `tmp/2026-12-05-partner/sol/round8/LEAD-RESULT-LINUX-RUN1.md` |
+| Linux on Fly, run 2: the worse link, with quinn beside it | With pacing on, stock quiche finished 0 of 2 worse-link runs; the largest groups reaching the link were 4 to 6 packets. quinn finished 1 of 1, in 54.4 s | `tmp/2026-12-05-partner/sol/round8/LEAD-RESULT-LINUX-RUN2.md` |
+| The Mac: a loop on a kqueue timer, and controls on the worse link | Worse link: quinn 5 of 5, stock quiche 3 of 5, our loop on kqueue 1 of 5. Compared with waking early, the kqueue loop used about 35% of the recorded sender CPU on the phone link and 54% on the worse link, without finishing history more often. Recomputed by me; in the Gateway page's 7.1 | `tmp/2026-12-04-experiments/sol-holdback/round12/LEAD-CHECK.md` |
+| The Mac: the loss-gate diagnostic | Worse link, same binary, only quiche's loss threshold changed: default 0 of 2 finished, gate insensitive 2 of 2 (53 and 56 s; quinn 56 s). Verdict by its own rule: inconclusive. In one phone cell, default-threshold quiche under a 256 KiB limit took 24.8 s; quinn took 25.6 s. Neither met the standard for comparing times | `tmp/2026-12-04-experiments/sol-holdback/round13/LEAD-CHECK.md` |
+| The Mac: the repeat of the loss-gate diagnostic and the sweep of the hand-over limit | Worse link at 256 KiB: gate insensitive 6 of 6, default 1 of 6; whether the gate was what acted is not measured. Phone link: the median of the three paired 256 against 64 KiB history-time ratios was 0.59, and the delay 99 in 100 pieces of live text stayed within rose on all three runs. This ran on our own loop on raw quiche. Recomputed by me; my reading checked by the partner | `tmp/2026-12-04-experiments/sol-holdback/round14/LEAD-CHECK.md` |
+| The ACK check from the reviewer's note you brought | In the worse-link pair of default and insensitive gate, 99 in 100 of the device's took within 1.27 ms from processing a packet to building its ACK, in both setups; no wire timing. The daemon's own figure was 36 ms against 6 ms | `tmp/2026-12-04-experiments/sol-holdback/round15/LEAD-CHECK.md` |
+| The driver control from the same note, and its repeat | Not waiting for quiche's release times finished the worse link 3 of 3 against 1 of 3, then on new runs the large gain did not repeat. On the phone link, by the earlier switching measure, first new text was earlier without the wait than with quinn on each run in both rounds | `.../round16/LEAD-CHECK.md`, `.../round17/LEAD-CHECK.md` |
+| quinn: priority probe and focus cells (a second partner, on the spare Mac) | In the probe with fairness on, raising a queued stream did not move its entry; demoting the stream in the way, or ranking a fresh stream before its first write, changed the byte order, which is not proven delay. quinn with Cubic finished the worse link 0 of 18, on an overloaded machine | `tmp/2026-12-05-quinn/lead/LEAD-CHECK-ROUND-1.md` |
+| noq (a third partner) | The iroh authors' hard fork of quinn, with a BBR v3 and several paths per connection. A second path was validated on loopback; the test of cutting one path passed its timer check, but its relay failed the signing check. No verdict for shipping | `tmp/2026-12-05-noq/sol/FINDINGS.md` |
+| The controller under quinn (round 18, this Mac, six runs a link) | Worse-link history medians 53, 148 and 80 s for quinn with BBR, quinn with Cubic and stock quiche at 256 KiB; each finished 6 of 6 under the longer time limit. Stock quiche's median switching time was lower than BBR's, by the earlier measure and by the corrected one (section 5). None of 48 passed its timing check | `tmp/2026-12-04-experiments/sol-holdback/round18/LEAD-CHECK.md` |
+| The rate hint (round 19, this Mac) | With the rate measured instead of told, quinn with BBR finished history sooner (worse link 42 against 56 s) and its live text delay (99 in 100) rose (3.8 against 1.7 s) with about 1,214 drops at the link's queue against zero. On the same runs stock quiche's live text delay on the phone link was 803 ms against 876 ms for quinn told the rate. None of 54 passed its timing check | `tmp/2026-12-04-experiments/sol-holdback/round19/LEAD-CHECK.md` |
+| quinn socket cells (the second partner, spare Mac) | Two devices on one queue: a daemon-wide history limit removed the drops and slowed history. A cap per session plus rotation brought service from about 10 to 1 down to 1 to 1. 3 of 18 intermediate switches showed their text before the next click. None of 31 passed its timing check | `tmp/2026-12-05-quinn/lead/LEAD-CHECK-ROUND-3.md` |
+| Linux on Fly, run 3: the worse link, three setups, four runs each, two VMs | Stock quiche at 256 KiB, quinn with BBR and quinn with Cubic each finished 4 of 4 under 240 s; median history 110, 55 and 145 s; by the earlier switching measure, median first new text 1.51, 0.76 and 2.16 s; by the corrected measure, 1.52 and 1.29 s for stock quiche and quinn with BBR. Reproduced by the design partner from the raw files | `tmp/2026-12-05-lead-kept/fly-run3/LEAD-RESULT.md` |
+| Fly | Four throwaway VMs in your personal org across three runs, about 50 minutes of machine time in all. Every app destroyed; none is listed | `tmp/2026-12-05-lead-kept/fly-run3/receipts-a/after.txt` |
+</script></ex-markdown>
+</details>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,45 @@
+   Load hidden-burst-30s-P1      +
+     t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z
+     t0001438z t0001439z t0001440z                                                                  Load hidden-burst-30s-P1
+
+     t0001441z t0001442z t0001443z t0001444z t0001445z t0001446z t0001447z t0001448z t0001449z      Context
+     t0001450z t0001451z t0001452z t0001453z t0001454z t0001455z t0001456z t0001457z t0001458z      4,100 tokens
+     t0001459z t0001460z t0001461z t0001462z t0001463z t0001464z t0001465z t0001466z t0001467z      2% used
+     t0001468z t0001469z t0001470z t0001471z t0001472z t0001473z t0001474z t0001475z t0001476z
+     t0001477z t0001478z t0001479z t0001480z t0001481z t0001482z t0001483z t0001484z t0001485z
+     t0001486z t0001487z t0001488z
+
+     t0001489z t0001490z t0001491z t0001492z t0001493z t0001494z t0001495z t0001496z t0001497z
+     t0001498z t0001499z t0001500z t0001501z t0001502z t0001503z t0001504z t0001505z t0001506z
+     t0001507z t0001508z t0001509z t0001510z t0001511z t0001512z t0001513z t0001514z t0001515z
+     t0001516z t0001517z t0001518z t0001519z t0001520z t0001521z t0001522z t0001523z t0001524z
+     t0001525z t0001526z t0001527z t0001528z t0001529z t0001530z t0001531z t0001532z t0001533z
+     t0001534z t0001535z t0001536z
+
+     t0001537z t0001538z t0001539z t0001540z t0001541z t0001542z t0001543z t0001544z t0001545z
+     t0001546z t0001547z t0001548z t0001549z t0001550z t0001551z t0001552z t0001553z t0001554z
+     t0001555z t0001556z t0001557z t0001558z t0001559z t0001560z t0001561z t0001562z t0001563z
+     t0001564z t0001565z t0001566z t0001567z t0001568z t0001569z t0001570z t0001571z t0001572z
+     t0001573z t0001574z t0001575z t0001576z t0001577z t0001578z t0001579z t0001580z t0001581z
+     t0001582z t0001583z t0001584z
+
+     t0001585z t0001586z t0001587z t0001588z t0001589z t0001590z t0001591z t0001592z t0001593z
+     t0001594z t0001595z t0001596z t0001597z t0001598z t0001599z t0001600z
+
+     Fixture · Fixture model · 40m 15s
+
+  ┃
+  ┃  prompt one p0000001z                                                                             ⬖ Getting started                ✕
+  ┃
+                                                                                                        OpenCode includes free models so
+  ┃                                                                                                     you can start immediately.
+  ┃  prompt two p0000002z
+  ┃                                                                                                     Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/hidden-burst-30s-P1-084522/tmp/agentswitchboard-tui-7wKg3m/cwd   4.1K (2%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-7wKg3m/cwd
+

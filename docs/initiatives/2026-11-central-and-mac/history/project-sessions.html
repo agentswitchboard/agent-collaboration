@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project · Central knows every session</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="design-review-2026-11-25.html">The initiative: all eight projects</a> · <a href="recut-2026-11-25.html">Every deliverable, row by row</a> · <a href="../index.html">Your decisions</a></p>
+<h1>Project · Central knows every session</h1>
+<p>Number 2 in the initiative "Central and the Mac". Written by the Lead, 25 November 2026.</p>
+<p><strong>What it achieves:</strong> Every session the Router runs is registered with central once, and central checks the session, not only the Mac, when something is sent to it. <strong>What you check:</strong> On staging, start a session on each harness and see it in central; end it and see it end; send to a session that does not exist and be refused.</p>
+<ex-mermaid id="sessions-pic" label="When done: every session is registered once, and central checks it"><script type="text/plain">
+flowchart TB
+  ss["Router starts<br/>a session"] --> sg["Registers it with central<br/>once"]
+  sg --> sw["Central's id and secret<br/>on the session's row"]
+  sx["Something is sent<br/>to a session"] --> sk["Central checks<br/>the session exists"]
+</script></ex-mermaid>
+<h2 id="exists">What exists today</h2>
+<p>Central's session ledger, its state machine and its calls to create, bind and end a session are on main and ran on both hosts this morning. Nothing on the Mac registers a session. Central admits a send on the receiving Mac alone.</p>
+<p>Every deliverable of this project, with what is on main and what is missing, is on <a href="recut-2026-11-25.html">the row-by-row page</a>.</p>
+<h2 id="decided">Already decided by you</h2>
+<ul>
+<li>Central's id and secret for a session sit on the session's existing row, encrypted; no new table (25 November).</li>
+<li>A session registers once; a later load reloads central's token (25 November).</li>
+</ul>
+<h2 id="questions">Questions to settle before this project starts</h2>
+<p>Each becomes a typed decision, with a picture, before any piece of this project is built.</p>
+<ol>
+<li>A session the Router did not start: you allowed those for messaging only. Once central checks the session, what are they, so they are not cut off?</li>
+<li>When central starts checking the session, is it all at once, or one kind of send at a time?</li>
+</ol>
+<p><strong>Kept short on purpose.</strong> This project is numbered 2; its design is written when the number-1 projects it stands on are far enough along.</p>
+</ex-document>
+</body>
+</html>

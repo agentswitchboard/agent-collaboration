@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-09, one session address on the Mac</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#delivery">Back to the deliverables</a></p>
+<h1 id="DEL-09">DEL-09 · One session address on the Mac, in a crate that holds types and nothing else</h1>
+<p><strong>On hold since 21 November 2026, by your correction.</strong> This design passed review and will not be built as written. You said the Router's id "should follow standards we use in central, machine id", and of the endpoint name, "I thought with central we don't need" it. This page gives the Router's id its own name and a looser rule than central's, and keeps the endpoint in a session's address. What replaces it is decided on <a href="decision-session-name.html">the page that asks you what names a session</a>.</p>
+<p><strong>In one sentence:</strong> the five types that say where a session is on a Router exist twice today, with the same JSON, and are converted into each other at run time; they become one set, in a small crate with no logic that the daemon, the interface, the board and central can all use.</p>
+<p>Fourth revision, 21 November 2026, by the Mac Lead. An independent reviewer sent the first three back and found this one ready for planning. The first revision tried to make the whole of the interface's vocabulary types-only in one deliverable; review sent it back, because that cut reaches the board's record identifier, the fleet crate, several automation types and behaviour inside the event crate. The direction stands and is now three deliverables. This is the first and smallest. The second is the watch and inspect types Phase 2's daemon needs first; the third is the rest of the interface, done with the Central Lead. Nothing here has been built or run. What it says exists today is at main commit <code>c172f363b</code>; I read both identifier files in full. It follows your words of 21 November (<a href="../2026-11-mac-foundation/index.html#D25">D25</a>).</p>
+
+<section id="design">
+<h2>The design</h2>
+<ex-mermaid id="ids-pic" label="After DEL-09. An arrow means 'uses'. The bottom box holds types only" data-width="canvas"><script type="text/plain">
+flowchart TB
+  proto["collaboration-protocol<br/>the interface's types"]
+  board["message-board"]
+  events["session-event-model"]
+  fleet["fleet-identity-protocol<br/>central's seam types"]
+  ids["switchboard-ids<br/>Router id · endpoint name · session id · endpoint · session address"]
+  proto --> ids
+  board --> ids
+  events --> board
+  fleet --> ids
+  fleet --> board
+</script></ex-mermaid>
+<p>The event crate and the fleet crate still use the board's crate after this step, for the person and actor types and the record identifier. Cutting those is the next two deliverables.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Decision</th><th scope="col">What I chose</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><td>The names</td><td><code>ServiceId</code>, <code>EndpointId</code>, <code>SessionId</code>, <code>EndpointRef</code>, <code>SessionRef</code></td><td>The Router's id gets a name that says what it identifies; the general UUID-text type stays in the protocol crate for its other uses. The pair keeps the protocol crate's name because about a hundred files use it and thirteen use the board's</td></tr>
+<tr><td>The checks</td><td>One check per type, written without the UUID library, accepting exactly what both do today</td><td>The crate then needs nothing but the serialisation and schema libraries, and builds for central's target</td></tr>
+<tr><td>The published shape of each type</td><td>One: the name above, with the pattern and both length limits</td><td>The limits have always been enforced; the shape now says so everywhere</td></tr>
+<tr><td>The refusal</td><td>One: the board's form, naming the field and what it must be</td><td>It tells a caller what to fix. The envelope around it, and which requests are refused, do not change</td></tr>
+<tr><td>Where a Router id becomes a <code>ServiceId</code></td><td>Once, where the Router reads or first creates its saved identity. From there the Router's own record of who it is holds the Router id as a <code>ServiceId</code> and the Host's run as the general UUID-text type, and every address, the endpoint directory and every published Router-id field are built from that. The saved file, the way two starters racing to create it are settled, and its errors do not change</td><td>If the Router id stayed a general UUID value and were turned into a <code>ServiceId</code> wherever an address is built, the old conversions would be replaced by new ones. The two values sit side by side today as the same Rust type; this is where they part</td></tr>
+<tr><td>The conversions</td><td>Deleted. A session address passes from the interface to the hub to the store as the same value</td><td>They exist only because there are two types</td></tr>
+<tr><td>The board's person id</td><td>Stays in the board's crate with its own check and its own refusal, unchanged. Today one small macro makes its check and the three moving ones; the person id keeps a copy</td><td>It belongs to the next deliverable</td></tr>
+<tr><td>The fleet crate's installation id, which wraps the board's Router id</td><td>It wraps <code>ServiceId</code> from the new crate. Its other wrappers still wrap the board's record identifier, and all of them report one error type; the installation id turns the new crate's refusal into that same error, so what the fleet crate reports does not change</td><td>The new crate must not depend on the board for an error type</td></tr>
+<tr><td>Central's use of the board's Router id for where a sign-in came from</td><td>The same fields, now typed with <code>ServiceId</code> from the new crate. What the field means is unchanged, and it is not turned into central's machine id</td><td>It is the same value; only its home moves</td></tr>
+<tr><td>The event crate's public re-export of the board's session address</td><td>Removed. The event crate uses the new crate for addresses and keeps its use of the board for the person and actor types</td><td>Otherwise the old type stays reachable by a side interface</td></tr>
+<tr><td>Imports</td><td>Every file names <code>switchboard-ids</code>. Nothing is re-exported from the protocol crate or the board's crate</td><td>The repository's rule: a clean change, not two ways in</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="changes">What a reader outside the code will see change</h3>
+<p>What stays the same: every value accepted today is accepted, every value refused is refused, and every answer the Router writes is the same bytes, with one exception: the wording inside the refusal of a malformed id. What changes is listed here, by document and by field. The list is the test in both directions: anything that changes and is not on it fails the check below, and so does anything on it that did not change.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Document</th><th scope="col">Field or definition</th><th scope="col">Today</th><th scope="col">After</th></tr></thead>
+<tbody>
+<tr><td rowspan="3">Published shapes of the interface's tools, the service manifest and the command-line tool's outputs</td><td>A Router id, wherever it appears (for example the <code>serviceId</code> of an address)</td><td>Refers to the definition <code>UuidIdentity</code>: pattern only</td><td>Refers to a definition <code>ServiceId</code>: pattern, length 36, and the byte-length note the board's shapes already carry</td></tr>
+<tr><td>The Host's run and an observer's id (for example <code>serviceEpoch</code>)</td><td>Refer to <code>UuidIdentity</code></td><td>Unchanged. The two roles that share one definition today have one each</td></tr>
+<tr><td>An endpoint name</td><td>Pattern only</td><td>Pattern, length 1 to 64, and the byte-length note</td></tr>
+<tr><td>Published shapes of the board's tools; twelve shape files of the fleet crate; six of central's core</td><td>The Router-and-endpoint pair; and the short descriptions on the pair and on the address</td><td>Definition named <code>SessionEndpointRef</code>, with no description</td><td>Definition named <code>EndpointRef</code>, with the description the interface's shapes carry today</td></tr>
+<tr><td>The interface's refusal of a request whose Router id, endpoint name or session id is malformed</td><td>The <code>message</code> text inside the refusal. The interface sends a refusal twice in one reply, as a structured object and as the same object written out as text, so the wording changes in both, identically</td><td>Contains "invalid UUID", "invalid endpoint ID" or "invalid session ID"</td><td>Contains the field's name and what it must be. The refusal's error flag, kind, stage, effect and every other field are unchanged, in both copies</td></tr>
+<tr><td>A tool whose shape names both old sets today, such as the create request, whose actor can be either form</td><td>The address definitions</td><td>Two definitions for the same thing, the second one numbered</td><td>One definition, and every reference points at it</td></tr>
+<tr><td>The command-line tool's own messages for a bad id</td><td>Where it prints its own fixed wording</td><td>Its wording</td><td>Unchanged</td></tr>
+<tr><td>For Rust code that uses these crates</td><td>Where the five types are imported from, and the error type their checks return</td><td>The protocol crate or the board's crate</td><td><code>switchboard-ids</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>These are my calls. I am making them now because Phase 2 is about to generate its types from these shapes, and a name is cheapest to settle before anyone depends on it. If you would rather the published shapes stayed byte for byte as they are, the alternative is to keep one Rust type and give each tool family its own hand-written shape for it; that works, and it keeps two descriptions of one thing.</p>
+</section>
+
+<section id="scope">
+<h2>What this does not do</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Left out</th><th scope="col">Why</th><th scope="col">Where it goes</th></tr></thead>
+<tbody>
+<tr><td>The person id and the actor types (a session or a person)</td><td>They have two JSON forms and their own rules for which is accepted where</td><td>The next deliverable, with the watch and inspect types</td></tr>
+<tr><td>The board's record identifier, the operation id and the other identifiers that make their own values from the clock</td><td>Central uses the record identifier; moving it is a change on both sides</td><td>The third deliverable, with the Central Lead</td></tr>
+<tr><td>Central's session id type</td><td>It has the same rule and should become this one. Central has fifteen files that use it</td><td>The Central Lead moves them, on his schedule</td></tr>
+<tr><td>Whether a Router and a machine are one identity</td><td>By intent they are one; today they have two rules, and this Mac's Router id is not a value central's machine id would accept</td><td>An open question I own, to be brought to you with the machine sign-in work. Nothing here depends on the answer</td></tr>
+<tr><td>The general UUID-text type's other uses</td><td>The Host's run and an observer's id are different things from a Router id</td><td>Unchanged</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="work">
+<h2>The work</h2>
+<ol>
+<li>Write down the outcomes of the input list on both old sets, and save the real examples.</li>
+<li>Create <code>switchboard-ids</code> with the five types, their checks, their one published shape each and their one refusal.</li>
+<li>Replace both old sets with it across the workspace, central's crates included, in one change, so the workspace builds at every commit that is merged. Delete the conversions.</li>
+<li>Regenerate the shape snapshots and compare them with the list of changes.</li>
+<li>Add the crate to the dependency and library-reach checks.</li>
+</ol>
+<p>One pull request, large in files and small in content: several hundred files change an import line. It touches crates the Central Lead owns, so it is agreed with him before it starts and merged when neither of us has other work open on those files. It changes published documents, so it carries the next version number and a release note.</p>
+<p><strong>The Central Lead agreed to it on 21 November, with three conditions that the plan carries.</strong> Central will generate a TypeScript file for the sign-in service from its wire types; if that file names the renamed definition, this change regenerates it and the Sign-in Lead is told the new name before pinning. The new crate must build for central's Worker with no default features, so nothing in it may need the standard library through a default feature. And it merges after two pieces of central work that touch the same shape files, mail and machine sign-in, are on main. Built after DEL-08 and before the two moves, so that the moves do not carry files whose imports are about to change; the delivery record now makes the first move wait on this.</p>
+</section>
+
+<section id="open">
+<h2>What is left to the plan, and what I have not checked</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Item</th><th scope="col">Fixed here</th><th scope="col">Left open</th></tr></thead>
+<tbody>
+<tr><td>How many files change</td><td>Every file that names one of the ten old types</td><td>The count. A helper found about 150 files importing the protocol crate's session address and about 40 the board's; a reviewer counted differently by another method. Neither is the set that will change</td></tr>
+<tr><td>Where the Router's own id is first made into a value</td><td>It becomes a <code>ServiceId</code> there, once</td><td>The place. Today it is held as the general UUID-text type; I have not traced every reader</td></tr>
+<tr><td>Whether anything matches on the old refusal words</td><td>If it does, it is changed with the wording</td><td>I have not searched the tests and the command-line tool for them</td></tr>
+<tr><td>Central's target</td><td>The crate must build for it</td><td>I have not built anything for that target; the Central Lead's crates will tell</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

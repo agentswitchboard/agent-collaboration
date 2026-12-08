@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central's board, work logs and mail · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>Central's board, work logs and mail · Verification design</h1>
+    <p><strong>Milestone:</strong> M0 · Foundation &amp; Reviewed Map · <strong>Retroactive 5-Tier Verification Uplift (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> all 43 workspace board/work-log operations and all 6 Central mail operations execute atomically with identical domain rules, error variants, and persisted state on both Tokio+SQLite and Cloudflare Durable Objects (<code>workerd</code>), with zero unreconciled host-only test blind spots and zero leaked resources.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Already built on <code>main</code> (0 / 2 deliverables accepted):</strong> All 43 <code>WorkspaceOperation</code> handlers and all 6 <code>CentralMailOperation</code> handlers (<code>M1</code>) are implemented on <code>main</code> at commit <code>58c1f45fe</code>, with <code>508</code> Tokio and <code>505</code> Cloudflare test names inventoried in the ledger. However, formal Lead verification and acceptance remain <strong>open</strong> (<code>0/2</code> accepted: <code>DEL-01</code> cross-host run &amp; parity reconciliation open; <code>DEL-02</code> tracks remaining <code>FleetRuntime</code> S5/S6 crate moves plus three owed runtime proofs).</p>
+      <p><strong>Retroactive 5-Tier Verification Uplift Plan (Planned — Not Yet Executed):</strong> Close the open <strong><code>193</code> Tokio-only vs <code>190</code> Cloudflare-only asymmetric test-name gap</strong> (<code>central-board/design.ts</code>) by combining (1) mechanical inventory reconciliation of every asymmetric test name, (2) a Tier 2 pure Rust <code>Hegel</code> differential state-machine model covering all 49 operations against an independent pure domain oracle, (3) a Tier 3 shared differential <code>Hegel</code> stateful integration suite executed identically against real <code>Tokio+SQLite</code> and real <code>Cloudflare DO/SQLite (workerd)</code> asserting identical replies, error variants, row states, reopen continuity, and zero <code>LEAK</code> lines, and (4) closing <code>DEL-02</code>'s S5/S6 crate moves, three owed proofs, and a cold-start Tier 5 dual-host parity journey.</p>
+      <p><strong>Explicit N/A boundaries:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>central-board</code> is pure Rust backend storage and domain dispatch with no web UI. Transport-layer <code>Turmoil</code> network simulation is owned by <code>link-calls</code> and <code>messages</code>; Tier 3 here focuses strictly on dual-host transactional/reopen parity.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>central-board</code> owns Central's 43 workspace operations (areas, threads, posts, memberships, read marks, inbox acknowledgements, roles, work logs, archives) and 6 Central mail operations across Tokio and Cloudflare. Every tier is declared explicitly below, with pure-backend <code>N/A</code> sub-tiers justified concretely.</p>
+
+    <ex-mermaid id="cb-tiers-diagram" data-width="canvas" label="Five-tier verification map for Central's board, work logs and mail"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust Unit<br/>43 workspace + 6 mail edge/error checks,<br/>SQLx offline checks (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel)<br/>49-op state machine vs independent oracle,<br/>compound rules + 100% op coverage floor"]
+  t3["Tier 3: Dual-Host Differential PBT<br/>Identical Hegel sequences on Tokio+SQLite<br/>vs Workerd DO/SQLite; closes 193/190 gap"]
+  t4["Tier 4: Local Multi-Process &amp; Staging<br/>board_records_e2e, board_central_e2e,<br/>staging readback (Bombadil UI: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>Board storage/replication, Central runtime,<br/>needed 49-op dual-host parity journey"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Browser Component</td>
+            <td>Rust <code>cargo test</code> / SQLx compile-time checks.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — <code>central-board</code> is a pure Rust backend storage and rule-dispatch crate set with no browser UI.</em></td>
+            <td>Exact domain-rule refusals, error-variant mappings, schema/SQLx column checks, and boundary edge cases across all 43 <code>WorkspaceOperation</code> and 6 <code>CentralMailOperation</code> variants (<code>R1</code>, <code>M1</code>).</td>
+            <td><strong>Observed (inventoried only):</strong> <code>508</code> Tokio and <code>505</code> Cloudflare test names exist in source at <code>58c1f45fe</code>, but an observed cross-host receipt on <code>main</code> has not been formally accepted yet.</td>
+            <td><ex-badge tone="note">Built · Formal run open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> pure differential state machine</td>
+            <td>Generates arbitrary valid and invalid sequences over all 43 workspace operations (areas, threads, posts, memberships, read marks, inbox acks, roles, archives, work logs) and 6 mail operations against a separately written pure domain reference oracle (zero production helper imports), verifying exact transition results, refusals, idempotency, and visibility invariants.</td>
+            <td><strong>Unbuilt (Planned):</strong> No pure <code>hegeltest</code> 49-operation differential model exists yet in <code>codex-router</code>.</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br>Integration PBT &amp; Dual-Host Parity</td>
+            <td>Shared differential Rust <code>hegeltest</code> runner executing identical command sequences against <strong>Tokio+SQLite</strong> and <strong>Cloudflare DO/SQLite (<code>workerd</code>)</strong>.<br><em><code>Turmoil</code> network sim: deferred to <code>link-calls</code> &amp; <code>messages</code> (which own the wire/delivery transport seams); Tier 3 here owns dual-host transactional, reopen, and <code>FleetRuntime</code> S5/S6 storage parity.</em></td>
+            <td>Directly closes the open <strong><code>193</code> Tokio-only vs <code>190</code> Cloudflare-only</strong> asymmetric test-name gap and proves transactional atomicity via deterministic mid-transaction interruption faults between dependent effects of multi-effect workspace/mail operations (reading owning store state before retry and after reopen on BOTH hosts), plus covers <code>DEL-02</code>'s <code>FleetRuntime</code> S5/S6 crate moves and three exact owed proofs (<a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#s3-proof">FleetRuntime S3 proof plan</a>: token expires inside verification, connection replaced mid-flight, and temporarily failed batch member actually retried), asserting canonical replies, error variants, and zero <code>LEAK</code> lines on both hosts alongside a mechanical <code>193 + 190</code> reconciliation ledger.</td>
+            <td><strong>Partial / Open:</strong> Separate Tokio (<code>508</code>) and Cloudflare (<code>505</code>) suites exist, but <code>193</code> Tokio-only and <code>190</code> CF-only names remain unreconciled, no shared differential Hegel integration runner exists, and <code>DEL-02</code> S5/S6 proofs are still owed.</td>
+            <td><ex-badge tone="risk">Partial (193/190 parity gap &amp; DEL-02 open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real-Entry E2E &amp; UI E2E PBT</td>
+            <td>Real local multi-process Central conformance (<code>collaboration-central-conformance</code>, <code>board_records_e2e</code>, <code>board_central_e2e</code>) + staging readback.<br><em><code>Bombadil</code> browser UI E2E PBT: <strong>N/A</strong> — pure backend Central board/mail service; any browser board UI sits outside <code>central-board</code>.</em></td>
+            <td>End-to-end public Host/CLI/MCP board records, role/subject rules, stop/reopen persistence, holder-change replication/forwarding on real local processes, plus staging readback across both hosts.</td>
+            <td><strong>Partial / Open:</strong> Local Rust process tests (<code>board_records_e2e</code>, <code>board_central_e2e</code>) exist with partial local coverage (OB2/OB3 and staging readback remain open; formal acceptance is <code>0/2</code>).</td>
+            <td><ex-badge tone="note">Partial (OB2/OB3 &amp; staging open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>Maps <code>Board journey wire setup</code>, <code>Board records and project-store stop/reopen</code> (<code>board_records_e2e</code>), <code>Board replication, holder-change and forwarding</code> (<code>board_central_e2e</code>), and <code>Central runtime</code>, plus a needed lasting cold-start dual-host 49-op parity reconciliation journey before closing <code>DEL-01</code>/<code>DEL-02</code>.</td>
+            <td><strong>Partial:</strong> Baseline local board &amp; central-runtime routes exist, but one-core coverage is incomplete, OB2/OB3 stay open, and no cold-start 49-op parity reconciliation script exists yet.</td>
+            <td><ex-badge tone="note">Partial (Parity script needed)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Tier 2 &amp; Tier 3 Hegel + Asymmetric Test Reconciliation)</summary>
+      <ul>
+        <li><strong>Concrete generators:</strong> Multi-actor, multi-workspace, multi-area, multi-thread command generator emitting all 43 <code>WorkspaceOperation</code> variants (create/archive area, create/join/leave/resolve thread, post, read mark, inbox fetch/ack, role grant/revoke, work-log write/read, pagination) and all 6 <code>CentralMailOperation</code> variants, interleaved with permission changes, duplicate request IDs, and conflicting payloads (shared across Tier 2 pure and Tier 3 real-host), plus — <strong>strictly in Tier 3 real-host integration</strong> — deterministic <strong>mid-transaction interruption faults</strong> injected between dependent effects of multi-effect operations (after first table write, before transaction commit) and store close/reopen boundaries.</li>
+        <li><strong>Independent reference oracle:</strong> A pure Rust reference model built strictly from the board/work-log/mail specification rules with <strong>zero imports of production dispatch, rule, or SQL repository helpers</strong>. For every generated command — including Tier 3 real-host interrupted transactions — Tokio+SQLite and Cloudflare DO/SQLite must both agree with the oracle and with each other; bypassing rollback fails red against the independent oracle even when both hosts share the same broken rule.</li>
+        <li><strong>Structural compound rules (PR #40 F1 discipline):</strong> Preconditions that require setup (e.g., in Tier 2 &amp; Tier 3: "archived area refuses new thread", "observer role refuses thread post while participant succeeds", "inbox ack through position <code>P</code> leaves changes after <code>P</code> unread", "resolved thread refuses duplicate resolve or new posts"; and strictly in Tier 3 real-host: "multi-effect write interrupted after first table mutation and before commit, then inspected before retry, after store reopen, and after clean retry") are constructed <em>structurally</em> by composite generator rules referencing existing entities in oracle state — never filtered by <code>assume()</code> — eliminating swarm rule-starvation.</li>
+        <li><strong>Run-level coverage floors (separated by tier per <code>verification-standard.md:55–57</code>):</strong> (a) <strong>Pure Tier 2</strong> (<code>&gt;= 300</code> sequences, in-memory domain model only) enforces that <strong>all 49 operations (43 workspace + 6 mail) execute in BOTH an accepted transition AND at least one refused transition</strong>; (b) <strong>Real-host Tier 3</strong> dual-host differential campaign (<code>&gt;= 50</code> sequences across both Tokio+SQLite and Cloudflare DO/SQLite) enforces the same 49-operation accepted+refused floor AND requires non-zero hits for <strong>real-host deterministic mid-transaction interruption and rollback/reopen readback verification on BOTH Tokio and Cloudflare</strong> within the campaign run itself.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate load-bearing domain guards (archive check, observer-cannot-post check, idempotent request-ID conflict check, inbox read-mark monotonic bound) in Tier 2/Tier 3, and mutate real-host transaction atomicity (bypassing rollback so the first effect of a multi-effect operation commits early) <strong>strictly in Tier 3</strong> isolated scratch on both hosts; verify the differential Hegel suite turns red against the independent oracle (even if both hosts share the mutation), and restore green.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N1</code>), rule (<code>R1</code>), realization (<code>M1</code>), and planned check (<code>V1</code>) from <code>central-board/design.ts</code>, plus deliverables <code>DEL-01</code> and <code>DEL-02</code>, is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule &amp; Need</th>
+            <th scope="col">Planned Check</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>N1</strong>; realized by <strong>M1</strong>; governed by <code>initiative/D87</code>)<br>All 43 workspace and 6 mail operations run atomically with identical domain rules on Tokio and Cloudflare (<code>DEL-01</code>)</td>
+            <td><strong>V1</strong> (case 1: Tokio 508-test suite; case 2: Cloudflare 505-test suite; case 3: side-by-side host test-name parity comparison)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Independent pure 49-operation domain oracle (zero production helper imports) + side-by-side Tokio vs Cloudflare test-name parity ledger + atomic transaction/reopen contract.</td>
+            <td>(1) Full unfiltered 508-test Tokio suite and 505-test Cloudflare suite run and pass on a recorded commit with zero <code>LEAK</code> lines; (2) all <code>193</code> Tokio-only and <code>190</code> Cloudflare-only test names are mechanically reconciled (either ported to shared differential conformance or explicitly justified as host-transport-only); (3) pure Tier 2 Hegel exercises all 49 operations (accept and refuse branches) against the independent oracle, and Tier 3 real-host differential Hegel runs identical sequences over all 49 operations (accept and refuse branches) against both Tokio+SQLite and Workerd DO/SQLite, including deterministic mid-transaction interruption faults between dependent effects strictly in Tier 3 on BOTH hosts, reading owning store state before retry AND after store reopen to verify exact pre-operation rows after rollback and exact committed rows after successful retry.</td>
+            <td>Drop an archive/role/membership guard on one host, return a different error variant between Tokio and Workerd, or bypass transaction rollback so a multi-effect write commits its first effect before interruption: differential Tier 3 PBT fails red against the independent oracle (even when both hosts share the same broken rollback rule).</td>
+            <td><ex-badge tone="risk">Open (0/2 ACC)</ex-badge> Built at <code>58c1f45fe</code>; formal cross-host run, <code>193</code>/<code>190</code> test-name reconciliation, differential Hegel + mid-transaction interruption suite, and Lead acceptance all remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>DEL-02 follow-on · S5/S6 crate-move invariance</strong><br><code>FleetRuntime</code> S5 &amp; S6 remaining crate relocations (not a new typed <code>V1</code> case)</td>
+            <td>DEL-02 follow-on proof (citing <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#s3-proof">FleetRuntime S3 proof plan</a>)</td>
+            <td>T1, T3</td>
+            <td>Pre-move vs post-move unfiltered Tokio &amp; Cloudflare test inventories + test-body/assertion preservation + workspace architecture dependency rules.</td>
+            <td>All S5/S6 crates move with zero lost/renamed/weakened tests, architecture boundary check passes on native and Wasm targets, and both hosts pass with zero <code>LEAK</code> lines. Existing near-miss host cases (<code>plan.html:582, 600</code>) are explicitly NOT credited toward the three owed timing proofs below.</td>
+            <td>Drop or weaken a test during crate relocation, or add a forbidden native/Wasm crate dependency edge: inventory diff or architecture check fails red.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 follow-on)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>DEL-02 follow-on · Owed Proof 1: Token expires inside verification</strong><br>Exact-moment expiry during S5/S6 token verification</td>
+            <td>DEL-02 follow-on proof (<a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#s3-proof"><code>plan.html#s3-proof</code></a>, lines 582 &amp; 600)</td>
+            <td>T3</td>
+            <td>FleetRuntime S5/S6 verification timing contract (clock advances <em>during</em> token verification, not before renewal; existing near-miss deadline cases cannot be credited).</td>
+            <td>With injected clock paused inside token verification and advanced past token expiry before verification completes, the connection/request is refused with exact expired disposition and zero store mutation on both Tokio and Workerd.</td>
+            <td>Cache a pre-expiry check or admit/mutate state for a token that expired mid-verification: owed proof 1 fails red.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 owed S5/S6 proof)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>DEL-02 follow-on · Owed Proof 2: Connection is replaced</strong><br>Superseded connection mid-flight / while request awaits turn</td>
+            <td>DEL-02 follow-on proof (<a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#s3-proof"><code>plan.html#s3-proof</code></a>, line 582)</td>
+            <td>T3</td>
+            <td>FleetRuntime S5/S6 live-connection replacement contract (existing near-miss host cases cannot be credited).</td>
+            <td>While a request from connection A is in flight / awaiting its turn, connection B replaces it: connection A's superseded request is refused with exact superseded/not-live disposition and zero store mutation while connection B's request succeeds cleanly on both hosts.</td>
+            <td>Admit or commit the superseded connection's request after replacement, or break the replacement connection: owed proof 2 fails red.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 owed S5/S6 proof)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>DEL-02 follow-on · Owed Proof 3: Temporarily failed batch member is actually retried</strong><br>Real retry of failed member without duplicating committed siblings</td>
+            <td>DEL-02 follow-on proof (<a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#s3-proof"><code>plan.html#s3-proof</code></a>, lines 582 &amp; 600)</td>
+            <td>T3</td>
+            <td>FleetRuntime S5/S6 batch retry contract (existing near-miss batch cases never resend the failed member and cannot be credited).</td>
+            <td>One member of a multi-item batch fails transiently while siblings commit; the failed member is actually re-sent/retried and executes once cleanly with exact final store state and zero duplication of already-committed sibling effects on both hosts.</td>
+            <td>Never resend the transiently failed member (leaving permanent gap) or double-apply already-committed sibling effects on retry: owed proof 3 fails red.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 owed S5/S6 proof)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped directly to <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Board journey wire setup</strong></td>
+            <td><code>crates/agent-collaboration/tests/integration/board_cli.rs</code> &amp; <code>board_model_cli.rs</code> (former wrapper retired in 0.1.102)</td>
+            <td>Rust CLI/DTO wire coverage; explicitly noted as supplying no G3 behavior credit on its own.</td>
+            <td>Cargo test temp dir teardown.</td>
+            <td><ex-badge tone="note">Wire-only baseline</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Board records and project-store stop/reopen</strong></td>
+            <td><code>references/board-storage.md</code> · Rust <code>board_records_e2e</code></td>
+            <td>Local real-central route: public Host/CLI/MCP record, role, subject, recovery, and owning-reopen cases.</td>
+            <td>Stops owned local processes and removes owned temp roots.</td>
+            <td><ex-badge tone="note">Partial (local route; remaining obligations explicit)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Board replication, holder-change and forwarding</strong></td>
+            <td><code>references/board-storage.md</code> · Rust <code>board_central_e2e</code></td>
+            <td>Retains BC01–BC04 &amp; BC06 replication, holders, archive, forwarding, and lease cases on real local processes.</td>
+            <td>Stops owned local processes and removes temp roots.</td>
+            <td><ex-badge tone="risk">Partial (OB2/OB3 &amp; separate-machine open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Central runtime</strong></td>
+            <td><code>references/central-runtime.md</code> (Tokio conformance + local <code>workerd</code> examples)</td>
+            <td>Source-pinned commands, pass/fail counts, executable hashes, and uncovered one-core obligations.</td>
+            <td>Owned temp stores and Miniflare shutdown.</td>
+            <td><ex-badge tone="note">Baseline (one-core coverage incomplete)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Dual-host 49-op parity reconciliation</strong> <em>(needed)</em></td>
+            <td><em>Needed:</em> cold-start script with <code>--help</code> running unfiltered Tokio + Workerd suites, test-name diff, and differential Hegel campaign; readiness via local Tokio &amp; <code>workerd</code> health checks</td>
+            <td>Proves all 43 workspace + 6 mail operations pass identically on both hosts, reconciles all <code>193 + 190</code> asymmetric test names, checks zero <code>LEAK</code> lines, and outputs a formal acceptance receipt for <code>DEL-01</code>/<code>DEL-02</code>.</td>
+            <td>Shuts down owned Tokio &amp; <code>workerd</code> instances and removes temp SQLite/DO state; retains report outside Git.</td>
+            <td><ex-badge>Needed · Lasting</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Pure Rust <code>hegeltest</code> 49-operation board/work-log/mail state machine + independent pure domain oracle with structural compound rules and 100% op accept+refuse coverage floors</td>
+            <td>Tier 2</td>
+            <td><code>R1</code>, <code>M1</code>, <code>V1</code></td>
+            <td>Lasting</td>
+            <td>Central / M2 Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Shared differential <code>hegeltest</code> integration runner executing identical generated sequences on both real <code>Tokio+SQLite</code> and real <code>Cloudflare DO/SQLite (workerd)</code> with reopen &amp; zero-<code>LEAK</code> assertions</td>
+            <td>Tier 3</td>
+            <td><code>R1</code>, <code>V1</code> (<code>DEL-01</code>)</td>
+            <td>Lasting</td>
+            <td>Central / M2 Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Mechanical reconciliation ledger &amp; migration of the <code>193</code> Tokio-only and <code>190</code> Cloudflare-only asymmetric test names into shared conformance (or documented host-specific rationale)</td>
+            <td>Tier 3</td>
+            <td><code>R1</code>, <code>V1</code> (<code>DEL-01</code>)</td>
+            <td>Lasting</td>
+            <td>Central / M2 Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td><code>FleetRuntime</code> S5/S6 crate moves + execution of the three exact owed proofs (<a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#s3-proof"><code>plan.html#s3-proof</code></a>: token expires inside verification, connection replaced mid-flight, temporarily failed batch member actually retried; <code>DEL-02</code>)</td>
+            <td>Tier 1 &amp; Tier 3</td>
+            <td><code>DEL-02</code> follow-on (beyond typed <code>V1</code>)</td>
+            <td>Lasting</td>
+            <td>Central / M2 Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Cold-start lasting <code>verify-codex-router</code> dual-host 49-op parity reconciliation journey + closing OB2/OB3 local &amp; staging readback</td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>R1</code>, <code>V1</code> (<code>DEL-01</code>, <code>DEL-02</code>)</td>
+            <td>Lasting</td>
+            <td>Verifier + Central Lead / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>193</code> Tokio-only and <code>190</code> Cloudflare-only asymmetric test names unreconciled</td>
+            <td>Inventory at <code>58c1f45fe</code> counted <code>508</code> vs <code>505</code> test names without a line-by-line parity check; host-specific blind spots could hide divergent error or persistence semantics.</td>
+            <td>Central / M2 Lead + Cross-Family Verifier (<code>DEL-01</code>)</td>
+          </tr>
+          <tr>
+            <td>Zero formally accepted deliverables (<code>0/2</code>) and no observed cross-host acceptance receipt on <code>main</code></td>
+            <td>Code landed on <code>main</code>, but the observed unfiltered dual-host run and formal Lead acceptance were deferred into M1 Track B / Pillar 3 uplift.</td>
+            <td>Central / M2 Lead (<code>DEL-01</code>, <code>DEL-02</code>)</td>
+          </tr>
+          <tr>
+            <td><code>FleetRuntime</code> S5/S6 crate moves and three exact owed runtime proofs (<code>DEL-02</code>)</td>
+            <td>Token expiry inside verification, mid-flight connection replacement, and real retry of a temporarily failed batch member (<a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#s3-proof"><code>plan.html#s3-proof</code></a>) are not covered by existing near-miss host cases and remain unexecuted.</td>
+            <td>Central / M2 Lead (<code>DEL-02</code>)</td>
+          </tr>
+          <tr>
+            <td>Exhaustive OB2/OB3 and real staging multi-machine board readback</td>
+            <td>Local <code>board_central_e2e</code> covers BC01–BC04 and BC06 on single-host processes only; hosted Cloudflare DO/SQLite behavior and cross-machine staging runs require staging pairs.</td>
+            <td>Staging &amp; M2 Leads (<code>board-tools</code> + <code>staging</code>)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

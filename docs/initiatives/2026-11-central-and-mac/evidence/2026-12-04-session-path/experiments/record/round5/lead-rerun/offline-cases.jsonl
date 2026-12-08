@@ -1,0 +1,6 @@
+{"case":"offline-expiry","leaseMs":500,"denied":"expired","display":"expired","encrypted":{"files":3,"plain":false,"size":255256},"unchangedBlob":true,"retainedViewStillReadable":true,"copiedKeyControlReads":true,"plaintextControl":{"files":3,"plain":true,"size":156376}}
+{"case":"wall-rollback","clockMovedBackMs":10000,"atPublication":"expired","wallClockControl":"page"}
+{"case":"native-idle-expiry","ttlMs":200,"callbackMs":202.3789999485016,"timerLateMs":2.378999948501587,"ownedPurged":true,"unmanagedStillVisible":true,"load":[13.251953125,16.96728515625,16.701171875]}
+{"case":"two-machines","aLeaseMs":400,"bLeaseMs":1500,"aDenied":true,"bStillReadable":true,"wrongKeyBlocked":true,"commonDeadlineControlLeakedA":true}
+{"case":"search-scrollback","beforeSearchHits":2,"afterSearchHits":0,"expiredOlderBlocked":true,"plainFtsControlHits":1,"independentScrollbackStillReadable":true}
+{"case":"integrity","authenticCutReadable":true,"changedCoverageRefused":true}

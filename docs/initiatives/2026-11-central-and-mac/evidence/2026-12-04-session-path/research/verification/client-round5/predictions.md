@@ -1,0 +1,8 @@
+# Predictions before opening the round-five source or running a probe
+
+- INFERRED — An older prepend started by PageUp carries a nonzero upward displacement after End clears other continuations. If its after-layout callback runs after the last tail positioning, the person will end up off-tail. The transition depends on actual frame ordering, not just 50 ms between inputs.
+- INFERRED — End will not change the route or send a request. An app-owned plugin may observe the actual parsed key before stock dispatch, but a raw key is not yet proof the stock command ran. It may miss alternate bindings, mouse “Jump to latest,” and programmatic navigation.
+- INFERRED — If a valid tail-intent signal reaches the shim before it irrevocably provides response text, an older read can fail without running the prepend success continuation. Cancellation cannot recall a response already applied or a callback already registered for a future frame.
+- INFERRED — A request-age deadline without a tail-intent signal will prevent some slow races while also failing legitimate PageUp. A short bound cannot prove the person's End was early enough, or rule out a later paint.
+- INFERRED — A targeted app-only correction after matching history publication may protect the visible tail when cancellation is too late. It must be one-shot and revoked by newer scroll intent. I expect limited public support for exact stock viewport observation and command identity.
+- INFERRED — Session switches and reverts are the strongest related probes. I expect a route-activity guard to prevent A's late scroll callback from moving B and a same-epoch fence to preserve transcript correctness. Neither implies scroll anchoring on the original A or revert surface.

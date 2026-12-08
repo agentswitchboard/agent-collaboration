@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivery 7 · One kind of call on the link</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="map.html">The map</a></p>
+<h1>Delivery 7 · One kind of call on the link</h1>
+<p>Written by the Lead, Tuesday 24 November 2026, 04:05 Eastern. <strong>Nothing here is built.</strong> It changes the wire on both sides, so it waits for you. The full reading, frame by frame with file and line on the Mac and on both central hosts, is <code>respec/for-agents/deliverables/07-one-kind-of-call/the-two-families-as-they-are-and-a-proposal.md</code>.</p>
+
+<ex-callout title="The answer to your question of 23 November" tone="tldr">
+<p>You asked why a websocket link has no way to simply call the other side. It has two. One family of frames carries messages, receipts, status and token renewal; a second family carries "typed calls" for sessions and approvals. They were built apart, and each has its own envelope, its own reply kind and its own way of matching a reply to its request. The Mac can send the first and cannot yet send the second. The proposal is one call and one result, in both directions, for everything.</p>
+</ex-callout>
+
+<h2 id="today">Today</h2>
+<ex-mermaid id="today-pic" label="What a Mac sends today (left) and which of central's two families takes it (right)"><script type="text/plain">
+flowchart LR
+  c1["Central: the request family<br/>six pairs of frame kinds"]
+  c2["Central: the typed-call family<br/>two pairs of frame kinds"]
+  m1["Mac: message writes, in batches"] --> c1
+  m2["Mac: status of a write"] --> c1
+  m3["Mac: receipts"] --> c1
+  m4["Mac: renew the token"] --> c1
+  m5["Mac: announce which calls<br/>this Mac can take"] --> c2
+  m6["Mac: call central for sessions<br/>and approvals · NOT BUILT"] -.-> c2
+  class m1,m2,m3,m4,c1 slot1
+  class m5,c2 slot2
+  class m6 slot3
+</script></ex-mermaid>
+<ex-markdown id="today-table" label="What differs between the two families, and why"><script type="text/markdown">
+| | Request family | Typed-call family |
+| --- | --- | --- |
+| Carries | message writes, write status, receipts, token renewal | session create, bind and end; approvals; calls from central to a Mac; a person's calls |
+| Reply | six different reply kinds | one typed reply |
+| Who uses it on the Mac | everything that works today | nothing in production |
+| Matching a reply to its request | its own bookkeeping | its own, different bookkeeping |
+| Differs for a real reason | writes go in ordered batches of up to 64 at the minute; renewal must not queue behind other traffic | |
+| Differs only because they were built apart | the envelope, the reply kinds, the reply matching, the dispatch code repeated on both central hosts | |
+</script></ex-markdown>
+
+<h2 id="proposed">Proposed</h2>
+<ex-mermaid id="proposed-pic" label="One call and one result, both ways; a batch is only a grouping of calls"><script type="text/plain">
+sequenceDiagram
+  participant M as A Mac, or a person
+  participant C as Central
+  M->>C: Call { id, operation }
+  C-->>M: CallResult { id, result }
+  M->>C: CallBatch { calls }, message writes at the minute
+  C-->>M: one CallResult per member
+  C->>M: Call { id, operation }
+  M-->>C: CallResult { id, result }
+  C->>M: Deliver, a message pushed, one way
+</script></ex-mermaid>
+<ex-markdown id="becomes-table" label="What each frame of today becomes"><script type="text/markdown">
+| Today | Becomes |
+| --- | --- |
+| Request and Reply | Call and CallResult |
+| Batch | CallBatch of the same calls; each member still gets its own result, and a batch can still be partly applied |
+| RequestStatus and its reply | a call that looks a write up |
+| Receipts and their results | one call that returns an ordered list |
+| Renew the token and its answer | a call, still sent on its own reserved path so it never queues |
+| CallCentral, CallMac and their two replies | the same Call and CallResult, in both directions |
+| The Mac announces which calls it can take | **deleted** |
+| Deliver, Welcome, ping and pong | unchanged |
+</script></ex-markdown>
+<p>What does not change: a write keeps its own lasting request id, a batch is still ordered and can be partly applied, the Mac's rule about the first byte stays exactly as fixed last night, and each operation keeps its own rule about who may call it. One id matches a reply to its request on one connection; that is a different job from the lasting id of a write, and the two stay separate.</p>
+
+<h2 id="stages">How it would be done</h2>
+<ex-markdown id="stages-table" label="Five stages; both central hosts, the Mac and the person's connection change together in each"><script type="text/markdown">
+| Stage | What changes | Wire changes? |
+| --- | --- | --- |
+| 1 | Pin today's behaviour in tests on the Mac and both hosts; move the repeated dispatch code on the two hosts toward one entry | no |
+| 2 | The existing typed calls and the person's call move to the one envelope; the Mac gains its way to call central | yes |
+| 3 | Message, workspace and mail calls and the batch move over; Request, Batch and Reply are deleted | yes |
+| 4 | Receipts, status and renewal move over | yes |
+| 5 | The announce frame and its gates are deleted on both sides | yes |
+</script></ex-markdown>
+
+<h2 id="costs">What it costs</h2>
+<ul>
+<li><strong>A version check at connect.</strong> Today nothing checks that a Mac and central speak the same frames; a mismatch fails later, after work has started. Each stage that changes the wire adds an exact revision that must match before the link is admitted. This is new, and it is the one piece of new machinery in the proposal. <strong>It goes in the websocket's own "subprotocol" field, and nowhere else.</strong> Every connection passes through sign-in, which rebuilds the request from a short list of headers it lets through; that field is on the list, so sign-in needs no change and never learns central's versions. Putting the revision in any other header or in the address would mean changing and redeploying sign-in at every stage, against "sign-in only authenticates".</li>
+<li><strong>Each wire stage is an attended deploy of two or three parts, and option A has four of them.</strong> A stage needs: central redeployed (which today needs your Cloudflare login, and that login lasts a few hours); a rebuilt, signed build on each of your Macs; and, once people use the connection from a browser, the browser code that sign-in serves, which is a third thing that must match. Between the deploys a mismatched pair cannot connect. Messages wait in the outbox and are sent when both sides match, as long as their 15 minutes have not run out. Your rule is a hard cutover with no fallback, so there is no "speak both for a while". <strong>The real choice inside A is how many stages:</strong> four small ones, each easy to check and each an attended deploy, or fewer and larger ones.</li>
+<li><strong>Size.</strong> Not counted yet. It touches the link on the Mac, both central hosts and the person's connection in every wire stage.</li>
+<li><strong>A redeploy on Cloudflare does not drop connections that are asleep.</strong> Checked against Cloudflare's documentation on 24 November: a sleeping connection "remains connected when a Durable Object adopts new code after hibernating"; only connections on a running instance are dropped by a forced update. So a version check at connect is not enough by itself: a Mac that connected before a deploy would still be on the old frames afterwards. The connection's revision must be kept with it, and central must close an old-revision connection when it wakes. That is a real step on both hosts, not a free one. <strong>And a second rule goes with it:</strong> what central keeps attached to a Mac's connection is, in effect, stored data across deploys. Today if that value cannot be read, several places simply fail, and the Mac's link can look alive while nothing works. The rule is that a value that cannot be read closes the connection so the Mac reconnects, everywhere it is read, as the person's connection already does. Nobody has yet held a connection across a real redeploy on staging and recorded what the Mac sees; the documentation does not say which close code it gets.</li>
+</ul>
+
+<h2 id="decision">What I need you to rule on</h2>
+<ex-choice id="M4" title="Decision M4 · How far does &quot;one kind of call&quot; go?">
+<ex-option id="M4-all" title="**A · All five stages: one Call and one CallResult for everything** (recommended)">
+<template slot="summary">
+- **Gain:** one envelope, one reply, one way to match them, one dispatch entry on central, and the Mac can call central. What it does NOT remove: on Cloudflare, what central owes a Mac (an approval notice, an ending) is still kept per connection and offered again, because a sleeping Worker forgets who it was waiting for. That ledger stays.
+- **Cost:** four wire stages, each a short staging outage; a version check at connect; the largest change on the list.
+</template>
+</ex-option>
+<ex-option id="M4-typed" title="**B · Stages 1, 2 and 5 only: unify the typed calls, give the Mac its call, delete the announce frame; leave messages as they are**">
+<template slot="summary">
+- **Gain:** the Mac can call central (which session proof, delivery 8, needs), the announce frame goes, and message traffic that works today is not touched.
+- **Cost:** two families remain. Every later feature still chooses between them.
+</template>
+</ex-option>
+<ex-option id="M4-none" title="**C · Leave the wire; merge the parked branch that lets a Mac make typed calls**">
+<template slot="summary">
+- **Gain:** smallest change; unblocks session proof.
+- **Cost:** it ships a second lane on the Mac beside the first, which is the thing you called out.
+</template>
+</ex-option>
+</ex-choice>
+<p>If you defer: nothing is blocked today. Delivery 8, sessions proving who they are, needs the Mac to call central, so it waits on B or A.</p>
+
+<h2 id="found">Two things the reading found beside the question</h2>
+<ul>
+<li><strong>Central's side of a Mac's connection is not a state machine.</strong> Upgrade, register or replace, welcome, renewal and retirement are spread across the two hosts, written twice. It goes on your library in this delivery, once, with each host only doing the socket work. <strong>One hard constraint, to design first:</strong> on Cloudflare nothing survives a Worker going to sleep except a small value attached to the socket, so the machine's whole state must be a small value that fits there, and "woke up with this attached value" is one of its inputs. If that is not designed first, the two hosts end with two machines again.</li>
+<li><strong>Deleting the announce frame is not a one-line delete.</strong> Central uses its arrival as the moment to start sending a Mac the approval notices and endings it owes. Without the frame, that start needs its own rule: when the socket is ready, for the calls this build can answer.</li>
+</ul>
+</ex-document>
+</body>
+</html>

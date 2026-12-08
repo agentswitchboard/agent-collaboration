@@ -1,0 +1,772 @@
+{
+ "sessionID": "ses_agree_0002",
+ "steps": [
+  {
+   "type": "entry",
+   "label": "user entry"
+  },
+  {
+   "type": "turn",
+   "label": "turn busy"
+  },
+  {
+   "type": "entry",
+   "label": "assistant entry, first text"
+  },
+  {
+   "type": "entry",
+   "label": "assistant entry, text grows"
+  },
+  {
+   "type": "progress",
+   "label": "progress"
+  },
+  {
+   "type": "entry",
+   "label": "assistant entry, text grows again"
+  },
+  {
+   "type": "entry",
+   "label": "assistant entry, completed"
+  },
+  {
+   "type": "entry",
+   "label": "notice entry"
+  },
+  {
+   "type": "turn",
+   "label": "turn idle"
+  },
+  {
+   "type": "entry",
+   "label": "second user entry"
+  },
+  {
+   "type": "entry",
+   "label": "second assistant entry, first seen already completed"
+  }
+ ],
+ "eventsByCut": [
+  [
+   {
+    "id": "evt_gateway_1",
+    "created": 1800000101000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 1,
+     "version": 1
+    },
+    "type": "session.inbox.enqueued",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "inboxID": "msg_p1_u1",
+     "item": {
+      "type": "user",
+      "delivery": "steer",
+      "payload": {
+       "text": "prompt p0000001z p0000002z"
+      }
+     }
+    }
+   },
+   {
+    "id": "evt_gateway_1_delivered",
+    "created": 1800000101000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 1,
+     "version": 1
+    },
+    "type": "session.inbox.delivered",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "inboxID": "msg_p1_u1"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_fixture_status_2",
+    "created": 1800000100999,
+    "type": "session.status",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "status": {
+      "type": "busy"
+     }
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_gateway_3",
+    "created": 1800000102000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 3,
+     "version": 1
+    },
+    "type": "session.step.started",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a1",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "started": 1800000102000
+    }
+   },
+   {
+    "id": "evt_gateway_3_start",
+    "created": 1800000102000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 3,
+     "version": 1
+    },
+    "type": "session.text.started",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a1",
+     "ordinal": 0
+    }
+   },
+   {
+    "id": "evt_gateway_3_text",
+    "created": 1800000102000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 3,
+     "version": 1
+    },
+    "type": "session.text.ended",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a1",
+     "ordinal": 0,
+     "text": "s0000001z"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_gateway_4_text",
+    "created": 1800000102000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 4,
+     "version": 1
+    },
+    "type": "session.text.ended",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a1",
+     "ordinal": 0,
+     "text": "s0000001z s0000002z"
+    }
+   }
+  ],
+  [],
+  [
+   {
+    "id": "evt_gateway_5_text",
+    "created": 1800000102000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 5,
+     "version": 1
+    },
+    "type": "session.text.ended",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a1",
+     "ordinal": 0,
+     "text": "s0000001z s0000002z s0000003z"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_gateway_6_text",
+    "created": 1800000102000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 6,
+     "version": 1
+    },
+    "type": "session.text.ended",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a1",
+     "ordinal": 0,
+     "text": "s0000001z s0000002z s0000003z s0000004z"
+    }
+   },
+   {
+    "id": "evt_gateway_6_end",
+    "created": 1800000102000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 6,
+     "version": 1
+    },
+    "type": "session.step.ended",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a1",
+     "finish": "stop",
+     "cost": 0,
+     "tokens": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_p1_n1",
+    "created": 1800000103000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 7,
+     "version": 1
+    },
+    "type": "session.synthetic",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "text": "notice n0000001z",
+     "description": "notice n0000001z"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_fixture_status_8",
+    "created": 1800000100999,
+    "type": "session.status",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "status": {
+      "type": "idle"
+     }
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_gateway_9",
+    "created": 1800000104000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 9,
+     "version": 1
+    },
+    "type": "session.inbox.enqueued",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "inboxID": "msg_p1_u2",
+     "item": {
+      "type": "user",
+      "delivery": "steer",
+      "payload": {
+       "text": "prompt p0000003z"
+      }
+     }
+    }
+   },
+   {
+    "id": "evt_gateway_9_delivered",
+    "created": 1800000104000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 9,
+     "version": 1
+    },
+    "type": "session.inbox.delivered",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "inboxID": "msg_p1_u2"
+    }
+   }
+  ],
+  [
+   {
+    "id": "evt_gateway_10",
+    "created": 1800000105000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 10,
+     "version": 1
+    },
+    "type": "session.step.started",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a2",
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "started": 1800000105000
+    }
+   },
+   {
+    "id": "evt_gateway_10_start",
+    "created": 1800000105000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 10,
+     "version": 1
+    },
+    "type": "session.text.started",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a2",
+     "ordinal": 0
+    }
+   },
+   {
+    "id": "evt_gateway_10_text",
+    "created": 1800000105000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 10,
+     "version": 1
+    },
+    "type": "session.text.ended",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a2",
+     "ordinal": 0,
+     "text": "s0000005z s0000006z"
+    }
+   },
+   {
+    "id": "evt_gateway_10_end",
+    "created": 1800000105000,
+    "durable": {
+     "aggregateID": "ses_agree_0002",
+     "seq": 10,
+     "version": 1
+    },
+    "type": "session.step.ended",
+    "data": {
+     "sessionID": "ses_agree_0002",
+     "assistantMessageID": "msg_p1_a2",
+     "finish": "stop",
+     "cost": 0,
+     "tokens": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   }
+  ]
+ ],
+ "cuts": [
+  {
+   "page": [],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z"
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z"
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z"
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z"
+      }
+     ]
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000,
+      "completed": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z s0000004z"
+      }
+     ],
+     "finish": "stop"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000,
+      "completed": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z s0000004z"
+      }
+     ],
+     "finish": "stop"
+    },
+    {
+     "id": "msg_p1_n1",
+     "time": {
+      "created": 1800000103000
+     },
+     "text": "notice n0000001z",
+     "type": "synthetic",
+     "description": "notice n0000001z"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000,
+      "completed": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z s0000004z"
+      }
+     ],
+     "finish": "stop"
+    },
+    {
+     "id": "msg_p1_n1",
+     "time": {
+      "created": 1800000103000
+     },
+     "text": "notice n0000001z",
+     "type": "synthetic",
+     "description": "notice n0000001z"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000,
+      "completed": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z s0000004z"
+      }
+     ],
+     "finish": "stop"
+    },
+    {
+     "id": "msg_p1_n1",
+     "time": {
+      "created": 1800000103000
+     },
+     "text": "notice n0000001z",
+     "type": "synthetic",
+     "description": "notice n0000001z"
+    },
+    {
+     "id": "msg_p1_u2",
+     "time": {
+      "created": 1800000104000
+     },
+     "text": "prompt p0000003z",
+     "type": "user"
+    }
+   ],
+   "inbox": []
+  },
+  {
+   "page": [
+    {
+     "id": "msg_p1_u1",
+     "time": {
+      "created": 1800000101000
+     },
+     "text": "prompt p0000001z p0000002z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a1",
+     "type": "assistant",
+     "time": {
+      "created": 1800000102000,
+      "completed": 1800000102000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000001z s0000002z s0000003z s0000004z"
+      }
+     ],
+     "finish": "stop"
+    },
+    {
+     "id": "msg_p1_n1",
+     "time": {
+      "created": 1800000103000
+     },
+     "text": "notice n0000001z",
+     "type": "synthetic",
+     "description": "notice n0000001z"
+    },
+    {
+     "id": "msg_p1_u2",
+     "time": {
+      "created": 1800000104000
+     },
+     "text": "prompt p0000003z",
+     "type": "user"
+    },
+    {
+     "id": "msg_p1_a2",
+     "type": "assistant",
+     "time": {
+      "created": 1800000105000,
+      "completed": 1800000105000
+     },
+     "agent": "fixture",
+     "model": {
+      "id": "fixture",
+      "providerID": "fixture"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "s0000005z s0000006z"
+      }
+     ],
+     "finish": "stop"
+    }
+   ],
+   "inbox": []
+  }
+ ]
+}

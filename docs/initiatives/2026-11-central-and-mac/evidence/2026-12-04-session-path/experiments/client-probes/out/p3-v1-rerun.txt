@@ -1,0 +1,14 @@
+V1 hold 30 s then 200
+  prompt POSTs on wire: @7ms, @30112ms
+  settled: p1 ok @30106, p2 ok @30106
+  after both submitted         posts=1 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  t=1000                       posts=1 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  t=2000                       posts=1 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  t=3000                       posts=1 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  t=4000                       posts=1 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  t=5000                       posts=1 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  t=15000                      posts=1 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  t=25000                      posts=1 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  t=31000                      posts=2 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+  end                          posts=2 rows=["prompt one p0001","prompt two p0002"] pending=["prompt one p0001","prompt two p0002"] status=["starting","starting"]
+P4 interrupt requests: [{"t":6,"method":"POST","path":"/api/session/ses_probe0001/interrupt","query":"?resume=true","body":"","status":200},{"t":6,"method":"POST","path":"/api/session/ses_probe0001/interrupt","query":"","body":"","status":200}]

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Workspace storage redesign</h1>
+<p>Central (one per org) holds every rule and all messages, machines, sign-in, and automations and wakes. Each workspace gets one database that only stores its areas, projects and their content. Macs keep no project data. The new system starts empty. The project databases on each Mac are backed up; nothing is downloaded from Cloudflare. Open the Map (M) to go from any capability to its needs and rules.</p>
+
+<ex-mermaid id="system-shape" label="The new shape"><script type="text/plain">
+flowchart LR
+  Mac([Mac Router: a client]) -- one connection --> Central[Central, one per org: every rule, all messages, automations]
+  Central -- runs statements --> WS[(Workspace store, one per workspace)]
+</script></ex-mermaid>
+
+<section id="needs-you">
+<h2>What needs you</h2>
+<ul>
+<li><strong>Confirm the <a href="requirements.html#confirm">Requirements</a></strong>: nine capabilities, needs U1–U21 (U21, inbox and read marks, is proposed), and limits L1–L10.</li>
+<li><strong>Who may update an area's backlog</strong> (<a href="specification.html#R21">R21</a>). An area has no lead of its own. Until you answer, nobody can update or remove items.</li>
+<li><strong>The load threshold</strong> (<a href="specification.html#R18">R18</a>). Proposed: 10 requests a second for one minute on staging, with 95% under 1 second.</li>
+<li><strong>The duplicate tolerance</strong> (<a href="specification.html#R9">R9</a>). A Claude or ACP session can see a message twice if its Router stops at the wrong moment. Codex sessions are checked.</li>
+<li><strong>Backlog pickup</strong>: move an item into a deliverable as an issue, or keep it and reference it. Deferred until you answer.</li>
+</ul>
+</section>
+
+<h2 id="pages">The documents</h2>
+<ul>
+<li><a href="requirements.html">Requirements</a>: what you need, grouped by capability, in your words.</li>
+<li><a href="specification.html">Specification</a>: the entities and, per capability, the rules a build must meet.</li>
+<li><a href="program-design.html">Program Design</a>: how central, the workspace stores and the Router are built, with the tables, paths, failures and the trace table.</li>
+<li><a href="program-design-cleanup.html">Clean up and cutover</a>: what goes, in which deliverable, and what works after each step.</li>
+<li><a href="plans/2026-11-12-delivery-plan.html">Delivery plan</a>: the five deliverables, their slices, lanes and what each waits on.</li>
+<li><a href="verification.html">Verification Design</a>: the six observations and what each deliverable must pass.</li>
+</ul>
+
+<h2 id="decisions">Your decisions (answered)</h2>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Decision</th><th>Your answer</th><th>What it means</th></tr></thead>
+<tbody>
+<tr id="d-history"><th scope="row">Past versions of records</th><td>Current state only</td><td>"Who was lead when decided" and the past-version view go away. Redaction stays, as a hidden mark on the entry.</td></tr>
+<tr id="d-notifications"><th scope="row">Notifications</th><td>All four kinds</td><td>@-addressees, new role holder, subscription batches and cancelling queued notices. Batches default to <strong>15 minutes</strong>, and the work in a batch is <strong>collated</strong> into one notice. You said: "default should be 15 min, work should be collated".</td></tr>
+<tr id="d-observers"><th scope="row">Observers</th><td>Follow only</td><td>They read and get notices. To post, they join as a participant.</td></tr>
+<tr id="d-links"><th scope="row">References and links</th><td>Two separate tables. <strong>References</strong> point inside the workspace: target kind and target id as columns, details as JSON. <strong>Links</strong> point outside (GitHub PRs, pages): a URL and a title.</td><td>"What references X" is an indexed lookup on the target id, the same on Cloudflare and Tokio SQLite. You said: "target id and target to be columns and details to be json"; "separate internal links from external like github"; references are internal, links are external.</td></tr>
+<tr id="d-blocking"><th scope="row">Deliverable blocking</th><td>Its own table, not a reference</td><td>Each dependency is a row between two deliverables of one project, with real keys to both and a separate unique index on the pair. Central refuses cycles. You said: "yes thats fine".</td></tr>
+<tr id="d-actor-identity"><th scope="row">Name for "who did it"</th><td><code>actor_identity</code></td><td>The workspace's record of an agent session, Router component or you. You said: "call it actor_identity to make it more clear".</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="lead-decided">Decided by the Lead, with reasons (tell me to change any)</h2>
+<p>These are engineering choices, or keeping what works today, so they're mine to make. Each one is recorded with its reason.</p>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Decision</th><th>Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">Actor identities live in each workspace database.</th><td>28 links from 22 tables point at them, and links only work inside one database.</td></tr>
+<tr><th scope="row">The SDK pieces we keep (the SQLx Durable Object driver and protocol types) move into <code>codex-router</code>.</th><td>Most of the SDK is replication, which is being ripped out. One repo removes the cross-repo pins, including today's pin on an unmerged branch.</td></tr>
+<tr><th scope="row">The project's lead grants roles: the advisor, and each deliverable's implementer, verifier and reviewer.</th><td>That's today's rule, and you didn't ask to change it.</td></tr>
+<tr><th scope="row">Posts never change after they're written; corrections are new posts.</th><td>That's today's rule. It's why posts need no history.</td></tr>
+<tr><th scope="row">Issues are todo, doing, done or dropped (with a reason).</th><td>That's today's behaviour for tasks.</td></tr>
+<tr><th scope="row">Work-log entries can be redacted: the text is hidden, but the entry stays.</th><td>That's today's behaviour, and it's useful when a secret lands in the log.</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="delivery">How it will be delivered</h2>
+<p>Each deliverable is one lane with its own set: an Implementer works directly with a Verifier, then I accept the result against five conditions, and only then a Reviewer checks it. You merge. The plan is written after the design and its Sol review.</p>
+<ex-mermaid id="delivery-cut" label="Deliverables and what each waits on"><script type="text/plain">
+flowchart LR
+  A[A Rip-out] --> B[B Central + workspace databases]
+  B --> C[C Router as a client]
+  B --> D[D Messages, notifications, automations]
+  C --> E[E Release + fresh start]
+  D --> E
+</script></ex-mermaid>
+<p>Every decision so far, with your words, is in <code>owner-decisions.md</code>.</p>
+</ex-document>
+</body>
+</html>

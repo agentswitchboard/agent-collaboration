@@ -1,0 +1,4 @@
+engine,cc,link,case,stratum,seed,rule,limit_ms,signal_at,quiet_ms,rtt_ms,gap90_ms,launch_ms,expire_ms,winner,fresh_ms,control_receipt_ms,candidate_udp_bytes,data_udp_bytes,after_p99_ms,after_count,occupied_ms,peak_candidates,duplicate_signal,old_ack_without_apply,late_rejected,old_progress_at_1000,kind,outcome,action_effects,old_acked_urgent,exit_elapsed_ms
+quinn,bbr,worse,stream,base-burst,1,wait,3000,3600,,440,75,,,none,,426,0,165581,,0,0,0,0,1,0,0,End,pending_at_cutoff,0,62946,20000
+quinn,bbr,worse,stream,base-burst,1,push,3000,3600,,440,75,,,scoped,427,427,0,68836,836,51,0,0,0,1,0,1,End,fresh,0,5382,2427
+quinn,bbr,worse,stream,base-burst,1,1000,3000,3600,1000,440,75,1000,,new,2012,426,9570,95426,834,51,1012,1,0,1,1,0,End,fresh,0,9945,4012

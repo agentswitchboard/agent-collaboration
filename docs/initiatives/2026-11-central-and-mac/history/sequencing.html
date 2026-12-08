@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sequencing: what happens in what order</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="design-review-2026-11-25.html">The initiative</a> · <a href="../projects/2026-11-harness-contract/index.html">Harness project</a> · <a href="../projects/2026-11-link-calls/index.html">Link project</a> · <a href="../index.html">Your decisions</a></p>
+<h1>Sequencing: what happens in what order</h1>
+<p>Written by the Lead, 25 November 2026; revised the same day after the designs of both foundations were sent back by their independent reviews and rewritten. One page for the order of work across the initiative.</p>
+<p><strong>The answer:</strong> the two foundations run side by side, one piece at a time each. Their pieces are ordered so that the first thing you can check end to end, a Claude session registered with central, comes as early as possible. Nothing starts without five lines from me and a go from you.</p>
+
+<h2 id="how">How order is held</h2>
+<ex-markdown id="how-table" label="Two things order the work, as you settled this morning"><script type="text/markdown">
+| | What it says | Who sets it |
+| --- | --- | --- |
+| **A project's number** | What we want first. The same number means side by side | You, in the initiative |
+| **"Waits on"** | What cannot go first. One deliverable waits on another, in any project | The code |
+
+A deliverable lists its steps, and its plan explains those same steps. Nothing is a step in one and not in the other.
+</script></ex-markdown>
+
+<h2 id="foundations">The two foundations, piece by piece</h2>
+<ex-mermaid id="seq-foundations" data-width="canvas" label="Left to right is time. The dashed arrows are what a piece unlocks elsewhere"><script type="text/plain">
+flowchart LR
+  subgraph H["One contract for every harness"]
+    h0["0 · Settle two open<br/>pull requests"] --> h1["1 · Work calls cross<br/>the contract on ACP"] --> h2["2 · The rest of the<br/>contract on ACP"]
+    h2 --> h3["3 · Codex"]
+    h2 --> h4["4 · Claude through its SDK"]
+    h2 --> h5["5 · Controller leaves<br/>the Host"]
+    h2 --> h6["6 · Antigravity"]
+  end
+  subgraph L["The Mac and central can call each other"]
+    l1["1 · The run registers;<br/>status tells the truth"] --> l2["2 · Nothing but housekeeping<br/>before registered"]
+    l1 --> l3["3 · Sessions and approvals<br/>can call central"]
+    l1 --> l4["4 · Answer central's<br/>call, once"]
+    l2 --> l5["5 · Joined check<br/>on staging"]
+    l3 --> l5
+    l4 --> l5
+  end
+  m1(["FIRST CHECK<br/>a Claude session is<br/>registered with central"])
+  m2(["SECOND CHECK<br/>a message reaches<br/>a Codex session"])
+  m3(["THIRD CHECK<br/>one approval,<br/>asked and answered"])
+  l3 -.-> m1
+  h3 -.-> m2
+  l4 -.-> m3
+  h2 -.-> m3
+  m1 -.-> m3
+  class m1,m2,m3 slot1
+</script></ex-mermaid>
+<ex-markdown id="seq-why" label="Why the pieces are in this order"><script type="text/markdown">
+- **The link's first piece comes before anything in sessions.** Registering a session is a call from the Mac to central, and a call is allowed only on a connection whose run is registered.
+- **The first check needs no harness work.** The session machine already knows when a Claude session opens, so a Claude session can be registered once the link's pieces 1 and 3 and the sessions pieces are done.
+- **Codex needs the whole contract.** Nothing drives a Codex session through the session machine today, and no message notice can reach one. So the second check needs harness pieces 0 to 3, not piece 1 alone as I first wrote.
+- **Codex and Claude come before the controller leaves the Host, and beside it.** They are what you cannot do today. Moving 19,200 lines out of the Host changes nothing you can see, and can run at the same time because the new harness code is written against the contract.
+- **Two of your choices gate the harness:** one on how much of ACP's bookkeeping the contract carries, before its piece 2 (asked once, withdrawn, coming back corrected), and D40 before its piece 4.
+</script></ex-markdown>
+
+<h2 id="checks">The three checks you accept first</h2>
+<ex-markdown id="seq-checks" label="Each is an ordinary deliverable whose work is a joined check on staging"><script type="text/markdown">
+| Check | What you will see on staging | Needs |
+| --- | --- | --- |
+| **A Claude session is registered with central** | Start a Claude session through the Router; it appears in central; end it and it ends there | Link pieces 1 and 3; central's one register call; the Mac's half of sessions |
+| **A message reaches a Codex session** | Send to a Codex session, idle and running; the sender reads what happened | Harness pieces 0 to 3; the message hand-over that works for Claude today |
+| **One approval, asked and answered** | A real session asks; you answer in the browser; the Mac applies it once | Link piece 4; harness piece 2; the first check; people's calls proven on staging |
+</script></ex-markdown>
+
+<h2 id="side">What runs beside the foundations</h2>
+<ex-markdown id="seq-side" label="No builder is needed for these until you say"><script type="text/markdown">
+| Project | This week | Why it does not wait |
+| --- | --- | --- |
+| **People reach central without the relay** | Prove on staging what merged this week. It needs one browser sign-in from you for the command line | It touches central, sign-in and the browser page only |
+| **Staging proves itself** | Design a staging person that agents can act as; bring it to you as a decision | Everything else is checked on staging, and today every person step needs you |
+| **The projects numbered 2 and 3** | Their questions, settled one at a time as typed decisions | Their answers shape the pieces before we reach them |
+</script></ex-markdown>
+
+<h2 id="next">What happens next, in order</h2>
+<ex-markdown id="seq-next" label="From today"><script type="text/markdown">
+1. **The reviews of the rewritten designs come back.** Each project page says its state at the top. Three reviews of the link and one of the harness have said "not ready" so far; I do not ask you for a go until one says ready.
+2. **You answer D40** on the decisions page when you can. It does not block a first piece.
+3. **You say go on a first piece**, from its five lines. It starts with a builder and a verifier as a pair, on its own worktree.
+4. **I settle the two open pull requests** the harness's first piece waits on, and tell you what I did.
+5. **The plan's records move into the eight projects** with the tool's migration. It is ready on the tool's side; I could not run it as shipped and have asked for a runnable form.
+6. **Each piece comes back to me**, I check it against the design and the code, and it merges. You review the work log afterwards.
+7. **The first check runs on staging** as soon as its inputs are merged, and you accept it or send it back.
+</script></ex-markdown>
+
+<h2 id="branches">Branches</h2>
+<p>A reader went through every branch, local and on the remote, against the eight projects, at main <code>97b37e636</code>. The full table, one row per branch with its evidence, is <a href="../evidence/2026-11-25-reading-and-checks/branches.md">kept here</a>. Nothing was deleted, by the reader or by me.</p>
+<ex-markdown id="branches-counts" label="557 branches"><script type="text/markdown">
+| What the inventory says | Branches | What I propose |
+| --- | --- | --- |
+| **Fully merged**: the branch's work is on main | 265 (79 still have a worktree on disk) | **Close.** Listed by project in the inventory. I close nothing until you say so |
+| **Replaced** by later work | 2 | **Close**: `feat/managed-session-tool-address` (its deliverable was withdrawn), `verify/staging-message-journey` (landed as pull request 441) |
+| **Open pull request** | 11, six of them drafts | Keep until each is merged or closed. Two of them (329, 424) gate the harness's first piece |
+| **Unmerged work a project needs** | 5 | Keep. They are listed below |
+| **Unclear**: no landed head or equal content found | 273 | Not decided. Most are old (September and October). They need a second pass, branch by branch, before anything is said about them |
+</script></ex-markdown>
+<ex-markdown id="branches-needed" label="Unmerged branches the two foundations build on. I read each of these myself today"><script type="text/markdown">
+| Branch | What it holds | Used by |
+| --- | --- | --- |
+| `trial/harness-contract-types` | The two harness traits and their work and fact types, as a trial with placeholders. 22 November | Harness pieces 1 and 2: the contract is taken from it. The inventory called it "unclear"; it is needed |
+| `feat/harness-controller-crate` | A nearly empty controller crate and nine commits preparing the move out of the Host. 22 November, 84 commits behind | Harness piece 5 |
+| `feat/mac-call-lane` | A working call lane for the Mac with tests against real central. 23 November | Link piece 3 |
+| `feat/session-turn-settling` (pull request 424) and `fix/sessions-admission-follow-up` (329) | Corrections to the session machine | Harness piece 0 |
+| `feat/mac-calls-central` (remote only) | The session-only call lane I closed on 24 November | Nothing. **Close** |
+</script></ex-markdown>
+<p><strong>What this cost us.</strong> Three of these branches held work my first designs proposed to write again. Nobody had tied them to a project. The inventory now does; when the plan's records move into the eight projects, each kept branch is named on the deliverable that uses it.</p>
+</ex-document>
+</body>
+</html>

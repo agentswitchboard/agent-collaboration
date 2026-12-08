@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>For you: 30 Nov M2 &amp; Prod Unblock Decisions (D95–D102)</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Back to the initiative</a> · <a href="decisions.html">All initiative decisions</a> · <a href="milestones.html">Milestones</a> · <a href="work-logs/2026-11-30-prod-cutover-and-m2-kickoff.html">30 Nov work log</a></p>
+    <h1>For you: 30 Nov M2 &amp; Prod Unblock Decisions (D95–D102)</h1>
+    <p>Eight concrete one-way-door decisions that gate the next M2 builds (<code>sessions/DEL-16</code>, <code>wakes/DEL-02</code>, M2 acceptance for <code>schedules-and-runs/DEL-01</code> &amp; <code>approvals/DEL-03</code>), live multi-workspace machine access on production Switchboard, and irreversible cleanup of legacy Cloudflare workers. Every two-way door and verified fix is already moving without waiting on you.</p>
+
+    <ex-callout title="How to answer on this page" tone="tip">
+      <p>Click your preferred card on any decision below. Click <strong>Details</strong> on an option to see exact tables, RPC types, and code paths. To add nuance or push back on a specific paragraph, hover any block or highlight text to attach a comment, then open <strong>Comments</strong> (shortcut <code>C</code>) and click <strong>Copy</strong> to paste your review back into chat.</p>
+    </ex-callout>
+
+    <ex-section id="open-m2-unblock" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent-m2-unblock" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled-m2-unblock" title="You decided" holds="settled"></ex-section>
+
+    <!-- D95: sessions/DEL-16 D77 Secret Replay -->
+    <ex-section-item record="initiative/D95">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>What actually happens during the crash (and why this came up):</strong></p>
+          <ol>
+            <li>Your Router launches a new agent (Claude/Codex/Cursor/Agy), gets its <code>agent_session_id</code>, saves <code>state = launched</code> locally, and sends <code>Register(machine_id, agent_session_id)</code> to Central.</li>
+            <li>Central creates the session row (keyed by permanent UUIDv7 <code>central_session_id</code>) and generates a random per-session secret. Like a password, Central saves <strong>only a one-way <code>secret_hash</code></strong> and returns the plaintext secret in the reply.</li>
+            <li><strong>The ~50ms crash window:</strong> Imagine the Router crashes <em>after</em> Central committed the row, <em>before</em> the Router wrote the secret to its local SQLite. On restart, per your 28 Nov <a href="projects/2026-11-sessions/session-persistence-step-2.html#launched-at-restart">D77</a> ruling, the Router sends <code>Register</code> again — but Central only stored a one-way hash (<code>0011_actor_identity.sql</code>), so it cannot return the original plaintext secret.</li>
+          </ol>
+
+          <p><strong>Why an explicit synchronous <code>mint → client save → ack → central save</code> doesn't simplify this:</strong> Cloudflare Durable Objects execute <em>one atomic SQLite transaction per write</em> and cannot hold a transaction open across a network roundtrip without stalling the whole org. Writing a <code>pending_ack</code> row and waiting for a second <code>Ack</code> RPC adds a 2nd roundtrip and creates a worse failure mode if the <code>Ack</code> drops after the client already saved (client thinks it's registered while Central doesn't). Instead, <strong>the session's first valid authenticated call IS the implicit Ack</strong> — giving you the exact same 2-state machine (<code>SecretBindingState::Unconfirmed → Confirmed</code>) in 1 roundtrip with zero overloaded timestamps.</p>
+
+          <p><strong>Two separate credential layers &amp; Fly / OIDC Cloud VM readiness:</strong></p>
+          <ul>
+            <li><strong>Layer 1 — Machine enrollment credential (enrolled once per Mac or OIDC VM):</strong> Proves this box belongs to org <code>sunstack</code> and may serve its allowed workspaces. Stored in macOS Keychain today; OIDC token / KMS / Fly Secret on cloud VMs later.</li>
+            <li><strong>Layer 2 — Per-session secret (minted per session by Central):</strong> Only the Router holds the actual secret in local SQLite (<code>central_secret_sealed BLOB</code>), encrypted through a tiny 2-method <code>LocalSecretSealer</code> trait (macOS Keychain on Macs; Fly Secret / KMS on persistent cloud VMs; ephemeral RAM key on stateless OIDC VMs). Central stores <strong>only</strong> one-way <code>secret_hash</code> + <code>SecretBindingState::Unconfirmed | Confirmed</code>.</li>
+            <li><strong>VM/Fly hydration ready (zero premature machinery):</strong> <code>central_session_id</code> (UUIDv7) is the sole permanent primary key of <code>actor_machine_sessions</code>; <code>machine_id</code> and <code>enrollment_id</code> are attachment columns, so a future OIDC/Fly VM hydrating an existing session can call an authorized <code>RebindSession</code> and rotate <code>secret_hash</code> without any schema rebuild or losing thread/DM/wake history.</li>
+          </ul>
+
+          <p><strong>Why this is a one-way door:</strong> Fixes the stored secret format and state enum in <code>actor_machine_sessions</code>, whether Central must own and rotate a Cloudflare master sealing key, and the <code>RegisterSession</code> wire contract.</p>
+
+          <ex-mermaid id="d95-secret-replay-pic" data-width="canvas" label="Adopted Option A: 1-RTT Unconfirmed -> Confirmed state machine with one-way secret_hash only, vs Option B (Central AEAD sealing key)"><script type="text/plain">
+flowchart TD
+  subgraph optA["Adopted · Option A: One-way secret_hash + SecretBindingState (1 RTT)"]
+    rA["Router sends Register(Initial)"] --> uA["Central saves secret_hash<br/>state = Unconfirmed<br/>(PK = central_session_id)"]
+    uA -- "Mac crashed before saving reply:<br/>retries Register(CrashRecovery)" --> chkA{"Same launch facts<br/>AND state == Unconfirmed?"}
+    chkA -->|Yes| rotA["Mint fresh secret, overwrite secret_hash<br/>(stays Unconfirmed; zero Central sealing key)"]
+    chkA -->|No| rejA["Fail closed: AlreadyRegistered"]
+    uA -- "Mac saved via LocalSecretSealer<br/>&amp; makes 1st valid auth call (implicit Ack)" --> cA["state = Confirmed<br/>(secret permanently locked)"]
+  end
+  subgraph optB["Option B · AEAD sealing key in Central"]
+    rB["Register(CrashRecovery)"] --> decB["Decrypt secret_ciphertext with<br/>SESSION_SECRET_SEALING_KEY<br/>(extra Cloudflare secret + reversible DB)"]
+  end
+  class rA,uA,chkA,rotA,cA slot6
+  class rejA slot4
+  class rB,decB slot2
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · One-way hash + Unconfirmed/Confirmed state</th><th>B · AEAD sealing key in Central</th><th>C · Defer D77 replay for now</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Keep <code>secret_hash</code> only with explicit <code>SecretBindingState::Unconfirmed | Confirmed</code> (no timestamp hack). While <code>Unconfirmed</code>, <code>CrashRecovery</code> with matching launch facts rotates <code>secret_hash</code>; first valid auth call flips to <code>Confirmed</code> forever.</td><td>Add a 32-byte host-supplied AEAD sealing key + <code>secret_ciphertext</code> column so Central decrypts and replays the exact first secret on <code>CrashRecovery</code>.</td><td>Reject duplicate registers in <code>DEL-16</code> (throw away crashed pre-save launches) and revisit D77 later.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>1-RTT crash recovery, explicit state machine (D61), <strong>zero</strong> Central encryption keys to rotate, zero decryptable secrets in Central DB, and clean Fly/OIDC VM compatibility via <code>central_session_id</code> PK + <code>LocalSecretSealer</code>.</td><td>Returns the exact byte-for-byte first secret on retry.</td><td>Smallest <code>DEL-16</code> PR; no <code>RegisterMode</code> field yet.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>Adds one explicit 2-variant enum column (<code>secret_state</code>) and <code>RegisterMode::Initial | CrashRecovery</code>.</td><td>Every Central host (Cloudflare + Tokio) must provision, back up, and rotate a new master sealing key; DB + key leaks live session bearer tokens; doesn't even survive a Mac Keychain wipe anyway.</td><td>Crashed pre-save launches are thrown away until a second PR touches <code>RegisterSession</code> again.</td></tr>
+              <tr><td><strong>Who pays</strong></td><td>Minimal: one explicit enum transition in <code>fleet-actor-identity</code> (Hegel-tested).</td><td>You / ops pay permanently for Cloudflare key management and wider breach blast radius.</td><td>Fresh sessions caught in a pre-save crash window are lost.</td></tr>
+              <tr><td><strong>Load-bearing assumption</strong></td><td>If the Router crashed before saving Central's reply, nobody ever authenticated with the first secret (so <code>state == Unconfirmed</code> holds).</td><td>An external party needs byte-identical replay even after first use (none does).</td><td>Crash-before-save is rare enough to ignore for now.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>Yes — clean forward foundation for both Macs and future Fly/OIDC VMs.</td><td>Harder: once production holds encrypted secrets, removing or rotating the sealing key requires a migration.</td><td>Reversible, but touches wire types twice.</td></tr>
+            </tbody>
+          </table>
+
+          <p><strong>Settled decision (Option A):</strong> One-way <code>secret_hash</code> only + explicit <code>SecretBindingState::Unconfirmed | Confirmed</code> enum (no nullable <code>last_authenticated_at</code>), <code>central_session_id</code> UUIDv7 as sole permanent PK (keeping <code>machine_id</code> / <code>enrollment_id</code> as attachment columns for future Fly/OIDC VM hydration), and a 2-method <code>LocalSecretSealer</code> seam on the Router.</p>
+          <p><strong>What waits if deferred:</strong> Unblocked once <code>D96</code>–<code>D98</code> settle so <code>sessions/DEL-16</code> can finalize migration <code>0017</code>.</p>
+        </template>
+        <ex-option data-option="rotate-never-used-secret">
+          <template slot="summary"><strong>Chosen · Option A:</strong> One-way <code>secret_hash</code> only + explicit <code>SecretBindingState::Unconfirmed | Confirmed</code> enum (no Central sealing key, no timestamp hack) + VM-ready <code>central_session_id</code> PK &amp; Router <code>LocalSecretSealer</code> seam.</template>
+          <template slot="details">
+            <p><strong>Exact schema &amp; state-machine contract:</strong></p>
+            <ul>
+              <li><code>actor_machine_sessions</code> PK is <code>central_session_id</code> (UUIDv7); <code>(machine_id, agent_session_id)</code> is a <code>UNIQUE</code> attachment index; <code>machine_id</code> &amp; <code>enrollment_id</code> are attachment columns (ready for future OIDC/Fly <code>RebindSession</code>).</li>
+              <li>Stores <code>secret_hash</code> + <code>secret_binding_state</code> (Rust enum <code>Unconfirmed | Confirmed</code>, no SQL CHECK).</li>
+              <li><code>RegisterMode::Initial</code> on existing address always returns <code>AlreadyRegistered</code>.</li>
+              <li><code>RegisterMode::CrashRecovery</code> rotates <code>secret_hash</code> only if launch facts match AND <code>secret_binding_state == Unconfirmed</code>; otherwise fails closed.</li>
+              <li>First valid <code>authenticate_live_session</code> transitions <code>Unconfirmed → Confirmed</code> (implicit Ack) and permanently locks the secret.</li>
+              <li>Router seals <code>central_secret_sealed BLOB</code> behind a 2-method <code>LocalSecretSealer</code> trait (macOS Keychain today; Fly Secret/KMS or ephemeral RAM key on cloud VMs later).</li>
+            </ul>
+          </template>
+        </ex-option>
+        <ex-option data-option="aead-sealing-key-in-central">
+          <template slot="summary"><strong>Option B:</strong> Add host-supplied <code>SESSION_SECRET_SEALING_KEY</code> (AEAD) + <code>secret_ciphertext</code> column in Central so <code>CrashRecovery</code> decrypts and replays the exact first secret.</template>
+          <template slot="details">
+            <p><strong>Concrete operational cost:</strong> Requires adding a new 32-byte secret to <code>switchboard-central</code> on Cloudflare Workers, local debug Central hosts, and test harnesses, plus key-ID versioning for future rotation. Stores reversible session bearer secrets inside Central SQLite.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="defer-d77-replay-for-now">
+          <template slot="summary"><strong>Option C:</strong> Ship D57 single-call registration without crash-recovery replay in <code>DEL-16</code>; revisit D77 in a later deliverable.</template>
+          <template slot="details">
+            <p>Keeps <code>DEL-16</code> minimal, but leaves your 28 Nov D77 ruling unbuilt until a second schema/wire pass touches <code>RegisterSession</code> again.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D96: sessions/DEL-16 D83 Migration 0017 vs access_actor_identities -->
+    <ex-section-item record="initiative/D96">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>What happened when we read Central's code:</strong> D83 originally called for migration <code>0016</code> to rename <code>actor_sessions</code> to <code>actor_machine_sessions</code> and <code>DROP TABLE access_actor_identities</code>. Ground-truth inspection found two hard facts: (1) migration <code>0016</code> is already occupied on <code>main</code> by <code>0016_login_used_client_link_jtis.sql</code>, so this is migration <code>0017</code>; and (2) roughly <strong>60 live callers and tests</strong> across <code>fleet-workspace-access</code>, <code>fleet-mail</code>, and <code>central_request_targets</code> still read and write <code>access_actor_identities</code> — migrating those callers is explicitly the job of <code>sessions/DEL-03</code>, not <code>DEL-16</code>.</p>
+
+          <p><strong>Why this is a one-way door:</strong> Dropping a live SQLite table in a migration is destructive and forces an all-at-once multi-crate rewrite across workspace access, mail, and request targeting inside a single PR.</p>
+
+          <ex-mermaid id="d96-migration-pic" data-width="canvas" label="Option A (staged rename in 0017, drop in DEL-03) vs Option B (big-bang drop in DEL-16)"><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A · Staged (Recommended)"]
+    m17A["Migration 0017 (DEL-16)<br/>Rename actor_sessions -> actor_machine_sessions<br/>Keep access_actor_identities"] --> del03A["DEL-03<br/>Migrate ~60 callers in<br/>fleet-workspace-access &amp; fleet-mail<br/>then DROP access_actor_identities"]
+  end
+  subgraph optB["Option B · Big-bang in DEL-16"]
+    m17B["Migration 0017 (DEL-16 + DEL-03 merged)<br/>Rename + rewrite ~60 callers +<br/>DROP access_actor_identities in 1 huge PR"]
+  end
+  class m17A,del03A slot6
+  class m17B slot5
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · Keep access_actor_identities until DEL-03</th><th>B · Fold DEL-03 into DEL-16 and drop now</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Migration <code>0017</code> renames <code>actor_sessions</code> to <code>actor_machine_sessions</code> and adds DEL-16's columns; <code>access_actor_identities</code> stays untouched until <code>DEL-03</code> retires its ~60 callers cleanly.</td><td>Merge <code>DEL-03</code> into <code>DEL-16</code>, rewrite all ~60 callers across <code>fleet-workspace-access</code> and <code>fleet-mail</code>, and drop <code>access_actor_identities</code> immediately.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>Clean, reviewable PR focused strictly on D57 session registration; zero blast radius on live board/mail/workspace-access code already running in production.</td><td>One fewer migration file; legacy table disappears sooner.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td><code>access_actor_identities</code> remains in SQLite for a few more days until <code>DEL-03</code> lands.</td><td>Turns <code>DEL-16</code> into a massive cross-crate PR touching auth, mail, workspace access, and session registration all at once — high regression risk on live prod board/mail.</td></tr>
+              <tr><td><strong>Who pays</strong></td><td>Nobody on the critical path; <code>DEL-03</code> already owns the drop migration.</td><td>Reviewer, verifier, and live production stability pay for the oversized blast radius.</td></tr>
+              <tr><td><strong>Load-bearing assumption</strong></td><td><code>DEL-03</code> still runs right after <code>DEL-16</code> in M2 so the old table does not linger indefinitely.</td><td>You want zero intermediate schema state even at the cost of a big-bang PR.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>Yes — dropping in <code>DEL-03</code> is a clean forward migration.</td><td>No — once folded together, you cannot land D57 registration without landing all of <code>DEL-03</code>.</td></tr>
+            </tbody>
+          </table>
+
+          <p><strong>Recommendation: A (Keep <code>access_actor_identities</code> until <code>DEL-03</code>).</strong> <code>DEL-03</code> exists specifically to migrate those ~60 callers safely with its own verification pass. Keeping <code>DEL-16</code> clean lets D57 session registration land fast without risking production mail and workspace access.</p>
+          <p><strong>What waits if deferred:</strong> Migration <code>0017</code> in <code>sessions/DEL-16</code> cannot be written.</p>
+        </template>
+        <ex-option data-option="keep-until-del03">
+          <template slot="summary"><strong>Recommended · Option A:</strong> Rename <code>actor_sessions</code> to <code>actor_machine_sessions</code> in migration <code>0017</code>; leave <code>access_actor_identities</code> untouched until <code>DEL-03</code> migrates its ~60 callers and drops it cleanly.</template>
+          <template slot="details">
+            <p>Preserves strict deliverable separation between <code>sessions/DEL-16</code> (D57 register/end/rename) and <code>sessions/DEL-03</code> (retire legacy <code>access_actor_identities</code> across <code>fleet-workspace-access</code>, <code>fleet-mail</code>, and <code>central_request_targets</code>).</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="drop-now-with-del03-callers">
+          <template slot="summary"><strong>Option B:</strong> Absorb <code>DEL-03</code> into <code>DEL-16</code>, rewrite all ~60 callers across workspace-access &amp; mail now, and <code>DROP TABLE access_actor_identities</code> in migration <code>0017</code>.</template>
+          <template slot="details">
+            <p>Produces one larger cross-crate PR touching <code>fleet-actor-identity</code>, <code>fleet-workspace-access</code>, <code>fleet-mail</code>, and Central request targets simultaneously.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D97: sessions/DEL-16 D86 Circular Dependency -->
+    <ex-section-item record="initiative/D97">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>The dependency cycle we hit:</strong> In the initiative dependency graph, <code>workspace-collaboration/DEL-01</code> (which owns the <code>workspace_collaborations</code> table) is blocked by <code>sessions/DEL-16</code>. However, rule D86 in <code>sessions/DEL-16</code> asks session authorization to check whether two workspaces have an active bilateral collaboration. Neither deliverable can literally go first unless we draw a clean seam.</p>
+
+          <p><strong>Why this is a one-way door:</strong> It sets crate and schema ownership between <code>fleet-actor-identity</code> and <code>fleet-workspace-collaboration</code> (one owner per truth).</p>
+
+          <ex-mermaid id="d97-cycle-pic" data-width="canvas" label="Option A (trait seam + fail-closed stand-in) vs Option B (pull SQL table early into DEL-16)"><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A · Trait seam + fail-closed stand-in (Recommended)"]
+    idA["fleet-actor-identity (DEL-16)<br/>defines BilateralCollaborationChecker trait"] --> stubA["Stand-in: always returns false<br/>(same-workspace only)"]
+    wcA["workspace-collaboration/DEL-01<br/>owns workspace_collaborations SQL"] -. "plugs in real impl" .-> idA
+  end
+  subgraph optB["Option B · Early table inside DEL-16"]
+    idB["fleet-actor-identity (DEL-16)<br/>creates workspace_collaborations SQL early"] --> wcB["workspace-collaboration/DEL-01<br/>inherits table owned by another project"]
+  end
+  class idA,wcA slot6
+  class stubA slot2
+  class idB,wcB slot5
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · BilateralCollaborationChecker trait + fail-closed stand-in</th><th>B · Create workspace_collaborations table early in DEL-16</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Define a narrow <code>BilateralCollaborationChecker</code> trait at <code>fleet-actor-identity</code>'s boundary with a fail-closed default (<code>false</code> = same-workspace only) until <code>workspace-collaboration/DEL-01</code> plugs in the real store query.</td><td>Pull the <code>workspace_collaborations</code> SQL table creation out of <code>workspace-collaboration/DEL-01</code> and put it into <code>sessions/DEL-16</code>'s migration <code>0017</code>.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>Preserves strict single-owner schema boundaries (<code>workspace-collaboration</code> owns its own table &amp; migrations), breaks the cycle cleanly, and fails safe (never grants unauthorized cross-workspace access before DEL-01).</td><td>No temporary stand-in implementation; table exists from day one.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>Cross-workspace collaboration returns <code>false</code> until <code>workspace-collaboration/DEL-01</code> lands and wires the real implementation (logged explicitly as an unverified stand-in until closed).</td><td>Splits ownership of <code>workspace_collaborations</code> across two projects and couples <code>fleet-actor-identity</code> directly to collaboration SQL before its spec is built.</td></tr>
+              <tr><td><strong>Who pays</strong></td><td>Nobody for single-workspace use; cross-workspace collaboration waits for its own deliverable (<code>workspace-collaboration/DEL-01</code>) as already planned.</td><td>Future maintainers pay for tangled crate/schema ownership and premature SQL lock-in.</td></tr>
+              <tr><td><strong>Load-bearing assumption</strong></td><td>A narrow <code>is_active_collaboration(ws_a, ws_b) -&gt; Result&lt;bool&gt;</code> trait is all <code>fleet-actor-identity</code> needs from workspace collaboration.</td><td>The exact <code>workspace_collaborations</code> schema is already 100% frozen before <code>workspace-collaboration/DEL-01</code> starts.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>Yes — wiring the real impl in <code>workspace-collaboration/DEL-01</code> deletes the stand-in in one line.</td><td>Harder — once a production migration ships the table, schema tweaks require extra migrations.</td></tr>
+            </tbody>
+          </table>
+
+          <p><strong>Recommendation: A (Trait seam with fail-closed stand-in).</strong> This is textbook separation of concerns: <code>fleet-actor-identity</code> asks a yes/no question through a trait it defines, defaults safely to <code>false</code>, and <code>workspace-collaboration/DEL-01</code> owns its own SQL table and plugs in the real answer when it lands.</p>
+          <p><strong>What waits if deferred:</strong> <code>sessions/DEL-16</code> cannot decide whether migration <code>0017</code> includes <code>workspace_collaborations</code>.</p>
+        </template>
+        <ex-option data-option="trait-with-fail-closed-standin">
+          <template slot="summary"><strong>Recommended · Option A:</strong> Define <code>BilateralCollaborationChecker</code> trait in <code>fleet-actor-identity</code> with a fail-closed stand-in (returns <code>false</code>) until <code>workspace-collaboration/DEL-01</code> wires the real SQL implementation.</template>
+          <template slot="details">
+            <p>Keeps <code>workspace_collaborations</code> schema 100% owned by <code>workspace-collaboration/DEL-01</code>, guarantees zero accidental cross-workspace leakage while the stand-in is active, and keeps <code>fleet-actor-identity</code> decoupled from collaboration storage.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="early-table-in-del16">
+          <template slot="summary"><strong>Option B:</strong> Create the <code>workspace_collaborations</code> SQL table early inside <code>sessions/DEL-16</code> migration <code>0017</code>.</template>
+          <template slot="details">
+            <p>Avoids a temporary stand-in, at the cost of pulling <code>workspace-collaboration/DEL-01</code>'s SQL schema into <code>sessions/DEL-16</code> before collaboration logic is implemented.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D98: sessions/DEL-16 Drop actor_ended_session_addresses + settle D79 vs sessions/D84 -->
+    <ex-section-item record="initiative/D98">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>The one remaining open M2 decision (simplified after ground-truth review):</strong></p>
+          <ol>
+            <li><strong>Drop <code>actor_ended_session_addresses</code> (no extra tombstone table):</strong> Earlier <a href="projects/2026-11-sessions/session-persistence-step-2.html#start">D57</a> notes proposed a separate <code>actor_ended_session_addresses</code> tombstone table to stop a late <code>Register</code> from resurrecting a discarded launch. On inspection, that table is unnecessary machinery (<a href="decisions.html#D63">D63</a>): Central's single-active-<code>run_id</code> WebSocket enforces FIFO link ordering (no out-of-order late <code>Register</code>), settled <a href="#initiative/D95">D95</a> <code>CrashRecovery</code> handles pre-save crashes cleanly, and <code>actor_machine_sessions</code> rows with <code>state = 'ended'</code> already serve <code>EndedSessionsSince</code> directly.</li>
+            <li><strong>Settle the contradiction between 27 Nov <a href="decisions.html#D79">initiative/D79</a> and 28 Nov <code>sessions/D84</code>:</strong> In <strong>D79</strong>, you ruled verbatim: <em>"the router is the client it should ask central it's not central's job to know defaults. that can be in the client and required by the client."</em> On 28 Nov, <code>sessions/D84</code> proposed storing nullable <code>login_machines.default_workspace_id</code> in Central and sending it on <code>DataFrame::Welcome</code>. Under <a href="decisions.html#D14">D14</a>, we keep <code>DataFrame::Welcome</code> free of defaults unless you explicitly choose Option C to supersede D79.</li>
+            <li><strong>All three options keep live workspace allowance checks + <code>AllowanceEvent::WorkspaceWithdrawn</code></strong> in <code>sessions/DEL-16</code>.</li>
+          </ol>
+
+          <p><strong>Why this is a one-way door:</strong> Fixes Central's migration <code>0017</code> schema (no extra tombstone table vs adding one), the <code>DataFrame::Welcome</code> / <code>AllowanceEvent</code> wire contract, and whether Central or the Mac Router owns a machine's default workspace.</p>
+
+          <ex-mermaid id="d98-welcome-pic" data-width="canvas" label="Option A (Drop tombstone table, honor D79) vs Option B (Add tombstone table, honor D79) vs Option C (Drop tombstone table, keep sessions/D84 default_workspace_id on Welcome)"><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A · Simplified &amp; Honor D79 (Recommended)"]
+    cA["Central (migration 0017)<br/>• NO actor_ended_session_addresses<br/>• EndedSessionsSince reads actor_machine_sessions (state='ended')<br/>• Live allowance checks + WorkspaceWithdrawn<br/>• NO default_workspace_id"] -- "Welcome (allowed_workspaces)" --> mA["Mac Router<br/>owns local default_workspace<br/>&amp; sends explicit workspace_id on Register"]
+  end
+  subgraph optB["Option B · Keep tombstone table + Honor D79"]
+    cB["Central (migration 0017)<br/>• Adds actor_ended_session_addresses table<br/>• Live allowance checks + WorkspaceWithdrawn<br/>• NO default_workspace_id"] -- "Welcome (allowed_workspaces)" --> mB["Mac Router<br/>owns local default_workspace"]
+  end
+  subgraph optC["Option C · Drop tombstone + Keep sessions/D84"]
+    cC["Central (migration 0017)<br/>• NO tombstone table<br/>• Stores login_machines.default_workspace_id<br/>• Clears it on WorkspaceWithdrawn/Archive"] -- "Welcome (allowed + default_workspace_id)" --> mC["Mac Router &amp; Web UI<br/>read Central's default hint"]
+  end
+  class cA,mA slot6
+  class cB,mB slot2
+  class cC,mC slot5
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · Drop tombstone table + honor D79</th><th>B · Keep tombstone table + honor D79</th><th>C · Drop tombstone + keep sessions/D84 (Central default)</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Do not create <code>actor_ended_session_addresses</code> (serve <code>EndedSessionsSince</code> from <code>actor_machine_sessions</code> <code>state = 'ended'</code>), honor D79 (no <code>default_workspace_id</code> in Central or <code>Welcome</code>), and ship live workspace allowance checks + <code>WorkspaceWithdrawn</code>.</td><td>Create the separate <code>actor_ended_session_addresses</code> tombstone table + <code>EndedSessionsSince</code>, honor D79 (no <code>default_workspace_id</code>), and ship live allowance checks + <code>WorkspaceWithdrawn</code>.</td><td>Drop <code>actor_ended_session_addresses</code>, ship live allowance checks + <code>WorkspaceWithdrawn</code>, <strong>and</strong> supersede D79 by storing nullable <code>login_machines.default_workspace_id</code> in Central and sending it on <code>DataFrame::Welcome</code>.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>One fewer SQLite table and cleanup path (honors D63), zero duplicate ended-session state, full live workspace revocation enforcement, and strict alignment with your D79 single-owner ruling.</td><td>Separate tombstone table can record a discarded launch address even if no <code>actor_machine_sessions</code> row was ever inserted.</td><td>Switchboard web UI can configure and sync a Mac's default workspace hint centrally without touching the Mac's local config.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>If a Mac ever sends an out-of-order register after abandoning a launch that never reached Central, nothing in Central pre-blocks that unused address.</td><td>Adds an extra SQLite table, write path, and 60-day retention cleanup (D3) for a race that single-active-<code>run_id</code> WebSocket ordering already prevents.</td><td>Reverses D79; Central stores a client preference that can disagree with local Mac worktrees/config and adds clearing logic on withdrawal/archive + a permanent <code>Welcome</code> wire field.</td></tr>
+              <tr><td><strong>Who pays</strong></td><td>Local Mac Router CLI/config owns default selection (as ruled in D79).</td><td>Central storage, migrations, and maintainers pay for maintaining a redundant tombstone table.</td><td>Central schema, <code>DataFrame::Welcome</code> wire protocol, and cross-client conflict handling pay permanently.</td></tr>
+              <tr><td><strong>Load-bearing assumption &amp; falsifier</strong></td><td>Single-active-<code>run_id</code> WebSocket ordering + D95 <code>CrashRecovery</code> prevent late-register resurrection; falsifier: a Turmoil link test showing a discarded launch resurrecting after reconnect.</td><td>Out-of-order unregistered addresses actually occur on the link despite single-active-<code>run_id</code> ordering.</td><td>You want the web dashboard (not local Mac Router config) to control each Mac's default workspace.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>Yes — an optional tombstone table or optional default hint can be added later if real evidence demands it.</td><td>Harder — dropping a shipped production table requires another migration.</td><td>Hard — once Macs rely on Central sending <code>default_workspace_id</code> on <code>Welcome</code>, removing it breaks clients.</td></tr>
+            </tbody>
+          </table>
+
+          <p><strong>Where the agents stand:</strong> Both 🦁 Initiative Lead and 🦁 M2 Milestone Lead recommend <strong>Option A</strong> — drop the redundant tombstone table, honor D79, and ship live allowance checks + <code>WorkspaceWithdrawn</code> in <code>sessions/DEL-16</code>. <em>Revisit signal:</em> reopen only if a Turmoil test proves an unregistered-launch resurrection race or if you decide you want remote default-workspace management from the web UI.</p>
+          <p><strong>What waits if deferred:</strong> Only <code>sessions/DEL-16</code> (migration <code>0017</code> + <code>Welcome</code> / <code>AllowanceEvent</code> wire contract). All other M2 work (v0.1.178, D9 <code>ListOrganizationMachines</code>, <code>wakes/DEL-02</code>, <code>approvals/DEL-03</code> V3 Case 5, and Opus re-verification of the 5 M2 deliverables) continues unblocked.</p>
+        </template>
+        <ex-option data-option="drop-ended-addresses-and-honor-d79">
+          <template slot="summary"><strong>Recommended · Option A:</strong> Drop <code>actor_ended_session_addresses</code> (use <code>actor_machine_sessions</code> <code>state = 'ended'</code>), honor D79 (no <code>default_workspace_id</code> in Central or <code>Welcome</code>), and keep live workspace allowance checks + <code>AllowanceEvent::WorkspaceWithdrawn</code>.</template>
+          <template slot="details">
+            <p>Smallest, cleanest <code>sessions/DEL-16</code> migration <code>0017</code>: renames <code>actor_sessions → actor_machine_sessions</code> (D96), adds <code>SecretBindingState::Unconfirmed | Confirmed</code> (D95) and early <code>workspace_collaborations</code> (D97), serves <code>EndedSessionsSince</code> from <code>actor_machine_sessions</code> <code>state = 'ended'</code>, enforces live workspace allowances + <code>AllowanceEvent::WorkspaceWithdrawn</code>, and leaves default workspace selection solely in the Mac Router (D79, superseding 28 Nov <code>sessions/D84</code>).</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="keep-ended-addresses-and-honor-d79">
+          <template slot="summary"><strong>Option B:</strong> Keep separate <code>actor_ended_session_addresses</code> tombstone table + <code>EndedSessionsSince</code>, keep live allowance checks + <code>WorkspaceWithdrawn</code>, and honor D79 (no <code>default_workspace_id</code> in Central or <code>Welcome</code>).</template>
+          <template slot="details">
+            <p>Adds <code>actor_ended_session_addresses(machine_id, agent_session_id, ended_at)</code> tombstone table + 60-day D3 cleanup on top of Option A, while still keeping <code>DataFrame::Welcome</code> free of client defaults.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="include-central-default-on-welcome">
+          <template slot="summary"><strong>Option C:</strong> Drop <code>actor_ended_session_addresses</code>, keep live allowance checks + <code>WorkspaceWithdrawn</code>, <em>and</em> keep <code>sessions/D84</code> (store nullable <code>default_workspace_id</code> in Central and send it on <code>DataFrame::Welcome</code>, superseding D79).</template>
+          <template slot="details">
+            <p>Explicitly supersedes <code>initiative/D79</code>; stores nullable <code>login_machines.default_workspace_id</code> in Central, sends it on <code>DataFrame::Welcome</code>, and clears it atomically on <code>WorkspaceWithdrawn</code>, <code>EnrollmentEnded</code>, or <code>DirectoryChange::Archive</code>.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D99: wakes/DEL-02 Cache Keep-Warm Defaults Ownership -->
+    <ex-section-item record="initiative/D99">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>Answering your 28 Nov question (<a href="projects/2026-11-wakes/index.html#D2">wakes/D2</a>):</strong> You wrote: <em>"cache warm is by provider (harness or provider). so it should be configurable per entity somehow with defaults that are overridable. this is a good usecase for configuration but maybe across machines so what is recommended? a migration with code defaults? maybe on start of router fresh defaults are gotten from router?"</em></p>
+
+          <p><strong>Why this is a one-way door:</strong> It defines who owns prompt-cache keep-warm cadence truth (Central vs each Router), the SQLite schema for overrides, and whether the Mac↔Central connect handshake must carry provider default tables.</p>
+
+          <ex-mermaid id="d99-keepwarm-pic" data-width="canvas" label="Option A (Central code defaults + sparse SQL overrides) vs Option B (Router reports defaults on connect) vs Option C (SQL-seeded defaults)"><script type="text/plain">
+flowchart TD
+  subgraph optA["Option A · Central code defaults + sparse SQL overrides (Recommended)"]
+    cdA["Central compiled defaults<br/>per provider/harness<br/>(Anthropic 4m30s, OpenAI 4m30s, ...)"] --> resA["Resolve cadence:<br/>Session -> Machine -> Workspace -> Org -> Code Default"]
+    ovA[("keep_warm_overrides<br/>(sparse SQL table: only explicit overrides)")] --> resA
+    resA --> macA["Applies identically across Sunbook &amp; Sunclaw"]
+  end
+  subgraph optB["Option B · Router advertises defaults on connect"]
+    r1B["Sunbook (v0.1.178) sends defaults"] --> cB["Central merges per-Mac defaults + overrides"]
+    r2B["Sunclaw (v0.1.176) sends older defaults"] --> cB
+  end
+  class cdA,ovA,resA,macA slot6
+  class r1B,r2B,cB slot2
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · Central code defaults + sparse override table</th><th>B · Router reports defaults on connect</th><th>C · SQL migration seeded defaults</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Central holds versioned Rust code defaults per provider/harness (e.g. Anthropic/Claude, OpenAI/Codex, Gemini/Cursor) plus one sparse SQL table <code>keep_warm_overrides</code> scoped by <code>org → workspace → machine → session</code>.</td><td>Each Mac Router advertises its local provider default cadences when it connects to Central; Central stores only user overrides.</td><td>Seed default rows into Central SQL via migrations, and edit those rows in place when overriding.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td><strong>One consistent default across all Macs</strong> (updating Central updates Sunbook + Sunclaw at once with zero SQL migration), clean hierarchical overrides (org/workspace/machine/session), and zero version-skew between Macs.</td><td>When a new harness ships in the Router first, the Router can declare its cadence before Central is redeployed.</td><td>Everything visible in one SQL table without reading code.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>Adding a brand-new provider default means deploying Central (takes ~30s via <code>wrangler deploy</code>; unknown providers fall back to safe default or override).</td><td>Two Macs on slightly different Router versions silently run different default cadences; Central must track per-machine advertised defaults even when a Mac is offline; widens connect handshake.</td><td>Cannot tell a user's intentional override apart from an old seeded default, so every future default tweak risks clobbering user config or requiring messy data migrations.</td></tr>
+              <tr><td><strong>Who pays</strong></td><td>Central owns the single source of truth; operators override once at org/workspace level and every Mac inherits it.</td><td>Users/debugging pay for per-Mac drift ("why did Sunbook keep cache warm at 4m while Sunclaw used 5m?").</td><td>Maintainers pay on every future provider TTL change.</td></tr>
+              <tr><td><strong>Load-bearing assumption</strong></td><td>Prompt-cache TTLs are a property of the upstream model provider (Anthropic/OpenAI/Gemini), not of an individual Mac — so Central is the right shared home.</td><td>Different Macs regularly run custom local providers unknown to Central.</td><td>Provider cache TTLs never change after initial migration.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>Yes — sparse overrides stay clean forever, and Router capability hints could still be layered on later if needed.</td><td>Harder — bakes default-sync state into the Mac↔Central connect protocol.</td><td>Hard — once user edits mix with seeded rows, untangling defaults from overrides is painful.</td></tr>
+            </tbody>
+          </table>
+
+          <p><strong>Recommendation: A (Central compiled provider defaults + sparse Central SQL override table).</strong> Prompt-cache windows belong to the upstream provider (Anthropic, OpenAI, Gemini), not to a specific laptop. Keeping defaults in Central code means you can bump a provider's TTL in one Central deploy with zero SQL migration, while a sparse <code>keep_warm_overrides</code> table (resolved <code>session → machine → workspace → org → code default</code>) gives you exact per-entity overrides across all Macs cleanly — never confusing a default with a user choice. <em>What would flip this:</em> if you expect frequent local/custom harnesses whose cache TTLs Central cannot know in advance.</p>
+          <p><strong>What waits if deferred:</strong> <code>wakes/DEL-02</code> (full S4a wakes + Central-to-Mac wake delivery + cache keep-warm) cannot finalize its schema or config contract.</p>
+        </template>
+        <ex-option data-option="central-code-defaults-plus-sparse-overrides">
+          <template slot="summary"><strong>Recommended · Option A:</strong> Central compiled defaults per provider/harness + sparse Central SQL <code>keep_warm_overrides</code> table resolved <code>session → machine → workspace → org → code default</code>.</template>
+          <template slot="details">
+            <p><strong>Resolution order:</strong> (1) session override → (2) machine+provider override → (3) workspace+provider override → (4) org+provider override → (5) Central compiled provider default (e.g. Anthropic 4m30s, OpenAI 4m30s, Gemini/Cursor configurable, disabled by default for unknown providers unless overridden). Zero SQL migration needed when upstream TTLs change.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="router-reports-defaults-on-connect">
+          <template slot="summary"><strong>Option B:</strong> Each Mac Router reports its local provider/harness defaults on connect, and Central stores only user overrides.</template>
+          <template slot="details">
+            <p>Lets a newly upgraded Router introduce a new provider default before Central redeploys, at the cost of per-Mac default drift when Macs run different versions and a wider connect handshake payload.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="sql-migration-seeded-defaults">
+          <template slot="summary"><strong>Option C:</strong> Seed provider default rows directly into Central SQL via migration.</template>
+          <template slot="details">
+            <p>Simple initially, but mixes system defaults with user overrides in the same rows, making future provider TTL updates harder without clobbering overrides.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D100: M2 Acceptance for schedules-and-runs/DEL-01 and approvals/DEL-03 -->
+    <ex-section-item record="initiative/D100">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>What our independent 🔬 Verifier proved today (commit <code>cd0659f22</code>):</strong> Four M2 deliverables ran real Tokio + Cloudflare Durable Object (<code>workerd</code>) verification suites. Two (<code>wakes/DEL-01</code> and <code>approvals/DEL-04</code>) passed 100% and were accepted immediately. The other two passed every real runtime test but stopped on two narrow scope/proof-contract lines that belong to you:</p>
+          <ul>
+            <li><strong><code>schedules-and-runs/DEL-01</code>:</strong> Core schedule engine passed <strong>100%</strong> (<code>V1</code> 3/3, 6/6 <code>fleet-schedules</code>, 7/7 Tokio, 7/7 Workerd, 10/10 due-view checks). It was held only because the <code>schedule_runs</code> log table and <code>switchboard-coordination-ports</code> / <code>/mcp/coordination</code> tool wiring are scoped to <code>DEL-02</code>, not <code>DEL-01</code>.</li>
+            <li><strong><code>approvals/DEL-03</code>:</strong> Passed <strong>10 of 11</strong> <code>V3</code> checks (91/91 <code>fleet-approvals</code>, 12/12 Workerd store, 156/156 Tokio, 158/158 Workerd). The one missing check is <code>V3</code> Case 5: an automated counterexample witness that proves removing each individual guard across all 96 guard groups causes a real failure (preventing dead/redundant guards).</li>
+          </ul>
+
+          <p><strong>Why this is an owner decision:</strong> Moving a deliverable's scope boundary or waiving a named verification check (<code>V3</code> Case 5) crosses the verification/scope line you own — agents never silently downgrade a required proof gate.</p>
+
+          <ex-mermaid id="d100-accept-pic" data-width="canvas" label="Current verification state of schedules-and-runs/DEL-01 and approvals/DEL-03"><script type="text/plain">
+flowchart LR
+  s1["schedules-and-runs/DEL-01<br/>Engine V1: 3/3 PASS (Tokio + Workerd)<br/>Run-log &amp; MCP live in DEL-02"] --> q1{"Accept DEL-01 now?"}
+  a3["approvals/DEL-03<br/>V3: 10/11 PASS (156 Tokio + 158 Workerd)<br/>Missing: Case 5 (96-group guard-removal witness)"] --> q2{"Build Case 5 or accept now?"}
+  class s1 slot6
+  class a3 slot2
+  class q1,q2 slot4
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · Accept schedules/DEL-01 now + build V3 Case 5 for approvals/DEL-03</th><th>B · Accept both now</th><th>C · Hold both until closed</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Accept <code>schedules-and-runs/DEL-01</code> now (keeping run-log &amp; MCP in <code>DEL-02</code> where they belong) and write the automated <code>V3</code> Case 5 guard-removal witness test before accepting <code>approvals/DEL-03</code>.</td><td>Accept both <code>schedules-and-runs/DEL-01</code> and <code>approvals/DEL-03</code> today, treating the 10/11 positive+negative <code>V3</code> suite as sufficient proof for <code>DEL-03</code>.</td><td>Keep <code>schedules-and-runs/DEL-01</code> open until <code>DEL-02</code>'s run-log lands, and hold <code>approvals/DEL-03</code> until Case 5 is written.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>Unblocks <code>schedules-and-runs/DEL-02</code> immediately while keeping your strict proof bar intact on security-critical approval authorization guards (<code>approvals/DEL-03</code>).</td><td>Fastest path to 7/16 M2 accepted today; saves ~1 focused test-writing slice on <code>approvals/DEL-03</code>.</td><td>Zero scope adjustment on <code>DEL-01</code>.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>One small test PR to implement <code>V3</code> Case 5 for <code>approvals/DEL-03</code> (nothing in M2 core is blocked by it).</td><td>Waives a planned mutation/guard-necessity check on approval authorization rules.</td><td>Artificially holds <code>schedules-and-runs/DEL-01</code> open for work that already belongs to <code>DEL-02</code>.</td></tr>
+              <tr><td><strong>Who pays</strong></td><td>Implementer spends one bounded slice writing the Case 5 witness test.</td><td>Approval authorization proof loses its dead-guard detector.</td><td>Schedule tracking stays artificially stalled despite 100% passing engine proof.</td></tr>
+              <tr><td><strong>Load-bearing assumption</strong></td><td><code>schedules-and-runs/DEL-01</code> was always meant to prove the core engine while <code>DEL-02</code> adds run-logs + MCP, whereas approval guards deserve the full 11/11 proof bar.</td><td>156 Tokio + 158 Workerd + 91 unit tests already cover every approval guard well enough.</td><td>You wanted run-log persistence inside <code>DEL-01</code>.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>Yes.</td><td>Harder to remember to add a waived security test later.</td><td>Yes.</td></tr>
+            </tbody>
+          </table>
+
+          <p><strong>Recommendation: A (Accept <code>schedules-and-runs/DEL-01</code> now, and build <code>V3</code> Case 5 before accepting <code>approvals/DEL-03</code>).</strong> <code>DEL-01</code>'s engine is 100% proven on Tokio and Cloudflare; holding it for <code>DEL-02</code>'s tables is pure paperwork. By contrast, <code>approvals/DEL-03</code> is authorization logic, and writing a clean Case 5 witness test takes one small PR without blocking anything else.</p>
+          <p><strong>What waits if deferred:</strong> <code>schedules-and-runs/DEL-01</code> acceptance (blocking <code>DEL-02</code> start) and <code>approvals/DEL-03</code> closure.</p>
+        </template>
+        <ex-option data-option="accept-schedules-del01-and-build-v3-case5">
+          <template slot="summary"><strong>Recommended · Option A:</strong> Accept <code>schedules-and-runs/DEL-01</code> now (run-log + MCP stay in <code>DEL-02</code>) and build the automated <code>V3</code> Case 5 guard-removal witness test before accepting <code>approvals/DEL-03</code>.</template>
+          <template slot="details">
+            <p>Immediately moves M2 to 6/16 accepted and unlocks <code>schedules-and-runs/DEL-02</code>, while holding authorization code in <code>approvals/DEL-03</code> to its full 11/11 verification contract.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="accept-both-now">
+          <template slot="summary"><strong>Option B:</strong> Accept both <code>schedules-and-runs/DEL-01</code> and <code>approvals/DEL-03</code> today on the existing 10/11 <code>V3</code> suite.</template>
+          <template slot="details">
+            <p>Moves M2 to 7/16 accepted today and explicitly waives the 96-group automated guard-removal mutation check in <code>approvals/DEL-03</code>.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="hold-both-until-closed">
+          <template slot="summary"><strong>Option C:</strong> Hold both open until <code>schedule_runs</code> lands and <code>V3</code> Case 5 is built.</template>
+          <template slot="details">
+            <p>Keeps <code>schedules-and-runs/DEL-01</code> open until run-log persistence is added, and keeps <code>approvals/DEL-03</code> open until Case 5 passes.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D101: Production Multi-Workspace Machine Access & D9 Priority -->
+    <ex-section-item record="initiative/D101">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>Live friction you hit today on production:</strong> Right after you signed in with <code>codex-router central login</code> and we created your second workspace <strong>Sunstack Workflows</strong> (<code>01a22e91</code>), trying to use it from <code>Sunbook</code> immediately failed with <code>workspace is not allowed</code>. Why? Today, a Mac's allowed workspace list is stamped once during machine enrollment, and there is <strong>no admin RPC or CLI</strong> to add a newly created workspace to an already-enrolled Mac. At the same time, the UI Lead finished <code>DEL-UI-1</code> and is waiting on our agreed D9 <code>ListOrganizationMachines</code> RPC on Central to wire real live Machines &amp; Workspaces into the Switchboard web app (<code>DEL-UI-2</code>).</p>
+
+          <p><strong>Why this is an owner call:</strong> Both RPCs add new public admin wire contracts on Central (<code>ListOrganizationMachines</code> + <code>SetMachineWorkspaceAllowance</code>) and decide whether we spend one fast parallel slice now to unblock live multi-workspace use + the UI team, or keep 100% focus strictly on M2 <code>sessions/DEL-16</code> &amp; <code>wakes/DEL-02</code> first.</p>
+
+          <ex-mermaid id="d101-allowance-pic" data-width="canvas" label="Live multi-workspace gap today vs Option A (ship D9 + SetMachineWorkspaceAllowance next)"><script type="text/plain">
+flowchart LR
+  subgraph today["Today on live production"]
+    wsNew["New workspace created:<br/>Sunstack Workflows (01a22e91)"] -. "No RPC to update allowed_workspaces" .-> blocked["Sunbook gets:<br/>workspace is not allowed"]
+    uiWait["UI Lead (DEL-UI-2)"] -. "Waiting on D9 RPC" .-> noRpc["Central lacks ListOrganizationMachines"]
+  end
+  subgraph optA["Option A · Ship fast parallel slice next (Recommended)"]
+    rpcA["Central Admin RPCs:<br/>• ListOrganizationMachines (D9)<br/>• SetMachineWorkspaceAllowance"] --> cliA["codex-router central machine allow-workspace<br/>(unblocks Sunbook &amp; Sunclaw live)"]
+    rpcA --> uiA["UI Lead DEL-UI-2 unblocked<br/>(live Machines &amp; Workspaces dashboard)"]
+  end
+  class wsNew,uiWait slot2
+  class blocked,noRpc slot5
+  class rpcA,cliA,uiA slot6
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · Build D9 + SetMachineWorkspaceAllowance next alongside M2</th><th>B · Defer until after M2 sessions/DEL-16 &amp; wakes/DEL-02</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Add <code>ListOrganizationMachines</code> (matching the D9 Zod contract already agreed with the UI Lead) + <code>SetMachineWorkspaceAllowance</code> (Central RPC + CLI) in one bounded parallel slice right alongside M2.</td><td>Keep every implementer strictly on <code>sessions/DEL-16</code> and <code>wakes/DEL-02</code> first; add machine workspace allowance management afterwards.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>Unblocks live production use of <code>Sunstack Workflows</code> (and any future workspace) on Sunbook &amp; Sunclaw immediately without re-enrolling Macs, AND unblocks UI Lead's <code>DEL-UI-2</code> live dashboard.</td><td>Zero parallel context switching away from M2 sessions &amp; wakes.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>One bounded PR (~1–2 hours with a dedicated implementer) plus a Central deploy + CLI bump.</td><td>Sunbook &amp; Sunclaw cannot touch <code>Sunstack Workflows</code> (or any new workspace) on live prod, and the UI Lead stays blocked on mocked data for <code>DEL-UI-2</code>.</td></tr>
+              <tr><td><strong>Who pays</strong></td><td>One parallel implementer slice (does not block <code>sessions/DEL-16</code> or <code>wakes/DEL-02</code>).</td><td>You (cannot use new workspaces on prod Macs) and the UI Lead (stalled on live machine list).</td></tr>
+              <tr><td><strong>Load-bearing assumption</strong></td><td>The D9 wire contract already agreed on thread <code>01a22d5b-abbc-7c83-878b-684752ec2169</code> (<code>operationId</code>, <code>after</code>, <code>limit: 1..=100</code>, <code>stateFilter</code>, 3-arm <code>presence</code>, inline <code>allowedWorkspaces</code>) is ready to implement as-is.</td><td>Live multi-workspace usage and the UI dashboard can wait until M2 core closes.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>The admin RPC contract is a public wire surface (one-way door once UI + CLI depend on it); sequencing is two-way.</td><td>Yes, purely a schedule deferral.</td></tr>
+            </tbody>
+          </table>
+
+          <p><strong>Recommendation: A (Build D9 <code>ListOrganizationMachines</code> + <code>SetMachineWorkspaceAllowance</code> next in parallel with M2).</strong> The wire contract is already agreed with the UI Lead, it fixes a real live-production blocker you just hit today on <code>Sunstack Workflows</code>, and a separate implementer can ship it in parallel without slowing <code>sessions/DEL-16</code> or <code>wakes/DEL-02</code>.</p>
+          <p><strong>What waits if deferred:</strong> Live access to <code>Sunstack Workflows</code> on Sunbook/Sunclaw and UI Lead's live Central wiring in <code>DEL-UI-2</code>.</p>
+        </template>
+        <ex-option data-option="ship-d9-and-allowance-next">
+          <template slot="summary"><strong>Recommended · Option A:</strong> Ship <code>ListOrganizationMachines</code> (agreed D9 contract) + <code>SetMachineWorkspaceAllowance</code> (Central RPC + CLI) next in parallel with M2, unblocking <code>Sunstack Workflows</code> live and UI Lead's <code>DEL-UI-2</code>.</template>
+          <template slot="details">
+            <p><strong>Agreed D9 wire contract (with UI Lead):</strong> <code>ListOrganizationMachines({ operationId, after, limit: 1..=100, stateFilter }) → { machines, next }</code> with 3-arm <code>presence</code> and inline <code>allowedWorkspaces</code>. Paired with <code>SetMachineWorkspaceAllowance({ operationId, machineId, workspaceIds })</code> (or grant/revoke) + <code>codex-router central machine allow-workspace</code> CLI.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="defer-until-after-m2-core">
+          <template slot="summary"><strong>Option B:</strong> Defer both until M2 <code>sessions/DEL-16</code> and <code>wakes/DEL-02</code> land.</template>
+          <template slot="details">
+            <p>Keeps 100% engineering focus on M2 core sessions &amp; wakes; Sunbook &amp; Sunclaw remain restricted to the <code>Switchboard</code> workspace until afterwards.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D102: Legacy collaboration-central & staging worker deletion -->
+    <ex-section-item record="initiative/D102">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>What is currently deployed on <code>askluna-production</code>:</strong> New production Switchboard (<code>switchboard-auth</code>, <code>switchboard-central</code>, <code>switchboard-central-link</code>) is live and verified on both Macs. Sitting idle alongside it are the legacy <code>collaboration-central</code> worker and older pre-cutover staging workers.</p>
+
+          <p><strong>Why this is a one-way door:</strong> Deleting a Cloudflare Worker and its bound Durable Object namespace permanently destroys its stored SQLite history (old threads, messages, and records) with zero undo.</p>
+
+          <ex-mermaid id="d102-cleanup-pic" data-width="canvas" label="New live production stack vs idle legacy workers on askluna-production"><script type="text/plain">
+flowchart LR
+  subgraph live["Live Production (Active)"]
+    auth["switchboard-auth"] --> central["switchboard-central"]
+    link["switchboard-central-link"] --> central
+  end
+  subgraph legacy["Idle Legacy Workers (Untouched)"]
+    oldC["collaboration-central<br/>+ legacy staging workers<br/>(Durable Object SQLite history)"]
+  end
+  class auth,central,link slot6
+  class oldC slot5
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · Keep untouched for 48-hour cool-off</th><th>B · Delete legacy workers now</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Leave <code>collaboration-central</code> and legacy staging workers untouched for 48 hours while new prod handles daily traffic; any later deletion requires a local Durable Object DB backup first AND separate explicit owner authorization.</td><td>Permanently delete <code>collaboration-central</code> and legacy staging workers from Cloudflare right away.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>Zero risk of losing an old thread, board note, or fallback reference during the first 48 hours on new production; idle Cloudflare Workers cost effectively $0.</td><td>Cleaner Cloudflare dashboard immediately.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>Extra inactive worker entries in your Cloudflare dashboard for two days.</td><td>Irreversible loss of any legacy Durable Object history that was never copied over.</td></tr>
+              <tr><td><strong>Who pays</strong></td><td>Minor dashboard clutter for 48h.</td><td>You, permanently, if anything old turns out to be needed tomorrow.</td></tr>
+              <tr><td><strong>Load-bearing assumption</strong></td><td>Idle workers have no conflicting routes with <code>getagentswitchboard.com</code> (already verified: production routes point solely to the new <code>switchboard-*</code> workers).</td><td>Zero old history or fallback value remains in <code>collaboration-central</code>.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>Yes — you can delete at any moment.</td><td>No — Durable Object storage deletion is permanent.</td></tr>
+            </tbody>
+          </table>
+
+          <p><strong>Recommendation: A (Keep untouched for 48-hour cool-off).</strong> Idle workers cost nothing and don't touch any production route; giving yourself 48 hours of real daily usage before wiping Durable Object history is free insurance.</p>
+          <p><strong>What waits if deferred:</strong> Nothing — production Switchboard and all M2 work proceed unaffected.</p>
+        </template>
+        <ex-option data-option="keep-48h-cooloff">
+          <template slot="summary"><strong>Chosen · Option A:</strong> Keep legacy <code>collaboration-central</code> and old staging workers untouched for a 48-hour cool-off window (zero cost, zero route conflict); deletion remains strictly held until a local DB backup is preserved AND the owner explicitly authorizes deletion.</template>
+          <template slot="details">
+            <p>Preserves all legacy Durable Object SQLite data safely while new production (<code>switchboard-auth</code>, <code>switchboard-central</code>, <code>switchboard-central-link</code>) proves itself under daily multi-Mac load.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="delete-legacy-workers-now">
+          <template slot="summary"><strong>Option B:</strong> Delete legacy <code>collaboration-central</code> and old staging workers from Cloudflare now.</template>
+          <template slot="details">
+            <p>Irreversibly removes the old worker deployments and their bound Durable Object storage immediately.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <p id="D95-answer">Decision initiative/D95. Your words, 2026-11-30 (chat): "ok so make a hash. bu tlast authecated feels wierd" → confirmed "ok lets do taht then" on explicit <code>SecretBindingState::Unconfirmed | Confirmed</code> enum + one-way <code>secret_hash</code> only (no Central sealing key, no overloaded nullable timestamp).</p>
+
+  <p id="initiative/D101-answer">Decision initiative/D101. Your words, 2026-11-30, in review f372fe64-079b-44e0-8adc-8fd190909f4b: "why did i ahv etko decide this?  it sth erigh tthign to do?  why i care when thigns ar eodne?"</p>
+  <p id="initiative/D100-answer">Decision initiative/D100. Your words, 2026-11-30, in review f372fe64-079b-44e0-8adc-8fd190909f4b: "moveing vericiaiton in the same milestone is allowed"</p>
+  <p id="initiative/D99-answer">Decision initiative/D99. Your words, 2026-11-30, in review f372fe64-079b-44e0-8adc-8fd190909f4b: "code defaults and central overrrides in database fo rocnfig, so ths iis off"</p>
+  <p id="initiative/D96-answer">Decision initiative/D96. Your words, 2026-11-30, in review f372fe64-079b-44e0-8adc-8fd190909f4b: "make sure it wont be msised"</p>
+  <p id="initiative/D98-answer">Decision initiative/D98. Your words, 2026-11-30, in review 8269fbb2-2e43-43a9-8237-cf0e589f6d8b (comment 5071dbec-9c9e-43f2-97b0-26aa4b3104f5): "yes" → Option A (drop <code>actor_ended_session_addresses</code>, honor D79 with no <code>default_workspace_id</code> in Central or <code>Welcome</code>, and keep live workspace allowance checks + <code>AllowanceEvent::WorkspaceWithdrawn</code>).</p>
+  </ex-document>
+</body>
+</html>

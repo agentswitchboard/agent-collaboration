@@ -1,0 +1,156 @@
+{
+  "receiptKind": "approval-guard-witnesses",
+  "sourceCommit": "77c988ab116cc2b3f91e4522c7f010443d9248c0",
+  "overlayPaths": [],
+  "manifest": "verification/tooling/approval-guard-witnesses.json",
+  "selection": [
+    "G23",
+    "G40",
+    "G47",
+    "G64"
+  ],
+  "groupCounts": {
+    "anchor_error": 0,
+    "compile_error": 0,
+    "zero_match": 0,
+    "multiple_matches": 0,
+    "baseline_failed": 0,
+    "runner_error": 0,
+    "wrong_signal": 0,
+    "failed_to_catch": 0,
+    "sealed_by_invariant": 0,
+    "fault_model_proven": 0,
+    "proven": 4
+  },
+  "removalCounts": {
+    "anchor_error": 0,
+    "compile_error": 0,
+    "zero_match": 0,
+    "multiple_matches": 0,
+    "baseline_failed": 0,
+    "runner_error": 0,
+    "wrong_signal": 0,
+    "failed_to_catch": 0,
+    "sealed_by_invariant": 0,
+    "fault_model_proven": 0,
+    "proven": 8
+  },
+  "guards": [
+    {
+      "id": "G23",
+      "title": "ended stop digest family and owed",
+      "status": "proven",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "ended stop digest",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending",
+          "status": "proven",
+          "durationMs": 9509,
+          "excerpt": "FAIL fleet-approvals::integration guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.00s\n    thread 'guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending' (28615132) panicked at crates/fleet-approvals/tests/integration/guard_witness_reducer.rs:346:9:\n    assertion `left == right` failed: a stop with other contents closed an owed ending\n      left: Ended { saved: RetainedApproval { key: ApprovalRequestKey { run: ApprovalRun { enrollment: ApprovalEnrollment { machine_id: MachineId(\"019ac19f-aa00-7000-8000-000000001f40\"), enrollment_id: EnrollmentId(RecordId(\"019ac19f-aa00-7000-8000-000000001f41\")) }, router_run: RouterRunId(\"019ac19…\n     right: Ended { saved: RetainedApproval { key: ApprovalRequestKey { run: ApprovalRun { enrollment: ApprovalEnrollment { machine_id: MachineId(\"019ac19f-aa00-7000-8000-000000001f40\"), enrollment_id: EnrollmentId(RecordId(\"019ac19f-aa00-7000-8000-000000001f41\")) }, router_run: RouterRunId(\"019ac19…"
+        },
+        {
+          "kind": "witness",
+          "site": "owed stop closes delivery",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "delivery::a_standing_stop_closes_only_unpaid_delivery_and_keeps_the_original_ending",
+          "status": "proven",
+          "durationMs": 10114,
+          "excerpt": "FAIL fleet-approvals::integration delivery::a_standing_stop_closes_only_unpaid_delivery_and_keeps_the_original_ending\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.00s\n    thread 'delivery::a_standing_stop_closes_only_unpaid_delivery_and_keeps_the_original_ending' (28616556) panicked at crates/fleet-approvals/tests/integration/delivery.rs:182:9:\n    assertion `left == right` failed: a standing stop did not close only the unpaid delivery\n      left: Owed\n     right: ClosedWithoutReceipt"
+        }
+      ]
+    },
+    {
+      "id": "G40",
+      "title": "session decisions that need a person",
+      "status": "proven",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "a person is required only before the deadline",
+          "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_session_reads::a_late_decision_needing_a_person_times_out_instead",
+          "status": "proven",
+          "durationMs": 11058,
+          "excerpt": "FAIL fleet-approvals::integration guard_witness_session_reads::a_late_decision_needing_a_person_times_out_instead\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.47s\n    thread 'guard_witness_session_reads::a_late_decision_needing_a_person_times_out_instead' (28617894) panicked at crates/fleet-approvals/tests/integration/guard_witness_session_reads.rs:96:5:\n    a late decision needing a person asked for a person instead of timing out\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+        },
+        {
+          "kind": "witness",
+          "site": "waiting request needs person",
+          "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::decide_requires_person",
+          "status": "proven",
+          "durationMs": 66931,
+          "excerpt": "FAIL collaboration-central-tokio::integration workspace_link::approval_calls::parent_approval_calls::decide_requires_person\n        workspace_link::approval_calls::parent_approval_calls::decide_requires_person\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 786 filtered out; finished in 0.25s\n    Error: \"unexpected C2 refusal CentralFault\""
+        }
+      ]
+    },
+    {
+      "id": "G47",
+      "title": "forward current parent and deadline",
+      "status": "proven",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "pass-on deadline",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "approval_atomicity_session::a_fresh_late_pass_on_rolls_back_its_timeout_and_reply",
+          "status": "proven",
+          "durationMs": 9948,
+          "excerpt": "FAIL fleet-approvals::integration approval_atomicity_session::a_fresh_late_pass_on_rolls_back_its_timeout_and_reply\n    thread 'approval_atomicity_session::a_fresh_late_pass_on_rolls_back_its_timeout_and_reply' (28623838) panicked at crates/fleet-approvals/tests/integration/approval_atomicity_session.rs:226:5:\n    assertion `left == right` failed\n      left: PassedOn { to: People }\n     right: TooLate\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+        },
+        {
+          "kind": "witness",
+          "site": "pass-on current parent",
+          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
+          "package": "collaboration-central-tokio",
+          "testTarget": "integration",
+          "testSelector": "workspace_link::approval_calls::parent_approval_calls::ended_next_parent_retains_the_pass",
+          "status": "proven",
+          "durationMs": 52995,
+          "excerpt": "FAIL collaboration-central-tokio::integration workspace_link::approval_calls::parent_approval_calls::ended_next_parent_retains_the_pass\n    thread 'workspace_link::approval_calls::parent_approval_calls::ended_next_parent_retains_the_pass' (28627898) panicked at crates/collaboration-central-conformance/src/parent_approval_proof_cases.rs:310:5:\n    assertion `left == right` failed\n      left: PassedOn { to: Session { session_id: CentralSessionId(\"01ba60d3-3800-7db2-869a-b86289d5eedf\") } }\n     right: NotVisible\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+        }
+      ]
+    },
+    {
+      "id": "G64",
+      "title": "authority ending state and precedence",
+      "status": "proven",
+      "removals": [
+        {
+          "kind": "witness",
+          "site": "authority end closes only owed delivery",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "guard_witness_authority::a_run_retirement_leaves_a_received_delivery_alone",
+          "status": "proven",
+          "durationMs": 9410,
+          "excerpt": "FAIL fleet-approvals::integration guard_witness_authority::a_run_retirement_leaves_a_received_delivery_alone\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 322 filtered out; finished in 0.00s\n    thread 'guard_witness_authority::a_run_retirement_leaves_a_received_delivery_alone' (28629518) panicked at crates/fleet-approvals/tests/integration/guard_witness_authority.rs:121:5:\n    assertion `left == right` failed: a run retirement closed a delivery the holder already received\n      left: Ended { saved: RetainedApproval { key: ApprovalRequestKey { run: ApprovalRun { enrollment: ApprovalEnrollment { machine_id: MachineId(\"019ac19f-aa00-7000-8000-000000001f40\"), enrollment_id: EnrollmentId(RecordId(\"019ac19f-aa00-7000-8000-000000001f41\")) }, router_run: RouterRunId(\"019ac19…\n     right: Ended { saved: RetainedApproval { key: ApprovalRequestKey { run: ApprovalRun { enrollment: ApprovalEnrollment { machine_id: MachineId(\"019ac19f-aa00-7000-8000-000000001f40\"), enrollment_id: EnrollmentId(RecordId(\"019ac19f-aa00-7000-8000-000000001f41\")) }, router_run: RouterRunId(\"019ac19…"
+        },
+        {
+          "kind": "witness",
+          "site": "deadline wins over authority end",
+          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
+          "package": "fleet-approvals",
+          "testTarget": "integration",
+          "testSelector": "scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise",
+          "status": "proven",
+          "durationMs": 9368,
+          "excerpt": "FAIL fleet-approvals::integration scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise\n    thread 'scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise' (28630884) panicked at crates/fleet-approvals/tests/integration/scope.rs:55:5:\n    assertion `left == right` failed\n      left: Cancelled { reason: SessionEnded }\n     right: TimedOut\n    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+        }
+      ]
+    }
+  ]
+}

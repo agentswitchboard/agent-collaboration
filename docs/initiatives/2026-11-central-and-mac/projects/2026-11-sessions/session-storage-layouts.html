@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session storage: why three stores</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Sessions project</a> · <a href="session-persistence-requirements.html">The requirements, in your words</a> · <a href="session-logs-design.html">Who keeps the logs</a></p>
+<h1>Session storage: why three stores, what the Router does, and every other way to lay it out</h1>
+<p>Written by the Lead on 26 November 2026 for your questions: "so why 1, 2, 3? what makes sense for the Router to do? 3 is an index on the session log, why? what are all the topologies for the three, and why, pros and cons." Derived from facts about our system and your recorded decisions. Other systems appear only at the end, as lessons. Nothing here is built.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>Why three:</strong> session data comes in three kinds that are written differently and cost different things to lose. Putting two kinds in one store makes one of them pay for the other.</li>
+<li><strong>What the Router does:</strong> keeps the truth about each session, appends what happens to a log, and answers reads through its one interface. Nothing else.</li>
+<li><strong>Why an index:</strong> the log alone answers "the newest page of this session". It cannot cheaply answer "list every session with its last activity", "go to that exact step" or "continue from where I was". The index is small and can always be rebuilt from the log.</li>
+<li><strong>Five layouts are compared below.</strong> I recommend the three-store one you described, with the smallest index that serves those three questions.</li>
+<li><strong>For you:</strong> <a href="#q">one confirmation</a> at the end.</li>
+</ul>
+</ex-callout>
+
+<h2 id="router-job">What makes sense for the Router to do</h2>
+<p>The deciding fact: the Router holds the only connection to each agent, so it is the only part that sees every event, and the only part that knows who sent what. Everything it must do follows from that. Everything it need not do belongs to a part that can be absent.</p>
+<ex-board id="jobs" cols="3" data-width="canvas">
+  <ex-region id="job-router" title="The Router · must" tone="planned" icon="cpu">
+    <ex-card title="Keep each session's truth" tone="note"><p>That it exists, its state, what was asked of it. Small, exact, never lost.</p></ex-card>
+    <ex-card title="Append what happens" tone="note"><p>Stamp each event with our envelope and add it to the session's log. Write, then forget.</p></ex-card>
+    <ex-card title="Answer reads" tone="note"><p>A page, a stream from a position, the list of sessions. Through the one interface every caller uses.</p></ex-card>
+  </ex-region>
+  <ex-region id="job-daemon" title="The daemon · may" tone="note" icon="code">
+    <ex-card title="Carry it to clients anywhere" tone="note"><p>Relay pages and streams over the gateway.</p></ex-card>
+    <ex-card title="Build richer views" tone="note"><p>Shape events for a screen. Search, if wanted.</p></ex-card>
+    <ex-card title="Ship, later" tone="note"><p>Out of scope today.</p></ex-card>
+  </ex-region>
+  <ex-region id="job-agent" title="The agent · already does" tone="note" icon="terminal">
+    <ex-card title="Own its conversation" tone="note"><p>Its own file, its own integrity. We never write to it.</p></ex-card>
+  </ex-region>
+  <ex-arrow from="job-agent" to="job-router" label="events"></ex-arrow>
+  <ex-arrow from="job-router" to="job-daemon" label="the one interface"></ex-arrow>
+</ex-board>
+<p>That the daemon reads through the interface and not from the disk is your decision of 21 November: every caller, the daemon included, uses the one interface, and the daemon needs only types.</p>
+
+<h2 id="why-three">Why 1, 2 and 3: three kinds of data</h2>
+<p>These are not three tables chosen for tidiness. They are three kinds of data that differ in how they are written, how they are read, and what losing them costs.</p>
+<ex-mermaid id="kinds-pic" label="Three kinds of session data"><script type="text/plain">
+flowchart TB
+  k1["1 · Truth about a session<br/>exists, state, what was asked,<br/>central_session_id (secrets live ONLY in credentials.sqlite per D110)"]
+  k2["2 · What happened<br/>every event, in order"]
+  k3["3 · Where things are<br/>last activity, where a step sits"]
+  l1["Lose it: sessions are gone.<br/>Nothing can rebuild it"]
+  l2["Lose it: the Router&apos;s account is gone.<br/>The agent still has its conversation"]
+  l3["Lose it: nothing is lost.<br/>Rebuilt by reading 2"]
+  k1 --> l1
+  k2 --> l2
+  k3 --> l3
+  class k1,l1 slot5
+  class k2,l2 slot2
+  class k3,l3 slot6
+</script></ex-mermaid>
+<p>Red must never be lost. Amber should not be lost, and losing it costs only our account. Green can be thrown away and rebuilt.</p>
+<ex-markdown id="kinds-table" label="How the three kinds differ"><script type="text/markdown">
+| | 1 · Truth about a session | 2 · What happened | 3 · Where things are |
+| --- | --- | --- | --- |
+| **How it is written** | A few small changes in a session's whole life, each all-or-nothing | Added at the end, several times a second while a session runs | Updated as 2 grows |
+| **How it is read** | By key: "this session", "this operation" | In order: the end first, then backwards; or forwards from a position | By lookup |
+| **Size** | Kilobytes | Megabytes per long session | Small |
+| **Can it be rebuilt?** | No | Its text, from the agent's file, for some agents. What only the Router knew, no | Yes, always, from 2 |
+| **What a crash may cost** | Nothing | The last tick of streamed text | Nothing; it catches up |
+| **Natural shape** | Rows in a database, written in transactions | An append-only file | Rows in a database that may be deleted and remade |
+</script></ex-markdown>
+<p><strong>Why not fewer:</strong> if 2 lived with 1, every tick of every running session would queue behind the same single writer as "this session now exists", and the database that must never be lost would be the largest and busiest one. If 3 lived with 1, data that may be stale after a crash would sit in the store whose whole point is to be exact. Each merge makes one kind pay for another.</p>
+
+<h2 id="why-index">Why 3 exists: what the log cannot answer cheaply</h2>
+<ex-markdown id="index-why" label="Each question, with and without an index"><script type="text/markdown">
+| The question | From the log alone | With the index |
+| --- | --- | --- |
+| The newest page of this session | Cheap: read the end of its file backwards | Not needed |
+| Follow this session live | Cheap: read forwards from a position | Not needed |
+| **List every session with its state and last activity** | Open the end of every session's file. With hundreds of sessions, hundreds of reads for one screen | One lookup |
+| **Go to one exact step** ("this approval is about that tool call") | Scan the file until it is found | One lookup to a place, then one read |
+| **Continue from where I was**, given a record's number | Scan to find where that number sits | One lookup to the nearest signpost |
+| Find text across sessions | Read everything | A text index, later, and not the Router's job |
+</script></ex-markdown>
+<p>So the index holds two small things: <strong>one summary row per session</strong> (state as last seen, last activity, how far the log goes), and <strong>signposts</strong> (for each turn and each item, where it starts in the file). The Router writes them as it appends, because at that moment it already knows the place. The index never holds anything that is not also in the log, which is what makes it safe to delete.</p>
+<p>"The index links to the original files": the link to an agent's own file is the agent's session id, which is part of the session's address in store 1, plus the agent's own ids for a step, which ride inside the record in store 2. No file paths are stored; a path is worked out per agent when needed, so a moved or deleted original breaks nothing of ours.</p>
+
+<h2 id="layouts">Every way to lay it out</h2>
+<ex-markdown id="layouts-table" label="Five layouts, on the same questions"><script type="text/markdown">
+| | A · One database | B · Database and log files | C · Three stores | D · Two databases, no files | E · Log files, no index |
+| --- | --- | --- | --- | --- | --- |
+| **Where 1, 2, 3 live** | All in one SQL file; events are rows | 1 and 3 in one SQL file; 2 in files | 1 in a SQL file; 2 in files; 3 in a second SQL file | 1 in a SQL file; 2 as rows in a second SQL file, which is its own index | 1 in a SQL file; 2 in files; no 3 |
+| **Does ingestion wait behind truth?** | Yes, one writer for everything | Index updates do | No | No | No |
+| **Size of the never-lose store** | Largest | Small, plus index churn | Smallest | Smallest | Smallest |
+| **Throw away and rebuild the index** | Not separable | Risky: it shares a file with truth | Delete one file | Not separable from the events | Nothing to rebuild |
+| **Read with ordinary tools** | No | The logs, yes | The logs, yes | No | Yes |
+| **Ship or clean up later** | Export rows | Copy or delete files | Copy or delete files | Export rows | Copy or delete files |
+| **List of sessions** | One query | One query | One lookup | One query | Open every file |
+| **Files on disk** | 1 | 1 + logs | 2 + logs | 2 | 1 + logs |
+| **What breaks it** | A busy session slows every write; one corrupt file loses everything | An index bug can damage the truth file | Three things to keep in step, by a stated order | A long session bloats a database; cleanup means deleting rows and reclaiming space | The list screen gets slow as sessions grow |
+</script></ex-markdown>
+<h3 id="lay-a">A · One database</h3>
+    <ex-mermaid id="lay-a-pic" label="A · everything in one SQL file"><script type="text/plain">
+flowchart TB
+  r["Router"] --> db["One SQL file<br/>sessions · operations<br/>events as rows · indexes"]
+  db --> rd["Readers, through the Router"]
+  class db slot5
+  class r,rd slot2
+</script></ex-mermaid>
+    <p><strong>For:</strong> one file, one transaction covers everything, so "the operation is done" and "its last event is saved" can be the same commit.</p>
+    <p><strong>Against:</strong> a database file has one writer at a time. Streaming text from every running session would queue with the writes that must never be delayed or lost. Cleanup means deleting rows and reclaiming space inside a live database. The file that matters most becomes the biggest.</p>
+<h3 id="lay-b">B · Database and log files</h3>
+    <ex-mermaid id="lay-b-pic" label="B · truth and index together; logs in files"><script type="text/plain">
+flowchart TB
+  r["Router"] --> db["SQL file<br/>sessions · operations<br/>index"]
+  r --> lg["Log files<br/>one series per session"]
+  db --> rd["Readers, through the Router"]
+  lg --> rd
+  class db slot5
+  class lg slot3
+  class r,rd slot2
+</script></ex-mermaid>
+    <p><strong>For:</strong> one database file fewer than C. The logs are already separate.</p>
+    <p><strong>Against:</strong> the index is updated several times a second, in the same file and behind the same single writer as the truth. A bug in index code runs inside the store that must never be damaged. Rebuilding the index means surgery on that file.</p>
+<h3 id="lay-c">C · Three stores · recommended</h3>
+    <ex-mermaid id="lay-c-pic" label="C · truth, logs and index each on their own"><script type="text/plain">
+flowchart TB
+  r["Router"] --> db["Session database<br/>sessions · operations<br/>NEVER LOST"]
+  r --> lg["Log files<br/>one series per session<br/>APPEND-ONLY"]
+  r --> ix["Index database<br/>summaries · signposts<br/>REBUILDABLE"]
+  db --> rd["Readers, through the Router"]
+  lg --> rd
+  ix --> rd
+  lg -. "rebuilds" .-> ix
+  class db slot5
+  class lg slot3
+  class ix slot6
+  class r,rd slot2
+</script></ex-mermaid>
+    <p><strong>For:</strong> each kind of data gets the store that fits how it is written. Ingestion never waits behind truth. The index can be deleted and remade. Logs are plain files to copy, ship or remove.</p>
+    <p><strong>Against:</strong> no single transaction spans the three, so the order of writes has to be a stated rule (below). One more database file than the cutover design's count of four.</p>
+<h3 id="lay-d">D · Two databases, no files</h3>
+    <ex-mermaid id="lay-d-pic" label="D · truth in one database, events in another"><script type="text/plain">
+flowchart TB
+  r["Router"] --> db["Session database<br/>sessions · operations"]
+  r --> ev["Events database<br/>events as rows<br/>its own index"]
+  db --> rd["Readers, through the Router"]
+  ev --> rd
+  class db slot5
+  class ev slot3
+  class r,rd slot2
+</script></ex-mermaid>
+    <p><strong>For:</strong> ingestion is separated from truth, and the database gives ordering, lookups and transactions for free. No file format of ours to define.</p>
+    <p><strong>Against:</strong> events of every session share one file and one writer. Cleaning up or shipping one session means deleting or exporting rows, not handling a file. It cannot be read with ordinary tools. The index cannot be rebuilt apart from the data it indexes.</p>
+<h3 id="lay-e">E · Log files, no index</h3>
+    <ex-mermaid id="lay-e-pic" label="E · truth and logs only"><script type="text/plain">
+flowchart TB
+  r["Router"] --> db["Session database<br/>sessions · operations"]
+  r --> lg["Log files<br/>one series per session"]
+  db --> rd["Readers, through the Router"]
+  lg --> rd
+  class db slot5
+  class lg slot3
+  class r,rd slot2
+</script></ex-mermaid>
+    <p><strong>For:</strong> the least to build. The newest page and the live stream need no index.</p>
+    <p><strong>Against:</strong> the list of sessions with their last activity is the first screen a terminal client shows, and here it costs a read per session. Jumping to a step means scanning. It is C with the index left for later, and the index would arrive with the first list screen.</p>
+<p><strong>I recommend C,</strong> built at the size of E plus two small tables: start with the logs and the session database, and an index that holds only the per-session summary and the signposts. That serves the list, the jump and the resume from the first day, and adds nothing that waits for a need.</p>
+
+<h2 id="write">How a write goes through the three, and what a crash leaves</h2>
+<p>Events arrive from the agent. Once per tick the Router joins the small text pieces for each item and stamps our envelope on them. Then:</p>
+<ex-mermaid id="write-pic" label="One tick of a running session"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant L as Log
+  participant I as Index
+  participant D as Session DB
+  participant C as Caller
+  R->>L: append
+  R->>I: update summary and signposts
+  R-->>C: live text may be shown
+  Note over R,D: at a boundary: turn ended, item done, request answered
+  R->>L: append, then flush
+  R->>D: settle the operation
+  R-->>C: only now: done
+</script></ex-mermaid>
+<ex-markdown id="crash-table" label="The order is the rule: log, then index, then tell"><script type="text/markdown">
+| If the Router stops… | What is on disk | What happens at the next start |
+| --- | --- | --- |
+| before the append | Nothing of that tick | The text of that tick is not in our log. The agent's file has it |
+| after the append, before the index update | The log is ahead of the index | The index reads the log from its last known place and catches up |
+| in the middle of an append | A torn last line | The torn line is cut off. Everything before it is whole |
+| after a boundary was flushed, before the operation was settled | The log says the turn ended; the operation is still open | The operation is settled from the log's boundary record. The caller was never told "done", so nothing false was said |
+| The index file is deleted or damaged | Logs and truth untouched | Rebuilt by reading the logs |
+| A log file is damaged | Truth untouched | That session's account is cut at the damage. The session itself still exists and works |
+</script></ex-markdown>
+<p>A write to a file survives the Router crashing, because the operating system already holds it. Only a power cut needs the flush. So "save, then tell" is cheap: one write before anyone is told, and a flush at boundaries.</p>
+
+<h2 id="today">Against what exists today</h2>
+<ex-markdown id="today-table" label="The Router's database files now, and after"><script type="text/markdown">
+| File today | Holds | After |
+| --- | --- | --- |
+| Model proxy | Leases and traffic for the model proxy | Unchanged |
+| Provider sessions (`provider-operations.sqlite`) | The two inherited tables: operations, and one row per Claude, Cursor, or Antigravity session (zero auth secrets per `initiative/D110`) | Becomes store 1, the session metadata database (zero secrets; encrypted secrets live exclusively in `credentials.sqlite`) |
+| Credentials (`credentials.sqlite`, `chmod 0600`, `initiative/D110`) | Dedicated Keychain/VM-KMS-wrapped auth store: `machine_identity` (`enrollment_sealed`) + universal `session_credentials` keyed by `central_session_id` | Separated from metadata, queues, and M3 session content (zero secrets elsewhere) |
+| Core database (`machine_local.sqlite`) | Outbox and inbox delivery queues only (zero auth secrets per `initiative/D110`) | Queues only |
+| UI preferences | The terminal programs' preferences | Unchanged |
+| | | New (M3): log files (store 2, zero auth secrets per `initiative/D110`) |
+| | | New (M3): the index database (store 3, zero auth secrets per `initiative/D110`) |
+</script></ex-markdown>
+<p><strong>Updated per <code>initiative/D110</code> (2026-12-04):</strong> The cutover Mac DB set is <strong>five</strong> database files (<code>model proxy</code>, <code>provider-operations.sqlite</code>, dedicated <code>chmod 0600</code> <code>credentials.sqlite</code>, queues-only <code>machine_local.sqlite</code>, and <code>UI preferences</code>), with the M3 event-log/index DB adding a <strong>sixth</strong> database file (plus log files) and holding ZERO auth secrets.</p>
+
+<h2 id="q">One confirmation</h2>
+<ex-callout title="This question has moved" tone="note">
+<p>The choice below is now a typed choice in the project made from these pages: <a href="../2026-11-session-stream/storage-what-the-router-keeps.html#D17">where the three kinds of session data live at first</a>. What I recommend there differs from C here in one way, from your rule that nothing is built before the basic path works: the third store starts as a summary in memory, with no database file.</p>
+</ex-callout>
+<ex-choice id="T1" title="Which layout for session storage?">
+<ex-option id="T1-c" title="**C · Three stores: session database, log files, a small index database** (recommended by the Lead; the layout you described)">
+<template slot="summary">
+- **Enables:** ingestion that never waits behind truth; an index that can be deleted and rebuilt; logs as plain files for shipping and cleanup later.
+- **Costs:** a stated write order in place of one transaction; five database files on a Mac where the cutover rule says four.
+- **What would change my mind:** a measurement showing the index is not needed for the list screen (then E), or that one writer handles everything with room to spare (then A is simpler).
+</template>
+</ex-option>
+<ex-option id="T1-e" title="**E · Start with no index and add it when a screen needs it**">
+<template slot="summary">
+- **Enables:** the least to build first.
+- **Costs:** the list of sessions reads every session's file until the index arrives. The file layout must still be designed so the index can be added without rewriting logs.
+</template>
+</ex-option>
+<ex-option id="T1-d" title="**D · Two databases and no files**">
+<template slot="summary">
+- **Enables:** no file format of ours; ordering and lookups from the database.
+- **Costs:** per-session cleanup and shipping become row work; not readable with ordinary tools; the index cannot be rebuilt apart from the data.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>If this waits:</strong> nothing being built today is blocked. The next step, the tables of the session database and the record's envelope, waits on it.</p>
+
+<h2 id="lessons">What other systems taught, kept apart from the reasoning</h2>
+<ex-markdown id="lessons-list" label="Lessons only; none of these is why"><script type="text/markdown">
+- **T3 Code and Orca both keep everything in SQL** (layout A). They prune their change log to a day, because their history is rows that change in place. A log of facts that never change does not need that.
+- **Both rewrite an item's whole text at every save** and had to throttle it. Appending only what is new avoids the problem.
+- **Orca keeps only the start of a message it cannot model.** Our own code dropped such messages. Keeping the agent's message whole inside our envelope removes the case.
+- **Neither can hand a session's history to another program as a file.** For shipping, that is the property you asked for.
+- **Both lose the text streamed since the last save in a crash,** and accept it.
+</script></ex-markdown>
+
+<h2 id="open">Not settled here</h2>
+<ex-markdown id="open-list" label="Open, and what would settle each"><script type="text/markdown">
+- **The tick.** A guess of 250 to 500 milliseconds. Settled by measuring a real session.
+- **How big the logs get.** Not measured. An hour on the debug Router would say.
+- **The record's envelope.** Drafted on [the log record](session-log-record.html), with the evidence of where events pass today. Whether the agent's message is kept whole is its one question.
+- **The session database's tables.** The design step after that, with you.
+- **How a log file is split into parts** and when a part is closed. A detail of the next step.
+- **Cleanup and shipping.** Out of scope by your word.
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

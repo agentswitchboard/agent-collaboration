@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The plan</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<h1>The plan</h1>
+<p>Written by the Lead, Tuesday 24 November 2026, 07:11 Eastern. A proposal for you to correct; nothing is built from it until you have. You accept milestones. Each milestone has its own page; each delivery inside it has its own page.</p>
+
+<h2 id="system">Where each milestone lands in the system</h2>
+<ex-mermaid id="system-pic" label="The parts of the system, and which milestone changes which part"><script type="text/plain">
+flowchart LR
+  you["You:<br/>browser or<br/>command line"]
+  signin["Sign-in:<br/>authenticates<br/>only"]
+  central["Central"]
+  macs["Each Mac's<br/>Router"]
+  you -- "1 · one websocket" --> signin
+  signin -- "1 · passes it on" --> central
+  macs -- "3 · messages<br/>4 · one kind of call<br/>7 · approvals" --> central
+</script></ex-mermaid>
+<p>Milestone 2 is sign-in's pages. Milestones 5 and 6 are inside the Mac's Router and central: state machines and crate boundaries. The milestones are not a sequence. No milestone waits for another. Milestone 1 is your top priority; the other numbers are only names.</p>
+
+<h2 id="milestones">The milestones</h2>
+<ex-markdown id="milestones-table" label="Seven milestones: what you can do at the end, where it stands, how many of its deliveries have a design and are on main, and its page"><script type="text/markdown">
+| Milestone | At the end you can | Stands | Deliveries with a design page | Deliveries on main | Plan |
+| --- | --- | --- | --- | --- | --- |
+| **1 · The typed relay and its TypeScript are gone** | do everything a person does (workspaces, approvals, revoking a Mac) over one websocket, from the command line and from sign-in's pages; the per-operation types, schemas, vectors and generated TypeScript no longer exist | partly built | 2 of 9 | 2 of 9 | [open milestone 1](plan/milestone-1.html) |
+| **2 · Sign-in looks and works like your design** | sign in and manage your organization on pages that match your mockups, with navigation everywhere | works, looks unfinished; being fixed | 0 of 5 | 0 of 5 | [open milestone 2](plan/milestone-2.html) |
+| **3 · Two Macs exchange a message** | send a message from a session on one Mac to a session on the other through staging | crossed on staging today | 3 of 4 | 4 of 4 | [open milestone 3](plan/milestone-3.html) |
+| **4 · One kind of call on the link** | nothing new on screen: the link has one call frame, the Mac can call central, a session proves who it is | not started | 1 of 3 | 0 of 3 | [open milestone 4](plan/milestone-4.html) |
+| **5 · Lifecycles are state machines where it matters** | nothing new on screen: fewer places where two writers can disagree | partly built | 2 of 4 | 0 of 4 | [open milestone 5](plan/milestone-5.html) |
+| **6 · Crates have clear boundaries** | read one line per crate saying its one job | not started | 0 of 2 | 0 of 2 | [open milestone 6](plan/milestone-6.html) |
+| **7 · One approval between two Macs** | answer an approval raised on another Mac | not planned yet | 0 of 1 | 0 of 1 | [open milestone 7](plan/milestone-7.html) |
+</script></ex-markdown>
+
+<h2 id="you">Decisions that are yours</h2>
+<p>Each is on the page of the delivery it belongs to, with its context. <a href="plan/milestone-1.html">Milestone 1</a>: 6 · <a href="plan/milestone-3.html">Milestone 3</a>: 6 · <a href="plan/milestone-4.html">Milestone 4</a>: 1 · <a href="plan/milestone-5.html">Milestone 5</a>: 3 · <a href="plan/milestone-7.html">Milestone 7</a>: 1.</p>
+</ex-document>
+</body>
+</html>

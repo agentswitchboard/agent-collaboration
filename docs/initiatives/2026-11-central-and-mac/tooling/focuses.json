@@ -1,0 +1,301 @@
+{
+  "note": "The two focuses the owner chose on 24 November 2026. Items point at typed deliverables by id where one exists. This file holds no state of a typed deliverable; that is read from project.generated.json.",
+  "focuses": [
+    {
+      "id": "f1",
+      "page": "focus-1.html",
+      "title": "Focus 1 · Cruft removed",
+      "check": "A list of things to remove. An item counts only when it is gone from main and you have been shown the deletion.",
+      "items": [
+        {
+          "id": "f1_1",
+          "title": "Sign-in passes a person's websocket through",
+          "state": "partly",
+          "typed": "sign-in/DEL-06",
+          "needs": [],
+          "what": "One route in sign-in. It checks who you are and that you are a live member of the organization, mints a 60-second token, and hands the connection to central. It knows no operation. This is the door: no part of the relay can be deleted until it is on.",
+          "decision": "Your D30 (23 November): sign-in only makes sure a request is authenticated; what it carries is an envelope. Your D31 (24 November): only authentication goes through the authentication system.",
+          "decisionHref": "index.html#D31",
+          "stands": "Merged, in two parts. Sign-in passes a person’s connection on (sign-in pull request 25, 24 November). Reading both sides together showed the two halves did not meet: sign-in sent the connection to the central Worker that Macs use, and central answered a person only on its private entry. Fixed the same day on central’s side, so a person comes in by the same door as a Mac (pull request 430, commit e5485f3f1), reviewed with no findings. Switched off; nothing deployed.",
+          "todo": [
+            "deploy sign-in and central to staging and set the one setting on both (needs your word and your Cloudflare login)",
+            "a real token from sign-in is accepted by the real central on staging: this is the proof, and it has not happened"
+          ],
+          "youCheck": "On staging, one command run as you lists your workspace over the websocket."
+        },
+        {
+          "id": "f1_2",
+          "title": "Central admits a person and answers calls",
+          "state": "partly",
+          "typed": null,
+          "needs": [],
+          "what": "Central accepts a signed-in person on the same link a Mac uses, checks before every call that they are still allowed, and closes the connection after five minutes at most.",
+          "decision": "Your D30 and D31.",
+          "decisionHref": "index.html#D30",
+          "stands": "On main (pull request 415) and in the build deployed to staging this morning, switched off. One call exists: list the organization's workspaces. Not in your typed files.",
+          "todo": [
+            "give it a home in your typed files (a proposal to you)",
+            "count it done only when a real sign-in token has reached it on staging"
+          ],
+          "youCheck": "The same command as the item above."
+        },
+        {
+          "id": "f1_3",
+          "title": "A command-line client for a person",
+          "state": "partly",
+          "typed": null,
+          "needs": [
+            "f1_1",
+            "f1_2"
+          ],
+          "what": "One Rust command that connects as you, lists your workspaces over the websocket, and reconnects by itself when the five-minute connection closes.",
+          "decision": "Your D30: a person reaches central over a websocket.",
+          "decisionHref": "index.html#D30",
+          "stands": "Built by a builder on a branch this morning. I have not read it. It reads the login the Node owner tool saved, so two programs write one credential until a Rust login exists. Not in your typed files.",
+          "todo": [
+            "I read it and run it",
+            "prove it against staging once the route is on"
+          ],
+          "youCheck": "The command lists staging-sun, and still answers after minute five without asking you anything."
+        },
+        {
+          "id": "f1_4",
+          "title": "Each thing a person does becomes a call on the websocket",
+          "state": "partly",
+          "typed": null,
+          "needs": [
+            "f1_3"
+          ],
+          "what": "Create, look up and list a workspace; read change records; revoke a Mac; list, read and answer an approval. Each becomes one call, with the same permission and second-factor rule it has today.",
+          "decision": "Your D31: nothing a person does goes through the authentication system.",
+          "decisionHref": "index.html#D31",
+          "stands": "List is on main. Create is built on central's side on a branch this morning, unread by me. The other six are not started. Not in your typed files.",
+          "todo": [
+            "create a workspace, from the command line",
+            "look up and change records",
+            "revoke a Mac (one question for you first: how sign-in's own record of that Mac is disabled afterwards)",
+            "the three approval calls"
+          ],
+          "youCheck": "You create a workspace with one command, with no form on sign-in's page involved."
+        },
+        {
+          "id": "f1_5",
+          "title": "Sign-in's pages use the websocket",
+          "state": "open",
+          "typed": null,
+          "needs": [
+            "f1_1"
+          ],
+          "what": "Sign-in's pages get their data from central over the websocket instead of posting forms to the relay. The pages are the relay's main callers, so the relay cannot be deleted before this.",
+          "decision": "Your D31. It also touches your sign-in design and mockups, which is separate design work.",
+          "decisionHref": "index.html#D31",
+          "stands": "Not started. Not in your typed files.",
+          "todo": [
+            "decide with you where it sits in your sign-in design",
+            "one browser client used by every page"
+          ],
+          "youCheck": "You create a workspace on the page and no relay route is called."
+        },
+        {
+          "id": "f1_6",
+          "title": "The relay's files and its generated TypeScript are deleted",
+          "state": "partly",
+          "typed": "central-path/DEL-16",
+          "needs": [
+            "f1_4",
+            "f1_5"
+          ],
+          "what": "For each operation: its relay route, signed intent and result types, schema, fixtures, vectors and generated TypeScript are deleted when both its callers send the call instead. The generated types that remain are only the internal calls between central and the authentication system.",
+          "decision": "Your D31, and central path D12 (24 November): Specta with Zod only for the internal calls between central and the authentication system, in both directions.",
+          "decisionHref": "projects/2026-11-central-path/index.html#D12",
+          "stands": "The four engine operations' relay is deleted (pull request 422, about 3,500 lines). Nine operations remain. The typed deliverable for cutting the generated types back, central path DEL-16, was added by the Lead on 24 November and you have not reviewed it.",
+          "todo": [
+            "delete each operation's relay files at its cutover",
+            "cut the generated TypeScript to the internal calls"
+          ],
+          "youCheck": "A list of deleted files per operation, and the generated TypeScript file holding only the internal calls."
+        },
+        {
+          "id": "f1_7",
+          "title": "The old identity files and the second service ID are gone",
+          "state": "open",
+          "typed": "link-and-mac-core/DEL-01",
+          "needs": [],
+          "what": "The Router has one machine ID, minted fresh in its database. Start-up stops reading the older identity files and stops building a second, separate service ID.",
+          "decision": "You decided on 22 November that the new system starts empty: no migration, no reader for old records, no old id.",
+          "decisionHref": "projects/2026-11-link-and-mac-core/index.html#DEL-01",
+          "stands": "Read out on 24 November, source only. It cannot be removed as a plain deletion before the switch. The old service id is not only an old file: on a working Router it is the key of the saved provider sessions and the id in every local session address, and two commands (\"who am I\" and \"show this installation\") still depend on the second, separate id. Your decision of 22 November (a session is named by machine id and session id; the old three-part address is refused) settles where this ends. What is not settled is when: building the replacement and proving it on a fresh, empty Router can happen now; switching a working Router over to it changes stored keys and addresses, which is the cutover and is yours.",
+          "todo": [
+            "build the replacement so a fresh Router has one id, and prove it on a fresh root",
+            "the switch of a working Router: your decision, with the cutover"
+          ],
+          "youCheck": "I show you the deleted readers and a start of the Router with the old files absent."
+        },
+        {
+          "id": "f1_8",
+          "title": "The session registry database is deleted",
+          "state": "done",
+          "typed": "link-and-mac-core/DEL-05",
+          "needs": [],
+          "what": "The extra session-registry.sqlite database and what reads it are removed.",
+          "decision": "You said \"Yes, delete 3d\" on 20 November; it has a full design in the earlier set (03d, session registry deletion).",
+          "decisionHref": "projects/2026-11-link-and-mac-core/index.html#DEL-05",
+          "stands": "Done. Merged on 24 November (pull request 429, commit f559c0e06) and verified on a real Router with real Codex: the old and new builds answer the same, three tools are gone and the other 24 are unchanged, and the old registry file has the same size, time and hash after the new build ran, so it is never opened. The work log has every report.",
+          "todo": [],
+          "youCheck": "After a start, the file does not exist, and I show you the deletion."
+        },
+        {
+          "id": "f1_9",
+          "title": "Logic leaves the Host crate",
+          "state": "partly",
+          "typed": "mac-side/DEL-06",
+          "needs": [],
+          "what": "The controller and the request code move out of the Host into a crate of their own. The Host only starts and wires processes.",
+          "decision": "You said on 21 November that the Host holds no logic and no schema.",
+          "decisionHref": "projects/2026-11-mac-side/index.html#DEL-06",
+          "stands": "Your typed files record it as implementation in progress. Four state machines and the code that drives them still live in the Host. Not worked this week.",
+          "todo": [
+            "finish Mac side DEL-06 as designed"
+          ],
+          "youCheck": "One line per crate saying its one job, and the Host's is start-up and wiring only."
+        },
+        {
+          "id": "f1_10",
+          "title": "The old client interfaces and the Tailscale exposure are removed",
+          "state": "open",
+          "typed": "mac-side/DEL-04",
+          "needs": [
+            "f1_9"
+          ],
+          "what": "The old ways a client reached the Router, and the Tailscale exposure, are deleted once one front door does everything they did.",
+          "decision": "Your Mac side design; you also said on 21 November: no Tailscale with central.",
+          "decisionHref": "projects/2026-11-mac-side/index.html#DEL-04",
+          "stands": "Your typed files record it as blocked on Mac side DEL-02 and DEL-03, which wait on DEL-06 and DEL-07.",
+          "todo": [
+            "as your Mac side design orders it"
+          ],
+          "youCheck": "The old doors answer nothing and their code is gone."
+        }
+      ],
+      "questions": [
+        "The Node owner command-line tool: is it cruft to delete once a Rust command does its job?",
+        "The two separate kinds of call on a Mac's link, and the frame where a Mac announces what it can take: cruft to merge into one kind of call? (The proposal is on the page \"Delivery 7 · One kind of call on the link\".)",
+        "The bare organization admin page in sign-in: deleted when a real Workspaces page exists?",
+        "The plan pages I made this week under respec: my own cruft, to delete."
+      ]
+    },
+    {
+      "id": "f2",
+      "page": "focus-2.html",
+      "title": "Focus 2 · Messages work the way you designed them",
+      "check": "The journey in your First message design passes on staging, and the departures from your decisions go to zero.",
+      "items": [
+        {
+          "id": "f2_1",
+          "title": "The sender is told at fifteen minutes",
+          "state": "open",
+          "typed": "link-and-mac-core/DEL-02",
+          "needs": [],
+          "what": "When a message did not make it within fifteen minutes, the sending session is told, once.",
+          "decision": "Your decision of 19 November: one limit of 15 minutes; then it expires for good and the sender is told why.",
+          "decisionHref": "projects/2026-11-link-and-mac-core/index.html#DEL-02",
+          "stands": "Central records the outcome. On the Mac the ending is produced only by the status tool, when the sender asks; nothing writes it into the sending session. I checked this in the code on 24 November.",
+          "todo": [
+            "design how the outcome reaches the sending session, once (a short page for you first: it is a new notice to a session)",
+            "build it"
+          ],
+          "youCheck": "A message that cannot be delivered: fifteen minutes later the sending session is told, without asking."
+        },
+        {
+          "id": "f2_2",
+          "title": "A slow answer cannot cost the next batch its minute",
+          "state": "open",
+          "typed": "link-and-mac-core/DEL-02",
+          "needs": [],
+          "what": "All messages waiting at a minute mark leave within that mark's window, even when central is slow to answer the first frame.",
+          "decision": "Your Mac side decision D43 (23 November): on a minute mark every waiting write leaves, in as many frames as it takes. Your words there: \"I did not ask for any limits.\"",
+          "decisionHref": "projects/2026-11-mac-side/index.html",
+          "stands": "The code sends one write frame at a time and prepares the next only when the first is answered (custody_task.rs: a new batch needs no write in flight). I checked this on 24 November. It matters only when more than 64 messages wait at one mark and central is slow to answer the first frame: the rest then leave at a later mark.",
+          "todo": [
+            "send every waiting frame within the mark, without waiting for the previous answer",
+            "a test with more than 64 waiting writes and a slow first answer"
+          ],
+          "youCheck": "A test with a slow central where the second batch still leaves on the same mark."
+        },
+        {
+          "id": "f2_3",
+          "title": "One short entry per sender per minute",
+          "state": "open",
+          "typed": "link-and-mac-core/DEL-02",
+          "needs": [],
+          "what": "Each minute a sender gets one short entry: how many were accepted, and each refusal or ending.",
+          "decision": "A rule in your Link and Mac core design (R13).",
+          "decisionHref": "projects/2026-11-link-and-mac-core/index.html#rules",
+          "stands": "Not built.",
+          "todo": [
+            "build it as the rule says"
+          ],
+          "youCheck": "After a minute with three sends, the sender sees one entry."
+        },
+        {
+          "id": "f2_4",
+          "title": "The notice arrives in a Claude session the Router runs, on staging",
+          "state": "open",
+          "typed": "link-and-mac-core/DEL-03",
+          "needs": [],
+          "what": "A session the Router runs gets one short line, \"You have 1 new message\", and reads the text from the inbox. This is your decision of 19 November, and the code matches it.",
+          "decision": "You picked the short notice on 19 November: the agent gets a short notice and reads the text from the inbox.",
+          "decisionHref": "projects/2026-11-link-and-mac-core/index.html#DEL-03",
+          "stands": "Does not work on staging. On 24 November at 14:30 UTC one message was sent from Sunclaw to a Claude session that this Mac’s debug Router runs, with a watcher on that session. Central accepted it and this Mac’s Router refused it. Cause, confirmed three ways (the sender’s structured status, the Router’s own reads, the code): the Mac counts that one session twice, once among the sessions it runs itself and once among Claude Code sessions in terminals, so it answers \"two sessions match\" and refuses. The sender’s plain status says only \"Refused by the recipient’s Mac.\"; the reason is held and not printed. It passes local tests because they use a stand-in for the Mac’s list of sessions. Also open with you: whether a read before any notice counts as seen.",
+          "todo": [
+            "a failing test that uses the real three sources of sessions (being written)",
+            "count a session the Router runs once",
+            "print the reason a message was refused (your First message rule R7)",
+            "send one message again on staging and see the one line arrive",
+            "restart the Router while the notice is being written and see no second notice"
+          ],
+          "youCheck": "You watch the one line arrive in the session."
+        },
+        {
+          "id": "f2_5",
+          "title": "The whole journey from your First message design, on staging",
+          "state": "partly",
+          "typed": "first-message/DEL-01",
+          "needs": [
+            "f2_4"
+          ],
+          "what": "A session on one Mac sends; the other session is shown the notice; the sender reads \"seen\"; a reply comes back naming the message it answers; a message to a session that does not exist is refused by the receiving Mac.",
+          "decision": "Your First message design (21 November): the proof runs once, on real code.",
+          "decisionHref": "projects/2026-11-first-message/index.html",
+          "stands": "This morning, 06:34 to 06:36: one message crossed from Sunclaw to this Mac through staging and the sender read \"seen\". Not run: the reply, and the refusal. Sunclaw's debug Router has no model accounts, so no model session can run there.",
+          "todo": [
+            "the notice (item above)",
+            "a reply that names its message",
+            "a refusal for a session that does not exist",
+            "record what each step returned"
+          ],
+          "youCheck": "The journey's steps with the time and the exact line returned at each."
+        },
+        {
+          "id": "f2_6",
+          "title": "This week's work is recorded against your deliverables",
+          "state": "open",
+          "typed": "link-and-mac-core/DEL-02",
+          "needs": [],
+          "what": "For each task and check in Link and Mac core and the Mac's half of Messages: what is done, with the commit and the evidence, written into your typed files.",
+          "decision": "Your rule that the typed files are the record.",
+          "decisionHref": "projects/2026-11-link-and-mac-core/index.html#delivery",
+          "stands": "The progress rings for these deliverables read zero. The row-by-row reading of what is built is filed with the milestone; nothing is recorded as done yet.",
+          "todo": [
+            "I go through each task against the code",
+            "record tasks done and checks passed, no more than is true"
+          ],
+          "youCheck": "The rings on the overview move, and each links to its evidence."
+        }
+      ],
+      "questions": [
+        "A session that reads a message from the inbox before any notice was written is recorded as \"seen\" and gets no notice. The Lead ruled that on 24 November without you. Does a read before any notice count as seen?"
+      ]
+    }
+  ]
+}

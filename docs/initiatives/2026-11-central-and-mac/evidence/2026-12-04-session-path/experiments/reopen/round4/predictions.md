@@ -1,0 +1,8 @@
+# Predictions before native compaction and expired-position probes
+
+- INFERRED. Stock compaction events create/update a summary row in the current transcript. I expect them to leave old rows in the resident client unless another authoritative history replacement is provided.
+- INFERRED. A suffix-compatible compaction can preserve a scrolled anchor. If authority replaces earlier rows, a stock newest-page sync will discard loaded history and may move even a surviving anchor. An explicit local anchor restoration can improve the latter when the row survives and is in the new loaded range.
+- INFERRED. When the app was dead, a persisted cut can be shown as historical with an explicit notice, then replaced atomically at the new epoch. A stale page admitted without an epoch check will combine obsolete rows with a new window. The application must bind each page and every action to the epoch and cut.
+- INFERRED. A named hole alone will not appear in the stock transcript. A bare newest refresh is truthful but loses historical position. A local archive can remain readable if explicitly separated from the current projection; mixing it into the active session is unsafe for stock revert and action semantics.
+- INFERRED. A second device triggering compaction will cause the same reducer effects independently of origin. The actor cue can be provided by the shim/plugin.
+- INFERRED. Durable applied position N can remain monotone across a history epoch change only if the device has atomically installed that epoch's coverage and accounted for every relevant fact through N. An expired position requires a new certified cut plus explicit sparse coverage, not silently skipping log revisions.

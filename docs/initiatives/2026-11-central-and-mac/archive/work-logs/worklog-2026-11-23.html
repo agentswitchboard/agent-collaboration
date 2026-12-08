@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central: work log, 23 November</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+    <p><strong>Historical snapshot.</strong> <a href="../../archive/index.html">Archive index</a> · <a href="../../work-log-directory.html">Current reader</a></p>
+<p><a href="../../index.html">Back to the project</a></p>
+<h1>Central: what happened on Monday 23 November</h1>
+<p>Written by the central Lead at 20:30 EST. It covers central's work from 05:00 to 20:30. The Mac side keeps its own account at <a href="../../history/where-main-differs.html#mac-today">the Mac side today</a>.</p>
+
+<ex-callout id="answer" title="Nothing works end to end yet. Eight central units merged; central and sign-in are on staging" tone="note">
+  <p>No message has gone between two Macs through central. Today central merged eight reviewed units, four more are in their checks, and central and sign-in are both deployed to Cloudflare staging as of this evening, waiting for your first sign-in. The long part left is on the Mac: eight pull requests, five not started.</p>
+</ex-callout>
+
+<h2 id="decide">For you to decide</h2>
+<ex-markdown id="decide-table" label="One action, one question for later, and five calls of mine you can overrule"><script type="text/markdown">
+| What | When | Why it is yours |
+| --- | --- | --- |
+| **Sign in with Google on staging**, once, and create the organization. Central and sign-in are both deployed there now; the link is with the central Lead and the Sign-in Lead | Now, or tomorrow morning | Only you hold that Google account. It is the test that central and sign-in are wired together |
+| What workspace does a session have when the Router did not start it? | Before the fourth workspace unit, not before | Your rules say a session is always a member of a workspace, and that its workspace comes from its project. Such a session has no project |
+| Two Approve clicks when the two Macs enroll | After the Mac's work | You approve each machine and pick its workspace |
+</script></ex-markdown>
+<p><strong>Calls I made today that you can overrule.</strong> Each is recorded with its reason.</p>
+<ex-markdown id="calls-table" label="Decided by the central Lead"><script type="text/markdown">
+| Call | The cost |
+| --- | --- |
+| The organization's owner counts as a member of every workspace, for answering approvals | You are the one exception to workspace isolation |
+| A pair of workspaces is allowed in one direction; a reply to an allowed message may always go back | Two grants for a two-way pair |
+| On Cloudflare a heartbeat is answered by the platform without waking central | A lapsed link is closed at its next real frame, not at its next heartbeat |
+| The 60-day number exists twice, once on the Mac and once at central, with a test that they are equal | Not one shared constant, as you asked on 21 November. The repository's layer check refuses the dependency one constant needs |
+| A start names its project together with its workspace; the workspace's own store confirms it | One extra read between two stores at each session start |
+</script></ex-markdown>
+
+<h2 id="done">What is done, and what is next</h2>
+<p>The path to the first thing you can try: one message from a session on this Mac to a session on the second Mac, through central on Cloudflare staging, both Macs enrolled through real sign-in.</p>
+<ex-mermaid id="path-pic" label="The path to one message in staging. Green is done, yellow is happening now, plain is not built"><script type="text/plain">
+flowchart LR
+  a["Central handles<br/>a message"] --> c["Central on<br/>staging"]
+  b["Sign-in and<br/>machine login"] --> d["Sign-in on<br/>staging"]
+  c --> d
+  d --> e["You sign in:<br/>organization and<br/>workspace exist"]
+  f["Mac: Router dials<br/>central by itself<br/>(6 pull requests)"] --> h["Two Macs<br/>enrolled"]
+  g["Mac: enroll, send,<br/>receive<br/>(3 pull requests)"] --> h
+  e --> h
+  h --> i["One message,<br/>Mac to Mac"]
+  class a,b slot3
+  class c,d slot2
+</script></ex-mermaid>
+
+<ex-callout id="path-v0" title="Decided by you at 21:09: v0 does not wait for session proof" tone="decision">
+  <p>For a while tonight this path looked longer: by your rules a session should prove who it is before it sends a message, and I had left that out. You then decided the first version can go without it: "for v0 we can add the secret and session auth later, as long as we don't mess up the design to have proof". So the picture above is the v0 path, and the proof is the step right after. The current step list is on <a href="../../history/notes-2026-11-23.html#path">the hub</a>.</p>
+</ex-callout>
+
+<h3 id="merged">Merged at central today</h3>
+<p>Each of these had one full review, one correction, one independent observation on both hosts (native and Cloudflare), and merged only with every check green.</p>
+<ex-markdown id="merged-table" label="Eight units on main"><script type="text/markdown">
+| What you get | Pull request |
+| --- | --- |
+| A Mac can raise an approval over its link, stop it, and be told how it ended | 384 |
+| Messages cut back to what you ruled: one deadline, told once | 386 |
+| A signed-in person lists, reads and answers approvals. No second factor | 389 |
+| A parent session lists, reads, answers a delegate's request, or passes it up the chain to you | 393 |
+| The contracts sign-in needs to show engine health and retry or discard stuck work | 394 |
+| Named indexes for timed work; a wake set in the past is refused when created | 387 |
+| The receipt command can only be built by the code that checked it | 396 |
+| Central calls a Mac only for what that Mac said it can take | 397 |
+</script></ex-markdown>
+
+<h3 id="flight">In their checks tonight</h3>
+<ex-markdown id="flight-table" label="Four units; none is on the path above"><script type="text/markdown">
+| What | Pull request | Where it is |
+| --- | --- | --- |
+| Link rules: a message offered once per connection, a lapsed link closed, a 1 MiB frame limit | 399 | Corrected. Checks green. Being observed |
+| Ended approvals erased at 60 days | 403 | A small second correction |
+| A session start names its project (first of five workspace units) | 404 | A small fix. Merges after 403 |
+| Engine: no 30-second wait, answer first, four batches | 405 | In correction after 13 findings |
+</script></ex-markdown>
+<p><strong>Next at central:</strong> finish the staging deploy and hand it to sign-in; merge the four as they pass; then paging list replies by size, because a large list reply today makes a Mac drop its link.</p>
+
+<h2 id="changed">What changed today, and why</h2>
+
+<h3 id="changed-engine">The engine: your three decisions</h3>
+<p>You asked why due work waited 30 seconds between batches, and why a request should wait for it at all. You decided: remove the wait, answer the request first, and run at most four batches in a row.</p>
+<ex-mermaid id="engine-pic" label="One request that finds due work: before, and after your decisions"><script type="text/plain">
+flowchart LR
+  subgraph before["Before"]
+    b1["Request arrives"] --> b2["Its own work"] --> b3["One batch of<br/>due work"] --> b4["Reply"]
+    b3 -. "more due?<br/>wait 30 seconds" .-> b5["Next batch"]
+  end
+  subgraph after["After"]
+    a1["Request arrives"] --> a2["Its own work"] --> a3["Reply"]
+    a3 --> a4["Batch 1"] --> a5["Batch 2"] --> a6["up to 4,<br/>then the next request<br/>or the alarm"]
+  end
+</script></ex-mermaid>
+<p>Building it showed the cost. Answering first means the due work runs on its own after the reply, and that opened thirteen review findings: on one host the work could start before the reply had really left; the quick "nothing due" check could miss a damaged item; and the state "is a drain running" was a plain flag, not a declared state machine. You asked about that last one. It is now a declared machine with model tests, and the rest is in correction.</p>
+
+<h3 id="changed-workspace">Workspaces: from your October and November designs</h3>
+<p>I had asked you questions your own designs already answered. They are in sign-in's repository, where I had not looked. The design to build is now one page: <a href="../../history/workspace-design.html">Workspaces: the design to build</a>. Five units; the first, a session start names its project, is built and in its checks.</p>
+
+<h3 id="changed-approvals">Approvals: your answers of this morning</h3>
+<ex-markdown id="approvals-table" label="What you decided, and where it went"><script type="text/markdown">
+| You decided | What happened |
+| --- | --- |
+| No second factor to answer an approval | Built that way; merged in 389 |
+| Nobody answers for a workspace they do not belong to | Needs sessions to have a workspace: workspace unit 1, then 2 |
+| A request goes up the chain of parents, then to you | Merged in 393 |
+| Approvals end nothing; what happens to delegates when a parent ends is parked | Nothing is stepped over or ended. Parked |
+| A second notice after a Router restart is fine | Built that way; merged in 393 |
+</script></ex-markdown>
+
+<h3 id="changed-review">Found by review today, on main before today</h3>
+<ex-markdown id="found-table" label="Three real defects that reviews turned up"><script type="text/markdown">
+| Defect | State |
+| --- | --- |
+| The Mac drops its link on any call from central | Central's half merged (397). The Mac's half is in its last check |
+| Central can send a list reply bigger than the Mac can read; the Mac then drops and reopens its link | A guard is in 399. The real fix, paging by size, is next |
+| A session in one workspace could start a session in another by calling it "ordinary" | Found in the review of 404. Fixed there |
+</script></ex-markdown>
+
+<h2 id="verified">What was verified, and what was missed</h2>
+<p><strong>Verified:</strong> every merged unit was observed by an independent Verifier on both hosts, with one deliberate break per host shown to fail its test. Nothing was merged with a red check.</p>
+<p><strong>Not verified:</strong> anything end to end. Nothing has run on Cloudflare itself yet; all Cloudflare results are from its local runtime. Cost and behaviour under real load are unmeasured.</p>
+
+<h3 id="mistakes">What I got wrong today</h3>
+<ex-markdown id="mistakes-table" label="Eight mistakes, who caught each, and what changed"><script type="text/markdown">
+| Mistake | Caught by | What changed |
+| --- | --- | --- |
+| I said main's 30-second batching differed from your rules, and had a unit remove part of it. It was your own 15 November design | You | Withdrawn everywhere. I read your engine design before any engine ruling |
+| I asked you workspace questions your designs already answer | You | Sign-in's repository is on my list of places your words live |
+| I showed a decision as open that you closed on 26 October, then "decided" it myself | Sign-in Lead | Recorded as yours. Identity and workspace decisions go to the Sign-in Lead for a check first |
+| I decided an outside session is a collaborator. Your design says a session is always a member | Sign-in Lead | Withdrawn |
+| I merged one of mine after giving the merge slot to the Mac Lead | Me | A slot given stays given until released |
+| I said session start through central was not on the path to a first message, because central admits by machine today. That is the stand-in your rules forbid | Mac Lead | Path corrected; central owes "a message only from a session it knows" |
+| I did not require whole test suites for a unit without a migration; its first push failed six checks | Hosted checks | Whole suites are required for any unit touching the link or shared code |
+| The hub became a wall of text | You | This page |
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

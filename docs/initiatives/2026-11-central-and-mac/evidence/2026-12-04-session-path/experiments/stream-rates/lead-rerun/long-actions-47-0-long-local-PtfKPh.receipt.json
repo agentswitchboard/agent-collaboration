@@ -1,0 +1,1350 @@
+{
+  "run": "/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round9/native/runs/long-actions-47-0-long-local-PtfKPh",
+  "phase": "long-actions",
+  "rate": 47,
+  "merge": 0,
+  "shape": "long",
+  "link": "local",
+  "samples": 20,
+  "fault": "",
+  "loadStart": [
+    4.1455078125,
+    4.28662109375,
+    5.173828125
+  ],
+  "actions": [
+    {
+      "iteration": 0,
+      "name": "char",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456057678,
+      "load": 4.1455078125
+    },
+    {
+      "iteration": 0,
+      "name": "line40",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456057714,
+      "load": 4.1455078125
+    },
+    {
+      "iteration": 0,
+      "name": "up",
+      "first": 7,
+      "settled": 7,
+      "at": 1796456057759,
+      "load": 4.1455078125
+    },
+    {
+      "iteration": 0,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456057766,
+      "load": 4.1455078125
+    },
+    {
+      "iteration": 0,
+      "name": "end",
+      "first": 65,
+      "settled": 65,
+      "at": 1796456057805,
+      "load": 4.1455078125
+    },
+    {
+      "iteration": 0,
+      "name": "switchB",
+      "first": 29,
+      "settled": 29,
+      "at": 1796456057874,
+      "load": 4.1455078125
+    },
+    {
+      "iteration": 0,
+      "name": "switchA",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456057903,
+      "load": 4.1455078125
+    },
+    {
+      "iteration": 0,
+      "name": "palette",
+      "first": 41,
+      "settled": 41,
+      "at": 1796456057930,
+      "load": 4.1455078125
+    },
+    {
+      "iteration": 1,
+      "name": "char",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456061392,
+      "load": 4.3740234375
+    },
+    {
+      "iteration": 1,
+      "name": "line40",
+      "first": 22,
+      "settled": 22,
+      "at": 1796456061421,
+      "load": 4.3740234375
+    },
+    {
+      "iteration": 1,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456061459,
+      "load": 4.3740234375
+    },
+    {
+      "iteration": 1,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456061473,
+      "load": 4.3740234375
+    },
+    {
+      "iteration": 1,
+      "name": "end",
+      "first": 61,
+      "settled": 64,
+      "at": 1796456061512,
+      "load": 4.3740234375
+    },
+    {
+      "iteration": 1,
+      "name": "switchB",
+      "first": 28,
+      "settled": 28,
+      "at": 1796456061580,
+      "load": 4.3740234375
+    },
+    {
+      "iteration": 1,
+      "name": "switchA",
+      "first": 28,
+      "settled": 28,
+      "at": 1796456061614,
+      "load": 4.3740234375
+    },
+    {
+      "iteration": 1,
+      "name": "palette",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456061643,
+      "load": 4.3740234375
+    },
+    {
+      "iteration": 2,
+      "name": "char",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456065126,
+      "load": 4.34375
+    },
+    {
+      "iteration": 2,
+      "name": "line40",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456065167,
+      "load": 4.34375
+    },
+    {
+      "iteration": 2,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456065203,
+      "load": 4.34375
+    },
+    {
+      "iteration": 2,
+      "name": "down",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456065217,
+      "load": 4.34375
+    },
+    {
+      "iteration": 2,
+      "name": "end",
+      "first": 67,
+      "settled": 67,
+      "at": 1796456065257,
+      "load": 4.34375
+    },
+    {
+      "iteration": 2,
+      "name": "switchB",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456065327,
+      "load": 4.34375
+    },
+    {
+      "iteration": 2,
+      "name": "switchA",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456065354,
+      "load": 4.34375
+    },
+    {
+      "iteration": 2,
+      "name": "palette",
+      "first": 34,
+      "settled": 34,
+      "at": 1796456065387,
+      "load": 4.34375
+    },
+    {
+      "iteration": 3,
+      "name": "char",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456068856,
+      "load": 4.34375
+    },
+    {
+      "iteration": 3,
+      "name": "line40",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456068896,
+      "load": 4.34375
+    },
+    {
+      "iteration": 3,
+      "name": "up",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456068946,
+      "load": 4.34375
+    },
+    {
+      "iteration": 3,
+      "name": "down",
+      "first": 13,
+      "settled": 13,
+      "at": 1796456068960,
+      "load": 4.34375
+    },
+    {
+      "iteration": 3,
+      "name": "end",
+      "first": 74,
+      "settled": 74,
+      "at": 1796456069006,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 3,
+      "name": "switchB",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456069084,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 3,
+      "name": "switchA",
+      "first": 47,
+      "settled": 47,
+      "at": 1796456069111,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 3,
+      "name": "palette",
+      "first": 34,
+      "settled": 34,
+      "at": 1796456069158,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 4,
+      "name": "char",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456072591,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 4,
+      "name": "line40",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456072630,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 4,
+      "name": "up",
+      "first": 12,
+      "settled": 12,
+      "at": 1796456072672,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 4,
+      "name": "down",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456072685,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 4,
+      "name": "end",
+      "first": 66,
+      "settled": 66,
+      "at": 1796456072723,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 4,
+      "name": "switchB",
+      "first": 18,
+      "settled": 18,
+      "at": 1796456072793,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 4,
+      "name": "switchA",
+      "first": 49,
+      "settled": 49,
+      "at": 1796456072812,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 4,
+      "name": "palette",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456072861,
+      "load": 4.31591796875
+    },
+    {
+      "iteration": 5,
+      "name": "char",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456076324,
+      "load": 4.37060546875
+    },
+    {
+      "iteration": 5,
+      "name": "line40",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456076364,
+      "load": 4.37060546875
+    },
+    {
+      "iteration": 5,
+      "name": "up",
+      "first": 20,
+      "settled": 20,
+      "at": 1796456076414,
+      "load": 4.37060546875
+    },
+    {
+      "iteration": 5,
+      "name": "down",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456076434,
+      "load": 4.37060546875
+    },
+    {
+      "iteration": 5,
+      "name": "end",
+      "first": 60,
+      "settled": 60,
+      "at": 1796456076474,
+      "load": 4.37060546875
+    },
+    {
+      "iteration": 5,
+      "name": "switchB",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456076538,
+      "load": 4.37060546875
+    },
+    {
+      "iteration": 5,
+      "name": "switchA",
+      "first": 46,
+      "settled": 46,
+      "at": 1796456076557,
+      "load": 4.37060546875
+    },
+    {
+      "iteration": 5,
+      "name": "palette",
+      "first": 49,
+      "settled": 49,
+      "at": 1796456076611,
+      "load": 4.37060546875
+    },
+    {
+      "iteration": 6,
+      "name": "char",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456080057,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 6,
+      "name": "line40",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456080109,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 6,
+      "name": "up",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456080171,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 6,
+      "name": "down",
+      "first": 24,
+      "settled": 24,
+      "at": 1796456080191,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 6,
+      "name": "end",
+      "first": 98,
+      "settled": 98,
+      "at": 1796456080248,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 6,
+      "name": "switchB",
+      "first": 38,
+      "settled": 38,
+      "at": 1796456080350,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 6,
+      "name": "switchA",
+      "first": 48,
+      "settled": 48,
+      "at": 1796456080388,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 6,
+      "name": "palette",
+      "first": 39,
+      "settled": 39,
+      "at": 1796456080436,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 7,
+      "name": "char",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456083791,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 7,
+      "name": "line40",
+      "first": 37,
+      "settled": 37,
+      "at": 1796456083849,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 7,
+      "name": "up",
+      "first": 25,
+      "settled": 25,
+      "at": 1796456083921,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 7,
+      "name": "down",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456083946,
+      "load": 4.1005859375
+    },
+    {
+      "iteration": 7,
+      "name": "end",
+      "first": 87,
+      "settled": 87,
+      "at": 1796456084005,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 7,
+      "name": "switchB",
+      "first": 38,
+      "settled": 38,
+      "at": 1796456084095,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 7,
+      "name": "switchA",
+      "first": 84,
+      "settled": 84,
+      "at": 1796456084133,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 7,
+      "name": "palette",
+      "first": 53,
+      "settled": 53,
+      "at": 1796456084217,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 8,
+      "name": "char",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456087523,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 8,
+      "name": "line40",
+      "first": 39,
+      "settled": 39,
+      "at": 1796456087589,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 8,
+      "name": "up",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456087664,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 8,
+      "name": "down",
+      "first": 33,
+      "settled": 33,
+      "at": 1796456087690,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 8,
+      "name": "end",
+      "first": 87,
+      "settled": 87,
+      "at": 1796456087757,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 8,
+      "name": "switchB",
+      "first": 44,
+      "settled": 44,
+      "at": 1796456087848,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 8,
+      "name": "switchA",
+      "first": 86,
+      "settled": 86,
+      "at": 1796456087893,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 8,
+      "name": "palette",
+      "first": 53,
+      "settled": 53,
+      "at": 1796456087979,
+      "load": 4.09228515625
+    },
+    {
+      "iteration": 9,
+      "name": "char",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456091254,
+      "load": 4.00439453125
+    },
+    {
+      "iteration": 9,
+      "name": "line40",
+      "first": 37,
+      "settled": 37,
+      "at": 1796456091312,
+      "load": 4.00439453125
+    },
+    {
+      "iteration": 9,
+      "name": "up",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456091392,
+      "load": 4.00439453125
+    },
+    {
+      "iteration": 9,
+      "name": "down",
+      "first": 31,
+      "settled": 31,
+      "at": 1796456091425,
+      "load": 4.00439453125
+    },
+    {
+      "iteration": 9,
+      "name": "end",
+      "first": 105,
+      "settled": 106,
+      "at": 1796456091495,
+      "load": 4.00439453125
+    },
+    {
+      "iteration": 9,
+      "name": "switchB",
+      "first": 35,
+      "settled": 35,
+      "at": 1796456091616,
+      "load": 4.00439453125
+    },
+    {
+      "iteration": 9,
+      "name": "switchA",
+      "first": 66,
+      "settled": 66,
+      "at": 1796456091651,
+      "load": 4.00439453125
+    },
+    {
+      "iteration": 9,
+      "name": "palette",
+      "first": 71,
+      "settled": 71,
+      "at": 1796456091718,
+      "load": 4.00439453125
+    },
+    {
+      "iteration": 10,
+      "name": "char",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456094987,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 10,
+      "name": "line40",
+      "first": 47,
+      "settled": 47,
+      "at": 1796456095036,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 10,
+      "name": "up",
+      "first": 26,
+      "settled": 26,
+      "at": 1796456095120,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 10,
+      "name": "down",
+      "first": 39,
+      "settled": 39,
+      "at": 1796456095146,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 10,
+      "name": "end",
+      "first": 102,
+      "settled": 102,
+      "at": 1796456095224,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 10,
+      "name": "switchB",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456095330,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 10,
+      "name": "switchA",
+      "first": 112,
+      "settled": 112,
+      "at": 1796456095351,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 10,
+      "name": "palette",
+      "first": 56,
+      "settled": 56,
+      "at": 1796456095464,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 11,
+      "name": "char",
+      "first": 47,
+      "settled": 47,
+      "at": 1796456098721,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 11,
+      "name": "line40",
+      "first": 45,
+      "settled": 45,
+      "at": 1796456098806,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 11,
+      "name": "up",
+      "first": 38,
+      "settled": 38,
+      "at": 1796456098894,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 11,
+      "name": "down",
+      "first": 40,
+      "settled": 40,
+      "at": 1796456098932,
+      "load": 3.763671875
+    },
+    {
+      "iteration": 11,
+      "name": "end",
+      "first": 110,
+      "settled": 110,
+      "at": 1796456099017,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 11,
+      "name": "switchB",
+      "first": 51,
+      "settled": 51,
+      "at": 1796456099131,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 11,
+      "name": "switchA",
+      "first": 82,
+      "settled": 82,
+      "at": 1796456099182,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 11,
+      "name": "palette",
+      "first": 59,
+      "settled": 59,
+      "at": 1796456099264,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 12,
+      "name": "char",
+      "first": 21,
+      "settled": 21,
+      "at": 1796456102453,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 12,
+      "name": "line40",
+      "first": 45,
+      "settled": 45,
+      "at": 1796456102514,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 12,
+      "name": "up",
+      "first": 34,
+      "settled": 34,
+      "at": 1796456102608,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 12,
+      "name": "down",
+      "first": 37,
+      "settled": 37,
+      "at": 1796456102642,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 12,
+      "name": "end",
+      "first": 73,
+      "settled": 73,
+      "at": 1796456102717,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 12,
+      "name": "switchB",
+      "first": 45,
+      "settled": 45,
+      "at": 1796456102794,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 12,
+      "name": "switchA",
+      "first": 105,
+      "settled": 105,
+      "at": 1796456102839,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 12,
+      "name": "palette",
+      "first": 52,
+      "settled": 52,
+      "at": 1796456102944,
+      "load": 3.8623046875
+    },
+    {
+      "iteration": 13,
+      "name": "char",
+      "first": 27,
+      "settled": 27,
+      "at": 1796456106187,
+      "load": 3.953125
+    },
+    {
+      "iteration": 13,
+      "name": "line40",
+      "first": 51,
+      "settled": 51,
+      "at": 1796456106252,
+      "load": 3.953125
+    },
+    {
+      "iteration": 13,
+      "name": "up",
+      "first": 32,
+      "settled": 32,
+      "at": 1796456106351,
+      "load": 3.953125
+    },
+    {
+      "iteration": 13,
+      "name": "down",
+      "first": 37,
+      "settled": 37,
+      "at": 1796456106384,
+      "load": 3.953125
+    },
+    {
+      "iteration": 13,
+      "name": "end",
+      "first": 80,
+      "settled": 80,
+      "at": 1796456106466,
+      "load": 3.953125
+    },
+    {
+      "iteration": 13,
+      "name": "switchB",
+      "first": 44,
+      "settled": 44,
+      "at": 1796456106549,
+      "load": 3.953125
+    },
+    {
+      "iteration": 13,
+      "name": "switchA",
+      "first": 118,
+      "settled": 118,
+      "at": 1796456106599,
+      "load": 3.953125
+    },
+    {
+      "iteration": 13,
+      "name": "palette",
+      "first": 54,
+      "settled": 54,
+      "at": 1796456106717,
+      "load": 3.953125
+    },
+    {
+      "iteration": 14,
+      "name": "char",
+      "first": 14,
+      "settled": 14,
+      "at": 1796456109921,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 14,
+      "name": "line40",
+      "first": 50,
+      "settled": 50,
+      "at": 1796456109978,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 14,
+      "name": "up",
+      "first": 38,
+      "settled": 38,
+      "at": 1796456110076,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 14,
+      "name": "down",
+      "first": 45,
+      "settled": 45,
+      "at": 1796456110114,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 14,
+      "name": "end",
+      "first": 126,
+      "settled": 126,
+      "at": 1796456110205,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 14,
+      "name": "switchB",
+      "first": 51,
+      "settled": 51,
+      "at": 1796456110335,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 14,
+      "name": "switchA",
+      "first": 120,
+      "settled": 120,
+      "at": 1796456110386,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 14,
+      "name": "palette",
+      "first": 64,
+      "settled": 64,
+      "at": 1796456110506,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 15,
+      "name": "char",
+      "first": 19,
+      "settled": 19,
+      "at": 1796456113653,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 15,
+      "name": "line40",
+      "first": 50,
+      "settled": 50,
+      "at": 1796456113716,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 15,
+      "name": "up",
+      "first": 38,
+      "settled": 38,
+      "at": 1796456113820,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 15,
+      "name": "down",
+      "first": 49,
+      "settled": 49,
+      "at": 1796456113858,
+      "load": 3.95654296875
+    },
+    {
+      "iteration": 15,
+      "name": "end",
+      "first": 134,
+      "settled": 134,
+      "at": 1796456113950,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 15,
+      "name": "switchB",
+      "first": 50,
+      "settled": 50,
+      "at": 1796456114087,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 15,
+      "name": "switchA",
+      "first": 93,
+      "settled": 93,
+      "at": 1796456114137,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 15,
+      "name": "palette",
+      "first": 63,
+      "settled": 63,
+      "at": 1796456114231,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 16,
+      "name": "char",
+      "first": 28,
+      "settled": 28,
+      "at": 1796456117387,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 16,
+      "name": "line40",
+      "first": 56,
+      "settled": 56,
+      "at": 1796456117463,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 16,
+      "name": "up",
+      "first": 45,
+      "settled": 45,
+      "at": 1796456117571,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 16,
+      "name": "down",
+      "first": 43,
+      "settled": 43,
+      "at": 1796456117617,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 16,
+      "name": "end",
+      "first": 131,
+      "settled": 134,
+      "at": 1796456117716,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 16,
+      "name": "switchB",
+      "first": 56,
+      "settled": 56,
+      "at": 1796456117855,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 16,
+      "name": "switchA",
+      "first": 131,
+      "settled": 131,
+      "at": 1796456117911,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 16,
+      "name": "palette",
+      "first": 62,
+      "settled": 62,
+      "at": 1796456118042,
+      "load": 3.8798828125
+    },
+    {
+      "iteration": 17,
+      "name": "char",
+      "first": 52,
+      "settled": 52,
+      "at": 1796456121119,
+      "load": 3.72900390625
+    },
+    {
+      "iteration": 17,
+      "name": "line40",
+      "first": 62,
+      "settled": 62,
+      "at": 1796456121229,
+      "load": 3.72900390625
+    },
+    {
+      "iteration": 17,
+      "name": "up",
+      "first": 51,
+      "settled": 51,
+      "at": 1796456121351,
+      "load": 3.72900390625
+    },
+    {
+      "iteration": 17,
+      "name": "down",
+      "first": 58,
+      "settled": 58,
+      "at": 1796456121402,
+      "load": 3.72900390625
+    },
+    {
+      "iteration": 17,
+      "name": "end",
+      "first": 103,
+      "settled": 103,
+      "at": 1796456121517,
+      "load": 3.72900390625
+    },
+    {
+      "iteration": 17,
+      "name": "switchB",
+      "first": 55,
+      "settled": 56,
+      "at": 1796456121629,
+      "load": 3.72900390625
+    },
+    {
+      "iteration": 17,
+      "name": "switchA",
+      "first": 151,
+      "settled": 151,
+      "at": 1796456121685,
+      "load": 3.72900390625
+    },
+    {
+      "iteration": 17,
+      "name": "palette",
+      "first": 76,
+      "settled": 76,
+      "at": 1796456121836,
+      "load": 3.72900390625
+    },
+    {
+      "iteration": 18,
+      "name": "char",
+      "first": 15,
+      "settled": 15,
+      "at": 1796456124853,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 18,
+      "name": "line40",
+      "first": 114,
+      "settled": 114,
+      "at": 1796456124926,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 18,
+      "name": "up",
+      "first": 51,
+      "settled": 51,
+      "at": 1796456125100,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 18,
+      "name": "down",
+      "first": 58,
+      "settled": 58,
+      "at": 1796456125151,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 18,
+      "name": "end",
+      "first": 110,
+      "settled": 110,
+      "at": 1796456125273,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 18,
+      "name": "switchB",
+      "first": 63,
+      "settled": 63,
+      "at": 1796456125387,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 18,
+      "name": "switchA",
+      "first": 170,
+      "settled": 170,
+      "at": 1796456125450,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 18,
+      "name": "palette",
+      "first": 75,
+      "settled": 75,
+      "at": 1796456125620,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 19,
+      "name": "char",
+      "first": 52,
+      "settled": 52,
+      "at": 1796456128586,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 19,
+      "name": "line40",
+      "first": 71,
+      "settled": 71,
+      "at": 1796456128701,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 19,
+      "name": "up",
+      "first": 57,
+      "settled": 57,
+      "at": 1796456128839,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 19,
+      "name": "down",
+      "first": 64,
+      "settled": 64,
+      "at": 1796456128896,
+      "load": 3.91064453125
+    },
+    {
+      "iteration": 19,
+      "name": "end",
+      "first": 111,
+      "settled": 111,
+      "at": 1796456129024,
+      "load": 4.15771484375
+    },
+    {
+      "iteration": 19,
+      "name": "switchB",
+      "first": 68,
+      "settled": 68,
+      "at": 1796456129139,
+      "load": 4.15771484375
+    },
+    {
+      "iteration": 19,
+      "name": "switchA",
+      "first": 176,
+      "settled": 176,
+      "at": 1796456129207,
+      "load": 4.15771484375
+    },
+    {
+      "iteration": 19,
+      "name": "palette",
+      "first": 123,
+      "settled": 123,
+      "at": 1796456129384,
+      "load": 4.15771484375
+    },
+    {
+      "iteration": 20,
+      "name": "escapeArm",
+      "first": 29,
+      "settled": 29,
+      "at": 1796456132374,
+      "load": 4.15771484375
+    },
+    {
+      "iteration": 20,
+      "name": "interrupt",
+      "first": 30,
+      "settled": 51,
+      "at": 1796456132404,
+      "load": 4.15771484375
+    }
+  ],
+  "completed": 20,
+  "long": {
+    "sourceComplete": {
+      "kind": "source-complete",
+      "at": 1796456132306,
+      "id": "msg_live_00001",
+      "count": 3509,
+      "events": 3509,
+      "bytes": 200013,
+      "lastSeq": 3509,
+      "cpuMs": 103743.181,
+      "elapsed": 74668,
+      "frames": 2494,
+      "rss": 180470984
+    },
+    "oracle": {
+      "kind": "live-oracle",
+      "at": 1796456132428,
+      "id": "msg_live_00001",
+      "equal": true,
+      "expectedBytes": 200013,
+      "actualBytes": 200013,
+      "sourcePieces": 3509,
+      "eventCount": 3509,
+      "lastSeq": 3509,
+      "cpuMs": 103920.103,
+      "elapsed": 74790,
+      "frames": 2499,
+      "rss": 180061384
+    }
+  },
+  "ok": true,
+  "loadEnd": [
+    4.15771484375,
+    4.236328125,
+    5.076171875
+  ]
+}

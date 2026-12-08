@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control and delegates: specification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Specification</h1>
+<p><strong>In one sentence:</strong> a session the harness can load always comes back usable. Every session-control answer says what was asked, what the harness actually did, and why. A delegate's parent is told exactly once when each of the delegate's turns ends. The mode hold and everything else added without need are removed.</p>
+<p>The needs are in <a href="requirements.html">Requirements</a> (U14–U16 are new; U1–U13 are linked from <a href="../../../2026-11-13-cli-mcp-sessions/requirements.html">14 Nov</a>). The current behaviour each rule changes is cited from the code inventory (<code>codex-router.feat-sessions/tmp/d1/inventory/report.md</code>, at PR 291's local head <code>6c3429097</code>). Rules here are numbered from R30, so they don't collide with the 14 Nov R1–R23.</p>
+
+<section id="today">
+<h2>What happens today</h2>
+<ul>
+<li><strong>A restore can succeed, then refuse every prompt</strong> because of the mode hold. The detailed reason appears only in that later refusal (inventory §1, §2).</li>
+<li><strong>A restore hands nothing back to its caller.</strong> It returns no value, and the harness's mode report is stored but not returned (<code>external_provider_runtime.rs:410–431</code>). So a load or resume answer can show an old catalog value instead of what actually happened, and a refused setter loses its reason (inventory §2, "Where actual gets stale").</li>
+<li><strong>Every answer shape is different.</strong> Create reports mode sometimes; create-and-prompt drops create's settings; Codex reports kinds of permission difference but not the asked and actual values; cancel never says whether the turn actually stopped. No answer has a common summary (inventory §3).</li>
+<li><strong>Delegates don't exist in code.</strong> There's no parent relation, no wake on finish and no reminder (inventory §4).</li>
+</ul>
+</section>
+
+<section id="entities">
+<h2>The nouns</h2>
+<ex-mermaid id="entity-map" label="What the rules are about" data-width="canvas"><script type="text/plain">
+flowchart LR
+  S["E1 Session"] -->|has one| W["E2 Saved setup"]
+  S -->|has many| A["E3 Restore attempt"]
+  A -->|produces one| ANS["E5 Answer"]
+  ANS -->|carries 0..n| D["E4 Difference"]
+  P["E1 Parent session"] -->|"E6: starts 0..n"| S2["E1 Delegate session"]
+  S2 -->|last live turn| WK["E7 Delegate turn outcome"]
+  P -.->|reads in status| WK
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th scope="col">Entity</th><th scope="col">Same instance when</th><th scope="col">Relationships and states</th><th scope="col">Rules</th></tr></thead>
+<tbody>
+<tr id="E1"><td><strong>E1 Session</strong>: one conversation the Router runs on a harness (Claude, Cursor or Codex)</td><td>same Router, same endpoint, same harness session ID. A fresh session after a lost one is a different session.</td><td>States as seen by a caller: not loaded · loading · live · closed · lost (the harness no longer knows it). It has one E2 and may be a parent or a delegate (E6).</td><td>R30–R35</td></tr>
+<tr id="E2"><td><strong>E2 Saved setup</strong>: what the creator asked for. The mode (or Router auto), the work folders and the scratch folder.</td><td>one per E1</td><td>Changed only by a confirmed explicit change. A restore never rewrites it.</td><td>R31, R35</td></tr>
+<tr id="E3"><td><strong>E3 Restore attempt</strong>: one load or resume of a session</td><td>one per request, or per automatic load before a send</td><td>Ends as exactly one of: restored as saved · restored with differences · harness lost the session · harness refused or failed · no answer in time. It never stays pending without end.</td><td>R30–R32</td></tr>
+<tr id="E4"><td><strong>E4 Difference</strong>: one difference between what was asked and what the harness did</td><td>one per setting per answer</td><td>Fields: setting, asked, actual (a value, or explicitly <em>unconfirmed</em>), and the cause in plain words.</td><td>R33, R34</td></tr>
+<tr id="E5"><td><strong>E5 Session-control answer</strong>: the result of one MCP tool or CLI command that acts on or reports a session</td><td>one per call</td><td>A one-line summary, the outcome, and zero or more E4. The CLI's JSON and the MCP result are the same answer.</td><td>R33, R41</td></tr>
+<tr id="E6"><td><strong>E6 Delegate relation</strong>: delegate → parent</td><td>set once when the delegate is started; one parent per delegate</td><td>Stored by central (D8). Kept across restarts and visible in inspect. A delegate has no delegates of its own.</td><td>R37</td></tr>
+<tr id="E7"><td><strong>E7 Delegate turn outcome</strong>: how a delegate's last live turn ended</td><td>one per delegate, replaced by each later live turn</td><td>completed · failed · cancelled · lost, with its time. Shown in status; replay doesn't change it.</td><td>R38</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="sc-rules">
+<h2>Session control rules</h2>
+
+<ex-mermaid id="restore-states" label="E3 Restore attempt: every attempt ends" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Loading: load / resume / cold send
+  Loading --> RestoredAsSaved: harness loaded, setup confirmed (R30)
+  Loading --> RestoredWithDifferences: loaded; mode not offered, refused, unanswered or different (R31)
+  Loading --> Lost: harness lost the session (R32)
+  Loading --> RefusedOrFailed: harness refused or errored (R32)
+  Loading --> NoAnswer: no reply in 30 s (R32)
+  RestoredAsSaved --> [*]: usable
+  RestoredWithDifferences --> [*]: usable, differences reported (R33)
+  Lost --> [*]: next step: start a new session
+  RefusedOrFailed --> [*]: next step named
+  NoAnswer --> [*]: next step named; other sessions kept working
+</script></ex-mermaid>
+
+<section id="R30">
+<h3>R30 · A session the harness loads is usable</h3>
+<p>Once the harness has loaded or resumed a session, it accepts prompts, steers and queued input. No session-control command is refused because the harness's mode differs from the saved one. <strong>Fails if</strong> any prompt, steer, queue or settings-accept is refused with a mode-mismatch reason. <strong>Proof obligation:</strong> for Claude and Cursor, a session restored in a mode other than the saved one accepts the next prompt exactly once. Reference: U14, D3, D4.</p>
+</section>
+
+<section id="R31">
+<h3>R31 · The saved mode is put back when the harness offers it, and otherwise reported</h3>
+<p>On restore, the Router asks the harness for the saved mode when the harness offers it. If the mode isn't offered, the harness refuses, the harness doesn't answer within the restore wait, or the harness reports a different mode, the session still runs (R30). The answer then carries a difference naming the saved mode, the actual mode (or <em>unconfirmed</em>) and the cause. The saved setup stays as it was, so the next restore tries again. <strong>Fails if</strong> the session is blocked; the difference is missing or shows the saved mode as actual without confirmation; or a restore rewrites E2. <strong>Proof obligation:</strong> one case each for offered, not offered, refused, no answer and a different reply, for Claude and Cursor. Reference: U14, U15.</p>
+<aside class="design-item" id="A4" data-design-item="assumption" data-authority="contract" data-source="inventory report.md §2, provider_setting_application.rs:18">
+<p>The restore wait for a mode answer is today's 30 seconds on the Router's injected clock. This design keeps it.</p>
+<p>Depends on it: R31's "no answer" case.</p>
+</aside>
+</section>
+
+<section id="R32">
+<h3>R32 · A session that can't be loaded fails plainly, with a next step</h3>
+<p>If the harness has lost the session, refuses the load, errors or never answers, the answer names which of those it was, in one sentence, and the next step. Every restore attempt ends (E3). It never stays pending without bound, and other sessions keep working while it waits. <strong>Fails if</strong> the caller gets a bare code with no sentence; an attempt never ends; or one stuck load holds up another session. <strong>Proof obligation:</strong> harness lost the session, harness refuses, and harness never answers, each ending with its own sentence while a second session keeps running. Reference: U14, <a href="requirements.html#A3">A3</a>. For a lost session the message recommends that the agent start a new session with the same saved setup. The Router never starts one by itself.</p>
+</section>
+
+<section id="R33">
+<h3>R33 · Every session-control answer has a summary and its differences</h3>
+<ex-mermaid id="r33-pic" label="How an answer is made" data-width="canvas"><script type="text/plain">
+flowchart LR
+  ASK["What the caller asked<br/>(mode, model, effort, folders)"] --> DIFF["diff_settings(asked, observed)<br/>one pure function"]
+  OBS["What the harness actually did<br/>(confirmed, refused, not offered,<br/>no answer, other)"] --> DIFF
+  DIFF --> DEL["differences: one per setting that differs<br/>{setting, asked, actual?, reason}"]
+  DEL --> ANS["Answer: one-line summary + differences<br/>(same for MCP and CLI, R41)"]
+</script></ex-mermaid>
+<p>The answer to create, create-and-prompt, prompt (when it caused a load), load, resume, close, cancel, settings set, and session inspect or status starts with a one-line summary of what happened. It then lists one difference for every setting where what was asked (or saved) and what the harness did differ: mode, model, effort, fast, work folders, scratch folder, and for Codex the permission profile. An answer with nothing different says so. <strong>Fails if</strong> any of these answers can differ from reality with no difference; a difference lacks asked, actual or cause; or the CLI JSON and the MCP result differ. Examples of what must be visible:</p>
+<ul>
+<li>"restored; mode asked <code>auto</code>, running <code>acceptEdits</code>: Claude doesn't offer <code>auto</code> for this model";</li>
+<li>"cancel requested; turn still running: the harness hasn't confirmed";</li>
+<li>"closed by the Router; the harness wasn't told".</li>
+</ul>
+<p><strong>Proof obligation:</strong> each listed answer, in a case with a difference and one without, through both MCP and the CLI. Reference: U15, D6.</p>
+</section>
+
+<section id="R33-stages">
+<h4>Which answer carries the report, at which stage (review F4)</h4>
+<p>The report belongs to an operation's <em>settled</em> answer. A pending answer carries <code>summary: "pending"</code> and no differences. The report arrives on the settled result. <code>wait</code> returns that settled answer while it is retained. After eviction or a restart, <code>wait</code> answers by the row's stored stage. A terminal row answers OutputUnavailable. A row that isn't terminal answers Pending, including one whose terminal write never saved. <code>show</code> gives the operation snapshot (stage, effect and reconciliation) but not the report. Only a close row already marked Unknown gets the recovery rule in <a href="session-owner.html#close">session-owner T7</a>. The CLI waits for settlement by default; MCP returns admission and then the settlement. So parity (R41) compares the two at the same stage: the settled result.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Operation</th><th scope="col">Report on the settled answer</th></tr></thead>
+<tbody>
+<tr><td>create</td><td>Differences for the mode, model, effort, folders and scratch asked for. <code>createdWithoutSettings</code> has a difference for each setting that wasn't applied.</td></tr>
+<tr><td>create-and-prompt</td><td>Create's report is kept on the combined answer. The prompt part adds its own report only if the prompt changed something.</td></tr>
+<tr><td>send / steer / queue (warm session)</td><td>Summary only ("sent", "steered", "queued"). No differences, because nothing was restored.</td></tr>
+<tr><td>send / steer / queue that loaded the session first (cold)</td><td>The restore's report, then the send's summary.</td></tr>
+<tr><td>load / resume</td><td>The restore's report, including "an earlier load timed out; replayed history may include its late events" when that's true.</td></tr>
+<tr><td>settings set</td><td>A difference when the confirmed value differs from the one asked for, or when it isn't confirmed.</td></tr>
+<tr><td>close</td><td>Summary only. The sentence comes from the local disposition and the remote effect (<a href="session-owner.html#close">session-owner T7</a>):
+  <ul>
+  <li>"closed";</li>
+  <li>"closed by the Router; this harness has no close, so it wasn't told";</li>
+  <li>"the close wasn't sent because the running turn didn't stop in time; the Router released the session locally, and the harness may still be running that turn";</li>
+  <li>"the Router couldn't send the close; it released the session locally (the harness wasn't told), and you can restore it";</li>
+  <li>"the close was refused; the session is still open" (from Live);</li>
+  <li>"the close was refused while the session was loading; the Router released it locally, and you can restore it";</li>
+  <li>"the close may or may not have reached the harness; the Router released the session locally, and you can restore it".</li>
+  </ul></td></tr>
+<tr><td>cancel</td><td>Summary only: "cancel requested; the harness hasn't confirmed the turn stopped" until it confirms.</td></tr>
+<tr><td>inspect / status</td><td>The saved setup, the last confirmed values, and the differences between them (R34).</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="R34">
+<h3>R34 · Status never shows a guess as fact</h3>
+<p>Inspect and status keep three things apart: the saved setup (E2), the last mode the harness confirmed (with when it was confirmed), and anything not known. A session that isn't loaded shows its saved setup and "not loaded", never a stale actual presented as current. <strong>Fails if</strong> status shows an unconfirmed or old value as the current mode. <strong>Proof obligation:</strong> status before and after an unload and a restart, and after a refused change. Reference: U15.</p>
+</section>
+
+<section id="R35">
+<h3>R35 · Only a confirmed change rewrites the saved setup</h3>
+<p>The saved setup changes only when a caller explicitly changes a setting and the harness confirms it. A restore, a fallback and a refused change never rewrite it. <strong>Fails if</strong> E2 changes after a restore, a fallback, a refusal or a change that sent nothing to the harness. <strong>Proof obligation:</strong> the saved record before and after each of those cases. Reference: U14, D3.</p>
+</section>
+</section>
+
+<section id="dg-rules">
+<h2>Delegate rules</h2>
+<section id="R37">
+<h3>R37 · A delegate knows its parent, and can't start sessions</h3>
+<p>Starting a session as a delegate records its parent in central's session record (D8). Inspect shows it, and it survives restarts. A delegate that tries to start a session is refused with the reason and the next step ("ask your Lead or use your own subagents"). <strong>Fails if</strong> the relation is lost on restart or a delegate starts a session. Reference: U5 (14 Nov R10). The approval part of delegates is out of scope (A1).</p>
+</section>
+<section id="R38">
+<h3>R38 · A delegate's last turn outcome is visible to its parent</h3>
+<p>Session status for a delegate shows how its last live turn ended (completed, failed, cancelled or lost) and when. A parent can list its delegates with that outcome. Replayed history doesn't change it. Delivering a wake to the parent when a turn ends is automation, which isn't this lane's concern: the 14 Nov R22 delivery goes to the automation lane, which can read this outcome. <strong>Fails if</strong> status shows a replayed turn as the last live outcome, or a parent can't see its delegates' outcomes. It isn't stored (<a href="decisions.html#d8">D8</a>): after a Router restart it reads "unknown" until the next live turn. <strong>Proof obligation:</strong> each outcome, a history replay, and a restart showing "unknown". Reference: U5, D15.</p>
+<aside class="design-item" id="D15" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~08:18 ET">
+<p>Wakes and their delivery are automation, so they're out of this lane. The 14 Nov R22 delivery of a parent wake moves to whoever owns automation. This lane exposes the outcome only.</p>
+<blockquote>you cant work on autoamtin its not your conern</blockquote>
+</aside>
+</section>
+<section id="R39">
+<h3>R39 · Starting or sending to a delegate nudges the parent</h3>
+<p>An accepted start, send, queue, steer or restart for a delegate carries a one-line nudge in its summary: keep your own recurring wake, shorter than your prompt-cache lifetime, until the delegate finishes, and check its status (R38). It names that lifetime when the Router knows it. It's a nudge only: this lane sets up no wake (D15). A send to a plain session carries no nudge. <strong>Fails if</strong> the reminder is missing for a delegate or present for a plain session. Reference: U5 (14 Nov R23).</p>
+</section>
+</section>
+
+<section id="cl-rules">
+<h2>Cleanup rules</h2>
+<section id="R40">
+<h3>R40 · The mode hold and the things added without need are gone</h3>
+<p>Removed, each with the test that proves the removal is safe (inventory §6):</p>
+<ul>
+<li>the mode ranking for Claude and Cursor;</li>
+<li>the two mismatch states;</li>
+<li>the mismatch refusal and its wording;</li>
+<li>the special handling of a change that sends nothing to the harness;</li>
+<li>the duplicate restore projections and the separate cached mode, once each attempt's report is threaded through (R33);</li>
+<li>the default-setup load and resume wrappers that only tests call.</li>
+</ul>
+<p><strong>Kept,</strong> because they fix real bugs:</p>
+<ul>
+<li>a stale restore can't change the mode;</li>
+<li>cancelling before the turn starts sends nothing;</li>
+<li>late callbacks stay with their run;</li>
+<li>the per-session order of mode changes;</li>
+<li>the fence on a restore's mode write (its liveness gets its own proof, R32).</li>
+</ul>
+<p><strong>Fails if</strong> any hold-only code or test remains, or a kept fix loses its test. Reference: U16, D7.</p>
+</section>
+<section id="R41">
+<h3>R41 · The CLI and MCP answer the same</h3>
+<p>For every rule above, the CLI's JSON and the MCP tool give the same answer and the same errors. Reference: U12.</p>
+</section>
+</section>
+
+<section id="harnesses">
+<h2>Per harness</h2>
+<ul>
+<li><strong>Claude</strong> (claude-agent-acp) and <strong>Cursor</strong>: these reach the Router over ACP. R30–R35 apply directly.</li>
+<li><strong>Codex</strong>: it reaches the Router through its own app-server, with no mode setter. Its differences are the permission-profile, folder and network differences it already detects, which must now carry asked and actual values, not just the kind (R33).</li>
+<li><strong>OpenCode</strong>: no adapter exists, so nothing applies (A2).</li>
+</ul>
+</section>
+
+<section id="coverage">
+<h2>Coverage</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th scope="col">Need</th><th scope="col">Rules</th></tr></thead>
+<tbody>
+<tr><td><a href="requirements.html#U14">U14</a> restore never blocks</td><td>R30, R31, R32, R35</td></tr>
+<tr><td><a href="requirements.html#U15">U15</a> summary and difference</td><td>R31, R33, R34</td></tr>
+<tr><td><a href="requirements.html#U16">U16</a> cleanup</td><td>R40</td></tr>
+<tr><td>U5 delegates (14 Nov)</td><td>R37, R38, R39</td></tr>
+<tr><td>U12 CLI = tool (14 Nov)</td><td>R41</td></tr>
+<tr><td>U1, U2, U3, U6, U7, U8, U11 (session endpoint), U13 (14 Nov)</td><td>Their 14 Nov rules stand unchanged; R33 sharpens U7</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

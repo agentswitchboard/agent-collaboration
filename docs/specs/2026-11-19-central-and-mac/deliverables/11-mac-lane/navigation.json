@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "home",
+      "title": "11a–11d · Mac Lead",
+      "href": "index.html",
+      "icon": "hard-drives"
+    },
+    {
+      "id": "router-structure-set",
+      "title": "11e · Router side structure (design set)",
+      "href": "../11e-router-structure/index.html",
+      "icon": "folder"
+    },
+    {
+      "id": "router-side-plan",
+      "title": "Router side plan: processes, services, crates, seams",
+      "href": "router-side-plan.html",
+      "icon": "path"
+    },
+    {
+      "id": "router-side-decisions",
+      "title": "Router side: the structural choices",
+      "href": "router-side-decisions.html",
+      "icon": "git-branch"
+    },
+    {
+      "id": "router-side-open-questions",
+      "title": "Your answers to the eight questions",
+      "href": "router-side-open-questions.html",
+      "icon": "chat-circle"
+    },
+    {
+      "id": "old-client-doors",
+      "title": "The old client doors: three choices",
+      "href": "old-client-doors.html",
+      "icon": "plug"
+    },
+    {
+      "id": "router-side-map",
+      "title": "Router side: what is where today",
+      "href": "router-side-map.html",
+      "icon": "stack"
+    },
+    {
+      "id": "work-log",
+      "title": "Work log, 20 November",
+      "href": "work-log.html",
+      "icon": "clock"
+    },
+    {
+      "id": "overview",
+      "title": "Back to the overview",
+      "href": "../../overview.html",
+      "icon": "path"
+    }
+  ]
+}

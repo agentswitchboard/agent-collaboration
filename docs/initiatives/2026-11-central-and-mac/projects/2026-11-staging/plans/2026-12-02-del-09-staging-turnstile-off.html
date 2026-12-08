@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plan: DEL-09, sign-in's staging-only Turnstile-off option</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../index.html#DEL-09">Back to DEL-09 on the staging page</a></p>
+<h1>Plan: DEL-09, sign-in's staging-only Turnstile-off option</h1>
+<p>Written by the Staging Lead on 2 December 2026. It follows owner ruling D16 and the Initiative Lead's decision at 11:38 EST: option (i), with the staging verification entry unchanged. The record holds the scope (R10, V11). It waits on nothing: the change is proven on local hosts and needs no deployed pair. DEL-07 waits on it for the second-Mac pair's browser sign-in.</p>
+<p><strong>The complete design</strong> is the Lead's program design, revision 2 (R2.1–R2.4), in the design checkout at <code>tmp/2026-12-02-staging-turnstile-off-design.md</code>. Its design review: <code>tmp/2026-12-02-turnstile-design-review.md</code>, verdict ready.</p>
+<p><strong>Precondition met.</strong> V10's "Turnstile compatibility observed before any sign-in code change": on 2 December the Verifier observed and recorded, before this change was proposed, that agents stop at the deployed Turnstile on the second-Mac pair (<code>tmp/2026-12-02-two-mac-proof-a02p1-report.md</code>).</p>
+<p><strong>Repository:</strong> <code>agentswitchboard/switchboard</code>, branch <code>feat/staging-turnstile-off</code>, one pull request.</p>
+
+<h2 id="steps">Steps</h2>
+<h3 id="staging-host-predicate-and-schema">staging-host-predicate-and-schema</h3>
+<p>Adds the <code>disabled-for-staging</code> kind and <code>isStagingHostIssuer</code>, per design R2.1. The schema refuses the kind on every other issuer. The <code>wss://</code> rule still applies off loopback. <code>isStagingVerificationIssuer</code> doesn't change.</p>
+<p><strong>Proof:</strong></p>
+<ul>
+  <li><strong>Tier 1:</strong> every accept and refuse case in R2.1 and R2.4.</li>
+  <li><strong>Tier 2:</strong> Hegel positive and negative generators with independent oracles, plus a red run that loosens the ts.net label count.</li>
+</ul>
+<p>This step earns V11's first two cases.</p>
+
+<h3 id="server-captcha-off-branch">server-captcha-off-branch</h3>
+<p>Per design R2.3:</p>
+<ul>
+  <li>no captcha plugins when Turnstile is off;</li>
+  <li>the silent logger is kept;</li>
+  <li>a runtime re-check of the issuer;</li>
+  <li>the provider's plugin list is built without fixed indices;</li>
+  <li>on Node, a secret configured alongside the off option is refused as a contradiction;</li>
+  <li>the Worker's missing-secret behavior is unchanged.</li>
+</ul>
+<p><strong>Proof:</strong></p>
+<ul>
+  <li><strong>Tier 1:</strong> the provider assembles in both modes.</li>
+  <li><strong>Tier 3:</strong> on both hosts, starts without a token succeed when off and are refused when deployed; production-shaped configurations are refused at load; the existing Turnstile host E2E test stays green.</li>
+</ul>
+
+<h3 id="sign-in-page-off-branch">sign-in-page-off-branch</h3>
+<p>Per design R2.2, the island state carries the Turnstile mode, and the page takes its off-branch:</p>
+<ul>
+  <li>no bootstrap script and no challenge origin in the CSP;</li>
+  <li>a social start without a token;</li>
+  <li>a passkey start without a token.</li>
+</ul>
+<p><strong>Proof:</strong></p>
+<ul>
+  <li><strong>Tier 1:</strong> the island state and the page document in both modes.</li>
+  <li><strong>Tier 3:</strong> the <code>/sign-in</code> CSP in both modes, and the real-Chrome journey with Turnstile off reaching the controlled provider's redirect.</li>
+</ul>
+<p>This step and the one before earn V11's third case. The fourth case (production refused at load) is earned in step 2.</p>
+
+<h2 id="receipt-del-09">Receipt: built, proven and reviewed (2 Dec)</h2>
+<ex-markdown id="receipt-del-09-table" label="What the acceptance rests on"><script type="text/markdown">
+| | |
+| --- | --- |
+| Candidate | switchboard PR #41, head `c21f12cd` (branch `feat/staging-turnstile-off`, with main merged in). Verified build: `c4159484` |
+| Checks | Unit 3,658, including Hegel. Host E2E 27/27 on both hosts and both modes. Real Chrome 16/16, including a passkey sign-in with Turnstile off. Integration 381. Gate 12/12 |
+| Tests that can fail | Isolated mutations each fail their target test: the label count, the captcha early return, the widget branch, the page guard and the island mode |
+| Review | Design review ready after one revision. Independent delivery review clean after one round of fixes; recheck clean |
+| Seats | 🐒 Implementer OpenAI Sol (`01a237aa`); 🔬 Verifier Gemini Neon (`f7159ffb`); 🔎 design and delivery Reviewers Gemini Neon (`e6ac41a4`, `14c7496d`); 🦁 Lead Claude Opus (`c5abe652`) |
+| Not covered | The live sign-in on the second-Mac pair (DEL-07), and whether Google challenges an agent-driven sign-in there |
+</script></ex-markdown>
+
+<h2 id="tiers">Verification tiers</h2>
+<ex-markdown id="del-09-tiers" label="The five tiers for DEL-09"><script type="text/markdown">
+| Tier | DEL-09 |
+| --- | --- |
+| 1 Core unit | Predicate, schema, provider assembly, island state and page document, in both modes |
+| 2 Pure PBT | Hegel: the option parses if and only if the issuer is in the three staging host classes |
+| 3 Integration | Both hosts in both modes; `/sign-in` CSP; real-Chrome journey with Turnstile off; production-shaped configurations refused |
+| 4 Real-entry E2E | Not in this deliverable. The live sign-in on the second-Mac pair is DEL-07's |
+| 5 verify-auth | Not in this deliverable. DEL-07 closes the "Staging sign-in" journey against the live pair |
+| Browser UI | Not added. No new component: the off-branch is proven by the Tier 3 real-Chrome journey |
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

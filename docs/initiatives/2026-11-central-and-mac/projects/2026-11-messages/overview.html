@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Messages across the link</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M1">M1 · Enrolled Macs: Staging, Messaging &amp; Board Tools</a> (<code>DEL-02..06</code>) · <a href="../../milestones.html#M3">M3 · All Harnesses Unified</a> (<code>DEL-07,08</code> Codex) · <a href="../../milestones.html">All milestones</a></p>
+    <h1>Messages across the link</h1>
+    <p>Your table of 19 November holds for every agent program, and the sender reads what happened, including "not seen".</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="messages-work" data-width="canvas" label="This project's deliverables and what each waits on, as of 27 November 2026"><script type="text/plain">
+flowchart LR
+  messages_DEL_02["DEL-02 · The Mac's half of the<br/>message contract<br/>built, to be verified"]
+  messages_DEL_03["DEL-03 · Sending: the outbox<br/>on the minute mark<br/>being built"]
+  messages_DEL_04["DEL-04 · Receiving: the inbox and<br/>the hand-over to a session<br/>built, to be verified"]
+  messages_DEL_05["DEL-05 · The journey on the<br/>Cloudflare pair<br/>waits on another deliverable"]
+  messages_DEL_06["DEL-06 · The journey on the<br/>second Mac's pair<br/>waits on another deliverable"]
+  link_calls_DEL_04(["Link calls · DEL-04<br/>the link driver<br/>accepted"])
+  staging_DEL_03(["Staging · DEL-03<br/>both pairs accepted<br/>waits on another deliverable"])
+  link_calls_DEL_04 --> messages_DEL_03
+  link_calls_DEL_04 --> messages_DEL_04
+  staging_DEL_03 --> messages_DEL_05
+  messages_DEL_02 --> messages_DEL_05
+  messages_DEL_05 --> messages_DEL_06
+  class messages_DEL_02,messages_DEL_03,messages_DEL_04 slot3
+  class messages_DEL_05,messages_DEL_06,staging_DEL_03 slot5
+  class link_calls_DEL_04 slot6
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 27 November 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="note">being built</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge> <ex-badge tone="done">accepted</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-02 · The Mac's half of the message contract · built, waiting to be verified · <a href="index.html#DEL-02">Open deliverable</a></li>
+      <li>DEL-03 · Sending: the outbox on the minute mark · being built · <a href="index.html#DEL-03">Open deliverable</a></li>
+      <li>DEL-04 · Receiving: the inbox and the hand-over to a session · built, waiting to be verified · <a href="index.html#DEL-04">Open deliverable</a></li>
+      <li>DEL-05 · The journey on the Cloudflare pair · waits on another deliverable · <a href="index.html#DEL-05">Open deliverable</a></li>
+      <li>DEL-06 · The journey on the second Mac's pair · waits on another deliverable · <a href="index.html#DEL-06">Open deliverable</a></li>
+      <li>The Mac and central call each other · DEL-04 · One link driver, admitted and renewed · accepted · <a href="../2026-11-link-calls/moved-records.html#DEL-04">Open deliverable</a></li>
+      <li>Staging · DEL-03 · Both pairs accepted together, through the real sign-in · waits on another deliverable · <a href="../2026-11-staging/index.html#DEL-03">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="messages_DEL_02" title="DEL-02 · The Mac's half of the message contract" tone="note">
+      <p><strong>Where it stands:</strong> built, waiting to be verified.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-18 · Central's half of the message contract (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-05 · The journey on the Cloudflare pair.</p>
+      <p><strong>Work:</strong> 4 of 4 done.</p>
+      <ul>
+        <li>Done: Inbox expiry column</li>
+        <li>Done: Guarded hand off to a session</li>
+        <li>Done: Receipt frames with resend</li>
+        <li>Done: Refuse unknown session</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-02"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="messages_DEL_03" title="DEL-03 · Sending: the outbox on the minute mark" tone="note">
+      <p><strong>Where it stands:</strong> being built.</p>
+      <p><strong>Waits on:</strong> The Mac and central call each other · DEL-04 · One link driver, admitted and renewed (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-05 · The journey on the Cloudflare pair; The Mac cutover · DEL-12 · One core database, prefixed tables, old storage deleted.</p>
+      <p><strong>Work:</strong> 2 of 8 done.</p>
+      <ul>
+        <li>Open: Outbox accepts at once with a receipt</li>
+        <li>Open: Flush on the minute mark</li>
+        <li>Open: Everything else goes at once</li>
+        <li>Done: Fifteen minute endings</li>
+        <li>Open: Status of own writes</li>
+        <li>Open: Own unsent writes in reads</li>
+        <li>Open: One outcome entry a minute</li>
+        <li>Done: Same Mac through Central</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-03"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="messages_DEL_04" title="DEL-04 · Receiving: the inbox and the hand-over to a session" tone="note">
+      <p><strong>Where it stands:</strong> built, waiting to be verified.</p>
+      <p><strong>Waits on:</strong> The Mac and central call each other · DEL-04 · One link driver, admitted and renewed (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-05 · The journey on the Cloudflare pair; The Mac cutover · DEL-12 · One core database, prefixed tables, old storage deleted.</p>
+      <p><strong>Work:</strong> 6 of 6 done.</p>
+      <ul>
+        <li>Done: Keep durably then acknowledge</li>
+        <li>Done: Only two answers</li>
+        <li>Done: Exactly once to the agent</li>
+        <li>Done: Hand over at most once a minute</li>
+        <li>Done: Held for a session not running</li>
+        <li>Done: Reoffer only on reconnect</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-04"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="messages_DEL_05" title="DEL-05 · The journey on the Cloudflare pair" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> Staging · DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address (waits on another deliverable); Central's engine and machine login · DEL-18 · Central's half of the message contract (accepted); DEL-02 · The Mac's half of the message contract (built, waiting to be verified); DEL-03 · Sending: the outbox on the minute mark (being built); DEL-04 · Receiving: the inbox and the hand-over to a session (built, waiting to be verified); Central's engine and machine login · DEL-03 · Machine login, with the typed close code (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-06 · The journey on the second Mac's pair.</p>
+      <p><strong>Work:</strong> 0 of 3 done.</p>
+      <ul>
+        <li>Open: Record the commits and check the builds</li>
+        <li>Open: Agree on observations with the Mac and sign-in leads</li>
+        <li>Open: Run the journey and keep what each read returned</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 2 passed.</p>
+      <p><a href="index.html#DEL-05"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="messages_DEL_06" title="DEL-06 · The journey on the second Mac's pair" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-05 · The journey on the Cloudflare pair (waits on another deliverable).</p>
+      <p><strong>Work:</strong> 0 of 3 done.</p>
+      <ul>
+        <li>Open: Record the commits and check the builds</li>
+        <li>Open: Agree on observations with the Mac and sign-in leads</li>
+        <li>Open: Run the journey and keep what each read returned</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 2 passed.</p>
+      <p><a href="index.html#DEL-06"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="link_calls_DEL_04" title="The Mac and central call each other · DEL-04 · One link driver, admitted and renewed" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p>This one belongs to another project: <a href="../2026-11-link-calls/overview.html"><strong>The Mac and central call each other</strong></a>.</p>
+    </ex-card>
+    <ex-card id="staging_DEL_03" title="Staging · DEL-03 · Both pairs accepted together, through the real sign-in" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p>This one belongs to another project: <a href="../2026-11-staging/overview.html"><strong>Staging</strong></a>.</p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html#decisions">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

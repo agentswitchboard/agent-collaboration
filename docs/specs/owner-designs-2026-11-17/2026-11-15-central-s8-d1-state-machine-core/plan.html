@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S8-d1 · Plan</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="ex-design-collection" content="1:70836fa558d891cbb75a97460ed06dc50408bb075144e9effc28c315f21eaff5"></head>
+<body>
+<ex-nav for="doc">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Home</a>
+    <a href="audit.html">1 · Audit</a>
+    <a href="requirements.html">2 · Requirements</a>
+    <a href="specification.html">3 · Specification</a>
+    <a href="program-design.html">4 · Program Design</a>
+    <a href="verification.html">5 · Verification Design</a>
+    <a href="plan.html">6 · Plan</a>
+    <a href="decisions.html">7 · Decisions</a>
+    <a href="inventory.html">8 · Inventory</a>
+  </nav>
+</ex-nav>
+<ex-document id="doc">
+<h1>S8-d1 · Shared state-machine core: Plan</h1>
+<ex-mermaid data-width="canvas" id="roles-pic" label="Who does what in this deliverable"><script type="text/plain">
+flowchart TB
+  I["Implementer builds<br/>(2–4 hours)"] --> V["Verifier runs the gate<br/>on both hosts"]
+  V --> G{"Gate passes?"}
+  G -- "no" --> I
+  G -- "yes" --> L["Lead accepts against the map"]
+  L --> R["Independent reviewer checks<br/>your words and design"]
+  R -- "differences" --> I
+  R -- "none" --> N["Next deliverable may start"]
+  classDef go fill:#1f6f43,stroke:#2e9e60,color:#ffffff
+  class N go
+</script></ex-mermaid>
+<h2 id="packets">The four packets: exact contents and locations</h2>
+<ex-mermaid data-width="canvas" id="packets-pic" label="Which packet goes to whom"><script type="text/plain">
+flowchart TB
+  IP["Implementer packet"] --> I["Implementer"]
+  VP["Verifier packet"] --> V["Verifier"]
+  RP["Reviewer packet"] --> R["Reviewer"]
+  AP["Acceptance packet"] --> L["Lead accepts"]
+</script></ex-mermaid>
+<table><thead><tr><th>Packet</th><th>Contents</th><th>Locations</th></tr></thead><tbody>
+<tr><td><strong>Implementer</strong></td><td>These approved pages; obligations R1, R5; code to move: none (new); write scope; the gate</td><td>this folder; <code>crates/state-machine-core/</code>; <code>crates/workspace-architecture-check/tests/integration/{crate_layers,workspace_boundaries}.rs</code></td></tr>
+<tr><td><strong>Verifier</strong></td><td>Checks V1; the gate commands; pinned commit; evidence folder</td><td><a href="verification.html">verification.html</a>; evidence in the worktree's <code>tmp/verify/s8-d1/</code></td></tr>
+<tr><td><strong>Reviewer</strong></td><td>Your first-hand words; every earlier wake design; your old code and tests; these pages; the PR and versions; the Verifier evidence; skills: role-checker, design-review, principle-verify-before-accepting, principle-prove-it-works, principle-write-tests-that-can-fail, domain-rust; the shared HTML report format. My plans and acceptance are claims to check, not truth. The required first question: what does this drop that your words or tests had?</td><td><code>2026-09-07-scheduled-agent-workflows/</code>; <code>2026-11-02-central-storage-reset/requirements/automations.md</code>; <code>2026-11-06-central-execution-model/decisions.html</code>; <code>owner-decisions.md</code> (your quotes with review IDs); <code>crates/automation-storage</code>, <code>crates/agent-automation</code>; this folder; <code>tmp/verify/s8-d1/</code>; report format: <code>tmp/2026-11-15-full-review/report-format.md</code></td></tr>
+<tr><td><strong>Lead acceptance</strong></td><td>The acceptance map below; the Verifier evidence; the reviewer's report; the gate result. Anything not delivered goes to you before acceptance.</td><td>this page; <code>tmp/verify/s8-d1/</code>; the reviewer's HTML report</td></tr>
+</tbody></table>
+<h2 id="acceptance">Acceptance map: what this slice proves</h2>
+<p>This deliverable accepts only <strong>its own part</strong> of each obligation, the part its gate proves. An obligation is fully accepted only at the deliverable where its last part lands (review C-R8).</p>
+<table><thead><tr><th>Obligation</th><th>This slice proves</th><th>Fully accepted at</th><th>Evidence</th><th>Status</th></tr></thead><tbody>
+<tr><td>R1 A pure, exhaustive reducer contract</td><td>its gate: cargo nextest run -p state-machine-core green (unit tests, a property test that random event sequences never reach an illegal state, a test that the transition table matches step)</td><td>S8-d1</td><td>not yet run</td><td>not accepted</td></tr>
+<tr><td>R5 Both hosts behave the same</td><td>its gate: cargo nextest run -p state-machine-core green (unit tests, a property test that random event sequences never reach an illegal state, a test that the transition table matches step)</td><td>S8-d4</td><td>not yet run</td><td>not accepted</td></tr>
+</tbody></table>
+</ex-document>
+<script type="application/json" data-ex-design-collection>
+{"version":1,"identity":"70836fa558d891cbb75a97460ed06dc50408bb075144e9effc28c315f21eaff5","records":[{"record":{"kind":"need","id":"U1","title":"A pure reducer for every central state machine","capability":"core","bodyRef":"u1-body","summaryRef":"u1-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u1\">U1 · A pure reducer for every central state machine\u003c/h3>\u003cp id=\"u1-summary\">Every central state machine is one pure function, transition(state, event), returning the next state and the effects to run. Enums and an exhaustive match make an unhandled case fail to compile. There is no tokio or I/O in the core, and effects run asynchronously for each host.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"fn transition(state: State, event: Event) -&gt; Result&lt;(State, Vec&lt;Effect&gt;), TransitionError&gt; … No Tokio dependency in the core. You can implement the effect handler for either environment.\"\u003c/td>\u003ctd>owner, 2026-11-15 (this session)\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Every central state machine is one pure function, transition(state, event), returning the next state and the effects to run. Enums and an exhaustive match make an unhandled case fail to compile. There is no tokio or I/O in the core, and effects run asynchronously for each host."},{"record":{"kind":"need","id":"U5","title":"The same on both hosts","capability":"core","bodyRef":"u5-body","summaryRef":"u5-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u5\">U5 · The same on both hosts\u003c/h3>\u003cp id=\"u5-summary\">Central behaves the same on Cloudflare and on the self-hosted Tokio central.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"launchable Rust central + non-Cloudflare sign-in\"\u003c/td>\u003ctd>owner, 2026-10-26 (self-hosted Tokio central is core)\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Central behaves the same on Cloudflare and on the self-hosted Tokio central."},{"record":{"kind":"specification","id":"R1","title":"A pure, exhaustive reducer contract","needs":["U1","U5"],"bodyRef":"r1-body","summaryRef":"r1-summary"},"page":"specification.html","bodyHtml":"\u003ch3 id=\"r1\">R1 · A pure, exhaustive reducer contract\u003c/h3>\u003cp id=\"r1-summary\" data-ex-part=\"rule\">The shared core MUST define one state-machine contract: a pure step(facts, event, now) that returns a plan (the state change, the answer and the commands) or a typed refusal. It MUST have no async runtime, storage or clock inside, and take time and new IDs as inputs. Each machine MUST declare its transitions, and a test MUST check the declared table against step.\u003c/p>\u003cp>\u003cstrong>Reference:\u003c/strong> owner reducer design, 2026-11-15. \u003cstrong>Serves:\u003c/strong> U1, U5.\u003c/p>","summary":"The shared core MUST define one state-machine contract: a pure step(facts, event, now) that returns a plan (the state change, the answer and the commands) or a typed refusal. It MUST have no async runtime, storage or clock inside, and take time and new IDs as inputs. Each machine MUST declare its transitions, and a test MUST check the declared table against step."},{"record":{"kind":"specification","id":"R5","title":"Both hosts behave the same","needs":["U5"],"bodyRef":"r5-body","summaryRef":"r5-summary"},"page":"specification.html","bodyHtml":"\u003ch3 id=\"r5\">R5 · Both hosts behave the same\u003c/h3>\u003cp id=\"r5-summary\" data-ex-part=\"rule\">Every obligation above MUST hold on Cloudflare (workers-rs) and on the self-hosted Tokio central, proven by the same test cases on both.\u003c/p>\u003cp>\u003cstrong>Reference:\u003c/strong> owner, 2026-10-26. \u003cstrong>Serves:\u003c/strong> U5.\u003c/p>","summary":"Every obligation above MUST hold on Cloudflare (workers-rs) and on the self-hosted Tokio central, proven by the same test cases on both."},{"record":{"kind":"program-design","id":"P1","title":"state-machine-core crate","specifications":["R1"],"bodyRef":"p1-body","summaryRef":"p1-summary"},"page":"program-design.html","bodyHtml":"\u003ch3 id=\"p1\">P1 · state-machine-core crate\u003c/h3>\u003cp id=\"p1-summary\">state-machine-core crate.\u003c/p>\u003cp>\u003cstrong>Generic: it knows no feature.\u003c/strong> Each feature (a wake, a delivery, a schedule run, an approval) configures it by implementing the trait with its own types and transition table. Wake states exist only inside the wake implementation, in S4a.\u003c/p>\n\u003cpre>\u003ccode>pub trait StateMachine {\n    type Facts;      // what it reads before deciding\n    type Event;\n    type Command;    // what to do after commit\n    type Refusal;\n    fn step(&amp;self, facts: &amp;Self::Facts, event: Self::Event, ids: &amp;mut impl IdSource, now: Timestamp)\n        -&gt; Result&lt;Plan&lt;Self::Command&gt;, Self::Refusal&gt;;\n    fn transitions() -&gt; &amp;'static [TransitionSpec];   // the machine's configuration\n}\u003c/code>\u003c/pre>\n\u003cp>It is a new pure crate with no dependencies on central crates, added to \u003ccode>PURE_CRATES\u003c/code> and \u003ccode>LAYER_POLICY\u003c/code> with zero module cycles. It also provides \u003ccode>Plan\u003c/code>, the command durability marker, a Mermaid generator driven by \u003ccode>transitions()\u003c/code>, and test helpers (an event-sequence runner and path generation).\u003c/p>","summary":"state-machine-core crate."},{"record":{"kind":"scenario","id":"V1","title":"Reducer contract","specifications":["R1","R5"],"bodyRef":"v1-body","summaryRef":"v1-summary"},"page":"verification.html","bodyHtml":"\u003ch3 id=\"v1\">V1 · Reducer contract\u003c/h3>\u003cp id=\"v1-summary\">Proven by \u003ccode>cargo nextest run -p state-machine-core\u003c/code>: unit tests, a property test, and the transition-table check.\u003c/p>\u003cp>\u003cstrong>Passes when:\u003c/strong> Random event sequences never reach an illegal state, and the declared table matches step.\u003c/p>","summary":"Proven by cargo nextest run -p state-machine-core: unit tests, a property test, and the transition-table check."}]}
+</script></body>
+</html>

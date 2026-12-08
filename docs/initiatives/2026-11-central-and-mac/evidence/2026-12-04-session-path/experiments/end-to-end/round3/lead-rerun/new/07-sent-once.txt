@@ -1,0 +1,39 @@
+ ⠹ QUIC replacement fixture A    +
+  ┃  NEWROW-A-0094  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  NEWROW-A-0095  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  NEWROW-A-0096  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  NEWROW-A-0097  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  NEWROW-A-0098  Synthetic history row.
+  ┃
+
+  ┃
+  ┃  NEWROW-A-0099  Synthetic history row.
+  ┃
+
+     NEW-RECORD-BASE NX0001 NX0002 NX0003
+
+  ┃
+  ┃  OUTAGE-DRAFT-SEND-ONCE
+  ┃
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ■⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                                      shift+tab agents  ctrl+p commands
+

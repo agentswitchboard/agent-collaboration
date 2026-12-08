@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Program Design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Central execution model: Program Design</h1>
+
+<p><strong>One engine core, written as event handlers over storage, runs unchanged on Tokio and on Cloudflare workers-rs.</strong> Each shell implements one platform contract: storage, the alarm (lower-only inside a transaction, exact in one serialized recompute), sockets with attachments, clock and ids, an event-scoped deadline, and calls to other objects. Every event opens the object once, handles its own units in short transactions, runs due work if the cadence allows, recomputes the alarm in one serialized section, and returns. Nothing the object needs lives only in memory, and no timer or wait outlives its event, so a Durable Object hibernates with every Router still connected.</p>
+
+<ex-callout title="Revision 5: batches, send ids, notice acknowledgment" tone="decision" icon="shield-check">
+<p>Every request may go as a batch, an ordered array of one type; every request and answer carries a UUIDv7 <code>send_id</code>, which is how answers find their attempt row. The notice acknowledgment is specified (wire, storage, delivery, released Routers). agent-fleet-sync's owed-row writes return <code>OwedChange</code> and central writes the attempt rows (<a href="#fleet-sync-boundary">boundary</a>). A push retired without an answer is <code>Uncertain</code>. The cutover list is complete. These close Opus's revision-4 findings V4-1 to V4-6.</p>
+</ex-callout>
+
+<ex-callout title="Revision 4: one attempts table" tone="decision" icon="shield-check">
+<p>All attempt and failure state moves into one table, <code>central_work_attempts</code> (<a href="#failures">below</a>), keyed by the subject's UUIDv7 and a short kind; repeated failures are retired after 24 h; no existing table gains attempt columns; two agent-fleet-sync tables get UUIDv7 keys. Also: call events hand due work to the alarm (Sol 16), and the feed read uses an effective floor (Sol 17).</p>
+</ex-callout>
+
+<ex-callout title="Revision 3: what the two reviews changed" tone="decision" icon="shield-check">
+<p>Opus (19 findings) and Sol (10 findings) reviewed revision 2 independently; every finding is accepted. Biggest changes: answers are matched by the frame id stored on the row, not the effect id (the wire carries only the frame id); owed work is split into four kinds by who answers it; the delivery report is the Router's, not central's; the alarm has one serialized recompute plus a lower-only operation; an event-scoped deadline stays in the contract; failing due work keeps its backoff and error in one small failures table (your decision); Fleet feed retention and Copy staged-part expiry are due sources; migration and initialization are a contained step 0. Finding-by-finding: <a href="#review">review disposition</a>.</p>
+</ex-callout>
+
+<h2 id="rules">Three rules that make hibernation safe</h2>
+<table>
+<thead><tr><th>Rule</th><th>Means</th><th>Checked by</th></tr></thead>
+<tbody>
+<tr><td><strong>H1. Storage is the truth; memory is a cache</strong></td><td>Anything that must survive is a row, the alarm, or a socket attachment. Memory may keep only caches rebuilt from storage, hints whose loss costs extra work (never wrong behavior), and state scoped to one running event</td><td>Journeys pass with the object rebuilt at every quiescent point (R18)</td></tr>
+<tr><td><strong>H2. No timer outlives its event</strong></td><td>The alarm is the only timer that survives an event. Inside an event, a wait may have a deadline (an event-scoped timer, cancelled when the event ends). Nothing waits in memory for a later event</td><td>After each event: no pending task or timer other than the Tokio shell's alarm timer; on Cloudflare, hibernation observed (R17)</td></tr>
+<tr><td><strong>H3. Keepalive never wakes the object</strong></td><td>Routers use websocket protocol Ping. Cloudflare answers it with an automatic Pong, doesn't call the handler and doesn't bill it (<a href="#platform-facts">facts</a>)</td><td>Keepalive-caused invocations are zero (R19)</td></tr>
+</tbody></table>
+
+<h2 id="kernel">The engine core and its platform contract</h2>
+<ex-mermaid id="layers" label="One core, two shells"><script type="text/plain">
+flowchart TB
+  subgraph core["collaboration-central-core (no platform code)"]
+    K["ObjectKernel<br/>on_event(Event) → Reply"]
+    H["Handlers per frame and call kind"]
+    O["Owed owners<br/>(socket request · notice ·<br/>object call · local action)"]
+    D["Due sources<br/>(retries, expiry, retention,<br/>leases, long-operation engine)"]
+    S["AlarmScheduler<br/>(one serialized recompute)"]
+    HR["HealthReport"]
+    K --> H & O & D & S & HR
+  end
+  P{{"ObjectPlatform trait<br/>storage · alarm · sockets · clock/ids ·<br/>event deadline · object calls"}}
+  core --> P
+  CF["Cloudflare shell (workers-rs 0.8.7)<br/>DO SQLite · get/set/delete alarm ·<br/>hibernatable sockets + attachments ·<br/>cancel-on-drop setTimeout · stub fetch"]
+  TK["Tokio shell<br/>SQLite file · one timer per object ·<br/>socket map + attachments ·<br/>tokio sleep · in-process call"]
+  P --> CF & TK
+</script></ex-mermaid>
+
+<h3 id="platform">ObjectPlatform: the whole contract</h3>
+<table>
+<thead><tr><th>Capability</th><th>Interface</th><th>Cloudflare</th><th>Tokio</th></tr></thead>
+<tbody>
+<tr><td>Storage</td><td><code>store() -&gt; &amp;Store</code>: the existing <code>AtomicStore</code>; one transaction per unit; no network wait inside a transaction</td><td>DO SQLite via <code>sqlx-durable-object</code>, wrapped in <code>storage.transaction</code></td><td>The object's SQLite file via the same sqlx layer, under the object's lock</td></tr>
+<tr><td>Alarm, inside a transaction</td><td><code>lower_alarm(Time)</code>: sets the alarm to <code>Time</code> only if the stored one is later or absent. Commits with the transaction</td><td>Today's <code>AlarmOwner</code> (earlier-only) inside the storage transaction scope (<code>durable_object_store.rs:108–128</code>)</td><td>Today's <code>TokioWakeTimer</code> behind the same <code>AlarmOwner</code></td></tr>
+<tr><td>Alarm, recompute</td><td><code>set_alarm(Option&lt;Time&gt;)</code>: exact, replace or delete. Called only by the scheduler's serialized recompute and by repair</td><td><code>set_alarm</code> / <code>delete_alarm</code></td><td>Replaces the timer's pending deadline</td></tr>
+<tr><td>Batches</td><td><code>send_batch(&amp;SocketRef, kind, [items])</code>: one <code>RequestBatch</code> frame, items of one request type, each with a UUIDv7 <code>send_id</code>; ≤ 32 items or 1 MiB. Incoming <code>RequestBatch</code> frames are split into items handled in array order, each its own unit, answered with one <code>AnswerBatch</code></td><td>One websocket message</td><td>One websocket message</td></tr>
+<tr><td>Sockets</td><td><code>sockets()</code>; <code>attachment(&amp;SocketRef) -&gt; ConnectionAttachment</code>; <code>set_attachment</code>; <code>send(&amp;SocketRef, Bytes)</code> (enqueue, never awaits the peer); <code>close(&amp;SocketRef, code)</code></td><td><code>get_websockets</code>, <code>serialize_attachment</code> / <code>deserialize_attachment</code> (today's <code>BindingAttachment</code>, ≤ 16 KB), <code>send</code>, <code>close</code></td><td>The socket map in <code>socket_host.rs</code>, holding the same <code>ConnectionAttachment</code></td></tr>
+<tr><td>Event deadline</td><td><code>event_deadline(Duration) -&gt; impl Future</code>: completes after the duration; cancelled when dropped. Never outlives the event that created it</td><td>Today's <code>reply_deadline.rs</code> (<code>setTimeout</code>, <code>clearTimeout</code> on drop), renamed</td><td><code>tokio::time::sleep</code></td></tr>
+<tr><td>Clock and ids</td><td><code>now()</code>, <code>new_id()</code> (UUIDv7)</td><td><code>Date.now</code></td><td>System clock</td></tr>
+<tr><td>Object calls</td><td><code>call(address, body, deadline)</code>: the call races <code>event_deadline</code>; on timeout, <code>CallFailure::DeadlineExceeded</code></td><td>Durable Object stub <code>fetch</code></td><td>In-process call into the target object's kernel</td></tr>
+</tbody></table>
+<p>Removed from the contract: <code>wake_at</code> as a general entry point (replaced by <code>lower_alarm</code> inside transactions and the scheduler's recompute).</p>
+
+<h3 id="shapes">Closed shapes</h3>
+<table>
+<thead><tr><th>Type</th><th>Variants / fields</th></tr></thead>
+<tbody>
+<tr><td><code>Event</code></td><td><code>SocketOpened{binding}</code> · <code>Frame{socket, bytes}</code> · <code>SocketClosed{socket}</code> · <code>Call{body}</code> · <code>Alarm</code></td></tr>
+<tr><td><code>Reply</code></td><td><code>None</code> (socket events) · <code>CallAnswer(Bytes)</code> · <code>CallFailure(CallFailure)</code> · <code>AlarmDone</code> · <code>AlarmRetry</code> (the only error that propagates)</td></tr>
+<tr><td><code>UnitKey</code></td><td><code>{kind, subject}</code></td></tr>
+<tr><td><code>UnitOutcome</code></td><td><code>Done</code> · <code>Deferred{retry_at}</code> · <code>Failed{error_class, message}</code></td></tr>
+<tr><td><code>BatchOutcome</code></td><td><code>{done, failed, remaining}</code> per source</td></tr>
+<tr><td><code>ConnectionAttachment</code></td><td>Today's <code>BindingAttachment</code>: connection id, peer, expiry, registration (opening / attaching / attached / closed), admission origin</td></tr>
+<tr><td><code>OwedKind</code></td><td><code>SocketRequest</code> · <code>Notice</code> · <code>ObjectCall</code> · <code>LocalAction</code> (<a href="owed-work.html#kinds">Owed work</a>)</td></tr>
+<tr><td><code>AnswerMatch</code></td><td>Routed by the echoed <code>send_id</code>, in order: <code>HolderReply</code> (a long operation waiting on this send: reply stored, then <code>drive_one</code> resumes the step) · <code>Forward</code> (a stored forwarded-post row) · <code>Matched{owner, effect}</code> (an owed socket request) · <code>Stale</code> (no row holds this frame on this connection; dropped, logged) · <code>Refused</code> (answer from a connection that isn't the current one)</td></tr>
+</tbody></table>
+
+<h3 id="events">Events, per object type</h3>
+<table>
+<thead><tr><th>Event</th><th>Cloudflare entry</th><th>Tokio entry</th><th>Fleet object</th><th>Copy object</th></tr></thead>
+<tbody>
+<tr><td><code>SocketOpened</code></td><td><code>fetch /session</code> → <code>accept_web_socket</code></td><td><code>serve_socket</code></td><td>Records the opening connection</td><td>Refused (no sockets)</td></tr>
+<tr><td><code>Frame</code></td><td><code>websocket_message</code></td><td>Socket read loop</td><td>Requests, answers</td><td>n/a</td></tr>
+<tr><td><code>SocketClosed</code></td><td><code>websocket_close</code> / <code>websocket_error</code></td><td>Read loop ends</td><td>Marks the connection closed</td><td>n/a</td></tr>
+<tr><td><code>Call</code></td><td><code>fetch /call</code></td><td><code>NativeObjects::call</code></td><td>Object and admin calls</td><td>Copy reads, writes, replication, health, ack waits</td></tr>
+<tr><td><code>Alarm</code></td><td><code>alarm</code></td><td>The object's timer</td><td>Due work only</td><td>Due work only</td></tr>
+</tbody></table>
+
+<h3 id="pipeline">What every event does</h3>
+<ex-mermaid id="pipeline-flow" label="One event, six steps"><script type="text/plain">
+flowchart TB
+  E["Event arrives (object may be freshly built)"] --> S0["0. Open, once per instance: migrate schema, load handlers.<br/>No cleanup here. Failure: answer 'unavailable',<br/>log, record in failures; next event retries"]
+  S0 --> S1["1. Repair: stored alarm in the past → set it to now"]
+  S1 --> S2["2. Handle the event's units. Each unit: one transaction<br/>(rows + lower_alarm for any new due time), then sends.<br/>In-event waits use event_deadline"]
+  S2 --> S3{"3. Cadence claim: no batch running and none in the last 30 s?<br/>(in-memory compare-and-set, no await)"}
+  S3 -- yes --> B["Due batch: each source up to 500 items,<br/>each item its own unit"]
+  S3 -- no --> S4
+  B --> S4["4. Recompute, one serialized section:<br/>read every source's next due in one transaction,<br/>alarm = max(earliest, last batch + 30 s), or none"]
+  S4 --> S5["5. Return. No waiter, no timer left behind"]
+</script></ex-mermaid>
+<p><strong>Today's entry path</strong> runs <code>rearm_stale_alarm → migrate_store → initialize</code> with <code>?</code> on every event, and Fleet's <code>initialize</code> runs <code>PruneFeed</code> (<code>object_shell.rs:289–296</code>, <code>fleet_runtime.rs:252–305</code>). The Fleet read path (<code>fleet_read_step.rs:39</code>) and every feed append (<code>fleet_feed_store.rs:157</code>, used by board, workspace and directory writes) also delete expired feed rows first. Step 0 keeps migration and handler loading, and makes sure the Fleet object's one <code>fleet_feed_state</code> row exists (today it is only created on the first append, <code>fleet_feed_store.rs:162–169</code>). Feed deletion moves to its due source: initialize, read and append all stop pruning, so a corrupt expired row can't fail a write. Append also stops inserting the feed-state row (today it inserts when the head is zero, <code>fleet_feed_store.rs:162–169</code>, which would hit the unique name once step 0 has created it). The read path stops deleting and instead uses an <em>effective floor</em>: the later of the stored floor (<code>retained_through</code>, the last pruned position) and the position of the newest feed row older than the 30-day cutoff (one indexed lookup); with no expired row it is <code>retained_through</code>, and with every row expired it is the head. The floor is exclusive, as today: a cursor <code>after</code> equal to the floor is valid. A reader whose cursor is behind the effective floor gets today's <code>FleetFeedRead::CursorExpired{floor}</code> with the effective floor (<code>fleet_read_step.rs:123</code>) and resumes from a snapshot; a page starts at or after it, so an expired row that hasn't been deleted yet is never served and no cursor lands in a gap. The directory read is unaffected. The due source then deletes them and moves the stored floor, in one transaction with today's contiguous-prefix check. So cleanup can't fail a frame or a read.</p>
+<p><strong>Call events skip step 3.</strong> A <code>Call</code> returns its reply when the event ends, so a due batch there would delay the answer. If anything is due, the call's recompute lowers the alarm to now and the alarm event runs the batch. Frame events run step 3 after their answers are already sent.</p>
+
+<h3 id="units">Units and containment</h3>
+<p><code>run_unit(UnitKey, transition) -&gt; UnitOutcome</code> runs one transaction, then its post-commit sends. Any error is caught, logged once (object, kind, subject, error) and recorded on the item's <code>central_work_attempts</code> row (<a href="#failures">below</a>), which also works for rows too corrupt to decode. It never propagates.</p>
+<table>
+<thead><tr><th>Step fails</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td>0. Open</td><td>The event is answered "unavailable" (frames: no answer; calls: <code>CallFailure</code>); logged; recorded when storage is writable. The next event retries open</td></tr>
+<tr><td>1. Repair</td><td>Logged; the event continues</td></tr>
+<tr><td>2. A handler unit</td><td>Its transaction rolls back (including its <code>lower_alarm</code>); the request gets its error answer; the event continues</td></tr>
+<tr><td>A send after commit</td><td>The owed row is already <code>maybe_reached</code> with a retry time; the resend covers it</td></tr>
+<tr><td>3. One due item</td><td>Its own backoff and error are recorded; the batch continues</td></tr>
+<tr><td>4. One source's next-due read</td><td>That source counts as due at the next slot; logged; the others are unaffected</td></tr>
+<tr><td>4. The alarm write, on a frame or call</td><td>The answer still goes out. Every unit that created due work lowered the alarm in its own commit, so no accepted work is left without a wake</td></tr>
+<tr><td>4. The alarm write, on the alarm event</td><td><code>AlarmRetry</code>: Cloudflare retries the alarm up to 6 times from 2 s; the Tokio timer retries from 1 s doubling to 30 s. After Cloudflare's retries run out, a quiet object relies on step 1 at its next event</td></tr>
+</tbody></table>
+
+<h3 id="scheduler">The alarm: one owner, two operations</h3>
+<ul>
+<li><strong>Inside a transaction:</strong> any unit (and durable-steps, through its unchanged <code>AlarmOwner</code>) may only <em>lower</em> the alarm. That makes accepted work and its wake commit together, and a lower can never push someone else's earlier wake later.</li>
+<li><strong>Recompute (step 4):</strong> the only place the alarm is set exactly or deleted. One transaction reads every source's next due time (all are SQL reads), the stored alarm and the cadence claim, then writes the alarm. Because the reads and the write share one transaction, a unit committed by another event can't be overwritten by a stale read (Sol's interleaving).</li>
+<li><strong>Cadence claim:</strong> a compare-and-set on two in-memory fields, <code>last_batch_at</code> and <code>running</code>, with no <code>await</code> between the check and the set: if no batch is running and none ran in the last 30 s, set <code>running = true</code> and <code>last_batch_at = now</code>, then run. A guard clears <code>running</code> when the batch ends, including on error (<code>Drop</code>). Cloudflare runs at most one live instance of an object, and inside it another event can start only at an <code>await</code>, so the claim can't be taken twice; on Tokio the same fields sit behind the object's lock. Nothing is stored: a crash or nap drops the flag with the memory, and the next event may run one extra batch, which is harmless.</li>
+<li><strong>The claim can't stick:</strong> <code>running</code> stays set only while a batch is actually running, so the batch itself is bounded. Every wait inside it uses <code>event_deadline</code>, and the whole batch has a deadline of 60 s, after which it stops, leaving the rest for the next batch. As a last guard the claim records <code>running_since</code>: a claim older than twice the batch deadline is treated as free, and that is logged and shown in health as a defect. A Rust panic is denied by lint; if one happens, Tokio unwinds and the guard releases the claim, and on Cloudflare the Wasm instance traps and its memory, the flag included, is discarded (to confirm in the prototype).</li>
+</ul>
+<table>
+<thead><tr><th>Due source</th><th>Object</th><th>Next due read from</th></tr></thead>
+<tbody>
+<tr><td>Socket requests awaiting an answer</td><td>Fleet</td><td><code>central_work_attempts.next_attempt_at</code> of <code>in_flight</code> rows on the machine's current connection. The due query joins the machine's current attached session, so rows left on an old connection are not due (they wait for Welcome); a <code>SocketClosed</code> or replacement also sets that connection's rows back to <code>waiting</code>. Rows not yet sent are <em>never</em> due: they are sent only by an accepting handler, a Welcome, or an answer that frees a slot</td></tr>
+<tr><td>Object calls and local actions to retry</td><td>Fleet, Copy</td><td><code>central_work_attempts.next_attempt_at</code>, whatever the sockets</td></tr>
+<tr><td>Failing due-only work</td><td>Fleet, Copy</td><td><code>central_work_attempts.next_attempt_at</code> (replaces the subject's own due time while it fails); <code>given_up</code> rows are never due</td></tr>
+<tr><td>Notice expiry</td><td>Fleet</td><td><code>machine_control_project_notices</code> expiry (7 days, <code>machine_notice_store.rs:18</code>)</td></tr>
+<tr><td>Mail retention removal</td><td>Fleet</td><td>Item creation + 60 days (<code>record_retention.rs:14</code>)</td></tr>
+<tr><td>Forward expiry</td><td>Fleet</td><td>Pending forward deadline (30 s). <strong>Exempt from the batch cadence</strong>: the deadline sets the alarm exactly, so the sender gets Unanswered and the slot is released at exactly 30 000 ms (an existing user-visible contract; decided 2026-11-08)</td></tr>
+<tr><td>Lease renewal / expiry</td><td>Fleet</td><td>Their deadline columns</td></tr>
+<tr><td>Fleet feed retention</td><td>Fleet</td><td>30-day contiguous retention floor (<code>fleet_feed_store.rs:194</code>), moved out of <code>initialize</code>, the read path and feed append</td></tr>
+<tr><td>Copy staged-part expiry</td><td>Copy</td><td>Part creation + 1 day (<code>copy_staged_parts.rs:12</code>)</td></tr>
+<tr><td>Long-operation engine (U6)</td><td>Fleet, Copy</td><td>durable-steps' journal <code>earliest()</code> (<code>storage.rs:194</code>), unchanged</td></tr>
+</tbody></table>
+<p><strong>Timing, stated honestly:</strong> the scheduler <em>selects</em> an item at its due time; the cadence may <em>deliberately</em> hold it up to 30 s; then the platform <em>delivers</em> the alarm, usually promptly but with no exact guarantee during maintenance or failover. Any frame that arrives first runs the batch, so a busy object doesn't wait for the alarm at all.</p>
+
+<h3 id="long-steps">A long step can delay other due work, boundedly</h3>
+<p>The due batch runs the long-operation engine <em>last</em>, after every other source, and releases the batch claim before driving it, so a frame arriving meanwhile can run the other sources' next batch. On a quiet object, though, the platform delivers one alarm event at a time: while a step waits on a silent holder inside the alarm event, an item that comes due elsewhere waits until that step's deadline passes. The delay is bounded by the step's holder deadline, not removed; design 1's stored waits remove it.</p>
+
+<h3 id="long-requests">Requests that start a long operation</h3>
+<p>Today Register, Claim, owner move and takeover, admin import, retirement and enrollment each call <code>engine.drive_due()</code> before answering (<code>registry_lease_calls.rs:117</code>, <code>owner_registry_runtime.rs:86, 150</code>, <code>admin_import_registry.rs:88</code>, <code>machine_enrollment.rs:160</code>, <code>owner_retirement.rs:72</code>, <code>copy_write_calls.rs:297</code>). That runs <em>every</em> due operation, including someone else's move waiting on a silent holder, so one request can wait behind another's operation. New: these handlers start their operation and drive <strong>only that operation</strong>, through a new <code>drive_one(operation)</code> in durable-steps, bounded by <code>event_deadline</code>. Then they answer with today's wire answers: Register <code>Registered</code> / <code>Refused</code>, or the answer is lost and the Router retries the same attempt if the operation is still running; Claim <code>Pending{transfer}</code> or its outcome. Every other operation is driven by the due batch.</p>
+
+<h3 id="failures">One table for every attempt: <code>central_work_attempts</code> (your decision)</h3>
+<p>Every retryable thing (a push being resent, a status message, a summary call, a session close, a cleanup item that keeps failing) has the same state: is it in flight, when to try next, how many tries, the last error. Revision 3 repeated those columns on five tables and added a failures table. Revision 4 keeps them in <strong>one table per object store</strong>, and existing tables don't change.</p>
+<p><strong>Name:</strong> <code>central_</code>, the prefix central already uses for engine bookkeeping that every object store carries (<code>central_schema_migrations</code>, <code>central_schema_migration_failures</code> in <code>migration_bookkeeping.rs</code>). Domain tables are named by domain (<code>fleet_</code>, <code>machine_</code>, <code>lease_</code>); <code>_copy_</code> is the Copy object's internals; <code>_fleet_sync_</code> is agent-fleet-sync's.</p>
+<table>
+<thead><tr><th>Column</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>id</code> (key, UUIDv7)</td><td>The attempt</td></tr>
+<tr><td><code>subject</code> (UUIDv7)</td><td>The primary key of the row being attempted: mail item, status row, Copy summary, claim reservation, session (<code>_fleet_sync_sessions.id</code>), a machine's notice progress row (<code>notice_delivery</code> and <code>notice_expiry</code> run per machine, <code>machine_notice_store.rs:198–215</code>), feed state, staged part. Every subject table is keyed by a UUIDv7 (<a href="#keys">two agent-fleet-sync tables need one added</a>)</td></tr>
+<tr><td><code>kind</code></td><td>What is being attempted on it: <code>push</code>, <code>status</code>, <code>summary_call</code>, <code>settlement</code>, <code>session_close</code>, <code>notice_delivery</code>, <code>notice_expiry</code>, <code>mail_retention</code>, <code>feed_retention</code>, <code>part_expiry</code>, <code>forward_expiry</code>, <code>lease</code>. Unique together with <code>subject</code>, because one row can have two attempts (a mail item's push and its 60-day removal)</td></tr>
+<tr><td><code>state</code></td><td><code>waiting</code> · <code>in_flight</code> · <code>given_up</code></td></tr>
+<tr><td><code>send_id</code>, <code>connection_id</code>, <code>session_id</code>, <code>sent_version</code></td><td>Socket requests only: the UUIDv7 send id every answer echoes, and the latest send's connection, for answer matching and the window count</td></tr>
+<tr><td><code>next_attempt_at</code>, <code>attempts</code></td><td>Backoff: 30 s doubling, cap 10 min</td></tr>
+<tr><td><code>first_failed_at</code>, <code>last_error_class</code>, <code>last_error</code></td><td>For health and retirement</td></tr>
+</tbody></table>
+<ul>
+<li><strong>No row unless something is pending or failing.</strong> A healthy object's table is nearly empty. A row is created in the same transaction as the work it tracks, and deleted in the transaction that finishes it.</li>
+<li><strong>Owners find their own rows by joining</strong> on their table (<code>JOIN _fleet_sync_outbox_items o ON o.item_id = a.subject</code>). The table never decides what runs: each owner still does its own work, one item per unit.</li>
+<li><strong>One query each</strong> for the scheduler's earliest retry (<code>MIN(next_attempt_at)</code> where <code>state != given_up</code>), the window count (<code>in_flight</code> on a connection) and answer matching (<code>send_id</code>).</li>
+<li><strong>Domain deadlines stay on their rows.</strong> "Expire this notice after 7 days" is the notice's own <code>expires_at</code>. A <code>central_work_attempts</code> row appears for it only if expiring it fails.</li>
+<li><strong>Failures with no row of their own</strong> (step 0 open, a source's next-due read, the alarm write, a handler that rolled back) use the object itself as subject: a Copy object's <code>DatabaseId</code> (UUIDv7, <code>replication_ids.rs:59–61</code>); the Fleet object, which has no address id (<code>ObjectAddress::Fleet</code>), uses the <code>state_id</code> of its one <code>fleet_feed_state</code> row, a UUIDv7 that step 0 creates if it doesn't exist yet and that never changes with kinds <code>open</code>, <code>source_read</code>, <code>alarm_write</code>, <code>handler</code>. If storage can't be written at all, the failure is only logged; health then shows the object unavailable.</li>
+<li><strong>No foreign key</strong>, because subjects live in several tables, some owned by agent-fleet-sync. Integrity: same-transaction create and delete, and health reports any row whose subject no longer exists (a <code>UNION ALL</code> over the subject tables).</li>
+</ul>
+
+<h3 id="fleet-sync-boundary">Who writes attempt rows when agent-fleet-sync changes an owed row</h3>
+<p>Some owed rows are written inside agent-fleet-sync, not central: the sender's status row is created and rewritten in <code>outbox_relay.rs:296–299</code> and <code>write_publication.sql</code>, and the outbox item changes custody there. Those calls already run inside central's transaction scope. So:</p>
+<ul>
+<li>agent-fleet-sync's owed-row write functions return what they did: <code>OwedChange{subject, kind, version, change: Created | Rewritten | Finished}</code>;</li>
+<li>central writes or updates the matching <code>central_work_attempts</code> row in the same transaction (a rewrite clears the <code>send_id</code> and returns the attempt to waiting; a finish deletes it);</li>
+<li>agent-fleet-sync never writes central's table, and central never writes agent-fleet-sync's tables directly. Each keeps one owner.</li>
+</ul>
+
+<h3 id="retire">Repeated failures are retired so nothing stays stuck</h3>
+<table>
+<thead><tr><th>Situation</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td>An attempt fails</td><td><code>attempts</code> rises; next try at 30 s, 1 min, 2 min… capped at 10 min</td></tr>
+<tr><td>Still failing 24 h after <code>first_failed_at</code> (proposed)</td><td><code>state = given_up</code>: a suspension, not a terminal outcome. No more scheduling, no wakes, no window slot; the owner's data (a mail item's payload and custody) is kept, so an admin retry can resend it, and the terminal rule runs only on an admin discard or at retention. Health shows it stuck with its error and age. While retired, no final outcome is published: the sender keeps seeing the item as pending, which is true. A final outcome goes out only when it settles: delivered after an admin retry, or <code>Uncertain</code> on an admin discard or at retention if it was never answered. That avoids a false outcome, because agent-fleet-sync's final statuses share one rank and never replace each other (<code>delivery_outcome.rs:133–149</code>)</td></tr>
+<tr><td>The machine is offline</td><td>Not a failure: nothing is attempted, so nothing counts. Mail waits for reconnect up to its 60-day retention</td></tr>
+<tr><td>A given-up push was holding up its pair</td><td>Retiring releases the pair: the next batch goes. The retired item stays pending until an admin retries or discards it</td></tr>
+<tr><td>Someone fixes the cause</td><td>Admin command: retry (back to <code>waiting</code>, attempts reset) or discard. A retried mail item may then arrive after later ones; that is the operator's explicit choice</td></tr>
+</tbody></table>
+
+<h3 id="keys">Every subject is keyed by a UUIDv7</h3>
+<p>Your rule. Checked against the schemas: <code>_fleet_sync_outbox_items.item_id</code>, <code>_fleet_sync_status_owed.id</code>, <code>lease_claim_reservations.attempt_id</code>, <code>machine_control_project_notices.notice_id</code>, <code>fleet_feed_state.state_id</code> and <code>_copy_summary.database_id</code> are single keys . <code>_fleet_sync_sessions</code> already has a UUIDv7 <code>id</code> key with <code>(peer, session_id)</code> as a unique index (<code>202611030001_typed_session_records.sql:5</code>), so it already meets the rule. One agent-fleet-sync table breaks it and gets fixed: <code>_fleet_sync_staged_parts</code> (key <code>(transaction_key, part_index)</code> → a new UUIDv7 <code>id</code>, the old pair kept as a unique index). <code>_copy_summary.database_id</code> is a UUIDv7 (<code>replication_ids.rs:59–61</code>).</p>
+
+<h2 id="state">Where every piece of state lives</h2>
+<table>
+<thead><tr><th>State</th><th>Today</th><th>New home</th><th>Lost on eviction?</th></tr></thead>
+<tbody>
+<tr><td>Who a connection is</td><td>Attachment (<code>binding_attachment.rs</code>) + session row</td><td>Same on both shells</td><td>No</td></tr>
+<tr><td>Which owed row an answer closes</td><td><code>HolderReplyHub</code>: in-memory map keyed by session, connection, frame (<code>holder_reply_hub.rs:16–21</code>), minted per send (<code>peer_request.rs:42</code>)</td><td>The subject's <code>central_work_attempts</code> row stores the UUIDv7 <code>send_id</code> of its latest send; every answer echoes it (<a href="owed-work.html#answers">Owed work</a>)</td><td>No</td></tr>
+<tr><td>Unanswered socket requests per connection (window)</td><td>None</td><td>Counted from <code>central_work_attempts</code>: <code>in_flight</code> socket-request rows on that connection</td><td>No</td></tr>
+<tr><td>Holder release / withdrawal answer (long op)</td><td>Hub waiter + <code>reply_deadline</code> (<code>holder_delivery.rs:237–248</code>)</td><td>Unchanged under U6: the hub waiter inside the step's event, bounded by <code>event_deadline</code></td><td>Cloudflare never evicts mid-event; on failure the step retries, as today</td></tr>
+<tr><td>Copy ack wait (long-op move)</td><td><code>await_copy_acked</code>: notifier + <code>wake_at(deadline)</code> + alarm <code>expire()</code> (<code>copy_runtime.rs:76–123, 184–188</code>)</td><td>Same wait, bounded by <code>event_deadline</code> instead of the alarm</td><td>As above</td></tr>
+<tr><td>Hello's schema report and Welcome lease status</td><td>Durable job; a registry call (<code>schema_support_publication.rs:25–69</code>), then Copy status per held lease (<code>core_host.rs:192</code>)</td><td>Awaited in the Hello event, each call with its own <code>event_deadline</code>, leases one after another. A registry failure refuses the Hello and the Router re-Hellos; a failed Copy read reports that lease Unavailable in Welcome</td><td>Not needed</td></tr>
+<tr><td>Cadence (last batch)</td><td>None</td><td>Memory hint</td><td>Yes: one extra batch</td></tr>
+<tr><td>Alarm</td><td>Platform alarm, earlier-only</td><td>Platform alarm: lower inside transactions, exact in recompute. Tokio derives it at start-up from every source (no stored value)</td><td>No</td></tr>
+<tr><td>Last error and stuck age</td><td>None</td><td><code>central_work_attempts</code> (<code>first_failed_at</code>, <code>attempts</code>, <code>last_error</code>, <code>state</code>)</td><td>No</td></tr>
+<tr><td>Store, runtime and handler instances</td><td><code>OnceCell</code>/<code>Arc</code> caches</td><td>Same; built in step 0</td><td>Yes, harmless</td></tr>
+</tbody></table>
+
+<h2 id="keepalive">Keepalive, dead and replaced connections</h2>
+<ul>
+<li><strong>Router → central:</strong> protocol Ping every interval (<code>reqwest_session_transport.rs:198</code>); Cloudflare answers with Pong without waking the object.</li>
+<li><strong>Dead TCP:</strong> surfaces as <code>SocketClosed</code>. A Cloudflare code update or a Tokio restart may drop sockets without a close event; correctness never depends on receiving one.</li>
+<li><strong>Current connection:</strong> a machine's current connection is the attached one in its session row and attachments. A row whose <code>connection_id</code> is anything else is resend-eligible; Welcome re-owns those rows onto the new connection.</li>
+<li><strong>Silent but open:</strong> its socket requests reach their retry times and are resent on backoff; once the window is full nothing more is sent. Health shows the backlog and its age. The Router's Pong timeout makes it reconnect.</li>
+</ul>
+
+<h2 id="parity">Same code on Tokio and Cloudflare</h2>
+<table>
+<thead><tr><th>Concern</th><th>How parity is kept</th></tr></thead>
+<tbody>
+<tr><td>Event interleaving</td><td>Cloudflare: storage awaits are input-gated; other awaits let other events in; frame order on one socket isn't documented. Tokio: the object lock per transaction, the same interleaving at network awaits. The core re-reads inside every transaction and never relies on frame order between events</td></tr>
+<tr><td>Eviction</td><td>Cloudflare evicts only when no event or call is in progress. Tokio's conformance switch rebuilds the object at exactly those quiescent points, never mid-event (R18)</td></tr>
+<tr><td>Alarm</td><td>Same two operations. Retry after a failed alarm event: Cloudflare 6 retries from 2 s; Tokio unlimited, 1 s to 30 s. Named, not hidden</td></tr>
+<tr><td>Sockets</td><td>Same <code>ConnectionAttachment</code> on both</td></tr>
+<tr><td>Hibernation</td><td>Cloudflare only; Tokio objects stay in memory, but the core never relies on that</td></tr>
+</tbody></table>
+
+<h2 id="platform-facts">Platform facts this design relies on</h2>
+<table>
+<thead><tr><th>Fact</th><th>Rule</th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>Protocol Ping gets an automatic Pong; doesn't wake the object, call the handler or bill</td><td>H3</td><td>Cloudflare websockets best practices, "Automatic ping/pong handling"; pricing</td></tr>
+<tr><td>Hibernation needs no timers, no unfinished I/O, no active event; idle about 10 s first</td><td>H2</td><td>Durable Object lifecycle</td></tr>
+<tr><td>An alarm or frame wakes a hibernated object; constructor reruns; hibernated sockets stay connected with attachments</td><td>H1</td><td>Websockets "How hibernation works"; lifecycle</td></tr>
+<tr><td>Attachment up to 16,384 bytes</td><td>H1</td><td>Websockets limits</td></tr>
+<tr><td>Alarm: one per object, at-least-once, 6 retries from 2 s; delivery not exact during maintenance</td><td>Scheduler</td><td>Alarms API; SQLite storage <code>setAlarm</code></td></tr>
+<tr><td>Alarm writes inside <code>storage.transaction</code> commit with the rows</td><td>Lower-only</td><td><code>durable_object_store.rs:108–128</code>, <code>sqlx-durable-object/src/transaction.rs:85–104</code></td></tr>
+<tr><td>workers-rs 0.8.7 has <code>accept_web_socket</code>, <code>get_websockets</code>, attachments, <code>set_alarm</code>/<code>delete_alarm</code>, <code>set_websocket_auto_response</code> (no auto-response timestamp)</td><td>All</td><td><code>worker/src/durable.rs:368–622</code></td></tr>
+</tbody></table>
+<p>Research file: <code>tmp/2026-11-07-design2-evidence/r2-platform-facts.md</code>.</p>
+
+<h2 id="binding">Entity binding</h2>
+<table>
+<thead><tr><th>Entity</th><th>Owner</th><th>Home / shape</th></tr></thead>
+<tbody>
+<tr><td>E1 Object</td><td>Shell + <code>ObjectKernel</code></td><td>Fleet DO per org, Copy DO per project; Tokio <code>native_objects</code></td></tr>
+<tr><td>E2 Event</td><td><code>ObjectKernel</code></td><td><code>Event</code> (above); not stored</td></tr>
+<tr><td>E3 Unit</td><td><code>run_unit</code></td><td><code>UnitKey</code>, <code>UnitOutcome</code>; not stored</td></tr>
+<tr><td>E4 Connection</td><td>Session rules + shell sockets</td><td><code>ConnectionAttachment</code> + <code>_fleet_sync_sessions</code></td></tr>
+<tr><td>E5 Owed record</td><td>Its owed owner, by <code>OwedKind</code></td><td><a href="owed-work.html#owners">Owed work: owners and tables</a></td></tr>
+<tr><td>E6 Due item</td><td>Its due source</td><td>The source's own deadline column; a <code>central_work_attempts</code> row while failing</td></tr>
+<tr><td>E7 In-flight call</td><td>The calling unit</td><td>A future raced with <code>event_deadline</code>; not stored</td></tr>
+<tr><td>E8 Alarm</td><td><code>AlarmScheduler</code></td><td>Platform alarm (Cloudflare); timer derived from sources (Tokio)</td></tr>
+<tr><td>E9 Health</td><td><code>HealthReport</code></td><td>Computed from <code>central_work_attempts</code> and the owners' rows; admin route</td></tr>
+</tbody></table>
+
+<h2 id="trace">Trace: one row per obligation</h2>
+<table>
+<thead><tr><th>R</th><th>Owner → interface</th><th>State home</th><th>Failure handling</th><th>Proof</th></tr></thead>
+<tbody>
+<tr><td>R1</td><td>Handlers via <code>on_event(Frame|Call)</code>; <code>drive_one</code> for requests that start a long operation</td><td>Each kind's own rows</td><td>Unit rollback, error answer</td><td>J1, J25</td></tr>
+<tr><td>R2</td><td><code>on_event(Alarm)</code> runs only due sources</td><td>—</td><td>—</td><td>J1b</td></tr>
+<tr><td>R3</td><td>Cadence claim + <code>DueSource::run_due</code></td><td>Memory hint</td><td>Extra batch after eviction</td><td>J5</td></tr>
+<tr><td>R4</td><td>Pipeline step 3 on every event</td><td>—</td><td>—</td><td>J5b</td></tr>
+<tr><td>R5</td><td>Repair + <code>lower_alarm</code> + recompute</td><td>Platform alarm</td><td>Containment table</td><td>J2, J2b, J2c, J18</td></tr>
+<tr><td>R6</td><td>Recompute deletes when nothing due</td><td>—</td><td>—</td><td>J4</td></tr>
+<tr><td>R7</td><td><code>run_unit</code></td><td><code>central_work_attempts</code></td><td>Caught, logged, recorded</td><td>J3, J3b, J19</td></tr>
+<tr><td>R8</td><td>Owed owners by kind</td><td>Owed rows</td><td>Resend by kind's rule</td><td>J6, J7, J7c, J20</td></tr>
+<tr><td>R9</td><td>Mail custody + status publication</td><td>Outbox items, status owed</td><td>Resend; Router report retried by the Router</td><td>J6, J7, J7b</td></tr>
+<tr><td>R10</td><td>durable-steps (long ops only)</td><td>Journal</td><td>Engine retry</td><td>J9, J21, J25</td></tr>
+<tr><td>R11</td><td><code>HealthReport</code></td><td><code>central_work_attempts</code> + owners' rows</td><td>—</td><td>J8</td></tr>
+<tr><td>R12</td><td>Both shells' <code>ObjectPlatform</code></td><td>—</td><td>—</td><td>J10</td></tr>
+<tr><td>R13</td><td>Unchanged frames</td><td>—</td><td>—</td><td>J11, J22</td></tr>
+<tr><td>R14</td><td>Cutover migration</td><td>Converted rows</td><td>Run twice safely</td><td>J12</td></tr>
+<tr><td>R15</td><td>Window rule</td><td>Counted from <code>central_work_attempts</code></td><td>—</td><td>J6b, J17</td></tr>
+<tr><td>R16</td><td>Order rule (your decision)</td><td>Rows by pair</td><td>—</td><td>J16</td></tr>
+<tr><td>R17</td><td>H2; <code>event_deadline</code></td><td>—</td><td>—</td><td>J14</td></tr>
+<tr><td>R18</td><td>H1; quiescent rebuild switch</td><td>—</td><td>—</td><td>J13</td></tr>
+<tr><td>R19</td><td>H3</td><td>—</td><td>—</td><td>J15</td></tr>
+<tr><td>R20</td><td>Answer matching</td><td><code>send_id</code> on <code>central_work_attempts</code></td><td>Stale/refused answers dropped</td><td>J23</td></tr>
+<tr><td>R21</td><td>Batches</td><td>—</td><td>Each item its own unit; a mixed batch is refused</td><td>J28</td></tr>
+<tr><td>R22</td><td>Notice acknowledgment</td><td><code>applied_through</code> on <code>machine_control_project_progress</code>; a <code>notice_delivery</code> attempt while behind</td><td>Released Routers: no resends</td><td>J7b, J22, J29</td></tr>
+</tbody></table>
+
+<h2 id="crates">Which code changes</h2>
+<table>
+<thead><tr><th>Crate</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td>collaboration-central-core</td><td>New: <code>ObjectPlatform</code>, <code>ObjectKernel</code>, <code>run_unit</code>, <code>AlarmScheduler</code> (recompute), <code>HealthReport</code>, owed owners by kind, answer matching by frame id. Fleet and Copy runtimes move onto them. <code>HolderReplyHub</code> keeps only long-operation holder waits. <code>reply_deadline</code> becomes <code>event_deadline</code>. Feed pruning leaves <code>initialize</code></td></tr>
+<tr><td>collaboration-central-cloudflare</td><td>Implements <code>ObjectPlatform</code>; entry points call <code>on_event</code></td></tr>
+<tr><td>collaboration-central-tokio</td><td>Implements <code>ObjectPlatform</code>; alarm timer derived from sources at start-up; quiescent rebuild switch. <code>TokioWakeTimer</code> gains an exact set and a clear (today it only lowers), plus a conformance readback of its pending deadline</td></tr>
+<tr><td>agent-fleet-sync</td><td>Protocol: the Router delivery lane per (sender, recipient session), replacing <code>DeliverLocally</code> and used by all six local-delivery entry points, its position derived from <code>_fleet_sync_inbox_items</code>; <code>RequestBatch</code> / <code>AnswerBatch</code> frames, a <code>send_id</code> on every request and answer, the <code>NoticesApplied{through}</code> request, and Hello advertising batch and acknowledgment support. Owed-row writes return <code>OwedChange</code>. <code>_fleet_sync_staged_parts</code> gets a UUIDv7 <code>id</code>. Delivery owners become owed owners; request, owed and due kinds leave durable-steps; <code>AlarmOwner</code> stays lower-only; durable-steps gains <code>drive_one(operation)</code>. Long operations stay</td></tr>
+<tr><td>Router</td><td>Receives batches; delivers mail to agents through agent-fleet-sync's delivery lane; answers with <code>send_id</code>; sends <code>NoticesApplied{through}</code> (decided); removes its 60 s refresh and 10 min status poll. Released Routers keep both polls until they upgrade; central works with them. Router-local polling is a separate PR (design-3 Lead)</td></tr>
+</tbody></table>
+
+<h2 id="review">Review disposition (revision 2 → 3)</h2>
+<table>
+<thead><tr><th>Finding</th><th>Fix, and where</th></tr></thead>
+<tbody>
+<tr><td>Opus F1, Sol 1 (blocker): answers carry the frame id only</td><td><code>frame_id</code>/<code>connection_id</code>/<code>session_id</code> on rows; <code>AnswerMatch</code>; R20; J23</td></tr>
+<tr><td>Opus F2, Sol 5: notices have no answer</td><td>Notice kind outside the window, retained and caught up on Welcome; only with decision 4 closed by "applied through N"; J22</td></tr>
+<tr><td>Opus F3, Sol 2: the report is the Router's</td><td>Removed from central owners; sender learns through status publication; diagram 3 redrawn</td></tr>
+<tr><td>Opus F4, Sol 4: owed work without a socket</td><td>Four owed kinds with their own due rules; J20</td></tr>
+<tr><td>Opus F5: unsent rows counted as due</td><td>Unsent rows never due; J17</td></tr>
+<tr><td>Opus F6, F13, Sol 7: failing due work, health after a nap</td><td><code>central_work_attempts</code> (revision 4, your decision); retirement; J19, J26</td></tr>
+<tr><td>Opus F7, Sol 8: removed deadline</td><td><code>event_deadline</code> kept; H2 restated; Copy ack and Hello waits added; J21</td></tr>
+<tr><td>Opus F8, Sol 9B: Router polls</td><td>Cost claims scoped; Router changes listed; J15 keepalive-only + J24 idle traffic</td></tr>
+<tr><td>Opus F9: entry path</td><td>Step 0, feed pruning moved out</td></tr>
+<tr><td>Opus F10, Sol 6: missing due sources</td><td>Feed retention and Copy staged parts added; Copy column</td></tr>
+<tr><td>Opus F11, Sol 3: alarm arbitration</td><td><code>lower_alarm</code> + one serialized recompute; J18</td></tr>
+<tr><td>Opus F12, Sol 9C: rebuild before every event</td><td>Quiescent points only; R18 and J13 coverage widened</td></tr>
+<tr><td>Opus F14: Hello</td><td>In-event registry call with deadline; failure → refusal</td></tr>
+<tr><td>Opus F15: "closed"</td><td>Current-connection rule; Welcome re-owns</td></tr>
+<tr><td>Opus F16, Sol 10: trace and bindings</td><td>Closed shapes, entity binding, trace table</td></tr>
+<tr><td>Opus F17: Tokio alarm storage</td><td>Derived from sources at start-up; no stored value</td></tr>
+<tr><td>Opus F18, Sol 9A: alarm timing and retries</td><td>Selection / cadence / delivery separated; 6-retry limit named</td></tr>
+<tr><td>Opus F19: Tokio probe</td><td>Excludes the shell's alarm timer</td></tr>
+<tr><td>Sol: today's baseline overstated</td><td>D1 head already contains maintenance failures before the engine drive; labels corrected on How work runs</td></tr>
+<tr><td>Opus verification N1: forward and holder answers dropped</td><td>Answer routing order: holder waiter, forward row, owed row (Owed work #answers)</td></tr>
+<tr><td>N2, F9: read path deletes feed rows</td><td>Read path filters only; deletion is the due source's</td></tr>
+<tr><td>N3: handlers drive every operation</td><td><code>drive_one</code>; #long-requests; J25</td></tr>
+<tr><td>N4: two Machine status closes</td><td>Both stated as evidence of application</td></tr>
+<tr><td>N5, F11: Tokio timer can only lower</td><td>Exact set, clear and readback added to the change list</td></tr>
+<tr><td>N6: Hello bound</td><td>Per call; failed Copy read → Unavailable in Welcome</td></tr>
+<tr><td>N7: notice append isn't Copy → Fleet</td><td>Removed from the System map</td></tr>
+<tr><td>F16, F17, F19 residuals</td><td>J6b cites R15; readback control per shell; probe excludes the alarm timer</td></tr>
+<tr><td>Sol verification SOL-1: status versions</td><td><code>sent_version</code>; a newer version clears the frame (Owed work #versions)</td></tr>
+<tr><td>SOL-2: Specification E5</td><td>E5 rewritten with the four kinds; report is the Router's</td></tr>
+<tr><td>SOL-9: pass conditions</td><td>J8 uses 3 failed attempts; J10 names targets; J14 excludes the alarm timer</td></tr>
+<tr><td>SOL-10: answer results</td><td>Matched answers go to each owner's existing result rule; only success closes</td></tr>
+<tr><td>SOL-12: R1 entry list</td><td>Machine requests and owner/admin calls listed separately</td></tr>
+<tr><td>SOL-13: long step vs due work</td><td>Engine runs last with the claim released; remaining delay bounded and stated (#long-steps)</td></tr>
+<tr><td>SOL-14, SOL-15</td><td>Already fixed in 3.1 (Hello fallback; answer routing order)</td></tr>
+<tr><td>Opus N8: "only a success closes"</td><td>Done / ended for good / retry, per today's outbox and publication rules, including <code>Conflict</code></td></tr>
+<tr><td>Owner: repeated columns everywhere</td><td>Revision 4: one <code>central_work_attempts</code> table; retirement after 24 h; UUIDv7 subject keys</td></tr>
+<tr><td>Sol 16: call events skip batches</td><td>R4 now says frames and the alarm run batches; a call sets the alarm to now</td></tr>
+<tr><td>Sol 17: filtered feed leaves a hole</td><td>Effective floor on the read path; deletion stays atomic in the due source</td></tr>
+<tr><td>Opus V4-1: notice acknowledgment not carried through</td><td>R22; wire <code>NoticesApplied</code>; <code>applied_through</code> column; <code>notice_delivery</code> attempt kind; released Routers no resends; J7b, J22, J29</td></tr>
+<tr><td>V4-2: who writes attempt rows inside agent-fleet-sync</td><td><code>OwedChange</code> returned; central writes (#fleet-sync-boundary)</td></tr>
+<tr><td>V4-3: retired unanswered push marked refused</td><td><code>Uncertain</code>; J26</td></tr>
+<tr><td>V4-4: cutover list incomplete</td><td>Readmissions, notice appends, socket close, no-long-operation precondition, attempt rows for kept rows, <code>ExpiredAtUpgrade</code></td></tr>
+<tr><td>V4-5, V4-6</td><td>Sessions already UUIDv7; notice subjects per machine</td></tr>
+<tr><td>Owner: batches, send ids</td><td>R21, R13 rule on answers; Owed work #batch, #answers</td></tr>
+<tr><td>Sol rev-4 check: SOL-7, 16, 17, 19, 21</td><td>Object-level failure subjects; L8 basis in your websocket rule; exclusive effective floor with edge cases (J27); due query joins the current session (J17 offline); retirement suspends and keeps the payload (J26)</td></tr>
+<tr><td>SOL-18, 20, 22</td><td>Already closed by revision 5: <code>notice_delivery</code> kind; batches with one per pair in flight; no-long-operation cutover precondition</td></tr>
+<tr><td>Opus rev-5 check: V5-1 send id on single frames</td><td>A single frame's existing UUIDv7 frame id is its send id; only batch items carry a field; single frames unchanged</td></tr>
+<tr><td>V5-2: Uncertain can't be replaced</td><td>Retirement publishes no final outcome; pending until retry or discard</td></tr>
+<tr><td>V5-3 to V5-6</td><td>Capability advertised both ways as optional fields, central first; notice resends capped at 32 and <code>applied_through</code> monotonic; column wording; every kept owed row gets an attempt row at cutover</td></tr>
+<tr><td>Opus V6-1: capability in every Welcome breaks released Routers</td><td>Central adds its capability to <code>Welcome</code> only when the Router advertised in <code>Hello</code></td></tr>
+<tr><td>V6-2, V6-3</td><td>R16 names admin retry as an inversion case; Fleet's object-level subject is its <code>fleet_feed_state.state_id</code></td></tr>
+<tr><td>Opus V7-1: feed append also prunes</td><td>Append stops pruning too; deletion only in the due source; J27 adds a Fleet write under a failing prune</td></tr>
+<tr><td>V7-2: feed state row created on first append</td><td>Step 0 creates it if missing</td></tr>
+<tr><td>V8-1: append still inserts the row</td><td>Append no longer inserts it; step 0 owns creating it</td></tr>
+<tr><td>Sol rev-5 check: SOL-20 agent-visible order</td><td>Router delivery lane per (sender, recipient session), durable, item-id order; J16 and J28 add the two-accepted-items case and a Router restart</td></tr>
+<tr><td>SOL-23: workflow map steps</td><td>Corrected against the code on Work map #after</td></tr>
+<tr><td>Opus V9-1, V9-2: lane storage and entry points</td><td>Position derived from existing inbox rows (no new storage); lane owned by agent-fleet-sync; all six local-delivery entry points go through it; J16 adds local-pair and held-release cases</td></tr>
+<tr><td>Sol SOL-20: held items are not finished</td><td>The lane stays on its head until delivered or terminal (including expiry); J16 adds returned-held-then-released plus restart</td></tr>
+<tr><td>SOL-23: retire scope</td><td>Project retirement only; machines are revoked separately</td></tr>
+<tr><td>Opus V11-1, V11-2</td><td>A held head with a retry or expiry time wakes through PR L's shared wake helper, with <code>next_due</code> read from the inbox rows; no admin skip</td></tr>
+</tbody></table>
+</ex-document>
+</body>
+</html>

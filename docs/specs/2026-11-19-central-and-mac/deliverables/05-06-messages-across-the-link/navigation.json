@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "5–6 · Messages across the link", "href": "index.html", "icon": "folder" },
+    { "id": "messages", "title": "Messages", "href": "messages.html", "icon": "envelope" },
+    { "id": "message-shown", "title": "Message states: Saved and Shown", "href": "message-shown.html", "icon": "envelope" },
+    { "id": "link-core", "title": "Link and Mac core: audit and overview", "href": "link-and-mac-core/index.html", "icon": "plug" },
+    { "id": "requirements", "title": "Link and Mac core: Requirements", "href": "link-and-mac-core/requirements.html", "icon": "book-open" },
+    { "id": "specification", "title": "Link and Mac core: Specification", "href": "link-and-mac-core/specification.html", "icon": "book-open" },
+    { "id": "program-design", "title": "Link and Mac core: Program Design", "href": "link-and-mac-core/program-design.html", "icon": "stack" },
+    { "id": "verification-design", "title": "Link and Mac core: Verification Design", "href": "link-and-mac-core/verification-design.html", "icon": "shield-check" },
+    { "id": "mac-shown-per-harness", "title": "Mac · Shown per harness", "href": "mac-shown-per-harness.html", "icon": "envelope" },
+    { "id": "mac-session-readiness", "title": "Mac · Session readiness", "href": "mac-session-readiness.html", "icon": "users" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Decisions", "description": "Decided and open for messages.", "icon": "user", "children": [
+      { "title": "Decided", "description": "The Shown step, idle sessions and the deadline.", "icon": "user", "target": { "page": "decisions", "fragment": "decided" } },
+      { "title": "Open", "description": "What the sender hears without evidence.", "icon": "file", "target": { "page": "decisions", "fragment": "open" } }
+    ] },
+    { "title": "Messages", "description": "The message trip and inbox.", "icon": "envelope", "children": [
+      { "title": "The whole trip", "description": "The path from sender to recipient.", "icon": "path", "target": { "page": "messages", "fragment": "trip" } },
+      { "title": "What you have already decided", "description": "Recorded message decisions.", "icon": "user", "target": { "page": "messages", "fragment": "decided" } },
+      { "title": "The last step", "description": "Arrival and open decisions.", "icon": "path", "target": { "page": "messages", "fragment": "arrival" } },
+      { "title": "The states a session can be in", "description": "Session states.", "icon": "users", "target": { "page": "messages", "fragment": "session-states" } },
+      { "title": "How the Router knows a session's state", "description": "Session-state signals.", "icon": "plug", "target": { "page": "messages", "fragment": "signals" } },
+      { "title": "The state machine for a message in the inbox", "description": "Inbox states and transitions.", "icon": "gear", "target": { "page": "messages", "fragment": "state-machine" } },
+      { "title": "What each Mac keeps for a message", "description": "Message storage.", "icon": "database", "target": { "page": "messages", "fragment": "rows" } },
+      { "title": "Smaller choices the Lead made", "description": "The Lead's message choices.", "icon": "book-open", "target": { "page": "messages", "fragment": "lead-calls" } },
+      { "title": "Where the code is today", "description": "Current code locations.", "icon": "code", "target": { "page": "messages", "fragment": "today" } }
+    ] },
+    { "title": "Saved and Shown", "description": "Message events, states and receipts.", "icon": "envelope", "children": [
+      { "title": "Why this was needed", "description": "The reason for the Shown step.", "icon": "book-open", "target": { "page": "message-shown", "fragment": "why" } },
+      { "title": "Event batches", "description": "Events that move a message.", "icon": "path", "target": { "page": "message-shown", "fragment": "events" } },
+      { "title": "The state machine in central", "description": "Central states and transitions.", "icon": "gear", "target": { "page": "message-shown", "fragment": "machine" } },
+      { "title": "What Router B does", "description": "The receiving Router's steps.", "icon": "hard-drives", "target": { "page": "message-shown", "fragment": "mac" } },
+      { "title": "Two proposals inside your decision", "description": "The two proposals.", "icon": "user", "target": { "page": "message-shown", "fragment": "proposals" } },
+      { "title": "What this becomes", "description": "Where this work goes.", "icon": "path", "target": { "page": "message-shown", "fragment": "work" } }
+    ] },
+    { "title": "Link and Mac core: audit and overview", "description": "Why the set exists and what needs fixing.", "icon": "plug", "children": [
+      { "title": "Why this set exists", "description": "The set's purpose.", "icon": "book-open", "target": { "page": "link-core", "fragment": "why" } },
+      { "title": "What exists today", "description": "Current pieces.", "icon": "code", "target": { "page": "link-core", "fragment": "exists" } },
+      { "title": "What needs fixing", "description": "What fully fixed means.", "icon": "gear", "target": { "page": "link-core", "fragment": "fix" } },
+      { "title": "Open", "description": "The open items.", "icon": "user", "target": { "page": "link-core", "fragment": "open" } }
+    ] },
+    { "title": "Link and Mac core: Requirements", "description": "Needs, priority and evidence.", "icon": "book-open", "children": [
+      { "title": "Who this is for", "description": "The people and agents it serves.", "icon": "users", "target": { "page": "requirements", "fragment": "people" } },
+      { "title": "The five parts", "description": "The capabilities.", "icon": "stack", "target": { "page": "requirements", "fragment": "capabilities" } },
+      { "title": "The needs", "description": "What the set must cover.", "icon": "book-open", "target": { "page": "requirements", "fragment": "needs" } },
+      { "title": "Priority", "description": "Priority of the work.", "icon": "path", "target": { "page": "requirements", "fragment": "priority" } },
+      { "title": "Limits", "description": "The scope limits.", "icon": "shield-check", "target": { "page": "requirements", "fragment": "limits" } },
+      { "title": "What would show this is met", "description": "Evidence for the needs.", "icon": "test-tube", "target": { "page": "requirements", "fragment": "evidence" } }
+    ] },
+    { "title": "Link and Mac core: Specification", "description": "Entities and rules across the link.", "icon": "book-open", "children": [
+      { "title": "Who touches the system", "description": "The system's context.", "icon": "users", "target": { "page": "specification", "fragment": "context" } },
+      { "title": "The things the rules are about", "description": "The entities.", "icon": "database", "target": { "page": "specification", "fragment": "entities" } },
+      { "title": "Identity and addressing", "description": "Identity and address rules.", "icon": "key", "target": { "page": "specification", "fragment": "rules-identity" } },
+      { "title": "Sending", "description": "Sending rules.", "icon": "envelope", "target": { "page": "specification", "fragment": "rules-sending" } },
+      { "title": "Receiving", "description": "Receiving rules.", "icon": "envelope", "target": { "page": "specification", "fragment": "rules-receiving" } },
+      { "title": "The connection", "description": "Connection rules.", "icon": "plug", "target": { "page": "specification", "fragment": "rules-connection" } },
+      { "title": "What the Mac keeps", "description": "Storage rules.", "icon": "database", "target": { "page": "specification", "fragment": "rules-storage" } },
+      { "title": "Who holds a message, and what the sender sees", "description": "The message timeline.", "icon": "clock", "target": { "page": "specification", "fragment": "timeline" } },
+      { "title": "Coverage", "description": "Needs and their rules.", "icon": "shield-check", "target": { "page": "specification", "fragment": "coverage" } },
+      { "title": "Design items", "description": "Items still to design.", "icon": "book-open", "target": { "page": "specification", "fragment": "open" } }
+    ] },
+    { "title": "Link and Mac core: Program Design", "description": "Components, flows and failure paths.", "icon": "stack", "children": [
+      { "title": "The structure decision", "description": "Structural choices.", "icon": "stack", "target": { "page": "program-design", "fragment": "decision" } },
+      { "title": "Who does what", "description": "Components and boundaries.", "icon": "stack", "target": { "page": "program-design", "fragment": "components" } },
+      { "title": "Where each thing lives", "description": "Where the components are bound.", "icon": "plug", "target": { "page": "program-design", "fragment": "bindings" } },
+      { "title": "Sending", "description": "The sending flow.", "icon": "envelope", "target": { "page": "program-design", "fragment": "flow-send" } },
+      { "title": "Receiving and handing over", "description": "The receiving flow.", "icon": "envelope", "target": { "page": "program-design", "fragment": "flow-receive" } },
+      { "title": "The deadline, on both sides", "description": "Deadline handling.", "icon": "clock", "target": { "page": "program-design", "fragment": "flow-deadline" } },
+      { "title": "The connection", "description": "How the link connects.", "icon": "plug", "target": { "page": "program-design", "fragment": "connection" } },
+      { "title": "Failure and recovery", "description": "Failure and recovery paths.", "icon": "gear", "target": { "page": "program-design", "fragment": "failure" } },
+      { "title": "Ordering and overlap", "description": "Operation ordering.", "icon": "path", "target": { "page": "program-design", "fragment": "concurrency" } },
+      { "title": "Security, privacy, visibility", "description": "Who can see and act.", "icon": "lock", "target": { "page": "program-design", "fragment": "crosscutting" } },
+      { "title": "Where proof can observe", "description": "Observation seams.", "icon": "test-tube", "target": { "page": "program-design", "fragment": "seams" } },
+      { "title": "Rule by rule", "description": "How each rule is covered.", "icon": "book-open", "target": { "page": "program-design", "fragment": "trace" } },
+      { "title": "Design items", "description": "Items still to design.", "icon": "book-open", "target": { "page": "program-design", "fragment": "items" } }
+    ] },
+    { "title": "Link and Mac core: Verification Design", "description": "Observations and coverage.", "icon": "shield-check", "children": [
+      { "title": "How you will know it works", "description": "The owner view of the proof.", "icon": "shield-check", "target": { "page": "verification-design", "fragment": "owner-view" } },
+      { "title": "The observations", "description": "Where each observation looks.", "icon": "test-tube", "target": { "page": "verification-design", "fragment": "observations" } },
+      { "title": "Coverage rows", "description": "Coverage for the needs.", "icon": "book-open", "target": { "page": "verification-design", "fragment": "coverage" } },
+      { "title": "What has to be built to observe", "description": "What the checks need.", "icon": "gear", "target": { "page": "verification-design", "fragment": "needed" } },
+      { "title": "Design items", "description": "Items still to design.", "icon": "book-open", "target": { "page": "verification-design", "fragment": "items" } }
+    ] },
+    { "title": "What the Mac can say was shown", "description": "Evidence by harness, uncertain hand-overs and the choices for the seam.", "icon": "envelope", "children": [
+      { "title": "Five facts the Mac can establish", "description": "Saved, placed, written, accepted and in a turn.", "icon": "stack", "target": { "page": "mac-shown-per-harness", "fragment": "mac-facts" } },
+      { "title": "Evidence by harness", "description": "What each harness reports and how to tie it to input.", "icon": "plug", "target": { "page": "mac-shown-per-harness", "fragment": "harness-evidence" } },
+      { "title": "Uncertain hand-overs", "description": "What can be said after a failure, close or restart.", "icon": "path", "target": { "page": "mac-shown-per-harness", "fragment": "uncertain-hand-overs" } },
+      { "title": "Choices for the seam", "description": "Terminal writes, ACP prompts and Codex's own queue.", "icon": "user", "target": { "page": "mac-shown-per-harness", "fragment": "seam-choices" } }
+    ] },
+    { "title": "How the Mac asks whether a session is ready", "description": "The current signals, a proposed answer and what central would see.", "icon": "users", "children": [
+      { "title": "Signals the Router has today", "description": "State, identity and change signals by harness.", "icon": "code", "target": { "page": "mac-session-readiness", "fragment": "current-state" } },
+      { "title": "One readiness answer", "description": "The proposed answers, lifetime token and subscription.", "icon": "stack", "target": { "page": "mac-session-readiness", "fragment": "readiness-answer" } },
+      { "title": "What goes to central and the sender", "description": "The facts sent over the link and the five sender-facing reasons.", "icon": "envelope", "target": { "page": "mac-session-readiness", "fragment": "central-input" } }
+    ] }
+  ]
+}

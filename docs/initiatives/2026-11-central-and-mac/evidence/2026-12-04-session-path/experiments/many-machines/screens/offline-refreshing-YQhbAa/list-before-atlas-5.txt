@@ -1,0 +1,42 @@
+ ⠦ Fixture Atlas                 ⠸ Fixture Birch                 +
+                                                                                           ┃                                             ┃
+  ┃                                                                                        ┃  Failed to send prompt                   x  ┃
+  ┃  BIRCH-HIST-1                                                                          ┃                                             ┃
+  ┃                                                                                        ┃  Machine Birch offline; action unavailable  ┃
+                                                                                           ┃                                             ┃
+  ┃
+  ┃  BIRCH-HIST-2
+  ┃
+
+  ┃
+  ┃  BIRCH-HIST-3
+  ┃                           Sessions                                                                     esc
+
+     ANSWER-BIRCH             Search
+
+                              Today
+                            ⠋ Fixture Atlas
+                            ⠋ Fixture Birch [OFFLINE]
+                            ⠋ Fixture Cedar
+
+                              delete ctrl+d  rename ctrl+r                            current directory ctrl+a
+
+
+
+
+
+
+                                                                                                      ⬖ Getting started                ✕
+
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+
+                                                                                                        Connect from 75+ providers to
+  Birch OFFLINE - cached; actions unavailable; last known running                                       use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃  OFFLINE-DRAFT
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Shared-Agent · Birch Model Birch Provider
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝■■■■■■⬝ esc interrupt                                      shift+tab agents  ctrl+p commands    /fixture/birch/work
+

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Milestone 3 · Two Macs exchange a message</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a></p>
+<h1>Milestone 3 · Two Macs exchange a message</h1>
+<ex-callout title="What you can do at the end" tone="tldr">
+<p>Send a message from a session on one Mac to a session on the other through staging.</p>
+</ex-callout>
+<h2 id="order">Its deliveries, in order</h2>
+<p>An arrow means the next delivery cannot start before the one it comes from. Boxes with no arrow between them can be built at the same time.</p>
+<ex-mermaid id="pic" label="Milestone 3: deliveries and the order the code forces"><script type="text/plain">
+flowchart LR
+  d_mac_joins["3.1 · A Mac joins"]
+  d_agent_sends["3.2 · An agent sends"]
+  d_agent_receives["3.3 · The other agent<br/>receives"]
+  d_first_message["3.4 · First message,<br/>two Macs,<br/>staging"]
+  d_mac_joins --> d_agent_sends
+  d_agent_sends --> d_agent_receives
+  d_agent_receives --> d_first_message
+  class d_mac_joins,d_agent_sends,d_agent_receives,d_first_message slot1
+</script></ex-mermaid>
+<ex-mermaid id="key" label="Colours"><script type="text/plain">
+flowchart LR
+  k1["On main today"]
+  k2["Partly built"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+<h2 id="deliveries">The deliveries</h2>
+<ex-markdown id="deliveries-table" label="Tracking: one line per delivery. Design written, built, on main, and how many decisions are yours"><script type="text/markdown">
+| | Delivery | Design page written | Built | On main | Yours to decide | |
+| --- | --- | --- | --- | --- | --- | --- |
+| 3.1 | A Mac joins | yes | yes | yes | 2 | [open 3.1](delivery-3-1.html) |
+| 3.2 | An agent sends | yes | yes | yes | 1 | [open 3.2](delivery-3-2.html) |
+| 3.3 | The other agent receives | yes | yes | yes | 1 | [open 3.3](delivery-3-3.html) |
+| 3.4 | First message, two Macs, staging | **no** | yes | yes | 2 | [open 3.4](delivery-3-4.html) |
+</script></ex-markdown>
+<h2 id="accept">What you do to accept this milestone</h2>
+<p>Crossed today; to finish: watch the one-line notice arrive in a Claude session, and the link come back after a restart.</p>
+<p>The exact steps, with what you should see at each, are written on this page before the milestone is offered to you. They are not written yet.</p>
+</ex-document>
+</body>
+</html>

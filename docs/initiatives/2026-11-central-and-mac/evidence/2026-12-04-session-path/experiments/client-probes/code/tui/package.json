@@ -1,0 +1,10 @@
+{
+  "name": "client-probes-tui",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#app/*": "./app/*.ts",
+    "#opencode-tui": "./vendors/opencode/packages/tui/src/index.tsx",
+    "#opencode-global": "./vendors/opencode/packages/util/src/global.ts"
+  }
+}

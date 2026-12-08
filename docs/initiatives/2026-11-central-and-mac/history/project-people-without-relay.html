@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project · People reach central without the relay</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="design-review-2026-11-25.html">The initiative: all eight projects</a> · <a href="recut-2026-11-25.html">Every deliverable, row by row</a> · <a href="../index.html">Your decisions</a></p>
+<h1>Project · People reach central without the relay</h1>
+<p>Number 1 in the initiative "Central and the Mac". Written by the Lead, 25 November 2026.</p>
+<p><strong>What it achieves:</strong> everything a person does goes to central on their own websocket, and the signed relay through sign-in is deleted. <strong>What you check:</strong> on staging, each action from the browser and from the command line; then the relay's files and its generated TypeScript are gone from main.</p>
+<ex-mermaid id="people-pic" label="A person's action today (two ways at once), and when done (one)"><script type="text/plain">
+flowchart LR
+  subgraph Now["Today"]
+    b1["Browser page"] -->|"a signed request<br/>per action"| s1["Sign-in<br/>relays it"] --> c1["Central"]
+    cli1["Command line"] -->|"websocket<br/>(merged this week)"| c1
+  end
+  subgraph Done["When done"]
+    b2["Browser page"] -->|"sign-in only proves<br/>who you are"| s2["Sign-in"]
+    b2 -->|"websocket"| c2["Central"]
+    cli2["Command line"] -->|"websocket"| c2
+  end
+  class s1 slot3
+</script></ex-mermaid>
+<ex-markdown id="people-pieces" label="Project 3: each piece, in order"><script type="text/markdown">
+| # | Piece | On main today | What it proves when done |
+| --- | --- | --- | --- |
+| 1 | **Prove on staging what is merged** | Central admits a person; lookups, change records, create workspace, approvals; the command-line client (pull requests 430 to 437). Central's side passed its checks on both hosts this morning | Each call works on deployed staging. Needs one browser sign-in from you for the command line |
+| 2 | **Removing a Mac moves to the websocket, and central tells sign-in** | The removal runs only through the relay. Central's engine has no way to call another service | A removed Mac's login is switched off in sign-in even if sign-in was down at the time. Kept in the engine's existing tables, as you chose; it also needs a new hook after the commit and a private entry in sign-in |
+| 3 | **Sign-in's pages use the websocket** | Nothing | The browser does everything the command line does, with types generated from Rust |
+| 4 | **Delete the relay** | All of it is still there, beside the new way | The signed routes, the relay and its generated TypeScript are gone from main |
+</script></ex-markdown>
+<p>Nothing here needs your decision today. Piece 2 comes to you as five lines before it starts, because the hook is new.</p>
+
+</ex-document>
+</body>
+</html>

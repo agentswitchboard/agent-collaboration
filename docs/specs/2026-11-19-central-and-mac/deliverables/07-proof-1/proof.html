@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The proof: one message between two Macs, once, on real code</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-document id="content">
+    <p><a href="index.html">Back to deliverable 7</a></p>
+    <h1>The proof: one message between two Macs, once, on real code</h1>
+    <p>Written by the central Lead on 21 November 2026 at 11:48 EST. This is the design of the proof: what is run, with which pieces, what is observed at each step, and what counts as a pass. It is a first version. The Mac's parts wait for the Mac Lead's account of its side, and sign-in's parts are the Sign-in Lead's to confirm. It has not been reviewed. Nothing in it has been run.</p>
+
+    <ex-callout title="Reviewed on 21 November at 12:03 EST: not sound yet. Do not build from this version" tone="risk">
+      <p>A separate Sol session reviewed this page and the staging page: "not sound (11 blockers)", eight on this page: <code>tmp/2026-11-19-unravel/proof-staging-review.md</code> in the main checkout; I read it in a shortened form and owe a full read. The journey's shape stands. What it found, in plain words:</p>
+      <ul>
+        <li>Several things the page says are "observed" have nothing in the product that can read them: central's stored message and enrolment rows have no reader outside tests.</li>
+        <li>The journey cannot start as drawn: it does not say how the proof's organization is made, or how the receiving sessions become known to central.</li>
+        <li>The message steps do not tie one send to one notice and one status, and they demand an order of states that a correct system may skip.</li>
+        <li>The expiry step would pass even with the expiry check removed, because the session is simply not open.</li>
+        <li>The restart step need not exercise any recovery, and "none is lost" promises more than the contract does.</li>
+        <li>The renewal step does not show that the renewed token took effect.</li>
+        <li>A separate port and folder do not, alone, prove the production Router is untouched.</li>
+      </ul>
+      <p>The revision waits on facts only the other two Leads have: how a session is registered, and what the Mac's stores can show. It is owed by me.</p>
+    </ex-callout>
+
+    <ex-callout title="In short" tone="tldr">
+      <p>One journey, run twice: once with central and sign-in on Cloudflare, once with central and sign-in on Tokio and Node on a machine in your private network. Every piece is the real one: two Macs, their Routers, real agent sessions, the real link, a real sign-in with a real Google account. A session on one Mac sends a message; a session on the other is shown the notice; the sender reads "seen". A second message is left to expire, and its session is never shown it. Each step is observed where its fact is stored, not in a log line.</p>
+    </ex-callout>
+
+    <h2 id="rules">Your rules for it</h2>
+    <ex-markdown id="rules-table" label="Decided by you on 21 November. Quotes are exact"><script type="text/markdown">
+| Your words | What it fixes |
+| --- | --- |
+| "proof needs to rkun on real code even if its a subseciotn of the system. we can t spend time verifing things multiple times." | The proof runs once, on the final code of the path. Nothing on the path is rewritten after it |
+| "we gonna nee dot test tokio and cloduflare. lcoudare is how ill rkun thsi at home and eventukallyd eploy as product for work i nee dotkio" | Both hosts. The same journey against each |
+| "do we not have tailscale for local entwork?  we ahve to assume private network" | The Tokio pair runs inside your private network |
+| You selected "A · The direct-message path first, in its final shape; then one proof on staging" | What is in the proof: the direct-message path. What is not: workspaces, boards, wakes, schedules |
+</script></ex-markdown>
+
+    <h2 id="pieces">The pieces, and whether each is real</h2>
+    <ex-mermaid id="pairs" data-width="canvas" label="PROPOSED. The same two Macs against each pair in turn"><script type="text/plain">
+flowchart TB
+  subgraph macs[The two Macs]
+    direction TB
+    a[Mac A: Router, one real session]
+    b[Mac B: Router, one real session]
+  end
+  subgraph cf[Pair 1 · Cloudflare staging]
+    direction TB
+    s1[Sign-in Worker]
+    c1[Central Worker:<br/>Durable Objects]
+    s1 -- private routes --> c1
+  end
+  subgraph tk[Pair 2 · one machine in your private network]
+    direction TB
+    s2[Sign-in on Node]
+    c2[Central on Tokio]
+    s2 -- private socket --> c2
+  end
+  g[A real Google account]
+  macs -- enrol, then the link --> cf
+  macs -- enrol, then the link --> tk
+  g --> s1
+  g --> s2
+  class a,b slot2
+  class s1,s2 slot3
+  class c1,c2 slot1
+  class g slot6
+</script></ex-mermaid>
+    <ex-markdown id="pieces-table" label="Each piece: what is used, where it stands today, who owns it"><script type="text/markdown">
+| Piece | What the proof uses | Today | Label | Owner |
+| --- | --- | --- | --- | --- |
+| Central on Cloudflare | A new staging deployment built from the final code of the path, with a fresh database | Nothing of the new central is on staging; the one there is from 8 November and is the old one | The Sign-in Lead's report | Mine |
+| Central on Tokio | `central serve` from the same commit, on a machine in your private network. I chose Sunclaw for staging | Runs in tests; never run as a standing process | Read today (the command exists); not verified as a service | Mine |
+| Sign-in on Cloudflare | The sign-in Worker with machine login, on its final staging address, calling central's private routes | The staging one is from 6 November and has no device login; the machine-login pieces are on an unpushed branch | The Sign-in Lead's report | Sign-in Lead |
+| Sign-in on Node | Sign-in's Node host beside central on Tokio, over central's private socket, reachable in a browser at the machine's Tailscale address | Has run beside the real Tokio central twice, inside tests. No standing service yet. Nobody has run sign-in at a Tailscale address | The Sign-in Lead's report | Sign-in Lead |
+| A real identity | Your Google account, through the Google sign-in client | The client does not yet allow either new address. You save both in Google's console when the Sign-in Lead asks | The Sign-in Lead's report | You, one step |
+| The Mac's side | Each Router: the link's driver, the token source and credential store, the outbox, the inbox with its expiry column, the message tools, the write of the notice into a session | On branches and two open pull requests; none on main. The inbox has no expiry column yet | Measured today (the pull requests); the Sign-in Lead's report (the branches) | Mac Lead |
+| The Routers that run it | A build of the Router from the proof's commit, run on each Mac with its own state folder and port, beside the production Router and never replacing it | The repository's rule for unreleased code | Read today, the repository's instructions | Mine with the Mac Lead |
+| The sessions | One real agent session on each Mac, driven through that Router. A Codex session on the low-cost model through the Router's own proxy | Your standing rule for test runs | Your rule of record | The Verifiers |
+</script></ex-markdown>
+
+    <h2 id="before">What must be true before it starts</h2>
+    <ul>
+      <li><strong>One commit.</strong> Central on both hosts and both Routers are built from the same commit of main, and that commit is written down. Sign-in's commit is written down beside it.</li>
+      <li><strong>A fresh central on each pair,</strong> with nothing from an older build in it, as <a href="../05-06-messages-across-the-link/message-contract.html#cutover">the contract's change-over rule</a> requires.</li>
+      <li><strong>The organization is provisioned by the real sign-in,</strong> not by a fixture.</li>
+      <li><strong>The organization holds no wakes, schedules, notice windows or drains.</strong> Their code on the path, the alarm's query and each job's "what is due" list, runs anyway and must be in final shape; what a job does with a due row is not in this proof (the plan page, the path inventory).</li>
+      <li><strong>Both sessions are known to central.</strong> How a receiving session becomes known before session registration exists is not settled. It is an open item below, and the proof cannot be run until it is.</li>
+    </ul>
+
+    <h2 id="journey">The journey</h2>
+    <ex-mermaid id="journey-steps" data-width="canvas" label="PROPOSED. Run once against each pair"><script type="text/plain">
+sequenceDiagram
+  participant You as You, in a browser
+  participant S as Sign-in
+  participant C as Central
+  participant RA as Router on Mac A
+  participant RB as Router on Mac B
+  Note over RA,RB: 1 enrol each Mac
+  RA->>S: start device login
+  You->>S: sign in with Google, approve the code
+  S->>C: private: decide the device login, then the token
+  S-->>RA: machine credential
+  Note over RA,RB: 2 open the link
+  RA->>C: link, with a token from sign-in
+  RB->>C: link, with a token from sign-in
+  Note over RA,RB: 3 one message, seen
+  RA->>C: send to the session on Mac B
+  C->>RB: deliver, with the time left
+  RB->>C: receipts: delivered, then seen
+  RA->>C: status
+  C-->>RA: seen
+  Note over RA,RB: 4 a reply
+  RB->>C: send to the session on Mac A
+  C->>RA: deliver
+  Note over RA,RB: 5 one message left to expire
+  RA->>C: send to a session on Mac B that is not open
+  C->>RB: deliver, with the time left
+  RB->>C: receipt: delivered, waiting
+  Note over RB: the row expires, nothing is written
+  RB->>C: receipt: not seen
+  C-->>RA: outcome: not seen, session not open
+</script></ex-mermaid>
+    <ex-markdown id="steps" label="PROPOSED. Each step: what is done, what is observed and where, and what a pass is"><script type="text/markdown">
+| Step | What is done | Observed, and where | Pass |
+| --- | --- | --- | --- |
+| 1 · Enrol | On each Mac the Router starts a device login. You sign in with Google in a browser and approve the code | Central's stored machine and approval rows; the credential in the Mac's credential store | Both Macs enrolled; each has one current approval; nothing was written by hand |
+| 2 · The link | Each Router gets a token from sign-in and opens its link | Central's welcome on each link; the link stays open across one token renewal | Both links open; a renewal succeeds without dropping the link |
+| 3 · One message | The session on Mac A sends a message to the session on Mac B, which is open and idle | Mac A's outbox row; central's message row at each state; Mac B's inbox row with its arrival and expiry; the notice in Mac B's session; the sender's status read | The session on Mac B was shown the one-line notice and read the text from its inbox. Central's row went Queued, Delivered, Seen. The sender read "seen". No outcome was queued |
+| 4 · A reply | The session on Mac B replies | The same, in the other direction | The same |
+| 5 · One that expires | The session on Mac A sends to a session on Mac B that is not open. Nobody opens it. The clock is not touched: the proof waits the 15 minutes | Mac B's inbox row; that session's transcript after the expiry; central's row; the outcome in Mac A's inbox and session | Mac B's row is "not seen" and nothing was written into that session, then or later. Central's row is Not seen with the reason. The sender got exactly one outcome and read "not seen" |
+| 6 · A restart | Each Router is stopped and started once during the run, and central on Tokio is too | The link reopens; nothing is delivered twice; a receipt that was owed is sent again and answered | No message is shown twice and none is lost |
+</script></ex-markdown>
+
+    <h2 id="pass">What a pass is, and what it does not show</h2>
+    <p><strong>A pass:</strong> all six steps pass against the Cloudflare pair, and all six pass against the Tokio pair, from the one recorded commit, with every observation read from where the fact is stored: central's rows, each Mac's inbox and outbox rows, and the sessions' own transcripts.</p>
+    <p><strong>It does not show:</strong> anything about workspaces, boards, notices, wakes or schedules; behaviour under load or over days; a Mac revoked in mid-flight; two receipts in conflict; a lost answer on the link. Those are covered by the generated tests and the link tests named in <a href="../05-06-messages-across-the-link/message-contract.html#proof">the contract's proof table</a>, on both hosts, and are not repeated by hand here. It also does not show production: nothing is released and the production Router is not touched.</p>
+
+    <h2 id="who">Who does what</h2>
+    <ul>
+      <li><strong>A Verifier on each Mac</strong> drives that Mac's Router and session and reads its stored rows. The second Mac is reached through its own helper session, not by remote login.</li>
+      <li><strong>The Sign-in Lead</strong> stands up sign-in for each pair and tells me when each can issue tokens.</li>
+      <li><strong>The Mac Lead</strong> lands the Mac's side on main and says which Router build the proof uses.</li>
+      <li><strong>I</strong> deploy central for each pair, record the commit, and accept or refuse the result against this page.</li>
+      <li><strong>You</strong> sign in once in a browser for each pair, and save the two addresses in Google's console beforehand.</li>
+    </ul>
+
+    <h2 id="open">Open, and whose it is</h2>
+    <ex-markdown id="open-table" label="What this design cannot settle alone"><script type="text/markdown">
+| Item | Whose |
+| --- | --- |
+| How a receiving session becomes known to central before session registration exists. On main it needs a record that only its own first request, or a role grant, creates | Mine with the Mac Lead; I bring it to you with a picture |
+| The Mac Lead's account of its side: what is on which branch, and what the proof's Router build is | Mac Lead; asked on 21 November, not answered yet |
+| Which kinds of session the proof uses, given that "seen" is the Router's completed write and not every kind can report one per message today | Mac Lead |
+| How central's private routes are reached by the sign-in Worker on staging, and the name of the new central deployment | Mine; the staging page, deliverable 9c |
+| Whether step 5 waits the real 15 minutes or central is deployed for the proof with a shorter limit. I propose the real 15 minutes: a shorter limit would be a build that differs from the final one | Mine; say if you want it shorter |
+| A review of this page by a separate Sol session | Mine to commission |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

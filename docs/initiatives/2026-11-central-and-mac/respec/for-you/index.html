@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Specifying everything again</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<h1>Specifying everything again</h1>
+<p>Started Monday 23 November 2026, 22:20 EST. Since about 22:25 there is one Lead for the whole system (the session that was the Mac Lead) and one checker (the session that was the Central Lead), by your order. This is the front page of the folder for you; the full detail is beside it as markdown for the agents.</p>
+
+<ex-callout id="answer" title="Start here: the map" tone="tldr">
+  <p><strong><a href="map.html">The map</a></strong>: eleven deliveries, one at a time, each ending in something you watch. The first four take one message between two Macs and fix the code they touch on the way; the next two are the websocket for humans. <strong><a href="mac-as-it-is.html">The Mac side as it is</a></strong>: read from the code, with what is wrong marked and one decision for you. Building was parked at 22:15 and you lifted the park at about 22:30: "you guys are good to build what you need until then and remediate."</p>
+</ex-callout>
+
+<h2 id="folder">The folder</h2>
+<ex-markdown id="folder-table" label="Two halves: this one for you, the other for agents"><script type="text/markdown">
+| Where | For | What |
+| --- | --- | --- |
+| `respec/for-you/` | You | This page. Short, pictures, your words |
+| `respec/for-agents/` | Agents and the two Leads | Markdown with every detail, read from the code |
+</script></ex-markdown>
+
+<h2 id="progress">What is written so far</h2>
+<ex-markdown id="progress-table" label="State at 22:30 on 23 November"><script type="text/markdown">
+| What | State | Who |
+| --- | --- | --- |
+| Everything you said today: each decision with your words, what you found wrong, what is open with you | **Written** | Central Lead |
+| Every open central pull request, branch and helper, with where each stopped | **Written** | Central Lead |
+| Sign-in: repositories, what is on staging, work in flight, where your words live | **Written** by the Sign-in Lead as its handover; not yet checked against code | Sign-in Lead |
+| Central as it really is, read from the code: every part, every way in, everything stored, every lifecycle | Being written | Central Lead, with a helper reading the code |
+| Each central helper's own account: what works, what does not, what it would rip out | Asked for | Five helpers |
+| The Mac as it really is, and each Mac helper's account | Being written | Mac Lead |
+| Schema and the Router's connections to agent programs | Handover written | Schema Lead, to the Mac Lead |
+| The components, and the deliverables with their designs | **Not started.** They wait for you to read parts 1 and 2 below and rule on the division and the names | Both Leads |
+</script></ex-markdown>
+
+<h2 id="part-1">Part 1 · The system as it is today</h2>
+<p>A first sketch of how things reach central today, from what was read this week. It is being checked line by line against the code; the checked version replaces it. Yellow is what you called wrong tonight.</p>
+<ex-mermaid id="as-is-pic" label="Today: two ways into central, and two kinds of call on the Mac's connection"><script type="text/plain">
+flowchart LR
+  person["You, in a browser<br/>or the command line"] --> signin["Sign-in"]
+  signin -- "13 separate typed, signed<br/>requests, one per action" --> relay["Central:<br/>private web routes"]
+  mac["A Mac's Router"] -- "websocket, passed<br/>through sign-in" --> link["Central:<br/>the link"]
+  link -- "kind 1: requests<br/>(messages)" --> svc["Central's services<br/>and stores"]
+  link -- "kind 2: typed calls<br/>(sessions, approvals)" --> svc
+  relay --> svc
+  class relay slot2
+</script></ex-mermaid>
+<ex-markdown id="as-is-table" label="What exists, in one line each"><script type="text/markdown">
+| Part | What exists today | Works end to end? |
+| --- | --- | --- |
+| Central | Messages, machine login, sessions, approvals, the engine. On main, tested on both hosts | No. Nothing has reached it from a real Mac |
+| Sign-in | Login, device approval page, machine login; plus the 13 relayed requests | Deployed to staging tonight; waiting for your first sign-in |
+| The Mac | Outbox and inbox code, enrollment store, link driver, the start machine | Not connected: the Router does not start the link; no enroll command, no send tool; the Mac can make only one kind of call to central |
+| Staging | Central and sign-in deployed on Cloudflare | Not exercised yet |
+</script></ex-markdown>
+
+<h2 id="part-2">Part 2 · The system you described tonight</h2>
+<ex-mermaid id="wanted-pic" label="What you asked for: one way in"><script type="text/plain">
+flowchart LR
+  person["You, in a browser<br/>or the command line"] --> signin["Sign-in:<br/>login and tokens only"]
+  mac["A Mac's Router"] --> signin
+  signin -- "one websocket each,<br/>passed straight through" --> central["Central:<br/>checks the token,<br/>owns every operation"]
+  class signin slot3
+</script></ex-mermaid>
+<ex-markdown id="wanted-table" label="Your words, 23 November"><script type="text/markdown">
+| You said | So |
+| --- | --- |
+| "Why does sign-in have to do anything other than making sure it's authenticated?" | Sign-in: login, tokens, pass-through |
+| "Why cannot a browser authenticate and have a websocket connect to central?" | People reach central the way a Mac does |
+| "We do not need every request having typescript types when we should be using websocket" | Operations are defined once, in Rust, at central |
+| "Make sure you split things out in crates, that's the whole point, the boundaries" | A boundary is a crate |
+| "Go fix the schema properly, use the same resilient way of writing time" | Stored times are numbers, written one way |
+| "For v0 we can add the secret and session auth later, as long as we don't mess up the design to have proof" | The first message does not wait for session proof; its place exists from the start |
+</script></ex-markdown>
+
+<h2 id="part-3">Part 3 · The steps between</h2>
+<p>They are on <a href="map.html">the map</a>, with what you watch at each one, what is already built, and what needs you.</p>
+</ex-document>
+</body>
+</html>

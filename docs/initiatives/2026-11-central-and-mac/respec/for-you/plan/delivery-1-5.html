@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1.5 · A browser client on sign-in's pages</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a> · <a href="milestone-1.html">Milestone 1 · The typed relay and its TypeScript are gone</a></p>
+<h1>1.5 · A browser client on sign-in's pages</h1>
+<ex-callout title="What it is" tone="tldr">
+<p>Sign-in's pages talk to central over the same websocket instead of posting forms to the relay. Without this the relay cannot be deleted, because the pages are its callers.</p>
+</ex-callout>
+<p><strong>Stands:</strong> not started. Not started. It changes how sign-in's pages work, so it is tied to your sign-in design.</p>
+<p><strong>Needs first:</strong> <a href="delivery-1-3.html">1.3 Sign-in passes a person's websocket through</a>. <strong>Needed by:</strong> <a href="delivery-1-6.html">1.6 Workspace calls on the websocket, relay deleted</a>.</p>
+<h2 id="steps">What will be done</h2>
+<ex-markdown id="steps-table" label="Every step and where it stands"><script type="text/markdown">
+| Step | State |
+| --- | --- |
+| Decide where it lives in your sign-in design | not done |
+| Build it once, used by every page | not started |
+</script></ex-markdown>
+<h2 id="decisions">Decisions in this delivery</h2>
+<ex-markdown id="decisions-table" label="Each decision, whose it is, and whether it is made"><script type="text/markdown">
+| Decision | Whose | State |
+| --- | --- | --- |
+| Rebuild the pages to your mockups in this milestone, or only change how the existing pages talk? | yours | open |
+</script></ex-markdown>
+<p>Each of your decisions gets its picture (what exists today, the options, what you would see differently) on this page before you are asked. Those pictures are not drawn yet.</p>
+<h2 id="design">Design</h2>
+<p>Not written yet. It is written before this delivery starts.</p>
+</ex-document>
+</body>
+</html>

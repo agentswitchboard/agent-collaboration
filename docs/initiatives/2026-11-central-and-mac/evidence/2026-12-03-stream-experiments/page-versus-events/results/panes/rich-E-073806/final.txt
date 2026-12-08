@@ -1,0 +1,45 @@
+   agreement                     +
+
+     Switched agent from Fixture to Fixture-B                                                       agreement
+
+     Switched variant to default                                                                    Context
+                                                                                                    242 tokens
+  ┃                                                                                                 2% used
+  ┃  prompt p0000001z p0000002z
+  ┃
+
+     + 1 thought
+
+     s0000001z s0000002z s0000003z
+
+     + 1 read
+
+     s0000004z s0000005z
+
+     + 1 read
+
+     s0000006z s0000007z
+
+     Fixture · Fixture model · 37.0s
+
+     ◈ synthetic notice
+
+     ◈ queued notice
+
+  ┃
+  ┃  $ printf filler
+  ┃
+  ┃  filler                                                                                           ⬖ Getting started                ✕
+  ┃
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+
+                                                                                                        Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/e…/screen/runs/rich-E-073806/tmp/agentswitchboard-tui-24aTet/cwd  242 (2%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-24aTet/cwd
+

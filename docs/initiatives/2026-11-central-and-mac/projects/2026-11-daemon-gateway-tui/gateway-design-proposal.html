@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gateway: the design proposal</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Daemon, Gateway, and TUI</a> · <a href="../2026-11-session-stream/session-design-proposal.html">Session: the design proposal</a> · <a href="../2026-11-session-stream/milestone-design-proposal.html">The milestones</a> · <a href="quiche-explained.html">quiche explained</a></p>
+<h1>Gateway: the design proposal</h1>
+<ex-callout id="superseded-2026-12-06" title="Superseded on 6 December" tone="risk">
+<p>This draft is from before 6 December. It describes things you have since ruled out or that were redesigned (an application credit ledger, a single history-then-live stream). The current design is <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>, its four parts, <a href="../2026-11-session-stream/m4-driving.html">M4 · Driving</a> and <a href="../2026-11-session-stream/m3-m4-deliverables.html">the deliverables</a>. Kept for its history only.</p>
+</ex-callout>
+
+<p>A proposal by the M3 and M4 design Lead for the owner's review, 5 December 2026, second draft. The first draft was attacked by the design partner (a Sol at its highest effort) and did not survive; this one is rebuilt from that attack. It covers the Gateway project: the link between a device and a machine, the session's copy on the device, and the adapter that lets OpenCode's unchanged TUI use it. It changes no typed record. Everything about how the system should work is <strong>proposed</strong>; every result says where it was measured.</p>
+
+<ex-mermaid id="d-whole" label="The whole path, one device and one machine. Gateway is everything between OpenCode's TUI and the Router. Blue: not ours, unchanged. Green: the two parts next to the client. Amber: the link. Violet: the other project"><script type="text/plain">
+flowchart TB
+  subgraph dev["ON THE DEVICE · a Mac or an iPhone"]
+    direction TB
+    tui["OPENCODE'S TUI<br/>unchanged, pinned"]
+    plug["OUR PLUGIN<br/>beside the client, not in its path<br/>shows labels; tells the adapter what it sees"]
+    shim["C · THE ADAPTER (SHIM)<br/>speaks OpenCode's local protocol:<br/>start-up calls, an event feed, page reads, prompts"]
+    copy["A · THE SESSION'S COPY<br/>what this device holds of each history:<br/>ranges, holes, a cut"]
+    gwy["G · THE LINK, device half (GATEWAY)<br/>one connection per machine<br/>says what is wanted; grants how much may come"]
+    tui -- "local HTTP and events" --- shim
+    plug -.- tui
+    plug -. "status, guards" .- shim
+    shim -- "typed reads" --- copy
+    copy -- "whole items" --- gwy
+  end
+  subgraph mac["ON THE MACHINE · a Mac or a Fly Linux VM"]
+    direction TB
+    dmn["G · THE LINK, machine half (DAEMON)<br/>admits devices; one attachment each;<br/>enforces each grant and its own limits"]
+    rtr["ROUTER · the Session project<br/>the only writer of a session"]
+    dmn -- "local read and request port" --- rtr
+  end
+  gwy == "one direct QUIC connection" === dmn
+  class tui slot1
+  class plug,shim,copy slot6
+  class gwy,dmn slot2
+  class rtr slot4
+</script></ex-mermaid>
+
+<ex-callout title="What this proposes" tone="tldr">
+<p>Each device tells each machine it is admitted to what the person wants and how much more data the device can take. The daemon enforces that share, and its own limits, before handing bytes to QUIC.</p>
+</ex-callout>
+<ul>
+<li>QUIC sends the most wanted of what it has been handed; it cannot take back bytes already on their way.</li>
+<li>While a route is down the device keeps a labelled view of what it holds, and a replacement connection starts with the credit that was left, not a fresh allowance.</li>
+<li>Kernel-held pacing on Linux and a timed loop of our own on a Mac are two candidates under that one contract.</li>
+<li>Which QUIC library carries it is the large choice still open: in the tests so far quinn finished history on bad links where quiche did not, and quiche has the stronger evidence for sending what is wanted first. The design keeps the contract the same for both.</li>
+</ul>
+
+<ex-markdown id="t-legend" label="How each result on this page is marked. A result never says more than its layer"><script type="text/markdown">
+| Mark | Means |
+|---|---|
+| **Real client** | The pinned OpenCode client ran, against a scratch adapter and stand-in machines; no real Router |
+| **Real sockets, simulated link** | Real QUIC over real sockets on one computer, through a program that delays and drops packets |
+| **Injected clock** | A simulation with its own clock; no real time or sockets |
+| **Timer or kernel only** | A timer or a kernel feature was measured, with no QUIC packet in the test |
+| **Source** | Read in source or in the typed records, not run |
+| **Not shown** | Not demonstrated at the layer the sentence talks about |
+| **Yours** | A decision for the owner |
+</script></ex-markdown>
+
+<h2 id="why">1 · What it is for</h2>
+<ex-mermaid id="d-needs" label="Proposed needs N1 to N6, which are my reading of 'an efficient TUI', and constraints N7 to N9, which are your words. The numbers behind N1 to N4 are yours to set"><script type="text/plain">
+flowchart TB
+  n1["N1 · The session on screen shows its live text<br/>within a stated delay, on a thin link"]
+  n2["N2 · Switching session shows current text<br/>within a stated delay"]
+  n3["N3 · Scrolling back does not stall live text"]
+  n4["N4 · Many sessions on several machines<br/>share one device's link by what is wanted"]
+  n5["N5 · Devices on one machine keep separate state,<br/>and share the machine's resources within a bound"]
+  n6["N6 · The screen says waiting, stale or unknown<br/>whenever that is the truth; tool rows keep their detail"]
+  n7["N7 · OpenCode's TUI unchanged; plugins the only addition<br/>N8 · No forks: public interfaces only<br/>N9 · A daemon runs on a Mac or a Fly Linux VM;<br/>a device is a Mac or an iPhone"]
+  n1 --- n2 --- n3 --- n4 --- n5 --- n6 --- n7
+  class n1,n2,n3,n4,n5,n6 slot2
+  class n7 slot6
+</script></ex-mermaid>
+
+<h2 id="topology">2 · Who connects to whom</h2>
+<ex-mermaid id="d-topology" label="Solid: a direct QUIC connection, one per pair of device and machine. Dotted: each side's own control connection to Central. Rose: a case with no design"><script type="text/plain">
+flowchart TB
+  central["CENTRAL<br/>who may reach what, and where a session runs now<br/>approval requests and their answers<br/>never carries session text"]
+  subgraph machines["MACHINES"]
+    direction LR
+    m1["MACHINE 1<br/>daemon · Router"]
+    m2["MACHINE 2<br/>daemon · Router"]
+  end
+  subgraph devices["DEVICES"]
+    direction LR
+    p["PHONE<br/>gateway"]
+    d["DESKTOP<br/>gateway"]
+  end
+  nr["NO DIRECT ROUTE<br/>not designed; the device is told so"]
+  central -. "control" .- m1
+  central -. "control" .- m2
+  central -. "control" .- p
+  central -. "control" .- d
+  p == "QUIC" === m1
+  p == "QUIC" === m2
+  d == "QUIC" === m1
+  d -.- nr
+  class central slot4
+  class m1,m2 slot2
+  class p,d slot1
+  class nr slot5
+</script></ex-mermaid>
+<ex-markdown id="t-topology" label="The rules of the picture"><script type="text/markdown">
+| Rule | How it is known |
+|---|---|
+| A daemon accepts many gateways; a gateway connects to many machines, one connection each | Your words, 5 December |
+| Central never carries or reads session text. It keeps its own control connection to each side; approvals travel over it | **Source**: the investigation's settled topology (`transport-paths.html:933-954`) and the initiative's decisions D104 and D111, read by the design partner |
+| A direct connection that is up does not prove the device is still allowed: Central's grant can expire or be withdrawn while the link is healthy | **Source**, D104, read by the design partner. So the daemon checks the grant; the link does not |
+| How a device and a machine find each other and shake hands is out of scope. What the introduction must hand over is in scope: who the device is, what it may reach, and which attachment of the session is current | Your words, 4 December; the second sentence is **proposed** |
+| No direct route: nothing is designed and no relay is assumed. An earlier test of falling back to TCP reached the same machine; it was not a relay | **Yours** |
+</script></ex-markdown>
+
+<h2 id="client">3 · How OpenCode's client really talks to it</h2>
+<ex-mermaid id="d-client" label="What the pinned client does. Several reads run at the same time; the adapter has to answer them as one consistent picture"><script type="text/plain">
+sequenceDiagram
+  participant T as OpenCode's TUI
+  participant S as Adapter
+  participant C as Session's copy
+  participant G as Gateway
+  Note over T,S: START · answered by the adapter alone
+  T->>S: where am I, config, agents, models
+  T->>S: open the event feed
+  S-->>T: first event: connected
+  Note over T,G: OPEN A SESSION · reads overlap
+  par
+    T->>S: the session, its children
+  and
+    T->>S: pending permissions and forms
+  and
+    T->>S: the inbox, then the newest page
+  end
+  S->>C: one cut of this history for all of them
+  S-->>T: answers, then the events held meanwhile, once, in order
+  Note over T,G: SEND A PROMPT
+  T->>T: shows a pending row under an id from the device's clock
+  T->>S: the prompt
+  S->>G: a request, to the Router
+  S-->>T: taken: the row is admitted, still not placed
+  G-->>S: delivered: where the Router placed it
+  S-->>T: the row moves to its place
+  Note over T,S: THE FAR LINK DROPS
+  S-->>T: the local feed stays open, and what is held stays readable
+  Note over S: the plugin shows held or stale, and the adapter refuses unsafe requests
+</script></ex-mermaid>
+<ex-markdown id="t-client" label="What follows for the design. Every row is a result in the real pinned client against a scratch adapter, or a reading of the client's source"><script type="text/markdown">
+| What the client does | What the adapter must do | Evidence |
+|---|---|---|
+| Opens a local event feed; accepts "connected" as the first event; on a dropped local feed it marks its reads stale and re-reads | Keep the local feed open whatever the far link does | **Real client**: with the local feed closed it kept its 20 rows and draft, then re-read; handed a short page it shrank to 6 rows |
+| Reads the session, permissions, forms, inbox and newest page as overlapping calls while events arrive | Answer them from one cut, hold later events, release them once in order after the client has applied the page | **Real client**: text was lost or doubled without it. With a short local hold the driver paused 10 to 19 ms; fetching inside the hold paused it 3 s |
+| Shows a prompt at once as a pending row under its own id; a reply admits it; a later "delivered" event places it | Keep three states apart: pending on the device, taken by the Router, placed in the transcript | **Source**, `packages/client/src/solid/data.ts:919-958` and `:1777-1825`, read by the design partner; I opened `:1739-1817` |
+| Cuts rows on a revert by comparing id strings | Hand it ids that sort as the Router ordered them, in a namespace that cannot collide and survives a session moving to another machine | **Real client**: with bare ids a revert cut both prompts instead of one. **Source**, `data.ts:1265-1281` |
+| Scrolls through rows it has; asks for an older page only when they run out; "Home" can walk every older page | Serve from the copy; fetch into the copy first; never answer "empty", which the client reads as the top | **Source**, read by the design partner |
+| A plugin sits beside the client and can see route and tab changes | Enforce refusals in the adapter. The plugin can only label and report; some inputs never pass through it | **Real client** for the labels; a visible label lagged by up to 218 ms |
+</script></ex-markdown>
+
+<h2 id="parts">4 · The parts inside Gateway, and what each owns</h2>
+<ex-mermaid id="d-parts" label="Proposed. Each part has one job. Solid arrows: whole items coming down, within the grant. Dotted arrows going up: what is on screen (from the adapter), bytes staged (from the copy), interest and grants (from the gateway to the daemon)"><script type="text/plain">
+flowchart TB
+  r["ROUTER · Session project<br/>owns: every place in a session,<br/>and what it knows of each request"]
+  gd["G · DAEMON: ACCEPT AND ENFORCE<br/>owns: who is admitted,<br/>one attachment per device,<br/>the machine's own limits"]
+  ga["G · GATEWAY: THE DEVICE'S ARBITER<br/>owns: what this person wants now,<br/>the device's byte grants<br/>across all its machines"]
+  a["A · THE SESSION'S COPY<br/>owns: verified coverage of each history:<br/>ranges, holes, the cut it answers from"]
+  c["C · THE ADAPTER<br/>owns: OpenCode's local protocol,<br/>the client's ids, what was handed<br/>to the client, refusals"]
+  r --> gd --> ga --> a --> c
+  c -.-> ga
+  a -.-> ga
+  ga -.-> gd
+  class c,a slot6
+  class ga,gd slot2
+  class r slot4
+</script></ex-mermaid>
+<p>The link knows nothing about sessions or OpenCode: it carries whole frames, lanes and grants. The daemon's session service above it knows the Router's read calls. A terminal stream on the same link later would reuse the two amber parts and nothing green.</p>
+
+<h2 id="contract">5 · The link's contract</h2>
+<p>This section was missing from the first draft, and the design partner was right that nothing else can be chosen without it. All of it is proposed.</p>
+
+<h3 id="attachment">5.1 · Four things that are easy to call "the attachment"</h3>
+<ex-mermaid id="d-admit" label="A device reaching a machine. Each step has its own owner and its own way to fail"><script type="text/plain">
+flowchart TB
+  l["THE LISTENER · one socket, many devices<br/>bounded: pending handshakes, connections, work per device"]
+  cn["A CONNECTION · one QUIC connection<br/>can be replaced; two may overlap for a moment"]
+  at["AN ATTACHMENT · this device on this machine<br/>authenticated, and checked against Central's grant<br/>holds: interest, grant, what is owed, a lease"]
+  w["A WATCH · this device reading one session<br/>admitted by the Router; closing it cancels<br/>the read at every hop, not the agent's work"]
+  cur["WHERE THE SESSION RUNS NOW<br/>Central's and the registry's fact, not the link's"]
+  l --> cn --> at --> w
+  w -.- cur
+  class l,cn,at slot2
+  class w slot6
+  class cur slot4
+</script></ex-mermaid>
+<ex-markdown id="t-admit" label="What each step promises"><script type="text/markdown">
+| Step | Promise | Fails as |
+|---|---|---|
+| Listener | Bounded work before a device is known: a cap on pending handshakes, on connections, and on work per device | Refused, with nothing disclosed |
+| Connection | A replacement continues the same attachment; it does not start a second one | The older connection's late answers are discarded |
+| Attachment | Made only for an authenticated device that Central's grant allows; fenced as soon as a withdrawn grant is verified; forgotten when its lease runs out, later | "Not allowed" is indistinguishable from "no such machine" |
+| Watch | One stream per admitted watch: earlier history, one end-of-history marker, then live. Closing it cancels that read at every hop; it does not stop the agent's work | A lost link is shown as lost, apart from continue, start again and stop |
+</script></ex-markdown>
+
+<h3 id="credit">5.2 · What is wanted, how much may come, and how it is paid back</h3>
+<ex-mermaid id="d-lanes" label="The loop that controls what is sent. Our code decides what is eligible and how much; the QUIC library chooses among what it was handed; the device pays credit back only by what it has actually staged (the dotted arrow closes the loop)"><script type="text/plain">
+flowchart TB
+  view["DEVICE: INTEREST<br/>what is on screen, what is visible<br/>with a revision per device"]
+  lanes["DAEMON: LANES<br/>control · repair · on screen ·<br/>visible · background · history"]
+  admit["DAEMON: HAND-OVER<br/>no more than the grant, and no more<br/>than the machine's own limits"]
+  q["QUIC LIBRARY<br/>sends the best-ranked of what it holds<br/>when the congestion controller allows"]
+  wire["ON THE WAY<br/>bytes in flight and in queues<br/>nothing can recall these"]
+  stage["DEVICE: STAGED<br/>bytes received and held in a bounded stage;<br/>a frame enters the copy only when whole"]
+  grant["DEVICE: GRANT<br/>how many more bytes this machine<br/>may send, per lane, out of<br/>the device's one budget"]
+  view --> lanes --> admit --> q --> wire --> stage --> grant
+  grant -.-> admit
+  class view,grant,stage slot1
+  class lanes,admit slot6
+  class q,wire slot2
+</script></ex-mermaid>
+<ex-markdown id="t-credit" label="The rules of the loop, and the hole the first draft had"><script type="text/markdown">
+| Question | Proposed answer |
+|---|---|
+| What is credit counted in | Bytes of encoded frames |
+| When is it spent | When the library accepts the bytes, including a part of a write |
+| What pays it back | Only the device's report of bytes it has **staged**. Never an acknowledgement from the network, a closed stream, or a paint |
+| A lost report | Reports are cumulative and repeated, so one lost report cannot stall the loop |
+| **An item bigger than the credit** | Your decision D22 allows an item of 384 KiB in a frame of 512 KiB. The tests used a credit of 64 KiB. If credit were paid back only by whole items, such an item could never be sent. Three ways out: stage bytes as they arrive within a separate memory bound and pay back per byte (proposed); reserve room for one whole frame at a time; or revise D22. In each, an item reaches the copy only when whole |
+| A partial frame's memory | Paying back credit for its bytes does not free them: a partial frame keeps its own bounded memory charge until it is whole or dropped |
+| Control | Requests, their outcomes, interest and grants always have room of their own; history can never use it up. That is not a promise of delivery when the congestion controller allows nothing |
+| A change of view | Reorders eligible work at the daemon's admission. Data the library already holds may keep its earlier order: quinn's queued entries can keep their earlier ranks. It cannot touch what is on the way |
+| A replaced connection | Starts with what was left of the old grant. With 40 KiB still owed against 64, the new one may send 24, not 64 |
+</script></ex-markdown>
+<ex-markdown id="t-link-evidence" label="What has been measured about the loop"><script type="text/markdown">
+| Claim | Result | Where measured |
+|---|---|---|
+| quiche chooses by rank among what it holds | After a change of rank the first packet it could build carried only the newly preferred stream. quinn sent 1,297 bytes of the old stream first, and 6,000 of a third stream when one was queued | Two separate probes, quiche with Cubic; they give no comparison of wall time (`evidence/.../quiche/protocol-probes.md:5-12`, opened by me) |
+| Leaving ranks unchanged after a switch costs | "Caught up" took 3.0 s against 1.9 s on the phone link, and 32 s against 11 s on the worse link | **Injected clock**, raw quiche, 20 runs each; recomputed by me and by the design partner |
+| Without a hand-over limit, background work piles up | 3,362 KiB handed over and not yet reported staged, against 104 KiB with the limit | **Injected clock**. This counts bytes handed over minus bytes reported, not bytes inside the library |
+| The size of the grant matters | On the worse link 16 KiB left about half the history unfinished at 120 s; 64 KiB finished in 87 to 92 s; 256 KiB made live text later | **Injected clock**, one workload (`evidence/.../holdback/FINDINGS.md:41`, opened by me) |
+| Progress reports are small | About 49 bytes every 50 ms for six sessions; 112 bytes in the socket tests | Test fixtures |
+</script></ex-markdown>
+
+<h3 id="down">5.3 · While the link is down, and when it comes back</h3>
+<ex-mermaid id="d-life" label="A connection's life. A replacement is tried when the route changed or nothing is moving, not always"><script type="text/plain">
+flowchart TB
+  up["UP<br/>data flows within the grant"]
+  slow["SLOW OR SILENT<br/>the device keeps showing what it holds, labelled;<br/>typing still works; unsafe requests are refused"]
+  keep["STILL MAKING PROGRESS<br/>keep the connection"]
+  try["ROUTE CHANGED,<br/>OR NOTHING MOVES<br/>open one replacement<br/>beside the old one"]
+  win["ONE WINNER<br/>proves the machine, the grant<br/>and the history; inherits what is owed;<br/>the loser's late answers are discarded"]
+  gone["NOTHING RETURNS<br/>the daemon forgets the attachment<br/>when its lease ends; the Router's record<br/>and each request's fate are untouched"]
+  up --> slow
+  slow --> keep
+  slow --> try --> win
+  slow --> gone
+  keep -.-> up
+  win -.-> up
+  class up slot6
+  class slow,keep,try,win slot2
+  class gone slot5
+</script></ex-mermaid>
+<ex-markdown id="t-life" label="What is known"><script type="text/markdown">
+| Claim | Result | Where measured |
+|---|---|---|
+| After a 10 s outage | quinn's old connection was useful again after 10,967 ms; quiche with BBR v2 after 462 ms; a fresh connection after 100 ms, or 50 ms resumed | **Injected clock** (`transport-paths.html:665-672`, opened by me) |
+| A fresh connection is not always better | After a 100 ms drop the old one was back in 25 ms and a fresh one took 100. Behind someone else's full queue both waited the same 4 s. When the two ran against each other, the old one won 13 of 24 times | same |
+| The device's address changes | On the simulated change neither old connection recovered within 30 s without help; a fresh connection took 100 ms | same |
+| A page in flight across a hard change of address | quiche finished it in 0 of 24 runs; quinn in all 24. Asking again on a new stream of the same connection finished 12 of 12, by sending about the whole page again | Real sockets, simulated link; no public quiche call fixed it |
+| A replacement must inherit what is owed | Without it a doubled window sent 69,669 bytes against a limit of 65,536 | The composed journey |
+| The whole journey, with faults | 40 of 40 recovered; typically 0.7 to 1.3 s, worst 6.1 s. Only 8 of 40 met that trial's own timing goal | **Real client** and real QUIC with simulated faults and a stand-in machine |
+| A real phone changing network; what a phone's system does to a connection in the background | | **Not shown** |
+</script></ex-markdown>
+
+<h2 id="many">6 · One daemon, many devices; one device, many machines</h2>
+<ex-mermaid id="d-many" label="Left: two devices on one machine share that machine's way out. Right: one phone on two machines, whose connections share the phone's one thin link"><script type="text/plain">
+flowchart TB
+  subgraph left["ONE MACHINE, TWO DEVICES"]
+    direction TB
+    at1["attachment: the phone<br/>its own interest, grant, lease"]
+    at2["attachment: the laptop<br/>its own interest, grant, lease"]
+    eg["THE MACHINE'S WAY OUT<br/>one network queue, one CPU, one Router<br/>needs a bound, with room kept<br/>for what is on screen"]
+    at1 --> eg
+    at2 --> eg
+  end
+  subgraph right["ONE PHONE, TWO MACHINES"]
+    direction TB
+    ph["THE PHONE'S ARBITER<br/>knows what is on screen;<br/>splits one budget into grants"]
+    ma["machine A<br/>sends within its grant"]
+    mb["machine B<br/>sends within its grant"]
+    oth["OTHER TRAFFIC ON THE PHONE<br/>not ours; the arbiter cannot see it"]
+    ph --> ma
+    ph --> mb
+    ph -.- oth
+  end
+  class at1,at2 slot2
+  class eg slot5
+  class ph slot6
+  class ma,mb slot2
+  class oth slot4
+</script></ex-mermaid>
+<ex-markdown id="t-many" label="What the tests found. The first draft said one device 'cannot slow another'; that was wrong"><script type="text/markdown">
+| Case | Result | Where measured |
+|---|---|---|
+| Two devices, own attachment each, **separate routes** | The laptop's live text stayed at 30 ms (typical, slow end and worst) whatever the phone did: healthy, frozen, reading 3 MB, reconnecting | **Injected clock**, 240 paired runs (`evidence/.../two-devices-machine/FINDINGS.md:3`, opened by me) |
+| The same, but sharing **one network queue** on the machine | The laptop's slow end went from 45 ms to 140 to 445 ms while the phone read history | same. This is why the machine's way out needs its own bound |
+| Two devices sharing one allowance | The laptop's slow end rose to 120 to 220 ms | same |
+| One interest for the whole machine | Gave the laptop the right session first in 1 to 3 of 85 tries; per device, 86 of 86 | same |
+| What the daemon keeps for a slow device | A position and the newest live text: about 49 KB of tracked state. Queueing everything it missed: 3.8 MB | same; tracked state, not all memory |
+| A device silent for a while | With a 12 s lease, a phone back from a 10 s outage finished catching up on its old attachment in 6 of 20 runs; 17 of 20 at 20 s; 20 of 20 at 30 s, with one taking 32.6 s | same. These count complete replays on the old attachment; they are not a bound on delay. The lease decides what stays eligible |
+| **One phone, two machines, a clean link whose rate drops tenfold** | With grants from the phone a switch took 208 ms, typically 13 ms more than with the other machine absent. Each machine pacing itself: 682 ms. The phone granting a rate: 728 ms | Real sockets behind one simulated shaper, 9 runs, two quinn connections |
+| The price of those grants | Background history ran at 26% of the rate one machine alone gets | same; it failed that test's own floor of 50% |
+| One phone, two machines, a lossy link | 969 ms against 478 ms alone; nothing tested passed, not even an ideal scheduler in the middle | same, 6 runs. **No verdict** |
+| One client shown several machines | Without ids of its own per machine, a prompt reached the wrong machine | **Real client**, scratch adapter, three stand-in machines |
+</script></ex-markdown>
+
+<h2 id="transport">7 · The transport underneath: what was measured</h2>
+<p>Your question: does quiche with tokio-quiche and BBR v2 make the queuing work on Linux and on a Mac, and what do we have to add. The short answer today: in a probe, quiche chose by rank among the packets it could still build. On Linux the stock wrapper hands the kernel timed batches. On a Mac the pinned stock wrapper does not enforce quiche's release times; a loop of our own on raw quiche reduced the large groups in the tests. On the worse test link quiche did not finish history where quinn did, on both platforms, even when the largest group reaching the link was small. Why is not established.</p>
+<ex-mermaid id="d-wait" label="Two different sending paths, not one path with a different timer. Left: what stock tokio-quiche does on Linux. Right: what a daemon on a Mac would have to do itself"><script type="text/plain">
+flowchart TB
+  subgraph lin["LINUX · stock tokio-quiche"]
+    direction TB
+    a1["quiche says when the next packet may go"]
+    a2["the wrapper waits until that time is near,<br/>then builds a batch of packets"]
+    a3["hands the batch to the kernel early,<br/>stamped with its send time"]
+    a4["the kernel's fq queue can hold each until its time"]
+    a1 --> a2 --> a3 --> a4
+  end
+  subgraph macp["MAC · a loop of our own on raw quiche"]
+    direction TB
+    b1["quiche says when the next packet may go"]
+    b2["our loop waits: a kqueue timer in the same wait<br/>as the socket, incoming packets and commands"]
+    b3["aims to build the packet at its time, and sends it"]
+    b4["we also own: accepting devices, routing packets<br/>to connections, their deadlines, closing"]
+    b1 --> b2 --> b3
+    b3 -.- b4
+  end
+  class a1,a2,a3,a4 slot6
+  class b1,b2,b3 slot2
+  class b4 slot5
+</script></ex-mermaid>
+
+<h3 id="results-mac">7.1 · A daemon on this Mac</h3>
+<ex-mermaid id="c-history" label="History delivered after a 5 s outage on the phone link (256 KiB/s, 150 ms each way, 5% loss in bursts). Seconds, typical of five runs; lower is better. Real sockets, simulated link"><script type="text/plain">
+xychart-beta
+  title "Phone link: seconds to deliver 3 MB of history"
+  x-axis ["quinn", "quiche stock", "own: Tokio", "own: early", "own: window", "own: Mach"]
+  y-axis "seconds" 0 --> 45
+  bar "seconds" [23.6, 32.0, 41.1, 36.3, 37.3, 35.6]
+</script></ex-mermaid>
+<ex-mermaid id="c-worse" label="Share of runs that delivered all the history before each run's cut-off (120 s on the Mac, 125 s on Linux) on the worse link (128 KiB/s, 230 ms each way, 14% loss in bursts). On the Mac, quinn and stock quiche had ten runs and each loop of our own five. On Linux, quinn one run and stock quiche two"><script type="text/plain">
+xychart-beta
+  title "Worse link: percent of runs that finished history"
+  x-axis ["Mac quinn", "Mac stock", "own: Tokio", "own: early", "own: Mach", "Linux quinn", "Linux stock"]
+  y-axis "percent" 0 --> 100
+  bar "percent" [100, 60, 0, 20, 20, 100, 0]
+</script></ex-mermaid>
+<ex-mermaid id="c-clump" label="Largest group of packets measured within 1 ms where they enter the simulated link, on the phone link. Lower is smoother. The two right-hand bars are Linux"><script type="text/plain">
+xychart-beta
+  title "Largest clump in 1 ms (packets)"
+  x-axis ["Mac quinn", "Mac stock", "Mac own: Tokio", "Mac own: early", "Linux stock", "Linux no pacing"]
+  y-axis "packets" 0 --> 60
+  bar "packets" [35, 52, 4, 10, 9, 51]
+</script></ex-mermaid>
+<ex-markdown id="t-mac" label="The Mac numbers behind the charts, and the other things measured in the same runs"><script type="text/markdown">
+| Arrangement | Phone: history | Worse: finished | Largest clump | Refused by the link's queue (phone) | Phone: first fresh text after a switch / live text's slow end |
+|---|---|---|---|---|---|
+| quinn with our scheduler | 23.6 s | 10 of 10 | 35 | 116 | 330 ms / 878 ms |
+| quiche, stock tokio-quiche (does not wait on a Mac) | 32.0 s | 6 of 10 | 52 | 21 | 251 ms / 748 ms |
+| quiche, our loop, Tokio's timer | 41.1 s | 0 of 5 | 4 | 0 | |
+| quiche, our loop, waking early | 36.3 s | 1 of 5 | 10 | 0 | |
+| quiche, our loop, sending inside quiche's 1 to 5 ms window | 37.3 s | 0 of 5 | 14 | 0 | |
+| quiche, our loop, Mach wait | 35.6 s | 1 of 5 | | 0 | |
+</script></ex-markdown>
+<p>Recomputed by me from the raw rows, and again by the design partner. The phone-link figures are from one block of five runs each, except Mach wait, which is from a second block; the worse-link counts for quinn and stock quiche add both blocks. Clumps are counted where packets enter the simulated link; 52 is the phone link's peak. None of these runs met the test's own standard for comparing times, so read the finished counts as solid and the seconds as descriptive. </p>
+<p>A third block, finished at 16:03 and recomputed by me, added a loop on a kqueue timer and repeated the others. Worse link: quinn 5 of 5, stock quiche 3 of 5, our loop waking early 1 of 5, our loop on kqueue 1 of 5. Phone link: 23.7 s, 31.9 s, 34.9 s and 35.3 s. The kqueue loop used about half the CPU of the wake-early loop or less and served incoming packets sooner; it did not deliver history sooner. At the slow end both loops sent late by about the same amount: about 23 ms on the phone link and 170 to 172 ms on the worse link. Switching to kqueue did not improve that in this block, and the runs do not isolate its cause.</p>
+<ex-mermaid id="c-timer" label="How exact each kind of wait is on this Mac, with four busy tasks beside it. Asked for a wake every 5 ms; percent of the asked rate that was kept. Timers only, no QUIC"><script type="text/plain">
+xychart-beta
+  title "Share of a 5 ms rate kept (percent)"
+  x-axis ["Tokio own", "Tokio shared", "sleep", "Mach wait", "dispatch", "kqueue", "Tokio spin"]
+  y-axis "percent" 0 --> 100
+  bar "percent" [70.5, 83.3, 83.8, 83.5, 99.4, 99.6, 99.9]
+</script></ex-mermaid>
+<p>With every core busy the same order holds: kqueue 97.7%, strict dispatch 96.2%, spinning 99.1% at about 5% of a core where kqueue used 0.1%. So a kqueue timer is the wait to build on for a Mac. An iPhone is not shown: its timers and power rules were not measured.</p>
+
+<h3 id="results-linux">7.2 · A daemon on Linux (Fly)</h3>
+<ex-markdown id="t-linux" label="Two separate runs, each on its own Fly VM, kernel 6.12, one run per cell, everything inside the VM over loopback. Run by me at 15:13 and 15:23 on 5 December; both apps are destroyed"><script type="text/markdown">
+| Question | Result |
+|---|---|
+| Does stock tokio-quiche give the kernel a send time | Yes. On the phone link 1,876 of 4,630 sends carried one, and at least 236 of those were batches of several packets. With pacing off, none |
+| Does that remove the clumps | Phone link: largest clump 9 packets with pacing on, 51 with it off. Worse link: 4 to 6 with pacing on, 57 with it off |
+| Is it the kernel's queue that does it | Not established. With pacing on and the kernel's queue of the wrong kind, the largest clump was 15, so in this run small clumps did not need the queue. The wrapper holding packets back until their time is near would explain that; one run cannot separate the two |
+| Phone link: is history delivered faster with pacing | Not estimated: 37.3 s with pacing, 35.2 s without, one run each. The same seed on the Mac took 31.9 s and 40.4 s in two runs |
+| **Worse link: does quiche finish with pacing on** | **No, in 2 of 2 runs before the cut-off** (125 s). The largest group measured in 1 ms where packets enter the link was 4 to 6. The receiver's last samples showed 3.3 and 3.6 MB, live text included, of about 3.7 MB. With pacing off: also no. The shares lost at the link were similar; with pacing on, 0.13 MB more of the bulk had arrived by the last sample on the shared seed |
+| **quinn on the same VM** | Finished the worse link in 54.4 s (56 to 57 s on the Mac) and the phone link in 24.1 s (23 to 24 s on the Mac) |
+| A real network interface, two machines | **Not shown** |
+| Can a daemon tell at start which path it has | Three of the four conditions directly. The queue's kind only by asking the kernel's routing interface for the route in use, and it must ask again if the route changes. **Source**, the design partner's reading; not built |
+</script></ex-markdown>
+
+<h3 id="results-why">7.3 · Why quiche trails quinn on bad links: not known</h3>
+<p>This subsection is as it stood at 17:33. The rounds run after it, including the control a reviewer asked for, are in <a href="#results-evening">7.4</a>; they show how the cut-off affects the new Mac rows; they do not reclassify the earlier misses below. The earlier Fly cut-off was 125 s.</p>
+<ex-markdown id="t-why" label="What points away from pacing. None of these runs was built to find the cause"><script type="text/markdown">
+| Observation | Where |
+|---|---|
+| On Linux with pacing on, the largest group measured in 1 ms where packets enter the link was 4 to 6, and quiche still did not finish the worse link; quinn beside it did | 7.2 |
+| Four loops of our own with different waits all trailed quinn. None of them woke on time at the slow end, so this does not clear timing | 7.1 |
+| On Linux, pacing on and off had similar shares lost at the link; pacing on had delivered 0.13 MB more by the last sample, and neither finished | 7.2, one seed |
+| Removing the shared hand-over limit (the per-stream limits stayed) did not make that seed finish; quiche with Cubic delivered less still | One seed, the helper's controls; I checked the finished counts only |
+| The BBR v2 arms' own estimates of their delivery rate sat at 31 to 47 KB/s on a link shaped to 128 KiB/s | same; not rechecked by me |
+| In the 4 December runs, quinn's BBR with no budget sent 7.3 MB to deliver 3 MB and made live text 2.5 s late; quiche's BBR v2 kept live text's slow end at 1.4 s where quinn's was 4.5 s | `transport-paths.html:525-535`, opened by me |
+</script></ex-markdown>
+<p><strong>A guess, attacked by the design partner and kept as a guess:</strong> part of the difference is how quiche's BBR v2 responds to loss. It has a gate at about 1.5% of what was in flight, which also needs enough loss events and a valid sample before it acts, and it lowers its bounds on loss in other ways as well; what part any of that plays here is unknown (<code>quiche/src/recovery/gcongestion/bbr2.rs:147</code> and <code>:336</code>, opened by me), and these links lose 5% and 14% for reasons that are not congestion. The partner's cautions stand: the stock wrapper and our own loop share BBR v2 and still differ from each other, quinn's BBR also reacts to loss, and quinn differs from quiche in more than its controller. One control would decide the narrow claim: the same quiche run twice, changing only that threshold, with proof that the threshold was what engaged. The setting exists only behind a hidden, experimental switch (<code>quiche/src/lib.rs:1140-1151</code>, opened by me) that tokio-quiche does not pass on. It is a diagnostic only, not an option for the design. And small clumps not being enough does not clear pacing, recovery or our hand-over limits as parts of the cause.</p>
+<p><strong>The diagnostic, run from 16:06.</strong> In a same-binary diagnostic on our kqueue loop, one run per arm and seed, the default threshold finished 0 of 2 worse-link cells; making the high-loss gate insensitive finished 2 of 2 (53.1 and 56.0 s), against quinn's 56.5 and 56.3 s. quiche's largest groups measured in 1 ms where packets enter the link were 4 to 6 packets, and the link's queue refused nothing. quinn still reached first fresh text sooner on both seeds. The result warrants a repeat; by the rule written down before the run the verdict is inconclusive, because quiche does not record the per-round figures that would show the gate was what acted. It does not establish the cause of the gap on lossy links or rule out queuing or pacing. The hidden switch is diagnostic only, and other reactions to loss stayed active.</p>
+<p><strong>The phone link in the same campaign.</strong> On phone seed 2002, the kqueue loop with the default threshold and a shared hand-over limit of 256 KiB finished history in 24.8 s; the earlier run under 64 KiB took 36.4 s, and quinn beside the later run took 25.6 s. Live text's slow end was 720 ms at 256 KiB against 661 ms in the earlier run. The shared limit was reached in the earlier run and not in the later one. These are single runs that did not meet the standard for comparing times, from different blocks, builds, logging settings and machine loads; they are a reason to sweep the limit, not a measure of what it costs.</p>
+<p><strong>The repeat and the sweep, finished 17:33.</strong> One build, three seeds on each link; no run met the standard for comparing times, so the times describe and do not rank. On the worse link at a 256 KiB limit, in alternating order, the insensitive gate finished 6 of 6 runs (48 to 59 s) and the default finished 1 of 6. That repeats the outcome; it still does not show the gate was what acted, and the hidden switch remains a diagnostic. On the phone link, a 256 KiB limit beat 64 KiB for history on all three seeds (26 to 28 s against 34 to 49 s; quinn 23 to 24 s), and live text's slow end was worse on all three (by 76 ms at the median). With our loop, the first fresh text after a switch arrived later than with the stock wrapper or quinn at every limit on every seed: 451 to 864 ms against 267 to 328 and 270 to 326 ms. On the worse link at the default gate, widening or removing the limit did not raise the count of finished runs (2, 1, 0 and 1 of 3 at 64, 128, 256 KiB and off); that is not evidence the limit has no effect there. Recomputed by me from the raw rows; my reading was checked by the partner (round 23).</p>
+
+<h3 id="results-evening">7.4 · The evening rounds: the driver control, its repeat, and the controller question</h3>
+<ex-mermaid id="c-evening" label="History delivered after the outage on the worse link (128 KiB/s, 230 ms each way, 14% loss in bursts), in seconds; the middle of three new seeds, with the cut-off raised to 240 s. Lower is better. Every arm finished all three. Left to right: quinn with its BBR; the stock quiche wrapper at a 256 KiB limit; then our own loop on raw quiche five ways: not waiting, with quiche's public relaxed loss detection on; not waiting; waiting for release times; waiting, but allowing one send attempt after a receive or a timeout; waiting only beyond the wrapper's horizon. A busy Mac; these times describe and do not rank"><script type="text/plain">
+xychart-beta
+  title "Worse link, round 17: seconds to deliver all history"
+  x-axis ["quinn", "stock", "relaxed", "no wait", "waits", "one out", "horizon"]
+  y-axis "seconds" 0 --> 140
+  bar "seconds" [57.5, 83.8, 86.8, 111.0, 121.9, 127.8, 130.6]
+</script></ex-mermaid>
+<ex-markdown id="t-evening" label="Two rounds side by side. They used different seeds and different cut-offs, so read across a row with care. Three seeds each; per-seed values. 'Own loop' is our kqueue loop on raw quiche at a 256 KiB shared limit"><script type="text/markdown">
+| Measure | Arm | Round 16 (120 s cut-off; phone seeds 2002, 2012, 2022; worse 2003, 2013, 2023) | Round 17 (120 s cut-off on the phone link, 240 s on the worse; phone seeds 3102, 3112, 3122; worse 3103, 3113, 3123) |
+|---|---|---|---|
+| **Worse link, history, s** | quinn, its BBR | 57.4, 56.9, 55.2 | 58.8, 55.8, 57.5 |
+| | quiche stock wrapper | 69.3, 102.5, 68.6 (at 64 KiB) | 83.8, 75.0, 97.2 (matched at 256 KiB) |
+| | own loop, not waiting for release times | 62.2, 74.1, 70.1 | 111.0, 81.7, 129.3 |
+| | own loop, waiting | not finished, 104.8, not finished | 121.9, 78.2, 164.2 |
+| **Worse link, first fresh text, ms** | quinn | 792, 764, 720 | 2173, 756, 737 |
+| | quiche stock wrapper | 498, 518, 519 | 477, 535, 548 |
+| | own loop, not waiting | 485, 553, 1418 | 1097, 520, 1011 |
+| | own loop, waiting | 1103, 1109, 1082 | 1033, 1271, 2567 |
+| **Worse link, live text's slow end, ms** | quinn | 2243, 2188, 1868 | 1964, 1662, 1438 |
+| | quiche stock wrapper | 1605, 1612, 2267 | 1655, 1631, 1445 |
+| | own loop, not waiting | 1863, 1527, 1920 | 2404, 1455, 2140 |
+| | own loop, waiting | 1479, 1184, 1456 | 1608, 1493, 2367 |
+| **Phone link, history, s** | quinn | 24.3, 22.6, 23.4 | 22.7, 24.4, 23.2 |
+| | own loop, not waiting | 23.5, 25.1, 29.3 | 26.4, 24.2, 24.9 |
+| | own loop, waiting | 27.4, 25.8, 27.5 | 27.5, 25.9, 25.8 |
+| **Phone link, first fresh text, ms** | quinn | 321, 324, 294 | 299, 333, 326 |
+| | own loop, not waiting | 264, 252, 278 | 260, 305, 312 |
+| | own loop, waiting | 492, 800, 803 | 471, 494, 447 |
+</script></ex-markdown>
+<p><strong>What the two rounds say together.</strong> A reviewer's note you brought asked for one control above all: the same loop on raw quiche, with quiche's pacing left on, but the loop not waiting for quiche's release times. In round 16 that control finished the worse link 3 of 3 where the waiting loop finished 1 of 3. In round 17, on new seeds, the large gain did not repeat: both finished 3 of 3 inside the longer cut-off, and not waiting was faster on two seeds of three. What held in both rounds is that not waiting brings the first fresh text on the phone link down to quinn's range or below it. With the longer cut-off all 18 worse-link quiche runs finished, and some of them finished after the shorter deadline. The earlier misses were not rerun with the deadline extended, so this does not reclassify them. quinn with its BBR finished 9 of 9 worse-link runs across rounds 14, 16 and 17 in 54.7 to 61.4 s, ahead of every quiche arm on default settings on the same seeds. The stock wrapper was matched to our own loop at 256 KiB, not to quinn: quinn's arm is given the link's rate as a hint and sizes its own send window from it, and is not held to a 64 KiB shared limit. The stock wrapper was the fastest quiche arm for history on all three new worse-link seeds and showed first fresh text before quinn on all three; the relaxed-loss arm reached first fresh text before the stock wrapper on two. No run in either round met the standard for comparing times.</p>
+<p><strong>Inside the loop.</strong> In round 16 the wake overruns were small beside the planned release waits (at most 0.33 ms at the slow end of any run), and quiche's recovery timeouts ran at most 12 ms late. Two diagnostic arms in round 17 did not recover the rate: one allows a single send attempt after a receive or a timeout, which is not a guaranteed ACK or probe; the other waits only beyond an approximation of the stock wrapper's horizon. Neither isolates ACKs or probes, so the idea that the wait hurts by holding them is neither shown nor ruled out. quiche's public relaxed loss detection helped history on two seeds and hurt on one.</p>
+<p><strong>The ACK check your note put first.</strong> From the packet logs of 30 earlier runs: in the worse-link pair of default and insensitive gate, the device took 1.27 ms at the slow end from processing a packet to building its ACK, in both arms. There is no wire timing, so this does not show the ACKs reached the daemon promptly. The daemon's own figure from receiving a packet to building its ACK was 36 ms against 6 ms: our waiting loop can hold its ACK-only packets. quinn skips its pacing check for a pure ACK, but a probe showed it holding an ACK when its window was full and data was queued.</p>
+<p><strong>The controller under quinn.</strong> The history reference runs used quinn's BBR, which its source marks experimental (<code>quinn-proto-0.11.19/src/congestion/bbr/mod.rs:19</code>, opened by me); quinn's default is Cubic (<code>config/transport.rs:400</code>). On the spare Mac, in a different fixture and under heavy load from other work (5 of 36 runs qualified for timing, all on the phone link), quinn with Cubic finished history in 15 of 18 phone runs and 0 of 18 worse-link runs. That is a warning about completion, not a ranking of controllers. The same-fixture comparison is round 18, below. quinn's pacer is a token bucket with a byte capacity of at least ten MTUs; that is not a minimum burst (<code>connection/pacing.rs:86-152</code>, opened by me). In rounds 14, 16 and 17 on the Mac, the largest group per run entering the link in 1 ms while history and live text mixed was 20 to 42 packets for quinn and 2 to 8 for quiche.</p>
+<p><strong>Round 18: the same fixture, three controllers under quinn, six seeds a link.</strong> On this Mac, with a 240 s cut-off on the worse link, quinn with BBR, quinn with Cubic and stock quiche at 256 KiB each finished 6 of 6 histories; quinn with NewReno finished 3 of 6. Worse-link history medians were 53, 148 and 80 s for BBR, Cubic and stock quiche. quinn kept the same scheduler, which is told the link's rate, and used each controller's default settings, which also differ in starting window (240,000 against 12,000 bytes); stock quiche used different admission. Within quinn, Cubic took 2.05 times BBR's paired median history time on the phone link and 2.75 times on the worse link; its first fresh text was later on 12 of 12 seeds and its live text's slow end on 10 of 12. That is the effect of a controller and its settings, not the whole explanation of the gap between the libraries. Stock quiche against quinn with BBR: phone history medians 25.0 and 24.6 s, and first fresh text earlier with stock quiche on 6 of 6 phone seeds; on the worse link, first fresh medians 529 and 947 ms and stock quiche's live slow end lower on 5 of 6 seeds, but its history took 74 to 126 s against 51 to 55 s. Stock quiche against quinn with Cubic: ahead on history on 12 of 12 seeds, on first fresh text on 11 of 12 and on live slow end on 11 of 12. Cubic finished no worse-link history within 120 s of the link's return; that weighs against it only if 120 s is the bar. None of the 48 runs qualified for timing. Round 18 held the rate hint fixed; what the hint is worth is a separate control (round 19).</p>
+<p><strong>Round 19: the rate hint.</strong> Round 19 changed where quinn's application scheduler gets the link's rate: told, as in every earlier round, or measured from the device's receive reports. Measured-rate BBR finished every history. Its medians fell from 24.5 to 21.1 s on the phone link and from 56 to 42 s on the worse link, and one worse-link seed took longer. The told rate had the lower live slow end and fewer relay drops on all 12 pairs: on the worse link the slow end was 1.7 s told against 3.8 s measured. The worse-link median relay drop count was zero with the told rate and about 1,214 with the measured rate. First fresh text was earlier with the told rate on 6 of 6 phone seeds and 4 of 6 worse-link seeds. Told half the rate, history slowed and the median live slow end fell; told double, history sped up and the slow end rose. The measured rate's median was 1.89 and 1.93 times the two links' shaped rates, so the estimate overshoots; changing the rate moves the send window and the history share together. Stock quiche at 256 KiB had lower medians for first fresh text and live slow end than measured-rate BBR on both links; measured-rate BBR finished history sooner on all 12 seeds. A more conservative estimator or a separate cap on bulk work could keep more of the interaction result; both need a paired check. None of the 54 runs qualified for timing.</p>
+<p><strong>Linux run 3 on Fly.</strong> The run used shaped loopback on two VMs, with four paired seeds on the worse link and a 240 s limit. Stock quiche at 256 KiB, quinn with BBR and quinn with Cubic each finished 4 of 4. Their median history times were 110, 55 and 145 s, and their median first fresh text 1.51, 0.76 and 2.16 s. Stock quiche met the earlier 125 s checkpoint on two seeds; the other two had no complete piece at that point. Stock quiche took longer for history than on the Mac on every one of the same seeds. quinn with BBR reached first fresh text earlier on three of four seeds here; on the same seeds on the Mac the two split, two each. Stock quiche reached history and first fresh text before quinn with Cubic on every seed. Live text's slow end clustered at 1.9 to 2.1 s at the median for all three. quinn was told the link's rate; the measured-rate control has run only on the Mac. The cause of the difference between platforms is open. No pair of cells passed the timer check together.</p>
+
+<h3 id="if-quinn">7.5 · If the link is quinn: who decides what goes first</h3>
+<ex-mermaid id="d-quinn" label="Proposed, and not yet built or measured as a whole. Green: ours. Blue: quinn's. The daemon decides what is admitted; quinn orders only what it has been handed"><script type="text/plain">
+flowchart TB
+  dev["THE DEVICE<br/>says what is on screen<br/>and grants bytes"]
+  ctl["OUR CONTROLLER IN THE DAEMON<br/>maps sessions to lanes;<br/>stops admitting work that was demoted;<br/>keeps room for control, repair<br/>and the session in focus"]
+  qn["QUINN, ONE CONNECTION<br/>ranks the streams it was handed,<br/>takes turns within a rank;<br/>pacing, loss recovery"]
+  net["THE LINK"]
+  dev -->|"focus, grants"| ctl
+  ctl -->|"a bounded amount"| qn
+  qn --> net
+  class dev,ctl slot6
+  class qn,net slot1
+</script></ex-mermaid>
+<ex-markdown id="t-quinn" label="What quinn does and does not do for priority, and what stays ours. Probe results are byte order on an injected clock with no network, by the quinn partner; source lines opened by me"><script type="text/markdown">
+| | What was found | Where |
+|---|---|---|
+| **Ranks** | Strict: a higher rank goes first. With fairness on, pending streams of equal rank take turns; an entry already queued can keep an old rank. No weights, so background work can starve unless we ration it | `quinn-proto-0.11.19/src/connection/streams/mod.rs:387-470` |
+| **Raising a stream that already has data queued** | Did nothing in the probe: the same 96 KiB of other work went first. The queued entry keeps its old rank until the stream is next serviced | probe; `streams/mod.rs:288-290, 419-431`, `state.rs:613-653` |
+| **Lowering the stream that is in the way** | Let the next stream through after about 1.4 KiB in this probe | probe |
+| **A fresh stream given its rank before its first write** | Went first with fairness on. That is byte order, not delay: in the measured focus cells it was later than the existing stream on all three phone seeds, and in an earlier churn test a fresh stream plus a reset of the old one lost 16 of 20. An option to test, not a win | probe; quinn partner's matrix; `urgent-and-focus/FINDINGS.md` |
+| **Turning fairness off** | 47,728 bytes of work already selected went ahead of the fresh stream in the probe. Keep fairness on | probe; `state.rs:644-653` |
+| **Datagrams** | Can take space before application stream data, including our reliable control stream, whatever the ranks; QUIC's own ACKs follow separate rules. A preview in datagrams must be capped | `connection/mod.rs:3350` before `:3406` |
+| **Room in the send window** | A full 65,536-byte send window blocked a 128-byte write at every tested rank until an ACK arrived; with room kept free it was admitted at once. Rank cannot create capacity, so kept-free room is a separate control from rank | probe on an injected clock, not wire delay |
+| **Fairness is per stream, not per session** | At equal rank the turns went to streams: a session with ten streams got 20 of the first 58 frames while a session with one stream got two. Keep fairness on, and bound admission per session if every session must make progress | probe on an injected clock, not wire delay |
+| **Across connections** | quinn orders within one connection. Two devices on one daemon, or two machines to one device (section 6), are ours | section 6 |
+| **Ours, whatever the library** | The device's grants and the credit loop (5.2), staging by bytes, the lease and the replacement connection (5.3). quinn's acknowledgement frees its own buffer; it does not repay our credit | section 5 |
+</script></ex-markdown>
+<p><strong>The socket cells (quinn partner, round 3, spare Mac, quinn with BBR).</strong> With two devices sharing one queue out of the daemon, one device's catch-up pushed the other's first fresh text from about 70 to about 237 ms, with 196 to 200 drops a run. A daemon-wide limit on history removed the recorded drops and put first fresh text back near the solo figure; the live slow end after the switch stayed above solo (51 against 42 ms at the median) and history took 4.72 against 3.64 s. With 20 sessions, a cap per session plus rotation brought the service ratio from about 10 to 1 down to about 1 to 1 at a similar delivered volume; the two were tested together. In a fast A, B, A, C sequence all 24 switches applied in order, and 3 of 18 intermediate ones delivered their own fresh text before the next click: applying a switch is not showing it. The fixture measured receipt, not paint. None of the 31 cells qualified for timing, and the limit and cap values are fixture values, not settings.</p>
+<p>The design partner's line, which I share after it corrected mine: give quinn real ranks and keep the daemon in charge of admission. The second reviewer's note you brought proposes the same shape, with a rank per kind of stream and a small controller that knows about sessions. Its scheme of changing ranks on a focus switch cannot promise that the newly focused session jumps the queue, for the reason in the second row; the controller has to stop admitting the demoted work and keep headroom. The quinn reference in rounds 16 and 17 is narrower than this drawing: a single writer per connection that writes in 4 KiB pieces, is told the link's rate, and sizes quinn's send window from it, with no credit ledger; the later focus cells used a different fixture. Round 19 compared this rate hint with an estimate from the device's receive reports (7.4). Not claimed here: re-ranking at once, isolation between devices, a bound on queue or wire time, or readiness on a Mac, Fly or an iPhone. One measurement to add before any promise about switching: the time from the click to the daemon applying the new focus, separately from the time to the first fresh text; in the quinn partner's cells the focus message itself took seconds to arrive.</p>
+<p><strong>noq.</strong> At your request a third partner looked at noq: it is the iroh authors' hard fork of quinn, published separately (1.6.0), with a BBR v3, pacing driven by the controller, and several paths on one connection. A second path was validated on loopback with no iroh services. In signed repeats on the worse link, noq with BBR v3 finished 1 of 2 histories by 120 s against 2 of 2 for quinn with its BBR; both finished 2 of 2 by 240 s, with no run that qualified for timing and no proven gain in fresh text. In a separate loopback test where one path was cut, which passed its timer check but whose quinn-built relay failed the signing check, noq's multipath delivered no fresh text during the blackout; quinn's reconnect was told the cut time and the other route. The partner's position is that noq is a candidate for a later hardening step where an alternate route is already known, not for M3 and not an answer to "no route". Whether a library that is itself a fork fits your rule against forks is yours to say.</p>
+
+<h2 id="rules">8 · The rules</h2>
+<ex-markdown id="t-existing" label="The six rules the Gateway project already has, and where each lives in this design. None is dropped"><script type="text/markdown">
+| Existing rule | Where it lives now |
+|---|---|
+| R1 · The TUI reads only the shapes the Router publishes, through a generated client | Between the Router, the daemon, the copy and the adapter. OpenCode's local protocol is a different contract, on the adapter's other side |
+| R2 · The daemon carries a live watch from the session's Router, admitted, with one end-of-history marker | The watch, in 5.1 |
+| R3 · Every item becomes the OpenCode screen's own parts | The adapter. Tool rows were seen through a scratch adapter; full tool detail through the real path is not shown |
+| R4 · A tool's own input is never changed | The adapter and the generated client |
+| R5 · Items pass the gateway and daemon unchanged and whole, one per frame | The link. A frame may cross many packets, and its bytes are staged before it is whole (5.2); nothing partial reaches the copy |
+| R6 · Closing is clean, and a lost connection says so | The watch, in 5.1, and the labels in section 3. Keeping the local feed open is not the same as cancelling upstream; both are needed |
+</script></ex-markdown>
+<ex-markdown id="t-rules" label="New rules proposed. Each has a check that fails when the rule is deliberately broken"><script type="text/markdown">
+| # | Rule | A check that can fail | Shown so far |
+|---|---|---|---|
+| L1 | Among what the daemon may send a device: control and repair first, then what is on screen, then visible, then background. A change of view reorders eligible work at the daemon's admission; quinn's queued entries may keep their earlier ranks | Change the view with competing lanes waiting and compare the next admission before and after. With the order left unchanged the old lane must be admitted next | The first-packet probe covers the library's ordering. The next admission is to be proven separately. Not as a delay a person sees |
+| L2 | Only the device says what it views, with a revision; only its latest authorised revision counts | Send 1, 2, then a late 1; replay an old report after a reconnect. Without the revision check it must go wrong | Two devices each got their own, 86 of 86. The revision case separately, in the composed journey |
+| L3 | Devices keep separate state on a machine, and the machine's way out has a bound with room kept for what is on screen | Freeze one device on a large history through the same network queue. With merged credit or no reserve the other's delay bound must fail | Separate state: yes, 30 ms. The bound: **not shown**; the counterexample is 140 to 445 ms |
+| L4 | One device splits one budget across its machines | The same switch with and without the other machine; with no shared budget it must degrade under load | Clean link: the delay passes and the background rate fails. Lossy link: no verdict |
+| L5 | Credit is in bytes, spent at hand-over and paid back only by bytes the device staged; an item larger than the credit still gets through; control has capacity reserved for it, which is not a guarantee of delivery | A 384 KiB item against a 64 KiB credit. Paying back on a network acknowledgement must overrun the bound | Bounded in test fixtures; the large item is **not shown** |
+| L6 | On each platform packets leave within a stated margin of the times the library asks for | Record the asked time, the hand-over and the arrival. A loop that does not wait must fail the margin | Large clumps shrank in the conditions tested, with our loop on a Mac and with the stock wrapper on Linux. Whether packets met their times was not measured, and no margin has been set |
+| L7 | The sending path is chosen for the route in use from what is shown to work there, and chosen again when the route changes; unknown counts as no | Remove each condition in turn, and change the route under a live socket | **Not shown** |
+| L8 | A replacement connection continues the same attachment: one credit ledger, one publisher, late answers from the loser discarded. The old one is kept while it makes progress | Both possible winners, a late old page, a wrong history, a repeated request. Without the guards each must go wrong | Shown in the composed journey; three guards each necessary |
+| L9 | A daemon admits a device only when authenticated and allowed by Central's grant, discloses nothing on refusal, and bounds work before admission | A withdrawn grant on a healthy link; a flood of handshakes | **Not shown** |
+| A1 | The adapter's local feed never drops because the far link did | Drop the far link and, separately, the local feed. After a local reconnect a short re-read must lose rows where a full one does not | Real client, scratch adapter |
+| A2 | The reads of one screen are answered from one cut, and later events are released once, in order, after the client has applied the page | Release a held event early; the screen must differ | Real client, scratch adapter; no real Router |
+| A3 | The screen says held, stale or unknown when true, and unsafe requests are refused by the adapter itself | Queue a key press while a permission changes; remove the refusal and it must reach the machine | Real client for labels and some guards |
+| C1 | The copy holds verified coverage and never invents an end of history | Hand the client a short page as if complete; it must shrink | Real client: 20 rows shrank to 6 |
+</script></ex-markdown>
+
+<h2 id="decisions">9 · What is yours to decide</h2>
+<ex-mermaid id="d-choice" label="The large choice is which library carries the link, by which end is sending and on which platform. The contract in section 5 is the same for all of them"><script type="text/plain">
+flowchart LR
+  q["THE LIBRARY<br/>UNDER THE LINK"]
+  a["(a) QUICHE, STOCK WRAPPER EVERYWHERE<br/>least code of ours; the strongest evidence for<br/>sending what is wanted first<br/>large clumps on a Mac daemon; on Linux, pacing depends on the route<br/>at 256 KiB it finished 4 of 4 worse-link histories on Fly loopback under 240 s,<br/>and reached first fresh text before quinn with BBR on one of four seeds"]
+  b["(b) QUICHE, OUR OWN LOOP EVERYWHERE<br/>small clumps; we own accepting, routing, deadlines, closing<br/>Mac waiting arm, round 17: 78 to 164 s on the worse link<br/>where quinn took 56 to 59 s"]
+  c["(c) QUICHE, SPLIT<br/>stock on Linux and on devices;<br/>our own loop only for a Mac daemon<br/>the least code of ours that still spaces packets"]
+  d["(d) QUINN, WITH OUR ADMISSION AND GRANTS<br/>finished history in every reference run, on both platforms;<br/>experimental BBR led worse-link history on the Mac, and on Fly on all four seeds<br/>(first fresh text on three), with the link's rate told;<br/>default Cubic also finished under the longer cut-off;<br/>neither controller is chosen for shipping<br/>weaker evidence for exact ordering;<br/>one outage schedule stalled it for about 10 s"]
+  q --> a
+  q --> b
+  q --> c
+  q --> d
+  class q slot4
+  class a,b,c,d slot2
+</script></ex-mermaid>
+<ex-markdown id="t-positions" label="Where the two of us stand on the large choice"><script type="text/markdown">
+| | Position | Why | What would change it |
+|---|---|---|---|
+| **The design partner** | (d) provisionally: quinn with its experimental BBR stays the provisional transport. Stock quiche at a 256 KiB limit is the comparator for interaction on the Mac and a viable candidate for completion on Linux. A choice of what to test next, not of what to ship | On Fly, quinn with BBR led history and usually reached first fresh text sooner; stock quiche completed all four histories. On the Mac, stock quiche had the earlier first fresh text at the median and the shorter live slow end; with the rate measured, not told, quinn's live text got worse (7.4) | Stock quiche at 256 KiB meeting the agreed targets for paint, live slow end and history in qualified pairs on the real path |
+| **Me** | Keep quinn with BBR as the reference, and carry stock quiche at 256 KiB into the comparison on the agreed path | The same evidence. The bar you agreed was: live text and switching as good as quinn's, and history finishing on both test links. At 256 KiB, stock quiche finished the worse-link histories in round 18 on the Mac and in run 3 on Fly under 240 seconds. quinn with BBR finished sooner on those seeds. No paired timing comparison qualified. Fly run 3 tested the worse link only, and the worse link is my invention, not a day you named | The same |
+| **Both** | M3 proves one implementation on the agreed path. The choice for harsher paths can wait | The contract in section 5 does not name a library, so the choice can change later without touching the adapter or the copy | |
+</script></ex-markdown>
+<ex-markdown id="t-decisions" label="The other open decisions"><script type="text/markdown">
+| Decision | Options | Waiting for |
+|---|---|---|
+| **The bar** | Which paths must work (machines, devices, networks), and the delays behind N1 to N4 | You. Until then the test links are my guesses at a bad day |
+| **An item bigger than the credit** | Stage by bytes, as proposed in 5.2: costs bounded memory per stream, and a stalled partial frame must be dropped and fetched again. Or reserve room for one whole frame at a time: simpler, fewer pages at once. Or lower D22's limit: cuts content, and a smaller limit is still not automatically under the credit | You, since D22 is yours |
+| **How long a silent device is kept** | With a 12 s lease, replay on the old attachment completed in 6 of 20 runs after a 10 s outage; with 30 s, in 20 of 20. A longer lease also keeps a dead device's state longer | Real conditions |
+| **No direct route** | Say so plainly, or design a relay | You |
+| **What to do about quiche's loss gate** | The outcome repeated (6 of 6 against 1 of 6 under a 120 s cut-off). The driver control and the public relaxed loss detection have now run (7.4): neither settles it. Ask upstream for the gate's missing records and for supported guidance. Do not depend on the hidden gate | The partner and I agree. It does not block M3 |
+| **The controller under quinn** | quinn's experimental BBR or its default Cubic. noq with its BBR v3 is a separate library option | Use experimental BBR as quinn's test reference. Round 19 exposed a trade between live text and history in admission. Compare a bounded measured-rate admission, and confirm on the agreed path before choosing a shipping controller. A controller of our own behind quinn's public hook is possible without a fork, and the partner would not take that on as the default |
+| **noq** | Leave it out; or screen it once on one path after the quinn controller run; or carry it as a candidate for a hardening step with known alternate routes | You: whether an upstream-maintained hard fork fits "no forks". The partner: hardening, not M3 |
+| **The size of the shared hand-over limit** | 64 KiB as tested, or larger. The sweep ran: on the phone link a wider limit sped history up and made live text's slow end worse; it did not rescue the worse link at the default gate | Test a wider limit against stated targets for live text and first fresh text. Do not raise it everywhere |
+| **Live text in datagrams** | Not needed in the ordinary cases compared; after an outage the slow ends differed. A later step | Can wait |
+</script></ex-markdown>
+
+<h2 id="untested">10 · What has not been shown</h2>
+<ex-markdown id="t-untested" label="Named so it is not mistaken for done"><script type="text/markdown">
+| Not shown | Why it matters |
+|---|---|
+| The real Router, Central, or a real phone anywhere in the path | Every link result is from test endpoints |
+| The adapter, the copy and the gateway joined to a real Router | Each was tested apart, or against stand-ins |
+| A daemon accepting many devices on one listener, under load | "Many" has meant two, on separate simulated routes |
+| quiche or quinn on Linux through a real network interface, between two machines | The Linux runs are inside one VM, one or two runs per cell |
+| An iPhone build; timers, power and background behaviour on an iPhone | A device is an iPhone |
+| A real change of network | Only simulated |
+| The whole journey with two machines on one phone | The two seams were tested separately |
+| A withdrawn grant on a healthy link | Rule L9 |
+| Why quiche is slower on lossy links | 7.3 is a guess |
+</script></ex-markdown>
+
+<h2 id="records">11 · What this would change in the typed records, after your review</h2>
+<p>Nothing is changed now. If you accept this: R1 to R6 stay, each scoped to the part named in section 8; L1 to L9, A1 to A3 and C1 are added with their checks; the project's existing program design (a private socket between the adapter and the gateway, replay, one QUIC source) is kept and extended by section 5 rather than replaced; and the decisions of section 9 go on the decisions page.</p>
+</ex-document>
+</body>
+</html>

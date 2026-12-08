@@ -1,0 +1,16 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/session/ses_probeA0001/interrupt",
+    "query": "resume=true",
+    "body": "",
+    "headers": {}
+  },
+  {
+    "method": "POST",
+    "path": "/api/session/ses_probeA0001/interrupt",
+    "query": "resume=true",
+    "body": "",
+    "headers": {}
+  }
+]

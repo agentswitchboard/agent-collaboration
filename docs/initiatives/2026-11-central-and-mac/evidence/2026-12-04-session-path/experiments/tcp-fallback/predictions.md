@@ -1,0 +1,6 @@
+# Predictions before Round 5 measurements
+
+1. **INFERRED.** The session's application positions, ordered facts, replacement windows and scoped action IDs can survive a change of carrier. TLS and carrier-local offsets do not survive a fresh TCP connection. A reproducible claim about TCP loss requires an actual TCP stack or an explicitly bounded surrogate.
+2. **INFERRED.** On one TCP byte stream, a lost bulk segment already in flight can delay a later urgent result and live text even with a shared 64 KiB write window. The window should limit how much obsolete work is admitted and may improve the clean capped profile.
+3. **INFERRED.** Separate TCP lanes should reduce ordered-loss spillover where the loss schedules or transmitted ranges differ. They cannot bypass a shared FIFO, a whole-link outage, or a failed route, and additional TLS handshakes and independent congestion windows add work.
+4. **INFERRED.** A duplicate placed later on the same ordered TCP stream cannot arrive before the first copy. A bounded deadline and a fresh carrier race are different interventions. The capability decision should consider a successful direct fallback with application authentication, not merely TCP connect or missing UDP replies.

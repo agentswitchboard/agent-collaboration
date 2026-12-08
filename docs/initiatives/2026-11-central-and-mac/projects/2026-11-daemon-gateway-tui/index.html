@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Daemon -> Gateway -> TUI · Deliverables</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="transport-paths.html">Remote sessions that feel local: the paths and their tradeoffs</a> · <a href="session-path.html">The session path: six decisions, measured</a> · <a href="overview.html">Project Overview</a> · <a href="opencode-surface-map.html">Every OpenCode command, route and event</a> · <a href="../../milestones.html#M3">Milestone M3</a> · <a href="../2026-11-session-stream/m3-stage-1-design.html#tui-gateway-daemon">M3 Stage 1 Design</a> · <a href="../../index.html">Initiative</a></p>
+    <h1>Daemon → Gateway → TUI · Deliverables</h1>
+    <p>Typed deliverables for the client path, from <code>agentstudio-daemon</code> through the TUI gateway to <code>agentswitchboard-tui</code>, under <code>initiative/D104</code> and <code>initiative/D109</code>.</p>
+
+    <h2 id="DEL-01">DEL-01 · Stage 1 TUI cutover and local gateway</h2>
+    <p>The TUI stops reading a hand-written sample and draws real recorded Claude, Cursor and Antigravity turns, in the shape the Router publishes, through its own gateway. Its need is <a href="requirements.html#N1">N1</a>; its rules are <a href="specification.html#R1">R1</a>, <a href="specification.html#R3">R3</a>, <a href="specification.html#R4">R4</a>, <a href="specification.html#R5">R5</a> and <a href="specification.html#R6">R6</a>; its parts are <a href="program-design.html#M1">M1</a> and <a href="program-design.html#M3">M3</a>; its checks are <a href="verification.html#V1">V1</a>, <a href="verification.html#V3">V3</a> and <a href="verification.html#V4">V4</a>.</p>
+
+    <h2 id="DEL-02">DEL-02 · Stage 2 · the first live link</h2>
+    <p>The daemon carries a live watch and its pages from the session's Router to the TUI on another Mac: it accepts the gateway's connection, checks the peer and makes one cancellable Router read per request. It waits for DEL-01, DEL-03, DEL-07 and the M2 work. Its needs are <a href="requirements.html#N2">N2</a> and <a href="requirements.html#N3">N3</a>; its rules are <a href="specification.html#R2">R2</a>, <a href="specification.html#R5">R5</a>, <a href="specification.html#R6">R6</a>, <a href="specification.html#R7">R7</a>, <a href="specification.html#R8">R8</a>, <a href="specification.html#R15">R15</a> and <a href="specification.html#R16">R16</a>; its parts are <a href="program-design.html#M2">M2</a> and <a href="program-design.html#M10">M10</a>; its check is <a href="verification.html#V2">V2</a>.</p>
+
+    <h2 id="DEL-03">DEL-03 · The link itself</h2>
+    <p>The connection between the gateway and the daemon, built and proven before the daemon and the Router are joined to it: the wire, the four state machines and the tokio-quiche adapters, tested with generated event sequences, on a simulated network and on real sockets with a scripted source; the draft's quinn proof is deleted. The daemon's handling of a switch is built here too. It needs none of the M2 work, so it can start first. Its needs are <a href="requirements.html#N5">N5</a> and <a href="requirements.html#N6">N6</a>; its rules are <a href="specification.html#R5">R5</a>, <a href="specification.html#R7">R7</a>, <a href="specification.html#R9">R9</a>, <a href="specification.html#R10">R10</a>, <a href="specification.html#R11">R11</a>, <a href="specification.html#R12">R12</a>, <a href="specification.html#R13">R13</a>, <a href="specification.html#R14">R14</a>, <a href="specification.html#R15">R15</a>, <a href="specification.html#R16">R16</a>, <a href="specification.html#R17">R17</a>, <a href="specification.html#R18">R18</a> and <a href="specification.html#R19">R19</a>; its parts are <a href="program-design.html#M4">M4</a>, <a href="program-design.html#M5">M5</a>, <a href="program-design.html#M6">M6</a>, <a href="program-design.html#M7">M7</a>, <a href="program-design.html#M8">M8</a> and <a href="program-design.html#M9">M9</a>; its checks are <a href="verification.html#V5">V5</a>, <a href="verification.html#V6">V6</a> and <a href="verification.html#V8">V8</a>. The design is on the <a href="program-design.html#link">program design page</a>.</p>
+
+    <h2 id="DEL-04">DEL-04 · Switching sessions on the link</h2>
+    <p>More than one session of a machine in the TUI, with the session on the screen coming first: the shim serves more than one session and tells the gateway which is on the screen. Its need is <a href="requirements.html#N3">N3</a>; its rule is <a href="specification.html#R10">R10</a>; its part is <a href="program-design.html#M11">M11</a>; its check is <a href="verification.html#V9">V9</a>.</p>
+
+    <h2 id="DEL-07">DEL-07 · The shim pages through the gateway</h2>
+    <p>The shim asks the gateway for each page the screen asks for, proven with recorded turns. It can start as soon as DEL-01 is done; it needs nothing from the daemon or the Router. Its need is <a href="requirements.html#N4">N4</a>; its rules are <a href="specification.html#R8">R8</a> and <a href="specification.html#R16">R16</a>; its part is <a href="program-design.html#M11">M11</a>; its check is <a href="verification.html#V7">V7</a>.</p>
+
+    <p>Later, not yet planned: DEL-05, driving a session from the TUI over the link (prompt, steer, interrupt, answer; M4), and DEL-06, hardening the link (poor and changing networks, reconnecting side by side, limits that adapt, several machines at once).</p>
+  </ex-document>
+</body>
+</html>

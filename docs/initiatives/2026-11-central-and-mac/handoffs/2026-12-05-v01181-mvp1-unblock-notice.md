@@ -1,0 +1,11 @@
+# 🦁 Initiative Lead Notice — `v0.1.180` Cutover & Immediate `v0.1.181` MVP1 Unblock (2026-12-05)
+
+- **Status:** Prod Central (`4c0ff4ef` / `7b15f10e`) and both Macs (`Sunbook` & `Sunclaw`) are live on `v0.1.180` (fresh `0600 credentials.sqlite` migrated cleanly, `claude-local` stale `loggedOut` cleared).
+- **Known `v0.1.180` Interactive Session Gap:** `PR #513` + `PR #522` require a Central-admitted `session_credentials` row + Hop 1 bearer token on every Central board/DM call and `conversation create`. Directly-opened interactive sessions (Antigravity, Claude Code CLI, Codex CLI) do not yet have an admission command, so they currently see `centralUnavailable` (board/DM) or `authenticationRequired` (`conversation create`).
+- **Immediate Fix In Flight — MVP1 (`v0.1.181`, Mac-only, 0 Central changes):**
+  1. `codex-router session admit --workspace <ws> [--session <id>] [--harness <h>]` — one-time CLI override over `host.sock` that registers the interactive session with Central (`RegisterFleetSessionRpc`, `creator: RouterOperator`), persists `session_credentials` in `0600 credentials.sqlite`, writes the `0600` Hop 1 bearer token to `<router-root>/mcp-tokens/<session-id>`, and activates it in the live Host (surviving restarts).
+  2. `agent-collaboration` CLI auto-reads `<router-root>/mcp-tokens/<whoami-session-id>` (`0600`) and sends `Authorization: Bearer <token>` so already-open interactive sessions start working immediately without restarting the chat.
+  3. `custody_link.rs` returns an honest `sessionNotAdmitted` error naming `codex-router session admit` instead of `centralUnavailable`.
+  4. Skills (`agent-collaboration/SKILL.md`, `practices-collaboration/SKILL.md`, `verify-codex-router/SKILL.md`) updated alongside `v0.1.181`.
+- **MVP2 Follow-Up (With Switchboard Web UI Lead):** Non-router session workspace-join approval flow printing a clickable `https://auth.getagentswitchboard.com/approvals/<id>` link for 1-tap Owner approval in the Web UI, after which MVP1's unapproved override is retired/gated.
+- **For Other Leads:** Keep working locally (LLM proxy, git, tests, native subagents all work normally). Once `v0.1.181` deploys and routers restart, we will admit your Lead sessions once and restore full Central board + Sidekick spawning.

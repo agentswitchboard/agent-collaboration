@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session design: research record</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="session-design-from-the-evidence.html">The plan</a> · <a href="../2026-11-daemon-gateway-tui/transport-paths.html">The investigation of 4 December</a> · <a href="index.html">The session stream</a></p>
+<h1>The session design: research record</h1>
+<p>Kept by the M3 and M4 design Lead, started 09:10 on 5 December 2026 at the owner's request: "relegate the old data and research into a separate document so it doesn't infect what we are planning". <strong>Nothing on this page is the plan.</strong> The plan is <a href="session-design-from-the-evidence.html">the session design</a>. This page holds test data, and older research with what replaced it.</p>
+
+<ex-mermaid id="d-record-map" label="Where things live. Only the left box is planned from"><script type="text/plain">
+flowchart LR
+  plan["THE PLAN<br/>the session design page<br/>the owner's direction and the design"]
+  rec["THIS PAGE<br/>the result under each part of the plan<br/>older tests, and what replaced them"]
+  inv["THE INVESTIGATION OF 4 DECEMBER<br/>the long report, the morning page,<br/>the evidence folders"]
+  plan -- "cites" --> rec -- "summarises" --> inv
+  class plan slot6
+  class rec slot2
+  class inv slot1
+</script></ex-mermaid>
+
+<h2 id="older">Older research, and what replaced it</h2>
+<p>These came before the owner set the direction for the link (quiche through tokio-quiche, its priorities, our own heuristics, priorities that change with what is in view, BBR v2). They are kept so nobody reruns them, not to reopen the choice.</p>
+<h3 id="older-first-link">The first link test, on quinn, 4 December</h3>
+<ex-markdown id="t-link" label="Live text of the session in view after an outage, six sessions returning, phone-grade test link. Typical and the slow one in a hundred, in ms"><script type="text/markdown">
+| How sending is ordered | Typical | Slow one in a hundred |
+|---|---|---|
+| Everything handed to QUIC at once | 2,091 | 6,508 |
+| QUIC's own stream priorities | 1,424 | 3,079 |
+| One scheduler of ours, handing QUIC a little at a time | 443 | 964 |
+| That scheduler, with live text in datagrams | 199 | 418 |
+</script></ex-markdown>
+<p><strong>Replaced by</strong> the test of the owner's own shape below. "One scheduler of ours" here is our loop alone, with the library's priorities unused; "in datagrams" works as it does because quinn sends datagrams ahead of every stream, which quiche does not.</p>
+<h3 id="older-note-shape">The owner's shape, tested on quinn, 4 December</h3>
+<ex-markdown id="t-note-shape" label="The second test, quinn, phone link, six sessions returning and a focus switch, in seconds. Two runs each on a busy machine, so only differences of seconds count. Recomputed by the previous Lead"><script type="text/markdown">
+| Arrangement | Live text, typical / slow one in a hundred | First fresh text after a switch | Caught up after a switch | All history |
+|---|---|---|---|---|
+| Our loop alone, the library's priorities unused | 0.30 / 0.83 | 0.49 | 1.2 | 23 |
+| The library's priorities alone, everything handed over | 1.07 / 2.98 | 0.91 | 13.0 | 15 |
+| **Your notes' shape: our loop admits by credit and a shared limit, the library orders** | **0.21 / 0.61** | **0.26** | 6.0 | 87 |
+</script></ex-markdown>
+<p>Your shape had the best live text and the quickest fresh text. It was slow to finish because its budget was a fixed 16 KB a stream: raising it from 4 to 64 KB cut "caught up" from 13.3 s to 2.0 s. So the mechanism is yours and it holds; what is open is how the budget is sized to the link. With quiche the two are one design anyway: quiche refuses writes beyond what it can send, so our loop must hold the data and offer it in lane order, and quiche re-ranks what is waiting at once.</p>
+<h3 id="older-library">quinn against quiche, and the controllers</h3>
+<p>The comparisons of the two libraries and of four controllers are in the investigation: <a href="../2026-11-daemon-gateway-tui/transport-paths.html#library-first">first results</a>, <a href="../2026-11-daemon-gateway-tui/transport-paths.html#congestion-matrix">the controllers measured</a>, <a href="../2026-11-daemon-gateway-tui/transport-paths.html#outage-controllers">recovery after an outage</a>, <a href="../2026-11-daemon-gateway-tui/transport-paths.html#address-change">a change of address</a>. What carries forward into the plan from them is one known cost of the chosen library: when a phone leaves one network before the next is ready, a page in flight needs either a small patch to quiche or a second fetch on a fresh stream.</p>
+
+<h2 id="tests-5-dec">Tests of 5 December, under the plan</h2>
+<p>Run by two helpers from a different model family, each rerun by the Lead. Check files sit beside each result in the design worktree, under <code>tmp/2026-12-05-partner/sol/</code> and <code>tmp/2026-12-04-experiments/record/</code>.</p>
+<h3 id="t5-live">Live text sent two ways through nine faults</h3>
+<ex-markdown id="t-live" label="The same made-up text sent two ways through nine faults, in the real pinned client. Rerun by me"><script type="text/markdown">
+| | Each piece carries the whole text so far | Each piece carries only the added text and where it starts |
+|---|---|---|
+| Exact on screen at the last live moment | 9 of 9 faults | 7 of 9 |
+| A piece is lost for good | The next piece repairs it; nothing is resent | Holds the last good text until a repair arrives |
+| Text is revised, not only extended | Right, by answering the item again from the store | Cannot express it |
+| A late piece for the first of two parts | Neither can reach it: the client writes to the last part. Right only by answering from the store | The same |
+| Bytes sent | More (48 against 20 in this small case; no network was in the test) | Fewer |
+</script></ex-markdown>
+<h3 id="t5-tick">One tick for many sessions</h3>
+<ex-mermaid id="d-tick" label="What happens between the interval save and a lasting save on the one writer. Tested at 08:41 with up to 128 open items across 32 sessions; recomputed by me"><script type="text/plain">
+flowchart LR
+  t0["A tick has started and holds the writer"] --> t1["A lasting save waits for it to end<br/>171 to 175 ms behind a held tick<br/>under every queue rule tried"]
+  t2["A tick and a lasting save<br/>arrive together"] --> t3["Lasting first: 0.74 ms<br/>tick first: 172 ms"]
+  t4["Ticks are skipped whenever<br/>the writer is busy"] --> t5["Two runs: nothing was saved<br/>for any open item for 2 s"]
+  t6["A tick is split into pieces of eight items"] --> t7["Largest save halved: 235 KB from 480 KB<br/>journal written: 21.5 MB from 13.7 MB"]
+  class t0,t2,t4,t6 slot4
+  class t1,t5 slot5
+  class t3 slot6
+  class t7 slot2
+</script></ex-mermaid>
+<h3 id="t5-queued">A queued prompt overtaken by a steer</h3>
+<ex-mermaid id="d-queued" label="Tested at 08:05 with two real clients, clocks ten minutes apart: A queues a prompt, B steers, the steer is placed first"><script type="text/plain">
+flowchart TB
+  q0["A queues a prompt · B steers<br/>the Router places B at 21, then A at 22"]
+  b1["IDS COMPUTED, NOTHING ELSE<br/>each screen shows its own prompt twice<br/>one row is stuck as pending"]
+  b2["WITH A HAND-OFF FOR THE SENDER ONLY<br/>echo its own id, retract that row,<br/>add the row under the record's id"]
+  ok["Both screens: B, then A · nothing pending<br/>a revert to B keeps the right rows"]
+  q0 --> b1
+  q0 --> b2 --> ok
+  class q0 slot4
+  class b1 slot5
+  class b2 slot2
+  class ok slot6
+</script></ex-mermaid>
+<p>Tested at 08:15 with a receipt on a test store, killing the device's worker and the authority at four points in a queued prompt's life:</p>
+<ul>
+<li>With the id kept on the device, the prompt was recovered at every point, once.</li>
+<li>With the id lost, only a separate lookup of that person's own open requests found it.</li>
+<li>Text that never reached the authority could not be recovered from an id. The device has to keep the unsent prompt itself.</li>
+<li>While the agent was being called, asking for the status left one effect; sending again left two.</li>
+</ul>
+
+<h2 id="ledger">The data under each part</h2>
+<ex-markdown id="t-ledger" label="Each design statement, the result under it, how it was tested, and what is missing. Section names are in the investigation report"><script type="text/markdown">
+| Design statement | The result under it | Tested on | Missing |
+|---|---|---|---|
+| The record is a numbered log | The full log gave back "asked, then answered" at any distance; a short tail only while the change was still in it; rows never (`#record-shapes`) | Test stores, one made-up session | Which past facts must stay recoverable is yours; the real client; real sizes |
+| The log holds lasting facts only | With interval saves on and bodies stored once, the log is bigger than rows by 3 to 4% for mixed bodies, 10 to 13% for bodies sized like the earlier journey, 36 to 43% for very short ones. 23 MB against 5 MB if tool progress is saved | Test stores, 27 paired cells; recomputed by me from the raw rows | Real session sizes decide which case we are in |
+| Only a saved fact moves a device's place | Shown as confirmed with reused numbers: two devices disagreed in 4 of 5 kill cases. Save cost under 2 ms typically (`#d28`) | A SQLite test Router, real kills | Your open choice: wait for the save, or show a finish marked pending. The slow end on the real Router: 8 to 31 ms, 169 ms once |
+| Live text is hot and carries a version | On a simulated link the form mattered, the carrier hardly: 176 ms typical against 341 ms on one ordered stream (`#choice-live`). In the real client, pieces carrying the whole text so far were exact in 9 of 9 faults, added text with a start in 7 of 9 | Simulated link, about 1,500 runs; the real pinned client, rerun by me | The cost of the larger pieces on a real link; a real phone |
+| The text so far is saved every X | One save per tick covers every open item in every session. Typical wait on a lasting save unchanged: 0.89 against 0.97 ms. X does not change the file size; the journal written was 123 MB at 100 ms, 50 MB at 500 ms, 44 MB at 1 s. Behind a held tick a lasting save waited 171 to 175 ms under every queue rule; skipping ticks when busy left nothing saved in 2 of 36 runs | Test stores, up to 128 open items in 32 sessions; recomputed by me | Slow-case timings on a quiet machine; a tick bounded by bytes |
+| After a restart, devices agree | Devices that showed 621 and 300 bytes both ended on the 460 saved bytes; keeping newer text left them different. 18 of 18 kills passed | Test stores, real kills; rerun by me | A real agent; what its replay adds |
+| An agent's replay may fill an interrupted item | Claude gave back 1,431 bytes after its parent was killed | One run, one agent | Cursor and Codex |
+| The device drives what is sent | 443 ms against 1,424 ms typical for live text (`#order`) | Simulated link, real QUIC code | Two machines on one lossy phone link: no verdict |
+| The shim answers from the device's store | 72 of 72 orderings right; live text held 10 to 19 ms (`#fence`) | The real pinned client, a scratch shim | Reconnect; a read that never ends; our launcher |
+| The shim hides a drop and feeds what was missed | 80 of 80 loaded rows kept; a re-read lost 62. If the client's own local connection drops, it re-reads by itself: 21 rows with the full window, 6 with a short one | The real client, a stand-in far side; rerun by me | The real Router; our launcher |
+| A request has an id and a saved outcome | 96 cases: status never ran it twice, a resend did (`#action-fate`) | A test Router, a fake agent | A real agent |
+| The joined journey | 8 of 10 met all three targets; 40 of 40 recovered a lost connection (`#end-to-end-gaps`, `#connection-lost`) | The real client over real QUIC, one Mac | A real phone, the Router, Central |
+| Ids the client sees are computed from the record | Right revert at ten minutes of clock difference with no map kept; identical ids after the worker was killed and its cache wiped. Covers user rows, text and tool groups, and rows the client names from an event id | The real pinned client, a scratch worker; rerun by me | A late end for an earlier part overwrote the later part: the client does not look at which part. Other row kinds |
+| A prompt before it has a place | Ids alone: each screen showed its own prompt twice. With a hand-off for the sender: right on both. With a receipt and the id kept, recovered at all four kill points | The real pinned client with a test receipt store; rerun by me | A lost id; text that never reached the Router; the real Router |
+| An id is tied to its record | A stale id, a stale commit and a late old page each damaged a replaced record (5 of 20 rows cut or brought back); each was refused once tied to its record | The real pinned client; rerun by me | The real Router's restore and re-attach |
+</script></ex-markdown>
+
+
+</ex-document>
+</body>
+</html>

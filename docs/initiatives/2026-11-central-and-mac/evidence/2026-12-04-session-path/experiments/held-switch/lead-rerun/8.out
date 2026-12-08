@@ -1,0 +1,2 @@
+{"run":"/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round6/native/runs/switch-action-unguarded-phone-20-T40whI","cell":"switch-action-unguarded","profile":"phone","size":"20","result":{"first":34,"firstView":"cached","current":null,"falsePane":false,"falseFrames":0,"refused":0,"staleEffects":2,"cost":{"kind":"cost","at":1796449197394,"ms":816.66425,"rows":20,"bodyBytes":160,"serializedBytes":1538,"fileBytes":12288,"prior":false}},"loadStart":18.2333984375,"loadEnd":18.2333984375,"exit":"kill"}
+exit 0

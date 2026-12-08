@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Repo split</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Repository split: a general workflow service, and fleet code back home</h1>
+
+<p><strong>The separate repo was meant for one general-purpose service, a workflow engine that knows nothing about fleets. Today it holds the whole sync system.</strong> About 15,000 lines are generic (the engine and the database drivers it runs on); about 95,000 lines are fleet code that belongs in codex-router. This page is the split: which crate goes where, its new name, and why. Your instruction (2026-11-07): "when I asked you to make a separate repo it was for the workflow engine not for the code"; "a workflow engine is a piece of code that is a general service"; "split it by crate with proper names".</p>
+
+<h2 id="today">Today</h2>
+<ex-mermaid id="split-today" label="Today: the whole sync system sits in agent-fleet-sync"><script type="text/plain">
+flowchart LR
+  subgraph AFS["agent-fleet-sync repo (17 crates, ~109k lines)"]
+    E["durable-steps<br/>(workflow engine)"]
+    G["drivers + primitives<br/>sqlx-durable-object, sqlx-turso,<br/>runtime-primitives, query-gen"]
+    F["fleet code<br/>protocol, session, delivery, lease,<br/>writer, receiver, tokio-runner,<br/>service, transport"]
+  end
+  CR["codex-router repo<br/>(central + Router)"] -- "pins rev 84935ef" --> AFS
+</script></ex-mermaid>
+
+<h2 id="after">After the split</h2>
+<ex-mermaid id="split-after" label="After: general service repo, fleet code in codex-router"><script type="text/plain">
+flowchart LR
+  subgraph GEN["General workflow service repo (renamed; ~15k lines)"]
+    E2["durable-steps (engine)"]
+    G2["runtime-primitives · sqlx-durable-object(-core) ·<br/>sqlx-turso(-core, -macros) · portable-sql-gen"]
+    E2 --> G2
+  end
+  subgraph CR2["codex-router repo"]
+    P["fleet-protocol"]
+    S["fleet-session · fleet-session-client ·<br/>fleet-native-session"]
+    M["fleet-mail-delivery"]
+    L["fleet-project-lease · fleet-project-writer ·<br/>fleet-project-copy · fleet-native-writer"]
+    T["fleet-tokio-objects · fleet-native-services ·<br/>fleet-websocket-transport"]
+    C["central + Router crates (today's)"]
+  end
+  CR2 -- "depends on" --> GEN
+</script></ex-mermaid>
+<p>The dependency direction already allows this: none of the generic crates depends on a fleet crate (checked in each <code>Cargo.toml</code> at <code>0b27429</code>). The general repo never learns about fleets.</p>
+
+<h2 id="stays">Stays in the general service repo</h2>
+<table>
+<thead><tr><th>Crate</th><th>Lines</th><th>Job</th></tr></thead>
+<tbody>
+<tr><td><code>durable-steps</code></td><td>3,519</td><td>The workflow engine. No fleet code in it ("lease" there is the engine\'s own claim on a running operation)</td></tr>
+<tr><td><code>runtime-primitives</code></td><td>354</td><td>Clock, UUIDv7 ids, wake/alarm owner, bounded backoff</td></tr>
+<tr><td><code>sqlx-durable-object</code> + <code>-core</code></td><td>2,682</td><td>sqlx driver for a Durable Object\'s SQLite (the core half holds the value model, the JavaScript-number rule, errors and rows)</td></tr>
+<tr><td><code>sqlx-turso</code> + <code>-core</code> + <code>-macros</code></td><td>6,201</td><td>sqlx driver for Turso: connections, checked queries, migrations, query macros</td></tr>
+<tr><td><code>fleet-sync-query-gen</code> → <strong><code>portable-sql-gen</code></strong></td><td>1,059</td><td>Checked SQL written once, run on both Durable Object SQLite and Turso. Generic despite its old name (depends only on <code>sqlx-turso</code>)</td></tr>
+</tbody></table>
+<p>The repo's name, agent-fleet-sync, no longer fits a general service; renaming it is your call.</p>
+
+<h2 id="moves">Moves into codex-router, with new names</h2>
+<table>
+<thead><tr><th>New crate</th><th>From</th><th>Job</th></tr></thead>
+<tbody>
+<tr><td><code>fleet-protocol</code></td><td><code>fleet-sync-protocol</code> (5,640)</td><td>The wire messages central and the Router exchange</td></tr>
+<tr><td><code>fleet-session</code></td><td><code>fleet-sync-session</code> (3,969), unchanged</td><td>Hello / Welcome rules and the session table; portable, built for wasm by central-cloudflare</td></tr>
+<tr><td><code>fleet-native-session</code></td><td><code>session_host</code>, <code>session_store</code>, <code>session_socket</code>, <code>session_peer_call</code>, <code>session_journal_scope</code>, <code>session_publication_inspection</code>, <code>schema_finalize_probe</code> from tokio-runner</td><td>The Tokio server side of sessions. Kept apart from <code>fleet-session</code> so the portable crate never pulls in native dependencies</td></tr>
+<tr><td><code>fleet-session-client</code></td><td><code>client_pump.rs</code>, <code>session_recovery.rs</code> from tokio-runner</td><td>The Router\'s connection to central: connect, reconnect, link health</td></tr>
+<tr><td><code>fleet-mail-delivery</code></td><td><code>fleet-sync-delivery</code> (11,349)</td><td>Mail: outbox, inbox, push, status, delivery report, and design 2\'s delivery lane</td></tr>
+<tr><td><code>fleet-project-lease</code></td><td><code>fleet-sync-lease</code> (20,493)</td><td>Project leases, registration, holder changes</td></tr>
+<tr><td><code>fleet-project-writer</code></td><td><code>fleet-sync-writer</code> (20,782), unchanged</td><td>The portable writer: a holder replicating its project to the Copy object, on either runtime. It takes no tokio-runner files</td></tr>
+<tr><td><code>fleet-native-writer</code></td><td><code>install_*</code>, <code>read_copy</code>, <code>staging_*</code>, <code>writer_*</code> and <code>native_carry*</code> files from tokio-runner, with the checked-query corpus they alone use (<code>checked_native_queries.rs</code>, <code>build.rs</code>, its migrations and metadata)</td><td>The Router's native writer: installing a project's snapshot onto a Tokio object file and running the writer there. Writer runtime and install depend on each other, so they are one crate</td></tr>
+<tr><td><code>fleet-project-copy</code></td><td><code>fleet-sync-receiver</code> (16,725)</td><td>The Copy object\'s side of replication: receiving, staging, applying</td></tr>
+<tr><td><code>fleet-tokio-objects</code></td><td><code>native_object.rs</code>, <code>call_host.rs</code>, object runner and store, <code>native_publish.rs</code> from tokio-runner (<code>native_publish</code> adds methods to the Tokio object, and Rust allows that only in the crate that defines it)</td><td>The Tokio stand-in for Cloudflare\'s object platform; becomes design 2\'s Tokio <code>ObjectPlatform</code></td></tr>
+<tr><td><code>fleet-native-services</code></td><td><code>fleet-sync-service</code> (3,713)</td><td>Standalone native hosts for copies, the lease registry and sessions (used by <code>board-fleet-sync</code> and <code>codex-router-host</code>)</td></tr>
+<tr><td><code>fleet-websocket-transport</code></td><td><code>fleet-sync-transport-websocket</code> (243)</td><td>Fleet session frames over a websocket (Tokio client, axum server)</td></tr>
+</tbody></table>
+<p><code>fleet-sync-tokio-runner</code> (12,149) disappears: it bundled five jobs under the name of the runtime they run on. They go to <code>fleet-tokio-objects</code>, <code>fleet-session-client</code>, <code>fleet-native-session</code> and <code>fleet-native-writer</code> (writer runtime and snapshot install together, because they depend on each other).</p>
+
+<h2 id="rules">How the move is done</h2>
+<ul>
+<li><strong>Mechanical only:</strong> same code, same tests, no behavior change, no wire change. Renames and file moves; imports updated.</li>
+<li><strong>History kept:</strong> moved with their git history.</li>
+<li><strong>One PR in codex-router,</strong> one in the general repo (removing the moved crates). codex-router then pins the general repo for the engine and drivers only.</li>
+<li><strong>Proof:</strong> the full workspace builds and every test passes before and after with the same counts; the wire contract tests are unchanged.</li>
+<li><strong>Who:</strong> me for codex-router; the workflow-engine agent agrees the general repo\'s side.</li>
+</ul>
+</ex-document>
+</body>
+</html>

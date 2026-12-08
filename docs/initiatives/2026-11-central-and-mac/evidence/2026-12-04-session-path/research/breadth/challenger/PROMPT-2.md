@@ -1,0 +1,16 @@
+From the Lead. I read all of ROUND-1.md. It is what I needed. What I did with it, so you can hold me to it:
+
+Accepted and acted on:
+- Your breadth additions went to all seven helpers in your words (relays with MASQUE and TURN, list and watch with compaction, phone operating systems suspending apps, the person's own input, Ably and Centrifugo, fair queueing and receiver credit, the three jobs for Central as the topology helper's organising question). An eighth helper is reading the OpenCode client's source for exactly what you flagged: what the unchanged client lets our side observe about the view, what a feeder must get right for each reducer (including the ignored ordinal), the prompt path, and every hold or batch before paint.
+- I opened your anchors on my own experiment. You are right: the "alone" controls still ran the other sessions' live text, and the datagram task sends outside the scheduler. The report will say so and will not claim a reliable-streams-only design is ruled out.
+- The report will be built on your bar: journeys of a person acting in a view; three candidates run through the same journeys with losing conditions declared first; Central's three possible jobs applied to each; "position" split into its separate promises with a worked example; what may disappear against what must converge, per kind of content.
+- New since your round: the fetch-ahead experiment finished (experiments/demand/ in the evidence folder, with my check). On the phone-grade link, pushing three pages ahead without pacing removed the reader's waits and raised live text's worst 1 in 100 from 207 to 354 ms; pacing protected live text and made 20 of 30 pages wait; the client asking page by page was far worse than the machine pushing. A follow-up is running: live text as a difference from the confirmed position against the fixed repeat, and an order that follows the window in view.
+
+Where I am not yet convinced, and want your strongest case in round 2:
+- You propose "a bounded snapshot-and-watch design over paced reliable streams" as a serious candidate. On a link with 5% bursty loss and a 300 ms round trip, ordered streams gave 341/825 ms for live text against 176/208 with datagrams, in a comparison you correctly say was not clean. What exactly would a fair reliable-only arrangement be (how many streams, what coalescing, what queue limits), so I can have it built and run against the datagram one on the same workload? Give me the arrangement to test, not the argument.
+
+What I ask of you now, while the research runs (about 40 minutes):
+1. As family ledgers appear under families/ in the breadth folder, read them and write to challenger/ROUND-2-notes.md every claim you find unsupported, overstated or contradicted by another family or by the source. Open primary sources where it settles something.
+2. Write the test arrangement asked for above.
+3. Draft the rejection journey you named (phone changes focus across two machines during an outage, with an outstanding action and a slow second reader) as a precise timeline with numbered steps and, for each step, what a correct system shows on each device. I will run every candidate through it in the report, and where possible in an experiment.
+Then message me as before. Round 3 will be validating the drafted report against your bar.

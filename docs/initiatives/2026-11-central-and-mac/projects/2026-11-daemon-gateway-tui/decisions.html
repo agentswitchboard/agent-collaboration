@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daemon, Gateway, and TUI · Decisions for your review</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>Daemon, Gateway, and TUI · Decisions for your review</h1>
+<p>Nothing on this page waits for you. You decided D18 to D20 on 6 December, and where the daemon's code lives (<a href="program-design.html#D12">D12</a>: the TUI's repository); D21 was decided without you. Still open, and where: which TUI commands join M4 (D22 to D27, <a href="m4-tui-commands.html#choices">the TUI commands page</a>); a stop when the disk cannot write (D46, <a href="../2026-11-session-stream/m4-driving.html#yours-disk-stop">the M4 page</a>); your yes on five proposed homes (<a href="../2026-11-session-stream/m3-m4-deliverables.html#yours">the deliverables page</a>).</p>
+<ex-section id="open-decisions" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="settled-decisions" title="You decided here" holds="settled"></ex-section>
+<ex-section id="owner-linked" title="You decided" tone="note" icon="user"></ex-section>
+<ex-section id="agent-decided" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="agent-linked" title="Decided without you · also recorded elsewhere" tone="note" icon="robot"></ex-section>
+
+
+<ex-section-item record="D18">
+  <ex-choice>
+    <template data-record-body><p>When this was asked, the M4 proposal put a prompt in one frame, and almost any screenshot was too large for that. You chose pieces, built in M4; what fits is on the <a href="../2026-11-session-stream/m4-driving.html#large-prompts">M4 page</a>.</p></template>
+    <ex-option data-option="one-frame-in-m4"><template slot="summary">**Gain:** One-frame text and pastes keep M4 simple.
+
+**Cost:** Oversize pastes and images get a clear refusal; screenshots wait for the later stub.</template></ex-option>
+    <ex-option data-option="pieces-in-m4"><template slot="summary">**Gain:** Larger prompts can pass.
+
+**Cost:** Needs bounded staging, admission and checks on both sides. The limit is a relation you asked for, not a set number; it waits on real measurements.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D19">
+  <ex-choice>
+    <template data-record-body><p>The owner settled p90/p99 as the form, not the values. See the <a href="../2026-11-session-stream/m3-whole.html#fast">measurement and placeholder table</a>. If setting values now, select that option and comment with both values for switch, older page, and live text.</p></template>
+    <ex-option data-option="placeholders-until-measured"><template slot="summary">**Gain:** Set the bar after a paired two-Mac measurement.
+
+**Cost:** The current numbers remain unmeasured placeholders.</template></ex-option>
+    <ex-option data-option="numbers-you-set-now"><template slot="summary">**Gain:** Gives verification a numeric bar now.
+
+**Cost:** The values are not yet calibrated by a real two-Mac run.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D20">
+  <ex-choice>
+    <template data-record-body><p>The Router distinguishes explicit start, explicit steer and auto. This asks what the TUI enters, not what the Router owns. The TUI’s own Enter with exact intent was investigated and is not an available option.</p></template>
+    <ex-option data-option="send-now"><template slot="summary">**Gain:** The familiar composer and no extra action.
+
+**Cost:** The request can act on a different running turn than you saw.</template></ex-option>
+    <ex-option data-option="a-separate-send-from-our-plugin"><template slot="summary">**Gain:** Names the state you saw and refuses a mismatch.
+
+**Cost:** A different text action; paste and attachments use the queue. Exact intent is a proof obligation, not an observed guarantee.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item section="owner-linked">
+<h4><a href="requirements.html#D8">D8 · The bar for the first live link</a></h4>
+<p>Numbers now, not 'correctness first'. He wrote that one second seems very long, so the numbers in the option he clicked are not accepted; the numbers are asked in D19.</p>
+<p><strong>Your words: </strong><a href="requirements.html#D8-answer">1 second seems very longf.</a></p></ex-section-item>
+
+<ex-section-item section="owner-linked">
+<h4><a href="requirements.html#D6">D6 · Explicit state machines, testable with Hegel</a></h4>
+<p>The link's behaviour is designed as explicit state machines that are tested with Hegel and Hegel state machines.</p>
+<p><strong>Your words: </strong><a href="../../handoffs/m3-m4-lead-notes/owner-words.md">But well designed, and a state machine, testable with Hegel and Hegel state machines.</a></p></ex-section-item>
+
+<ex-section-item section="owner-linked">
+<h4><a href="requirements.html#D5">D5 · How live text and history travel on the link</a></h4>
+<p>A mix.</p>
+<p><strong>Your words: </strong><a href="../../handoffs/m3-m4-lead-notes/owner-words.md">I think we picked quiche and tokio because we wanted a toolset that helps us build what we need without credits. A mix is what we want, I think.</a></p></ex-section-item>
+
+<ex-section-item section="owner-linked">
+<h4><a href="requirements.html#D4">D4 · No credit ledger of our own</a></h4>
+<p>The link keeps no credit ledger of its own: no grants from the device, no debit and repayment by bytes, and no debt carried across a reconnect.</p>
+<p><strong>Your words: </strong><a href="../../handoffs/m3-m4-lead-notes/owner-words.md">So no credits. Use Sol to research better methods.</a></p></ex-section-item>
+
+<ex-section-item section="owner-linked">
+<h4><a href="requirements.html#D7">D7 · History a person scrolls to is wanted on the screen</a></h4>
+<p>When a person scrolls up in the TUI, the history there is wanted on the screen; history is not simply second to live text.</p>
+<p><strong>Your words: </strong><a href="../../handoffs/m3-m4-lead-notes/owner-words.md">When you scroll up in a TUI we kind of want the history there, right? So it's more nuanced than that.</a></p></ex-section-item>
+
+<ex-section-item section="owner-linked">
+<h4><a href="requirements.html#D2">D2 · The link is built on tokio-quiche</a></h4>
+<p>The link between the gateway and the daemon is built on tokio-quiche.</p>
+<p><strong>Your words: </strong><a href="../../handoffs/m3-m4-lead-notes/owner-words.md">It does seem like tokio-quiche is good enough and could be something we settle on, and really try to focus on how we do this. So we need to explore the space of how we use tokio-quiche. Let's settle on that and then move forward.</a></p></ex-section-item>
+
+<ex-section-item record="D21">
+<p><a href="design-decisions.ts">Design source for D21</a></p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="specification.html#D11">D11 · Where a page of history comes from</a></h4>
+<p>The Router answers pages, as one of its read calls (session-stream R52). The daemon forwards and keeps no copy of history.</p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="program-design.html#D16">D16 · The link's logic is pure state machines; four built in M3, the fifth (commands) specified now and built in M4</a></h4>
+<p>The link's decisions live in five state machines that do no input or output and read time only from a clock passed in: M3 builds four (connection, follow, page, offer) and fully specifies the fifth (commands), which is built in M4, and the tokio-quiche connection, the Router's socket and the TUI's socket are adapters around them.</p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="verification.html#D17">D17 · Under the simulated network the transport is a stand-in</a></h4>
+<p>The simulated-network tests replace tokio-quiche with a simulated transport behind the adapters' transport interface, so everything quiche itself does is proven only on real sockets.</p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="program-design.html#D15">D15 · Fixed windows, with history kept under half the connection's window</a></h4>
+<p>The link's limits are fixed settings: a window per stream and per connection that never grow, and caps on how many request streams may be open or being abandoned, set so that everything unread together fits in half the connection's window less a reserve.</p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="program-design.html#D14">D14 · Where order is decided</a></h4>
+<p>Three places decide, and all three read one table of classes (control; the session on the screen, whose live text and page take turns with live text offered first; everything else); nothing else ranks.</p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="program-design.html#D13">D13 · How a request travels on the connection</a></h4>
+<p>One control stream, and one stream opened by the gateway for each live follow and each page request; cancelling is stopping that stream.</p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="specification.html#D10">D10 · The first link sends no history nobody asked for</a></h4>
+<p>In the first link the daemon sends history only in answer to a page request, and fetches nothing ahead of a request.</p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="program-design.html#D9">D9 · Reconnecting after the link is lost</a></h4>
+<p>One at a time for the first link; every message already names its link generation, so side by side can be added later without changing the wire.</p>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="program-design.html#D3">D3 · Stock tokio-quiche, its BBR v2 controller, public interfaces only</a></h4>
+<p>The link uses tokio-quiche as published, with quiche's BBR v2 congestion controller, through public interfaces only: no fork, no patched copy and no hidden setting, and the draft gateway's quinn source is replaced, not kept beside it.</p>
+</ex-section-item>
+
+<p>Earlier decisions remain on their source pages: <a href="program-design.html#decisions">Program design</a> and <a href="specification.html">Specification</a>.</p>
+</ex-document>
+</body>
+</html>

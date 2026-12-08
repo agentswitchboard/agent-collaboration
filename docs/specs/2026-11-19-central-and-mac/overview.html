@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central and the Mac: design, delivery order, progress</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Central and the Mac: design, delivery order, progress</h1>
+    <p>Written by the Lead on 20 November 2026. This is the one page to start from. <a href="#progress">The progress table</a> links to each deliverable's entry and the design documents it has. Four independent reviews have each returned "not usable" on this page and the map. Their corrections marked wrong are applied; the data and crate pictures were confirmed against the SQL and the manifests by the third. What every review says is still missing is not wording: a reviewed plan for carrying FleetRuntime onto main, one typed contract for messages across the link, and an index of dependencies and proofs.</p>
+
+    <ex-callout title="Where it stands, plainly" tone="tldr">
+      <p>Since 19 November main gained central's half of the link and lost about 436,000 lines of old code in three deletions. Much of the remaining core logic is written and parked on branches: your FleetRuntime crates, and the Mac's half of the link (the shared link client is on main; the Mac's driver and stores are not). Complete designs already exist for the old-central removal, FleetRuntime, the engine, and wakes; schedules is half designed; my own pages of 19 November overlap some of these and are being reconciled on <a href="map.html">the map</a>. You decided on 20 November that FleetRuntime goes onto main now, beside the Mac deletions, with no shortcuts.</p>
+    </ex-callout>
+
+    <ul>
+      <li><a href="components.html">Components</a> — crates and seams, including FleetRuntime.</li>
+      <li><a href="seams.html">Seams</a> — what central and the Mac each hold and what crosses the link.</li>
+      <li><a href="data.html">Data</a> — tables, ownership and Mac files.</li>
+      <li><a href="delivery-order.html">Delivery order</a> — the agreed sequence and dependencies.</li>
+      <li><a href="ownership.html">Ownership</a> — Leads, agreements and the order of design work.</li>
+      <li><a href="map.html">Topics</a> — designs, existing work and what remains open.</li>
+      <li><a href="review.html">Decisions</a> — owner rulings and questions.</li>
+    </ul>
+
+    <h2 id="design">The design in one picture</h2>
+    <ex-mermaid id="system" label="Two Macs and central"><script type="text/plain">
+sequenceDiagram
+  participant A as Session on Mac A
+  participant RA as Router A
+  participant C as Central
+  participant RB as Router B
+  participant B as Session on Mac B
+  A->>RA: send a message
+  Note over RA: kept in the outbox, flushed on the minute
+  RA->>C: request
+  Note over C: commits to the organization store
+  C->>RB: offer, right after commit (again on reconnect)
+  Note over RB: saved in the inbox
+  RB->>C: Saved
+  RB->>B: notice that points at the local text
+  RB->>C: Shown
+  C->>RA: status and outcome
+  RA->>A: the sender can read the status
+</script></ex-mermaid>
+    <p>Commands, reads and approvals do not wait in the outbox; they go at once.</p>
+    <p>This is the target. On main today central is one crate that both hosts run, and the Mac has no inbox or outbox yet.</p>
+    <ul>
+      <li><strong>Central owns the shared truth:</strong> messages, boards, wakes, schedules, approvals, and a directory of Router sessions. The target is one runtime per organization, the same code on Cloudflare and on your own Tokio host, with one organization store and one store per workspace.</li>
+      <li><strong>Each Mac Router ends with four kinds of local database:</strong> its provider sessions, the model proxy's state, screen preferences, and one new core database holding its one id, an outbox and an inbox. Main still opens the session journal. The old message store's deletion merged on 20 November. The full list, including the JSON files, is on the <a href="data.html#files">data page</a>.</li>
+      <li><strong>Not everything waits for a mark.</strong> Commands, reads and approvals are immediate. Durable sends and receipts flush each minute. Central offers a message as soon as it commits, and advances due work after an event or, with no traffic, on the fallback alarm. A direct message expires by its own deadline, measured from sending to being shown. The five-minute grid is for schedules and wakes and is separate.</li>
+      <li><strong>Lifecycles are meant to be state machines:</strong> a pure function from state and event to new state and effects, with generated-sequence tests. That is the design standard. Today main has four production ones in central's engine; the rest are listed on <a href="map.html">the map</a>.</li>
+    </ul>
+
+    <h2 id="progress">Progress, deliverable by deliverable</h2>
+    <ex-markdown id="progress-table" label="Design, build and proof for each deliverable"><script type="text/markdown">
+| No. | Deliverable | Its design set | State of the design | Built | Proven | Next |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | [Central's engine](deliverables/00-engine/index.html) | [Engine](../owner-designs-2026-11-17/2026-11-15-central-f1-engine/requirements.html), with [machine core](../owner-designs-2026-11-17/2026-11-15-central-s8-d1-state-machine-core/index.html), [attempts](../owner-designs-2026-11-17/2026-11-15-central-s8-d2-work-attempts/index.html), [alarm](../owner-designs-2026-11-17/2026-11-15-central-s8-d3-alarm-cadence/index.html), [driver](../owner-designs-2026-11-17/2026-11-15-central-s8-d4-driver/index.html) | Full sets, yours, 15 Nov, with later accepted changes | Merged | By its builders' receipts, both hosts | Done. One slice owed later: one bad notice must not hold up the rest |
+| 1 | [Old central removed](deliverables/01-old-central-removed/index.html) | [Old central removal](../owner-designs-2026-11-17/2026-11-17-central-rip-out/requirements.html) | Full set, 17 Nov | Merged 19 Nov | Sol, both hosts, at that head | Done |
+| 2 | [Central's half of the link](deliverables/02-link-central-half/index.html) | [The seam](../owner-designs-2026-11-17/2026-11-17-link-and-router-retrofit/seam.html), frozen 17 and 18 Nov; [my set](deliverables/05-06-messages-across-the-link/link-and-mac-core/index.html) of 19 Nov | The seam is yours. My set failed review with 5 blockers; revision owed | Merged 19 Nov | Sol, Tokio and a real Cloudflare worker runtime, at that head | Folded into the revision under 5 and 6 |
+| 3a | [Mac: wakes and schedules deleted](deliverables/03-mac-deletions/index.html) | [Mac deletion](deliverables/03-mac-deletions/mac-deletion.html) | One reviewed page, not a set | Merged 19 Nov | Sol, real debug Router, with a model | Done |
+| 3b | [Mac: boards and replication deleted](deliverables/03-mac-deletions/index.html) | [Mac deletion](deliverables/03-mac-deletions/mac-deletion.html) | One reviewed page, not a set | Merged 20 Nov | Sol, real debug Router, with a model. No reviewer verdict after my last ruling | Done |
+| 3c | [Mac: old message store deleted](deliverables/03-mac-deletions/index.html) | [Mac deletion](deliverables/03-mac-deletions/mac-deletion.html) | One reviewed page, a map, rulings | Merged 20 Nov as `9d01bb6bb` (pull request 314). Three review rounds. Main's lock file now has no Turso package | Sol: verified at the first head and at each correction; final review "mergeable" with two limits accepted by ruling; all checks green on the merged head's source | Done. Recorded gaps on main, each with its closing gate in the Mac lane: prompts are refused until central has approvals; a Codex session reloaded cold or in a new window loses its private scratch lease; a provider that ignores a refusal and cancel leaves one session waiting; callback claims live for the life of a provider connection and can suppress an identical repeated form. Pull request 291 replaces the last two |
+| 3d | [Mac: journal deleted](deliverables/03d-session-registry-deletion/index.html) | [Registry retirement](../owner-designs-2026-11-17/2026-11-15-session-registry-retirement/specification.md), the MCP Lead's, 15 Nov; [Mac deletion](deliverables/03-mac-deletions/mac-deletion.html) | A four-document set exists. I also had a new map made, which overlaps it | The MCP Lead's candidate on local branch `feat/retire-session-registry`; my map on `refactor/mac-delete-journal`, no code. Not on main | Nothing | Reconcile the two before anyone builds |
+| 4 | [FleetRuntime onto main](deliverables/04-fleetruntime/index.html) | [FleetRuntime](../owner-designs-2026-11-17/2026-11-17-fleet-runtime/program-design.html) | Full set, yours, revision 3. Owed: an addendum that places the link's merged central half | Branch `feat/fleet-runtime`: twelve new crates, three more designed; not on main. Branch `feat/fleet-runtime-on-main` holds a slice map for main, no code; I have not ruled on it | Slice by slice on its branch, by its builders' receipts | You settled when: now. Open: packaging, item 2.8 on the map |
+| 5 | [Message Saved and Shown in central](deliverables/05-06-messages-across-the-link/index.html) | [Message states](deliverables/05-06-messages-across-the-link/message-shown.html), [Messages](deliverables/05-06-messages-across-the-link/messages.html) | Two pages, not a set. An independent review blocked my state table: gaps, and one case where "expired" could be wrong | Not started | Nothing | Full set with 6, reviewed, then build in the fleet crates |
+| 6 | [Mac's new side: core database, link, inbox, message tools](deliverables/05-06-messages-across-the-link/index.html) | [My set](deliverables/05-06-messages-across-the-link/link-and-mac-core/index.html) of 19 Nov; [the seam](../owner-designs-2026-11-17/2026-11-17-link-and-router-retrofit/seam.html); the Mac Lead's set for part one, [Mac identity and link](deliverables/06a-mac-identity-and-link/index.html) | Failed review with 5 blockers; revision owed | Candidates on `feat/central-link-pr3` (pull request 300) and `feat/link-router-inbox` (pull request 307): driver, outbox, inbox. On top of 307, local only: `feat/b3-machine-token-source` (the Mac's real token source) and `feat/b3-credential-store`. Not on main | Their branch tests only, including simulated-network tests | Revised full set, reviewed, then bring the branches over |
+| 7 | [Proof: a message between two Macs](deliverables/07-proof-1/index.html) | None yet | An apparatus plan was delivered to me; it is a working note, not a design page | Nothing | Nothing | Becomes the verification design of 5 and 6 |
+| 8a | [Wakes](deliverables/08a-wakes/index.html) | [Wakes](../owner-designs-2026-11-17/2026-11-15-central-s4a-wakes/index.html) and its six part sets | Seven full sets, yours, 15 Nov. A draft I generated by script on 19 Nov was withdrawn | Central has a wake timer only; the Mac's old wakes are deleted | Nothing | Check the sets against your 19 Nov decisions, then build |
+| 8b | [Schedules and runs](deliverables/08b-schedules/index.html) | [Schedules and runs](../owner-designs-2026-11-17/2026-11-15-central-s4b-schedules-runs/index.html), 15 Nov; [Schedules](deliverables/08b-schedules/schedules.html), 19 Nov | Requirements, audit, decisions, plan and inventory exist. Specification, program design and verification design are not written | Central has a schedule timer only | Nothing | Finish the set |
+| 8c | [Approvals and questions](deliverables/08c-approvals/index.html) | [Approvals](deliverables/08c-approvals/approvals.html), 19 Nov; the protocol side is [D4](../2026-11-13-protocol-contracts/d4-approvals.html), 13 Nov | One page with your decisions and a draft lifecycle; not a set | Nothing in central. The Mac refuses prompts for now | Nothing | Full set, with the Mac Lead's two contracts |
+| 8d | [Notices](deliverables/08d-notices/index.html) | Inside the [engine](../owner-designs-2026-11-17/2026-11-15-central-f1-engine/requirements.html) set and your [decision record](../owner-designs-2026-11-17/2026-11-12-workspace-storage/owner-decisions.md) | No set of its own | Windows, drains and expiry are live in central | With the engine | The isolation slice; then decide whether it needs its own set |
+| 9a | [Board tools on central](deliverables/09a-board-tools/index.html) | Earlier: [board design](../2026-10-04-board-orchestration-design/2026-10-04-board-orchestration-design.md); [CLI and MCP sessions](../2026-11-13-cli-mcp-sessions/index.html) | Board rules are designed and on main. The tools that reach central have an approved earlier baseline and no current set | Board rules in central, on main | With the rules | Full set, including your work log changes of 20 Nov |
+| 9b | [Sessions in central; start one on the other Mac](deliverables/09b-sessions/index.html) | [Sessions](deliverables/09b-sessions/sessions.html), 19 Nov | Requirements and a first lifecycle and record sketch | Nothing | Nothing | Full set, with the Mac Lead, when central's part is ready |
+| 9c | [Central on staging](deliverables/09c-staging/index.html) | [Contract 1](contract-1-joining-central.html) | The contract is agreed; no staging design | Nothing | Nothing on staging. A joint local check passed on 19 Nov; that is history, not staging progress | Central's deployment and the hosted proof can be prepared now; running them waits on the staging sign-in service, which waits on another party |
+| 10 | [The switch](deliverables/10-switch/index.html) | None | Two gates recorded | Nothing | Nothing | Last |
+| 11a | [Mac Lead: session control](deliverables/11a-session-control/index.html) | Their session-control set, moved into this tree on 20 Nov; earlier: [CLI and MCP sessions](../2026-11-13-cli-mcp-sessions/index.html) | Their set, with later rulings still to fold in. By its own Home it failed its review on 20 Nov | Pull request 291, `feat/sessions`; the switch-over is committed locally at `9c6fb389c` | Its new pieces' tests; the full gate is held until 3c merges | Merge main once after 3c and 12a, then gate, live runs, review |
+| 11b | [Mac Lead: the two Codex gates](deliverables/11b-codex-gates/index.html) | None yet | To write | One commit on `feat/codex-work-roots`, on an old base | Nothing | After 11a |
+| 11c | [Mac Lead: summary and differences on every session answer](deliverables/11c-summary-and-differences/index.html) | Your words, 19 Nov, in their lane | To write | Nothing | Nothing | Its place is open with you |
+| 11d | [Mac Lead: delegates](deliverables/11d-delegates/index.html) | Their session-control and delegates set | Designed; the record moved to central | Nothing | Nothing | With 9b |
+| 12a | [Schema Lead: codec-only slices](deliverables/12a-vendor-protocol-first-slices/index.html) | In the Schema Lead's lane; its full phase 1 plan is owed to the Mac Lead | Independently reviewed, by the Mac Lead's report | Merged on 20 November: pull request 315, on main at `fdd2e91d2`. | By their own receipts | After 3c merges |
+| 12b | [Schema Lead: notification slice](deliverables/12b-settings-notifications/index.html) | Same | Its runtime half must be redone on top of 11a | A branch that rewrites a file 11a deletes | Nothing at the new shape | After 11a |
+| 12c | [Schema Lead: Codex lifecycle bindings](deliverables/12c-codex-lifecycle-bindings/index.html) | A Home only, added by the Mac Lead on 20 Nov | Not stated to me | Generated Codex shapes for reopening a thread, reading a thread and starting a turn. Reviewed locally, not merged, by the Mac Lead's report | Nothing I have seen | A combined pull request from main `fdd2e91d2` is being prepared |
+</script></ex-markdown>
+    <p>The Sign-in Lead's designs are in the other repository and are laid out the same way: <code>agent-vm</code>, branch <code>design/portal-remediation</code>, <code>docs/specs/2026-11-15-fleet-access-overview/index.html</code>. This server cannot show them.</p>
+    <p>Rows 11 and 12 are the Mac Lead's and the Schema Lead's work, listed here so the order has one home. Their state is from the Mac Lead's inventory and proposal of 20 November; I have not checked those branches myself.</p>
+    <p>"Proven" is what was observed at the head named, by the agent named. A proof at an earlier head is not carried to a later one. "Done" on rows 1, 3a and 3b means merged: five proofs carried forward from those removals are still owed and are listed on the map's work table. A row links the design artifacts it has; where a row has one page or none, that is the state of its design, not a full set.</p>
+
+    <h2 id="coherent">How the plan stays in one piece</h2>
+    <p>You said on 20 November: "we need to be coherent in the way we plan teh dielviery so you dont loose your memories and we can do high quality work". The plan was partly in my head and partly in scattered notes, and a context reset lost it. These are the rules I am now working to. Correct any of them.</p>
+    <ex-mermaid id="coherence" data-width="canvas" label="Where each fact lives"><script type="text/plain">
+flowchart TB
+  ov[This page<br/>one row per deliverable:<br/>id, design set,<br/>branch, state]
+  set[The deliverable's design set<br/>its own folder of pages]
+  plan[Its plan page<br/>steps, who, what is done]
+  dec[Its decisions page<br/>your words, dated]
+  des[Its design pages<br/>requirements, specification,<br/>program design,<br/>verification design]
+  br[Its branch and<br/>pull request]
+  log[Work log<br/>every entry names<br/>the deliverable id]
+  me[The Lead's resume file<br/>pointers only, no facts]
+  ov -- "links to" --> set
+  set --> plan
+  set --> dec
+  set --> des
+  plan -- "names" --> br
+  log -- "points at" --> plan
+  me -- "read first after a reset" --> ov
+  class ov slot1
+  class set,plan,dec,des slot2
+  class br,log slot6
+  class me slot3
+</script></ex-mermaid>
+    <ul>
+      <li><strong>One index.</strong> The progress table above lists the central and Mac deliverables, including the Mac Lead's and Schema Lead's rows. Each has a fixed id, an entry page, and the design artifacts and branch it has. The <a href="map.html#work-table">map's work table</a> names the lane records.</li>
+      <li><strong>One home per fact.</strong> A deliverable's steps and state live on its plan page and are changed there first; its row here is changed in the same edit. Your decisions live on its decisions page in your words. Nothing is true only because I remember it.</li>
+      <li><strong>No builder starts from a chat message.</strong> A brief points at the set's pages. If the pages do not say it, the design is not finished.</li>
+      <li><strong>After a context reset</strong> I read this page, then the plan page of the deliverable in hand, before I answer or act. My resume file holds only where things are.</li>
+      <li><strong>Every design is reviewed by a separate Sol agent</strong> before you see it, and its findings are applied or answered on the page.</li>
+    </ul>
+    <p>These five rules are my proposal in answer to your request, and they are not all true yet. The combined <a href="superseded/plan.html">19 November plan</a> is superseded. Each deliverable now has an entry page. Some still lack a standalone plan or a full design set. The four-document link and Mac core set failed review.</p>
+
+  </ex-document>
+</body>
+</html>

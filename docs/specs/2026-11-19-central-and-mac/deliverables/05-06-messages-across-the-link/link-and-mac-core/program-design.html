@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Link and Mac core: Program Design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../../overview.html">Back to the overview</a> · <a href="index.html">Link and Mac core</a></p>
+    <h1>Link and Mac core: Program Design</h1>
+    <p>How the system is built to satisfy the <a href="specification.html">Specification</a>: which part owns each behaviour and each piece of state, what crosses each boundary, and what happens on failure. Draft 1, 19 November 2026, written from a source-backed model of the two link branches and main. Not yet reviewed.</p>
+
+    <ex-callout title="The design in one paragraph" tone="tldr">
+      <p>Most of this exists. The central half is built on the central link branch; the Mac's outbox, inbox and identity are built on the Mac link branch. This design keeps both, makes them speak one wire format, and adds the four pieces neither has: a hand-over task that gives a saved message to the session's provider through the delivery routes main already has; a real source for the machine token; the outcome path back to the sending session; and the smallest message tools. It adds no new database, crate or service.</p>
+    </ex-callout>
+
+    <h2 id="decision">The structure decision</h2>
+    <ex-markdown id="alternatives" label="Choices and what was rejected"><script type="text/markdown">
+| Question | Chosen | Rejected | Why, and what would reopen it |
+| --- | --- | --- | --- |
+| How a saved message reaches a provider session | The inbox hand-over task calls main's existing session delivery router, which already knows how to deliver to Codex, ACP providers and Claude Code, and does not depend on the old stores | Copy the message into the old delivery store and let the old reader deliver it; or write new per-provider delivery | The old store is deleted in the Mac cleanup, and the existing routes work and are tested. Reopen if a route turns out to need the old store at run time |
+| What crosses the wire on delivery | The central branch's shape: the message plus who sent it as central resolved it at offer time | The Mac branch's shape: the message alone | Central is the judge of who sent a message. The two branches cannot talk to each other today; one had to give. The Mac side is changed to accept and keep the sender |
+| How an outcome reaches the sending session | As a message: central already sends outcomes as messages to the sender; the sender's Router hands them over through the same hand-over task, batched with that session's other deliveries | A separate outcome channel to the session | One path to a session, one batching rule. Reopen if outcomes must arrive faster than a minute mark |
+| Where the Mac core code lives | Where it is: the existing runtime crate, in its existing modules | A new crate for the core database | After the Mac cleanup the runtime crate no longer carries the old stores, so a new crate would add a boundary with nothing to separate. Reopen if the module-dependency check objects |
+| Batching the hand-over | The hand-over task groups a session's held messages at each minute mark into one delivery to the provider | One provider delivery per message, as main does today | Your rule: the recipient's Router batches per minute. Cost: one accepted delivery covers several messages, so its failure handling is per group |
+| What the agent can read later | The hand-over carries the full text; the Router keeps the text only until the provider accepts. Reading an old message later is a central read | Keep delivered text on the Mac for a "load full message" link, as today | Central is the record. Cost: today's compact notice plus "load full message" link goes away for these messages; long messages arrive in full |
+</script></ex-markdown>
+    <p>What it costs: the hand-over grouping and the token source are new code with new failure cases. Who pays: the Mac-half builder and its verifier. Nothing here adds storage beyond the three core tables you approved in concept on 15 November.</p>
+
+    <h2 id="components">Who does what</h2>
+    <ex-mermaid id="component-view" label="Components and their boundaries"><script type="text/plain">
+flowchart TB
+  subgraph mac[Router on a Mac]
+    entry[Link entry: submit,<br/>status, pending]
+    driver[Link driver: one task<br/>that owns sending,<br/>receiving and deadlines]
+    outbox[Outbox store]
+    inbox[Inbox store]
+    ident[Identity store]
+    handover[Hand-over task]
+    directory[Recipient<br/>directory:<br/>which session<br/>is this]
+    router[Session delivery<br/>router and<br/>provider routes]
+    tokens[Token<br/>source]
+    entry --> driver
+    driver --> outbox
+    driver --> inbox
+    driver --> tokens
+    handover --> inbox
+    handover --> directory
+    handover --> router
+    handover --> outbox
+  end
+  subgraph central[Central, both hosts]
+    endpoint[Link endpoint: admit,<br/>renew, batch, offer,<br/>settle]
+    gate[Request gate<br/>and request log]
+    mail[Mail rules<br/>and mail rows]
+    engine[Engine: message<br/>deadline and<br/>expiry machines]
+    endpoint --> gate
+    gate --> mail
+    engine --> mail
+    mail --> endpoint
+  end
+  signin[Sign-in lane:<br/>machine login]
+  driver <-- one connection --> endpoint
+  signin --> tokens
+  ident --> driver
+  class outbox,inbox,ident slot6
+  class handover,tokens slot5
+  class endpoint,gate,mail,engine slot1
+</script></ex-mermaid>
+    <p>Green boxes are the core database. Red boxes are the two components that do not exist in production wiring today. Everything else exists on one of the branches.</p>
+    <ex-markdown id="component-table" label="Components"><script type="text/markdown">
+| Component | One job | Owns | Used by | Status |
+| --- | --- | --- | --- | --- |
+| Link entry | The one way tools submit a write or read and ask status | Nothing; it forwards to the driver | Message tools now; other tools later | Exists (Mac branch) |
+| Link driver | Keep one connection to central; send due writes on minute marks; receive offers and answers; end overdue writes | The connection, the flush schedule, in-flight batches | Link entry | Exists (Mac branch); gains the sender on delivery |
+| Outbox store | Durable custody of a write from "in outbox" to its end, and its answer | Outbox rows | Link driver, hand-over task (outcome corrections) | Exists (Mac branch) |
+| Inbox store | Durable custody of an offered message until handed over, its answer to central, and 24 hours of memory for repeats | Inbox rows | Link driver, hand-over task | Exists (Mac branch); gains hand-over state |
+| Identity store | Create and return the one machine id | The identity row | Host startup | Exists (Mac branch) |
+| Recipient directory | Decide which local session an address names: one, none, many, or cannot tell | Nothing; it reads the session lists | Inbox on accept, hand-over task | Exists (Mac branch) |
+| Hand-over task | Give each session its held messages once a minute through the delivery router; record the result | The decision to hand over, retry or wait | Runs by itself | New |
+| Session delivery router | Deliver one prepared item to a provider session | Route choice | Hand-over task | Exists (main); unchanged |
+| Token source | Hold the current machine token and say when it changes | Nothing durable in this set; the credential belongs to sign-in | Link driver | Port exists; production implementation is contract 1 |
+| Link endpoint | Admit, renew, receive batches, offer messages, settle answers, on each host | Open connections | Routers | Exists (central branch) |
+| Request gate | Apply a write once, remember its first answer for 24 hours | Request log | Link endpoint | Exists (main) |
+| Mail rules | Accept, offer, settle and cancel messages | Mail rows | Request gate, engine, endpoint | Exists (central branch) |
+| Engine machines | Record the cancel on the 5-minute pass; drop expired notices and outcomes | Due times | The due batch | Exists (central branch) |
+</script></ex-markdown>
+
+    <h2 id="bindings">Where each thing lives</h2>
+    <ex-markdown id="binding-table" label="Entity bindings"><script type="text/markdown">
+| Entity | Owner | Home | Shape at each boundary | Stored? | Engine and migrations |
+| --- | --- | --- | --- | --- | --- |
+| E1 Machine | Mac: identity store. Central: sign-in's machine rows | `collaboration-runtime` identity module (existing, Mac branch); `workspace-ids::MachineId` (existing); central table `login_machines` (existing, central branch) | A UUIDv7 string everywhere; rejected at parse if not version 7 | Persisted on both | SQLite through SQLx on the Mac (existing); central's store (existing). No new engine |
+| E2 Session address | No owner; a value | `workspace-ids::SessionRef { machine_id, session_id }` (existing). Tool input: tagged `local` or `machine` (new, in the message tools) | Wire and central: machine id and session id. Tool: `{type: local, sessionId}` or `{type: machine, machineId, sessionId}` | Inside other rows | none |
+| E3 Write | Mac: outbox store until answered. Central: request gate | Outbox row (existing, Mac branch; table renamed `link_outbox_items`); central `runtime_request_log` and `workspace_request_log` (existing) | Entry: caller, request id, payload. Wire: a batch member with a per-attempt correlation id. Answer: reply or refusal | Persisted on both | SQLite through SQLx; existing |
+| E4 Receipt | Outbox store | Derived from the outbox row; no table | `{ id = request id, flush_at }` | Derived | none |
+| E5 Message | Central: mail rules. Recipient Mac: inbox store | Central `mail_messages` (existing, central branch). Inbox row (existing, Mac branch; table renamed `link_inbox_messages`) | Wire offer: `{ message, sender }`. Wire answer: `{ message_id, accepted or refused(reason) }`. To the provider: a prepared delivery of one or more messages with full text | Persisted on both; the Mac drops the text once the provider accepts | SQLite through SQLx; existing |
+| E6 Connection | Link driver on the Mac; link endpoint at central | In memory on both; on Cloudflare the socket's attachment carries organization, machine, enrollment and expiry (existing) | Bearer token at connect; `Welcome { machine_id, central_time }`; renew frame pair | In memory | none |
+| E7 Outcome | Central: mail rules create it. Sender Mac: outbox store records it | Central: a message of kind delivery-outcome in `mail_messages` (existing). Mac: on the outbox row (existing) | Wire: an offered message whose body names message id, request id and outcome. To the session: a line in its per-minute delivery | Persisted | existing |
+</script></ex-markdown>
+    <p>Table names: the three core tables become <code>link_outbox_items</code>, <code>link_inbox_messages</code> and <code>machine_identity</code>. The concern words are the Lead's choice; they are listed under design items for you.</p>
+
+    <h2 id="flow-send">Sending</h2>
+    <ex-mermaid id="send-sequence" label="A direct message leaves the Mac"><script type="text/plain">
+sequenceDiagram
+  participant T as Message tool
+  participant D as Link driver
+  participant O as Outbox store
+  participant E as Link endpoint
+  participant G as Request gate
+  participant M as Mail rules
+  T->>D: submit, caller, request id, message
+  D->>O: insert, or find the same id
+  O-->>D: committed
+  D-->>T: in outbox, receipt with minute mark
+  Note over D: wake at the mark, within 3 seconds
+  D->>O: claim up to 64 due, mark sent
+  D->>E: batch
+  E->>G: each member, after a live authority check
+  G->>M: accept, mint message id, write row and log together
+  M-->>E: queued, message id
+  E-->>D: reply per member
+  D->>O: record answer, drop the text
+  M->>E: offer to the recipient if connected
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Same id again.</strong> The outbox compares caller and content: equal returns the recorded state, different is a conflict. Central's request gate does the same for 24 hours.</li>
+      <li><strong>Lost answer.</strong> The row stays "sent, answer lost"; on reconnect and on idle ticks the driver asks central for that request's status and records the result. At 15 minutes it ends "not confirmed".</li>
+      <li><strong>Immediate kinds</strong> skip the outbox: the driver registers the call with a 30-second limit and sends one frame. No connection: refused, nothing sent. Sent and unanswered: "uncertain" for a write, "read again" for a read.</li>
+      <li><strong>Overflow.</strong> A claim takes the 64 oldest; the rest keep their state and are claimed at the next mark.</li>
+    </ul>
+
+    <h2 id="flow-receive">Receiving and handing over</h2>
+    <ex-mermaid id="receive-sequence" label="Receiving an offered message"><script type="text/plain">
+sequenceDiagram
+  participant E as Link endpoint
+  participant D as Link driver
+  participant I as Inbox store
+  participant R as Recipient directory
+  E->>D: offer, message and sender
+  D->>I: seen this id before?
+  I-->>D: no
+  D->>R: which session?
+  R-->>D: exactly one
+  D->>I: save message, sender,<br/>answer owed at next mark
+  Note over D: at the minute mark
+  D->>E: I have it
+  D->>I: answer sent
+</script></ex-mermaid>
+    <ex-mermaid id="handoff-sequence" label="Handing the message over to the session"><script type="text/plain">
+sequenceDiagram
+  participant I as Inbox store
+  participant R as Recipient directory
+  participant H as Hand-over task
+  participant P as Delivery router and provider
+  Note over H: at the session's minute mark
+  H->>I: held messages for this session
+  H->>R: which provider and endpoint now?
+  H->>P: one delivery with all of them, full text
+  P-->>H: accepted
+  H->>I: handed over, drop the text
+</script></ex-mermaid>
+    <ex-mermaid id="inbox-states" label="One inbox row"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Held: saved, answer owed
+  [*] --> Refused: no such session, or more than one
+  Held --> Offering: hand-over started, attempt recorded
+  Offering --> HandedOver: provider accepted
+  Offering --> Held: provider not ready, or refused for now
+  Offering --> Unknown: Router stopped before the result was recorded
+  Unknown --> HandedOver: provider recognises the repeat
+  Unknown --> Offering: provider cannot tell, hand over again
+  HandedOver --> [*]: kept 24 hours for repeats, then removed
+  Refused --> [*]: kept 24 hours, then removed
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Two facts per row, kept apart.</strong> The answer to central (owed, sent) and the hand-over to the session (held, offering, handed over) move independently. A message can be answered before it is handed over, and handed over before its answer is sent.</li>
+      <li><strong>The attempt is written before the provider is called.</strong> That is what lets a restart tell "never tried" from "tried, result unknown". Codex deliveries carry a correlation the Codex route already checks, so a repeat is recognised. Other providers are handed the message again: the one stated duplicate window.</li>
+      <li><strong>Grouping.</strong> At each minute mark the task takes every held row for a session, oldest first, into one delivery. All rows in the group move together. If the provider is not ready the group returns to held and is retried when the session is next ready or at the next mark.</li>
+      <li><strong>Not running.</strong> The delivery router already reports "session not loaded" and signals when a session becomes ready. The task waits on that signal. A held row older than 30 days is removed and counted in health; that number is the Lead's.</li>
+      <li><strong>Outcomes.</strong> A delivery-outcome message addressed to this Mac is accepted even if its session has gone. The task first records the outcome on the matching outbox row, then includes it in that session's next delivery if the session exists.</li>
+    </ul>
+
+    <h2 id="flow-deadline">The deadline, on both sides</h2>
+    <ex-markdown id="deadline-table" label="Deadline owners"><script type="text/markdown">
+| Clock | Owner | Rule | Stored as |
+| --- | --- | --- | --- |
+| The sender's 15 minutes | Link driver, from the outbox row | Ends the write at creation time plus 15 minutes, checked at start-up, on a dedicated wake, and at each flush | `expires_at_ms` on the outbox row |
+| Central's offer cutoff | Mail rules | Send time plus 15 minutes, with the send time held between "received minus 15 minutes" and "received" | `delivery_window_ends_at` on the mail row |
+| Central's cancel | Engine, direct-message machine | First 5-minute mark at or after cutoff plus 2 minutes; runs in the due batch | `cancel_due_at` on the mail row |
+| Notice and outcome expiry | Engine, expiry machine | 24 hours after creation, rounded up to a 5-minute mark | on the mail row |
+</script></ex-markdown>
+    <p>The two sides do not share a clock and do not need to: each end's rule uses only its own clock, and central limits how far the sender's stamp can move its window.</p>
+
+    <h2 id="connection">The connection</h2>
+    <ul>
+      <li><strong>Start.</strong> Host start-up reads or creates the machine id, opens the core database, and starts the driver with a token source. With no usable token the driver does not dial; outbox writes are still accepted and end at 15 minutes.</li>
+      <li><strong>Admission</strong> is central's: verify the token against sign-in's keys, then read the machine's enrollment live. The same check runs before every request on the connection, so a revoked machine's next request is refused and its connection closed.</li>
+      <li><strong>Renewal.</strong> When the token source offers a different valid token, the driver sends a renew frame; central checks the new token names the same organization, machine and enrollment. Refused: the old authority stays until its own end.</li>
+      <li><strong>Liveness and reconnect.</strong> A literal ping every 20 seconds; two unanswered pings reconnect. Back-off 1, 2, 4, 8, 16, then 30 seconds. A new connection for a machine replaces its old one at central.</li>
+      <li><strong>On welcome.</strong> The Router returns "sent" writes to waiting and asks status for those that had left; re-arms "I have it" for messages accepted in the last 24 hours. Central offers every queued message for that machine still inside its window.</li>
+    </ul>
+
+    <h2 id="failure">Failure and recovery</h2>
+    <ex-markdown id="failure-table" label="Failures"><script type="text/markdown">
+| What fails | Detected by | What happens | Who recovers |
+| --- | --- | --- | --- |
+| Outbox insert cannot begin | Store error before the transaction | Caller told "outbox unavailable"; nothing stored | Caller retries with the same id |
+| Outbox insert fails after it may have committed | Store error at commit | Caller told "uncertain"; the mark stays armed | Caller asks status |
+| Router stops between claim and send | Rows read "sent" at start-up with no connection | Returned to waiting; status asked after welcome | Link driver |
+| Answer lost | Reply limit, or connection drop | Row stays "sent, answer lost" | Link driver, by request status; ends at 15 minutes |
+| Central store error mid-batch | Endpoint | Connection closed; unanswered members treated as answer lost | Link driver |
+| Inbox save fails | Store error | No answer sent; message stays queued at central | Offered again on reconnect |
+| Session lookup fails for now | Directory error | Message kept in memory, lookup retried at the next mark; no answer meanwhile | Link driver; on restart, central offers again |
+| Answer to central lost | No effect seen | Re-sent on the next reconnect for 24 hours | Link driver |
+| Provider not ready | Delivery router result | Group returns to held | Hand-over task, on the ready signal |
+| Router stops mid hand-over | Row reads "offering" at start-up | "Unknown": Codex repeat is recognised; others are handed again | Hand-over task |
+| Token source has no token | Driver | No dial; writes accepted and ended at 15 minutes | Sign-in lane |
+| Clock jumps on the Mac | none | A write may end early or late by the jump; central's limit on the stamp bounds the effect there | Accepted; noted under design items |
+</script></ex-markdown>
+
+    <h2 id="concurrency">Ordering and overlap</h2>
+    <ul>
+      <li>One driver task owns all outbox changes and all connection traffic; the hand-over task is the only other writer, and only to hand-over state and outcome corrections. Each change is one SQLite transaction guarded by the row's current state, so a stale writer changes nothing.</li>
+      <li>At central, each request runs in its own turn; a live offer and a welcome replay can both select the same message, and the offer step re-reads the row first, so the Router may see the same offer twice and its inbox ignores the second.</li>
+      <li>Order: outbox writes leave oldest first; a session's messages are handed over oldest first. No stronger order is promised across sessions or Macs.</li>
+    </ul>
+
+    <h2 id="crosscutting">Security, privacy, visibility</h2>
+    <ul>
+      <li><strong>Trust.</strong> Central trusts the machine from its token and live enrollment. The session named in a request is the Router's claim; the Router fills it from the connection the tool call arrived on, never from tool input. Session tokens stay parked.</li>
+      <li><strong>Secrets.</strong> The machine token is held in memory by the token source and never logged or stored by this set.</li>
+      <li><strong>Text at rest.</strong> Unsent text sits in the outbox only until central answers; delivered text sits in the inbox only until the provider accepts. After that only ids, states and digests remain.</li>
+      <li><strong>Health.</strong> The Router reports: connected or not and why; outbox depth and oldest waiting write; inbox held count and oldest held message; hand-over rows in "unknown". Central already reports queued, cancelled and retired work.</li>
+    </ul>
+
+    <h2 id="seams">Where proof can observe</h2>
+    <ex-markdown id="seam-table" label="Proof seams"><script type="text/markdown">
+| Seam | Real or stand-in | What it lets a check see |
+| --- | --- | --- |
+| Injected clock on the Mac and at central | Real component, controlled time | Minute marks, 15-minute ends, 5-minute passes, without waiting |
+| Scripted central peer for the driver | Stand-in (exists) | Loss, reordering, duplicate offers, lost answers |
+| Simulated network (Turmoil) around the real driver | Real driver, simulated network | Partition, restart, reconnect |
+| Recording provider route behind the delivery router | Stand-in | Exactly what was handed to a session, and how often |
+| Real Tokio central with real SQLite files | Real | Both ends together on one machine |
+| Real Cloudflare worker runtime | Real | The same central behaviour on the second host |
+| A real debug Router with a real provider session | Real | A message arriving in a real session |
+</script></ex-markdown>
+    <p>Stand-ins in this design, each to be closed before proof 1: the token source (until contract 1), and any recording provider route used in place of a real session.</p>
+
+    <h2 id="trace">Rule by rule</h2>
+    <ex-markdown id="trace-table" label="Trace"><script type="text/markdown">
+| U | R | E | Owner | Interface | Shape and home | State | Failure | Proof seam |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| U1 | R1 | E1 | Identity store | read at start-up | UUIDv7; `machine_identity` | one row | invalid row stops start-up | real store; real Host |
+| U12 | R2 | E1 | Identity store | create if absent | same | absent to present | none read from old files | real Host beside corrupt old files |
+| U2 | R3 | E2 | Message tools; link entry | tagged target to `SessionRef` | `local` or `machine` tag; `workspace-ids` | none | bad id refused at parse | real MCP and CLI |
+| U2, U8 | R4 | E2, E5 | Recipient directory; inbox store | lookup returns one, none, many, unavailable | refusal reason on the wire answer | Refused, or kept in memory | unavailable gives no answer | recording route; scripted peer |
+| U3 | R5 | E3, E4 | Outbox store | submit | receipt from the row; `link_outbox_items` | in outbox | unavailable or uncertain | real store; restart |
+| U3 | R6 | E3 | Link driver | flush at mark | batch of up to 64 | waiting to sent | failed claim retried next tick | injected clock; scripted peer |
+| U4 | R7 | E3 | Link driver | immediate call | one request frame | none stored | refused, uncertain, read again | scripted peer |
+| U3 | R8 | E3 | Outbox store; request gate | same-id compare | digest and first answer; request logs | recorded answer | conflict | real central; simulated network |
+| U5 | R9 | E3 | Link driver | deadline wake | `expires_at_ms` | ended, two kinds | Router down across the deadline | injected clock; restart |
+| U5 | R10 | E5 | Mail rules | offer check | `delivery_window_ends_at` | queued, not offered | skewed sender stamp bounded | real central, both hosts |
+| U5 | R11 | E5, E7 | Engine machine; mail rules | due item | `cancel_due_at`; outcome message | queued to cancelled | sender offline: outcome waits | real central; injected clock |
+| U5 | R12 | E5, E7 | Mail rules | settle answer | correcting outcome message | cancelled to delivered | none | real central |
+| U6 | R13 | E3 | Link driver; request gate | request status | closed status set incl. unavailable | none | store or central unreachable | scripted peer; real central |
+| U6 | R14 | E5 | Mail rules | message status read | sender-scoped | none | non-sender refused | real central |
+| U6 | R15 | E3 | Link entry; message tools | pending for caller | caller's waiting rows | none | none | real MCP and CLI |
+| U7 | R16 | E7 | Hand-over task | grouped delivery | counts plus named refusals | handed over | provider not ready | recording route |
+| U9 | R17 | E5 | Message tools; link entry | no local path exists | same as R5 | same | central down: not delivered | real debug Router |
+| U10 | R18 | E5 | Mail rules; endpoint | offer on accept | offer frame | queued | recipient offline: stays queued | real central, both hosts |
+| U8 | R19 | E5 | Inbox store; link driver | save then answer at mark | `link_inbox_messages`; answer frame | Held, answer owed to sent | kill before or after save | real store; restart |
+| U8 | R20 | E5 | Inbox store | closed answer set | accepted or refused | none | save failure: no answer | fault-injected store |
+| U8 | R21 | E5 | Link driver; mail rules | re-arm on welcome; settle | answer frame | answer sent | wrong machine ignored | scripted peer; real central |
+| U10 | R22 | E5 | Endpoint; mail rules | replay on welcome | offer frames, oldest first | queued | none | real central, both hosts |
+| U8 | R23 | E5 | Hand-over task | delivery router call | prepared delivery, full text | Offering to HandedOver or Unknown | kill in the window | recording route; real Codex session |
+| U8 | R24 | E5 | Hand-over task | group at mark | one delivery, many messages | group moves together | provider not ready | injected clock; recording route |
+| U8 | R25 | E5 | Hand-over task | ready signal | none | Held | 30-day removal | recording route |
+| U13, U17 | R26 | E6 | Endpoint; sign-in rows | admit | bearer token; live enrollment read | connecting to admitted | refused with reason | real central, both hosts |
+| U13 | R27 | E6 | Link driver; endpoint | renew frame pair | new token, same subject | admitted | refused renewal keeps old end | real central; changing token source |
+| U17 | R28 | E6 | Endpoint | check before each request | none | admitted to closed | revoked mid-connection | real central |
+| U13 | R29 | E6 | Endpoint | replace on welcome | none | old closed | none | real central, both hosts |
+| U3, U10 | R30 | E6 | Link driver | reconnect and replay | none | connecting | back-off | simulated network |
+| U11 | R31 | E1, E3, E5 | Core database | one file | three tables | none | none | file listing; schema read |
+| U11 | R32 | none: about absence | Mac cleanup deliverables | none | none | none | none | file listing after all tools |
+| U12 | R33 | E1 | Host start-up | no old readers | none | none | corrupt old state ignored | real Host |
+| U15 | R34 | none: about order | The Lead, at merge | none | none | none | none | main's history |
+| U11, U16 | R35 | E3, E5, E1 | Core database migrations | SQLx migrations | names and constraints | none | none | schema read |
+</script></ex-markdown>
+
+    <h2 id="items">Design items</h2>
+    <ex-markdown id="design-items" label="Design items, most consequential first"><script type="text/markdown">
+| Item | Kind | Authority |
+| --- | --- | --- |
+| Delivered text is not kept on the Mac after hand-over; today's "load full message" link goes away for these messages | Decision | Lead. It changes what an agent sees; shown to you before the Mac half is built |
+| Table names `link_outbox_items`, `link_inbox_messages`, `machine_identity` | Decision | Lead, under your rule that every table carries its concern |
+| The wire carries the sender as central resolved it | Decision | Lead, choosing the central branch's shape |
+| A held message for a session that never runs is removed after 30 days | Assumption | Lead; matches how long today's Router keeps a stored message |
+| One duplicate window for providers that cannot recognise a repeat | Assumption | Lead; see the Specification |
+| The token source's production implementation | Stand-in | Closed by contract 1 with the Sign-in Lead |
+| Recording provider route in tests | Stand-in | Closed by the real-session check before proof 1 |
+| A clock jump on the Mac can end a write early or late | Accepted debt | Lead; the Mac has no trusted time source in this design |
+| References this draft was written without: the design skill's detail files on alternatives, ownership, state, failure and proof | Gap | Lead; the Sol design review is asked to check form as well as content |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

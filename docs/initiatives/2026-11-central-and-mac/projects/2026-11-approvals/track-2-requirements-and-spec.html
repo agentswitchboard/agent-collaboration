@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Track 2 — Timed Approval Leases: Requirements &amp; Specification</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="track-2-overview.html">Track 2 Overview</a> &middot; <a href="track-2-program-and-verification.html">Program &amp; Verification Design</a> &middot; <a href="specification.html">Track 1 Approvals Spec</a> &middot; <a href="releases-and-milestones-review.html">D43 Split</a></p>
+
+    <h1>Track 2 &mdash; Requirements &amp; Specification (Timed Approval Grant Leases)</h1>
+    <p><ex-badge tone="planned">Post-M2 Draft &middot; Revised After Sol Review Round 1 (F1&ndash;F11)</ex-badge></p>
+    <p><strong>Governing authority:</strong> Owner ruling <a href="releases-and-milestones-review.html#D43-answer"><code>approvals/D43</code></a> (2026-12-05). Track 1 rules (<code>R1</code>&ndash;<code>R21</code>, <code>R44</code>&ndash;<code>R53</code>) remain strictly preserved; Track 2 layers an explicit, time-bounded Central auto-approval engine strictly at new entries into the Human gate (<code>ApprovalRouteDestination::People</code>).</p>
+
+    <h2 id="requirements">1. Requirements (Needs <code>T2-N1</code>&ndash;<code>T2-N4</code>)</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col">Who &amp; Need</th>
+            <th scope="col">Desired Outcome &amp; Boundary</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr id="T2-N1">
+            <td><code>T2-N1</code></td>
+            <td><strong>Human owner supervising a busy agent run</strong> needs to grant a temporary time-limited auto-approval window instead of clicking Allow on every repetitive tool call, without enabling unbounded harness bypass modes.</td>
+            <td>Human grants a Central timed lease on a <code>TopSession</code> or <code>WorkspaceRoot</code>; once armed on the qualifying Router run, Central auto-approves matching unambiguous single-use asks during the window and returns to manual prompting automatically on expiry, revocation, or observed loss.</td>
+          </tr>
+          <tr id="T2-N2">
+            <td><code>T2-N2</code></td>
+            <td><strong>Parent agent orchestrating 1st-layer Child Delegates</strong> needs child asks to reach the Parent first so the Parent retains judgment over its delegates even when a Human timed lease is active.</td>
+            <td>Child Delegate asks always route to Parent first (Track 1 Release 2); Human leases never bypass the Parent to answer a child directly and require zero child-tree inheritance.</td>
+          </tr>
+          <tr id="T2-N3">
+            <td><code>T2-N3</code></td>
+            <td><strong>Security &amp; audit reader</strong> needs every automatically approved action to be distinguishable from a human click, revocable immediately, immune to authority loss-and-regain revival, and fail-closed on expiry or disconnect.</td>
+            <td>Every lease-approved request records explicit <code>DecidedBy::ApprovalLease</code> attribution (never faking <code>DecidedBy::Person</code>); leases are pinned to issuer authority revisions/generations and fail closed on unobserved expiry at Central&rsquo;s hard ceiling or observed Router run retirement/disconnect.</td>
+          </tr>
+          <tr id="T2-N4">
+            <td><code>T2-N4</code></td>
+            <td><strong>Connected systems (Tool Portal, Agent VMs)</strong> need one consistent approval-policy boundary without allowing timed leases to weaken standing deny rules or workspace governance.</td>
+            <td>Tool Portal <code>blocked</code> policies refuse at ingress before Central; non-<code>ThisRequest</code>, <code>ProviderQuestion</code>, <code>UnprovenCall</code>, and <code>R46</code> governance tables can never be auto-approved; Portal <code>requires_approval</code> becomes lease-eligible only once its verified invocation bridge is specified and built.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="entities">2. Domain Entities (<code>T2-E1</code>&ndash;<code>T2-E7</code>)</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col">Canonical Term</th>
+            <th scope="col">Identity Rule</th>
+            <th scope="col">Relationships &amp; Invariants</th>
+            <th scope="col">Observable States</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr id="T2-E1">
+            <td><code>T2-E1</code></td>
+            <td><strong>Timed Approval Grant Lease</strong></td>
+            <td>Unique UUIDv7 <code>lease_id</code> within one Organization and one Workspace, issued by one signed-in Person (<code>issuer_person_id</code>).</td>
+            <td>Targets exactly one <strong>Lease Attachment Target</strong> (<code>T2-E2</code>), pins issuer durable standing (<code>issuer_org_revision</code>, <code>issuer_person_revision</code>, <code>issuer_workspace_membership_generation</code>), carries one bounded <strong>Lease Action Scope</strong> (<code>T2-E3</code>), positive bounded <code>duration_ms</code>, immutable <code>hard_expires_at_ms = granted_at_ms + duration_ms</code>, and monotonic <code>lease_version</code>. At most one non-terminal lease per exact <code>(organization_id, workspace_id, target)</code>.</td>
+            <td><code>PendingActivation</code> &rarr; <code>Active</code> &rarr; terminal <code>Expired</code> | <code>Revoked</code> | <code>TargetEnded</code> (strictly one-way; terminal leases NEVER reactivate).</td>
+          </tr>
+          <tr id="T2-E2">
+            <td><code>T2-E2</code></td>
+            <td><strong>Lease Attachment Target</strong></td>
+            <td>Closed 2-variant target: <code>TopSession(central_session_id)</code> (must be a live ordinary / non-delegate session) OR <code>WorkspaceRoot(workspace_id)</code>.</td>
+            <td>A Child Delegate session cannot be targeted directly (refused with zero writes). Zero child-tree propagation: evaluation uses ONLY the authoritative <strong>Human-Gate Entrant</strong> (<code>T2-E7</code>).</td>
+            <td>Bound immutably at creation; ending a targeted <code>TopSession</code> transitions its lease to terminal <code>TargetEnded</code>.</td>
+          </tr>
+          <tr id="T2-E3">
+            <td><code>T2-E3</code></td>
+            <td><strong>Lease Action Scope</strong></td>
+            <td>Closed policy filter evaluated strictly against canonical Central offer attributes (request kind, option effect, option lifetime).</td>
+            <td>Permits ONLY <code>ProviderApproval</code> offers containing <strong>exactly one</strong> eligible <code>OptionEffect::Allow</code> + <code>OptionLifetime::ThisRequest</code> option (even inside a mixed offer that also lists a <code>KeptUntilChanged</code> or <code>Decline</code> option). Permanently excludes <code>ProviderQuestion</code>, <code>UnprovenCall</code>, <code>ThisTurn</code>, <code>ThisSession</code>, <code>KeptUntilChanged</code>, <code>NotVerified</code>, ambiguous multi-Allow offers, Portal <code>blocked</code>, and <code>R46</code> governance tables. Native provider strings/preview fields are NEVER treated as verified Portal action classes.</td>
+            <td>Immutable for the lifetime of one <code>lease_id</code>.</td>
+          </tr>
+          <tr id="T2-E4">
+            <td><code>T2-E4</code></td>
+            <td><strong>Per-Run Lease Activation &amp; Router Countdown</strong></td>
+            <td>Per-Router-run activation record identified by <code>(lease_id, router_run_id, lease_version)</code> inside Central and held in that Router&rsquo;s monotonic <code>RuntimeClock</code>.</td>
+            <td>For <code>TopSession</code>, bound strictly to the session&rsquo;s authoritative Router run (never null-as-wildcard). For <code>WorkspaceRoot</code>, each eligible live Router run in that workspace arms its own activation row bounded by the lease&rsquo;s single immutable <code>hard_expires_at_ms</code> (per recommended <code>T2-4</code> Option A; never extends the ceiling on delayed/duplicate <code>Activate</code>).</td>
+            <td><code>PendingArm</code> &rarr; <code>Armed</code> &rarr; <code>Expired</code> | <code>ClearedByRevocation</code> | <code>RetiredWithRun</code>.</td>
+          </tr>
+          <tr id="T2-E5">
+            <td><code>T2-E5</code></td>
+            <td><strong>Lease Auto-Approval Decision</strong></td>
+            <td>The unique committed <code>Ending::Decided</code> on one <code>approval_lifecycle_requests</code> row produced by Central&rsquo;s Track 2 matcher.</td>
+            <td>Commits the unique eligible <code>OfferedOptionId</code> (<code>Allow</code> + <code>ThisRequest</code>) with explicit <code>DecidedBy::ApprovalLease { lease_id, issuer_person_id, target_kind, action_scope }</code> (denormalized so 60-day <code>R16</code> audit survives lease-row cleanup) and schedules Track 1 <code>DeliverEnding</code> to the <strong>original holder Router</strong> (<code>record.scope</code>).</td>
+            <td>Committed atomically ONLY on a newly created <code>People</code> destination edge (fresh ordinary <code>Raise</code> or fresh Parent <code>PassOn</code>).</td>
+          </tr>
+          <tr id="T2-E6">
+            <td><code>T2-E6</code></td>
+            <td><strong>Connected System Policy Boundary</strong></td>
+            <td>Upstream policy gate (Tool Portal <code>blocked</code> / <code>allow_without_approval</code> / future verified <code>requires_approval</code>) and Agent VM Router link.</td>
+            <td>Portal <code>blocked</code> terminates before Central Raise (never enters Approvals). Unverified Portal <code>requires_approval</code> paths remain ineligible for Track 2 until a signed/admitted Portal invocation contract specifies identity, workspace binding, and one-use dispatch. Workspace Bot approvals remain separate unless explicitly designed with holder custody.</td>
+            <td>Evaluated upstream of Central approvals.</td>
+          </tr>
+          <tr id="T2-E7">
+            <td><code>T2-E7</code></td>
+            <td><strong>Human-Gate Entrant (Distinct From Original Holder)</strong></td>
+            <td>Authoritative tuple <code>(entrant_session_id, entrant_workspace_id, entrant_router_run_id)</code> derived by Central at gate entry.</td>
+            <td>On ordinary session first <code>Raise</code>: entrant is the raising session on its registered holder run. On Child Delegate <code>PassOn</code>: entrant is the <strong>authenticated Parent session</strong> (<code>live_parent</code>) on the Parent&rsquo;s registered run, while <code>DeliverEnding</code> custody stays strictly with the <strong>original Child holder run</strong> (<code>record.scope</code>).</td>
+            <td>Derived fresh inside the guarded Raise/PassOn transaction.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="rules">3. Normative Observable Rules (<code>T2-R1</code>&ndash;<code>T2-R10</code>)</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule</th>
+            <th scope="col">Serves</th>
+            <th scope="col">Observable Obligation &amp; Deciding Cases</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr id="T2-R1">
+            <td><code>T2-R1</code></td>
+            <td><code>T2-N1</code></td>
+            <td><strong>Central-only issuance &amp; revocation by admitted Person with 24h idempotency:</strong> Only a signed-in Person holding <code>approval:decide</code> and active workspace membership may grant or revoke a lease (harnesses, sessions, and bots are refused with zero writes; revoker must be the issuer or an active Workspace Manager / Org Owner in that workspace). Both <code>GrantApprovalLease</code> and <code>RevokeApprovalLease</code> bind <code>(caller_person_id, verb, canonical_intent_digest)</code> in 24h <code>runtime_request_log</code> so lost replies return the exact original receipt without creating duplicate grants or extending deadlines, and changed intent returns <code>OperationConflict</code>.</td>
+          </tr>
+          <tr id="T2-R2">
+            <td><code>T2-R2</code></td>
+            <td><code>T2-N2</code></td>
+            <td><strong>Parent-first invariant &amp; separate Entrant vs Holder:</strong> A Child Delegate ask ALWAYS routes to its recorded Parent session first (even if the Parent has ended or a WorkspaceRoot lease is active). Track 2 evaluates ONLY when a newly added <code>ApprovalRouteDestination::People</code> edge occurs (fresh ordinary <code>Raise</code> or authenticated Parent <code>PassOn</code>), matching against the <strong>Human-Gate Entrant</strong> (<code>T2-E7</code>) while delivering the single-use ending to the <strong>original Holder Router</strong> (<code>R7</code>).</td>
+          </tr>
+          <tr id="T2-R3">
+            <td><code>T2-R3</code></td>
+            <td><code>T2-N2</code></td>
+            <td><strong>Two-target attachment, uniqueness &amp; deterministic precedence:</strong> A lease attaches strictly to one live ordinary <code>TopSession</code> (Child Delegate target refused) or one <code>WorkspaceRoot</code>. At most one non-terminal lease may exist per exact target (duplicate same-rank grant refused <code>ActiveLeaseExists</code>). If both an armed <code>TopSession</code> lease and an armed <code>WorkspaceRoot</code> lease match, <code>TopSession</code> wins deterministically; fallback after <code>TopSession</code> revocation vs expiry follows settled owner choice <code>T2-5</code>.</td>
+          </tr>
+          <tr id="T2-R4">
+            <td><code>T2-R4</code></td>
+            <td><code>T2-N1</code>, <code>T2-N3</code></td>
+            <td><strong>Track 1 admission-first ordering &amp; unique single-use option selection:</strong> Track 1 admission runs FIRST (holder/route proof, idempotent replay/conflict/marker, 256-outstanding cap on <code>Raise</code>; visibility, current destination, replay, and 1-hour deadline on <code>PassOn</code>). Track 2 runs ONLY for a brand-new <code>People</code> edge (future gate entry only; zero retroactive sweep of already-Human-waiting rows). Track 2 auto-approves ONLY when the offer contains <strong>exactly one</strong> <code>OptionEffect::Allow</code> + <code>OptionLifetime::ThisRequest</code> option (zero or multiple eligible Allow options fail closed to ordinary <code>Waiting</code> for Human). Auto-ended rows with unpaid delivery still count toward the 256 cap (<code>R21</code>) and obey 60-day <code>R16</code> retention.</td>
+          </tr>
+          <tr id="T2-R5">
+            <td><code>T2-R5</code></td>
+            <td><code>T2-N3</code></td>
+            <td><strong>Honest audit attribution &amp; coordinated wire cutover:</strong> Every lease-decided request commits <code>DecidedBy::ApprovalLease { lease_id, issuer_person_id, target_kind, action_scope }</code> (never <code>DecidedBy::Person</code>) across storage, private holder endings, Person/Parent views, CLI, and browser UI. Because strict Track 1 receivers reject unknown <code>DecidedBy</code> tags, Track 2 lease issuance MUST NOT be enabled until updated holder/client/storage decoders are deployed.</td>
+          </tr>
+          <tr id="T2-R6">
+            <td><code>T2-R6</code></td>
+            <td><code>T2-N1</code>, <code>T2-N3</code></td>
+            <td><strong>Pre-activation ineligibility, armed Router countdown &amp; Central hard ceiling:</strong> A lease starts in <code>PendingActivation</code> and CANNOT auto-approve until the qualifying Router run acknowledges <code>ActivateApprovalLeaseAck</code> with exact <code>(organization_id, machine_id, enrollment_id, router_run_id, lease_version)</code>. Delayed or duplicate <code>Activate</code> frames NEVER extend <code>hard_expires_at_ms</code>. <code>ExpireApprovalLeaseRpc</code> is fenced strictly to the exact owning <code>(organization_id, machine_id, enrollment_id, router_run_id, lease_version)</code>. At evaluation, Central requires the activation row to be <code>Armed</code>, that Router run&rsquo;s link live and unretired, and <code>central_applying_time &lt; hard_expires_at_ms</code> (honestly stating that unobserved remote expiry during a silent partition is bounded by the link-disconnect window and Central&rsquo;s hard ceiling).</td>
+          </tr>
+          <tr id="T2-R7">
+            <td><code>T2-R7</code></td>
+            <td><code>T2-N3</code></td>
+            <td><strong>Immediate durable revocation without cancelling committed endings:</strong> Revoking a lease atomically transitions it to terminal <code>Revoked</code> in Central and queues <code>ClearApprovalLease</code> to each armed Router run. No new gate entry after revocation commits can EVER be auto-approved by the revoked lease (whether a separate armed <code>WorkspaceRoot</code> lease may still apply follows settled owner choice <code>T2-5</code>); any ending already committed before revocation continues normal Track 1 delivery.</td>
+          </tr>
+          <tr id="T2-R8">
+            <td><code>T2-R8</code></td>
+            <td><code>T2-N4</code></td>
+            <td><strong>Absolute hard-deny &amp; safety exclusions:</strong> Tool Portal <code>blocked</code> refuses before Central; <code>ProviderQuestion</code>, parked <code>UnprovenCall</code>, <code>ThisTurn</code>, <code>ThisSession</code>, <code>KeptUntilChanged</code>, <code>NotVerified</code>, unverified Portal bridges, and <code>R46</code> governance tables (<code>workspace_collaborations</code>, <code>workspace_members</code>, <code>workspace_join_requests</code>, future <code>external_bot_workspace_grants</code>) are NEVER auto-approved.</td>
+          </tr>
+          <tr id="T2-R9">
+            <td><code>T2-R9</code></td>
+            <td><code>T2-N3</code>, <code>T2-N4</code></td>
+            <td><strong>Pinned authority &amp; target standing (no loss-and-regain revival):</strong> Every lease pins the issuer&rsquo;s durable standing <code>(issuer_org_revision, issuer_person_revision, issuer_workspace_membership_generation)</code> at grant commit. If the issuer loses <code>approval:decide</code> or workspace membership (even if later restored with a higher revision/generation!), or if a targeted <code>TopSession</code> ends, Central permanently refuses matching and transitions the lease to terminal <code>Revoked (AuthorityStandingChanged)</code> / <code>TargetEnded</code>.</td>
+          </tr>
+          <tr id="T2-R10">
+            <td><code>T2-R10</code></td>
+            <td><code>T2-N1</code>, <code>T2-N3</code></td>
+            <td><strong>Bounded active leases, concrete activations &amp; retirement writes (<code>R21</code>):</strong> Central caps BOTH logical leases AND concrete non-terminal activations including <code>PendingArm</code> (<code>MAX_NONTERMINAL_ACTIVATIONS_PER_LEASE = 16</code>, <code>MAX_NONTERMINAL_ACTIVATIONS_PER_RUN = 32</code>, <code>MAX_NONTERMINAL_ACTIVATIONS_PER_WORKSPACE = 64</code>) so <code>RevokeApprovalLease</code>, <code>RetireRouterRun</code>, and <code>EndSession</code> settle every bound activation inside one bounded atomic write. Any lease with <code>now &gt;= hard_expires_at_ms</code> is lazily transitioned to terminal <code>Expired</code> inside Grant/replace checks so stale rows never block replacement.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

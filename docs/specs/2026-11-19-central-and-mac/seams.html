@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The seams between central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>The seams between central and the Mac</h1>
+    <p>Written by the central Lead on 20 November 2026. A sub-page of the <a href="overview.html">Overview</a>. Revision 5, reviewed: an independent Sol reviewer confirmed it usable on 20 November, at the commit before this sentence was added. It took four reviews and two closure checks. The first three said "not usable" and marked 17, then 9, then 7 statements on this page wrong. The fourth said "usable after corrections" and named 7 more; a closure check then confirmed every one closed. The review covered what this page states. It did not cover the linked design sets, and it read sources without running anything. All the reviews found your quotes exact. The first flagged one relayed quote that did not say who relayed it, and it has been labelled since revision 2. What the reviews kept finding was statements made more certain than the evidence allows.</p>
+
+    <ex-callout title="What this page is for" tone="tldr">
+      <p>You divided the work into two lines on 20 November and said: "then we will have schema lead report to mac lead. auth lead report to you. those are the manjor breaks? yoku disign the seams". Everything between central and a Mac crosses one link. For each feature that crosses it, this page says which facts exist, which side decides each one, what the other side holds, what crosses on main today, and what is not settled and where it gets settled.</p>
+      <p>The one decision this page asked of you is made: <a href="#seen">what counts as seen</a> is the Router's completed write, for now. A second one, how a session's record sits beside its actor identity and its delegates, you raised today; it is described under <a href="#sessions">Sessions</a> and comes to you with the sessions design.</p>
+      <p>Words used for how far along something is: <strong>MAIN</strong> is built on main. <strong>CANDIDATE</strong> is on a pull request or parked branch and not on main. <strong>DECIDED</strong> is your decision, whether or not it is built yet. <strong>AGREED</strong> is agreed between the two Leads and is not a decision of yours. <strong>PROPOSED</strong> is a Lead's proposal, not your decision.</p>
+    </ex-callout>
+
+    <h2 id="frame">How every seam is written</h2>
+    <p>The Mac Lead proposed this frame after you told it, in its own session, words it relayed to me: "think in terms of seprsation of cocnenrs and seams". I agreed it. For each feature:</p>
+    <ul>
+      <li><strong>The facts:</strong> each separate thing the feature needs to be true.</li>
+      <li><strong>Who decides each:</strong> exactly one side per fact.</li>
+      <li><strong>What the other side holds:</strong> a request, custody, or evidence. Never a second copy of a fact the other side decides.</li>
+      <li><strong>What crosses:</strong> the typed values on the link, in each direction.</li>
+      <li><strong>Every failure answer,</strong> and how the result is observed.</li>
+    </ul>
+    <ex-mermaid id="two-sides" data-width="canvas" label="TARGET. Which side decides which fact, and what crosses between them"><script type="text/plain">
+flowchart LR
+  subgraph mac[A Mac Router: the Mac Lead's line]
+    m1[DECIDES: what its outbox<br/>holds, and what left]
+    m2[DECIDES: inbox custody<br/>and each attempt]
+    m3[DECIDES: what a session<br/>is doing right now]
+    m4[OWNS the waiting prompt<br/>in the harness]
+    m5[OWNS each attempt, REPORTS<br/>what the harness did]
+    m6[MINTS its machineId,<br/>HOLDS its token]
+  end
+  subgraph cen[Central: the central Lead's line]
+    c1[DECIDES: a send is admitted,<br/>what the sender is told]
+    c2[DECIDES: who is registered<br/>and who may act]
+    c3[DECIDES: an approval,<br/>its limit, its answer]
+    c4[DECIDES: firing, retry<br/>and the run record]
+    c5[DECIDES: every<br/>board record]
+    c6[DECIDES: enrolment and<br/>allowed workspaces]
+  end
+  m1 -- "the send" --> c1
+  m2 -- "evidence: saved, seen" --> c1
+  m3 -- "register, named facts" --> c2
+  m4 -- "the prompt, the answer back" --> c3
+  c4 -- "the instruction, the result back" --> m5
+  m6 -- "token on connect" --> c6
+  class m1,m2,m3,m4,m5,m6 slot3
+  class c1,c2,c3,c4,c5,c6 slot1
+</script></ex-mermaid>
+    <p>Three things the picture cannot show. The sign-in service, not central, issues the token and sets its rules. The Mac supplies the evidence for "seen", and you decided which observation counts for now: proof of the Router's own completed write. And central records what an authorized receipt establishes; it does not decide what happened on a Mac.</p>
+    <ex-markdown id="seam-frame" label="Each feature in the frame"><script type="text/markdown">
+| Feature | The facts, and who decides each | What the other side holds | On main today | Its design set |
+| --- | --- | --- | --- | --- |
+| [Messages](#messages) | Mac A: its local request, and whether it may have left. Central: that the send is admitted, and what the sender is told. Mac B: that it holds the message, and each attempt to hand it over | Mac A holds unsent text. Mac B holds the message and produces the evidence. Central records what it has been told | Both of central's hosts do send, offer, acknowledgement and status. The Mac Host has no link driver, outbox, inbox or hand-off for this link. Its local delivery code is a different path | [5 and 6](deliverables/05-06-messages-across-the-link/index.html) |
+| [Joining central](#joining) | Sign-in: issuing the token and its rules. Central: live enrolment and which workspaces a machine may use. The Mac: its one `machineId` | The Mac holds its credential and its token | Central does admission and renewal. The Mac still loads the older service and installation ids. The real token source and credential store are candidates on two local branches | [Contract 1](contract-1-joining-central.html) |
+| [Sessions](#sessions) | The Mac: what a session is doing. Central: who is registered and who may act as a session | Central holds a directory entry, not live state. The Mac holds the session's central-issued credential | No directory and no session proof on the link. Central binds the claimed machine and resolves an actor for the claimed session | [9b](deliverables/09b-sessions/index.html) |
+| [Approvals and questions](#approvals) | Central: the request, its destinations, its limit, the winning answer. The Mac: the blocked prompt and its tie to the exact harness request and turn | The Mac holds the pending callback and the evidence that an answer was applied. It stores no request, destination or answer | No approval or question operation on the link. The Mac refuses managed prompts locally | [8c](deliverables/08c-approvals/index.html) |
+| [Wakes and schedules](#timed) | Central: the timer, when it fires, the retry rule, the run record. The Mac: the local attempt and what the harness did | The Mac supplies the result. Opening a closed session is approved for a schedule's run and not decided for a wake | Central has typed operations to set and cancel them, for any peer that speaks the link. No Mac tool reaches them, and central offers nothing to a Mac when one fires | [8a](deliverables/08a-wakes/index.html), [8b](deliverables/08b-schedules/index.html) |
+| [Boards](#boards) | Central: every board record and rule | The Mac keeps no copy of board records. It holds, as custody, a thread post not yet sent, the receipts for its own requests, and notices it has received | Central has the board operations. No Mac tool uses the link | [9a](deliverables/09a-board-tools/index.html), [8d](deliverables/08d-notices/index.html) |
+</script></ex-markdown>
+    <p>The facts about main on this page are from a source reading of main at <code>9d01bb6bb</code> made on 20 November by a Sol helper, with file and line for each, and then checked against the code by the reviewer of revision 1. I read both and have not re-derived each one. Main has since moved to <code>fdd2e91d2</code> (pull request 315); the second reviewer rechecked the claims here against it and found none changed. "Candidate" means pull requests 300 and 307 for the link, and pull request 291 for the Mac's session code. The design sets linked in the last column are draft pointers: several are a first sketch, and none is a finished contract.</p>
+
+    <h2 id="common">What holds for every seam</h2>
+    <ex-markdown id="common-rules" label="Rules of the link as it is on main"><script type="text/markdown">
+| Rule | As built on main | What it means for the designs |
+| --- | --- | --- |
+| Who is trusted | Central verifies the machine's token and its current enrolment. It accepts a session claim only for the connected machine, refuses a person as caller on this link, and separately checks that the workspace is allowed and the operation is permitted for that actor. Which session is calling is the Router's word | Central relies on the Router's session claim until it can verify a session's own proof. Registering a session creates its entry; that alone does not authenticate a caller. See [Sessions](#sessions) |
+| A repeated request | Every write carries a request id the caller mints. A replay first has to pass admission again as it stands at that moment. Then, replaying a write that central still retains, in the same ledger, from the same actor, with the same id and the same content, returns the original decision and applies nothing twice. A retained write with the same id and different content is refused. Central looks back strictly less than 24 hours: at 24 hours a write that was applied can be applied again. Some early refusals are not retained at all, and a link or store failure can hide a decision that was retained | A resend is safe only inside that window, and a message or a thread post stops trying after its own 15 minutes in the outbox anyway |
+| Asking later | A status query names the original request id and the original scope (the organization, or one workspace). Central answers it for the connected machine and the actor of the session the Mac claims. A stored answer, a stored refusal, or "not found" comes back. "Not found" also covers an expired or hidden row, so it does not prove the write was never committed. Main's client library refuses the reply frame; pull request 307 has the lookup | Inside its outbox window the Mac retries the unchanged write under its current authority, or asks by status. A retained admission confirms the write; a retained refusal reports the refusal; an absent or unavailable status leaves it unresolved. So "not found" is designed as "cannot tell", not "did not happen". Who may ask rests on the Router's session claim until central can verify the session's proof |
+| Lost and unknown | Main's client library reports a write that may have been sent and got no answer as "outcome unknown", with its request id. A write that certainly was not sent, or a lost read, is reported as "central unavailable". Central can also answer a definite refusal, a conflict, or an unknown outcome from its own store | Every future tool and effect on the Mac keeps the same three-way answer, and each design says how "unknown" is resolved |
+| Ids | In the target: the Mac mints its `machineId`; whoever sends a write mints its request id; the harness provides a session's id; central mints the message, wake, schedule, workspace, actor and board ids. The link's own correlation ids are separate from all of these. A person's id comes from sign-in. The sign-in client id must equal central's enrolment id. Main's Mac storage still uses the older ids until the identity cutover | Each id has one minter and a stated scope. A request id is unique within its ledger. A correlation id identifies one call on one connection. A machine id is one per installation. In the target a registered session address, machine id with session id, is unique within central's organization. On a Mac today two kinds of session can share a session id, and that has to be refused or resolved: see [Sessions](#sessions) |
+| Clocks | For a direct message central takes the Mac's send time, bounded to between 15 minutes before its own acceptance and the acceptance itself, and computes the offer cutoff from it. A separate cancellation mark is later. The bound limits the input; it does not synchronize the two clocks. Neither value crosses in the offer. A token renewal's reply does carry an expiry, and the Mac has its own timers | The messages seam needs the cutoff to cross, and a rule for clocks that disagree |
+| Versions | Application frames are text. Heartbeats are the literal words ping and pong. Everything else is tagged JSON, decoded strictly, with no version negotiation | A change to an existing payload needs either coordinated compatibility or a cutover of both ends together |
+</script></ex-markdown>
+    <p>The baseline for the link's own rules is the frozen link design of 17 and 18 November: <a href="../owner-designs-2026-11-17/2026-11-17-link-and-router-retrofit/seam.html">the link seam</a>. Where main differs from it, in who is trusted, batch sizes, the minute's spread, status and replay, the difference is recorded in the link contract in the messages set, which is not written yet. Until it is, this page governs the three points it corrects: who is trusted, what a missing status means, and the cutoff. Neither the frozen design's "no record anywhere" nor a lost reply proves a write was not committed.</p>
+
+    <h2 id="messages">Messages</h2>
+    <p>Three places each decide something different, which is why there are three stores and not one. Mac A decides what its outbox holds and whether a send may have left. Central decides that a send is admitted, and what the sender is told. Mac B decides that it holds the message, and owns each attempt to hand it to the session. Whether the harness took the message is something only the harness can say; whether "seen" requires that is the choice further down.</p>
+    <h3 id="messages-decided">What you have decided</h3>
+    <ul>
+      <li><strong>15 and 19 November:</strong> every send goes through central, even on the same Mac. The receiving Mac keeps the message in its own inbox. A short notice begins a turn in any idle, loaded session. There is one limit of 15 minutes from sending to the session being shown it, and it is not shown after that. The sender is told why. The quotes are on <a href="map.html#t3">the map, topic 3</a>. That the Router never loads a session in order to show it a message is the Leads' reading of your idle rule, on the <a href="deliverables/05-06-messages-across-the-link/messages.html">messages page</a>; it is not a sentence of yours.</li>
+      <li><strong>20 November, on how central learns a message was shown:</strong> "wokuldnt the router B tell central as a receipt?  it can be sent at the 1min sweep?" and "lets be expclit on teh statemchine here and make srue its all event batch driven in central does event bach make sense?" So: a receipt from the receiving Mac on its minute flush, and central handling receipts and due work as batches of events.</li>
+      <li><strong>20 November, on what the sender hears at the deadline:</strong> "at deadline why not just say delviered, not seen? or soemtihng i think we nee dto speerate thoks thigns be clear. t his doesnt requirem more time base dsytems for 1". You asked for delivered and seen to be kept clearly apart at the deadline, with no more time-based machinery.</li>
+    </ul>
+    <p><strong>PROPOSED by me from that, not your ruling:</strong> at the deadline central publishes a snapshot of the evidence it holds, as two separate facts, and a receipt that arrives later and proves the message was seen in time updates it. Two things in that are still design and are not settled by your words: which wins when a late receipt contradicts what the sender was already told, and the exact words the sender reads. Your separate rule stands untouched: the message is not shown after its 15 minutes. That rule fixes when a message may be shown. It does not fix when an outcome for the sender is stored, queued or read.</p>
+    <p><strong>Also PROPOSED by the Leads and not decided by you:</strong> the cutoff as a field in the offer; the shape of the receipt, and that central applies it together with what it changes; waiting only in the Router's own line; no automatic second attempt after a first that may have succeeded; and saying nothing to the sender when a message is seen in time, which is separate from the receipts a Mac gets for its own writes. Everything in the column "What this seam needs" below is a proposal unless it says DECIDED.</p>
+    <h3 id="messages-facts">The facts, and who establishes each</h3>
+    <ex-markdown id="message-facts" label="A message's facts"><script type="text/markdown">
+| Fact | Who decides it | What establishes it | Built? |
+| --- | --- | --- | --- |
+| In outbox | Mac A | A local row. It proves the Mac holds the text, and it carries whether the send may have left | CANDIDATE on pull requests 300 and 307 |
+| Sent | Central | Central has durably admitted the send. This is true even when its `Queued` answer is lost on the way back | MAIN |
+| Delivered | Mac B decides that it holds the message. Central records only what an authorized acknowledgement establishes | Central recorded an accepted acknowledgement from the machine the message was for. Pull request 307 gives that acknowledgement the meaning "saved durably in the inbox" | Central's side MAIN. The Mac's side CANDIDATE; its hand-off to a session is not wired |
+| Seen | Mac B owns the attempt and supplies the evidence. Central records only what an authorized receipt establishes | An observation tied to this message. [You decided](#seen) which one counts for now: proof of the Router's completed write | Not built anywhere |
+| What the sender is told | Central decides what it tells, from the evidence it holds. Showing it in the sender's session is Mac A's separate step | Central queues an outcome. Keeping it on Mac A and handing it to the session are two further steps | MAIN: central queues an outcome for a delivery refusal, a cancellation, and an accepted acknowledgement that arrives after cancellation. CANDIDATE: pull request 307 keeps the outcome on the Mac and matches it to a retained outbox row. NEW: handing the result to the session that sent it, including when that outbox row is already gone |
+</script></ex-markdown>
+    <p><strong>TARGET timing,</strong> from your decisions and the frozen link design: Mac A sends on the minute, with a small spread. Central admits and offers in the event that received the send, and offers again only when a Mac reconnects. Mac B batches its acknowledgements and evidence on the minute, and gives each eligible session one short notice that points at Mac B's inbox for the text. Central's due work runs on the five-minute grid. <strong>CANDIDATE today:</strong> pull request 300 holds the sending side. Pull request 307 schedules pending acknowledgements, and on reconnect re-arms eligible accepted ones for rows up to 24 hours old. Main's Host sends neither.</p>
+    <ex-mermaid id="message-seq" data-width="canvas" label="One message. MAIN is built on main. BRANCH is only on a pull request. NEW is added by this seam"><script type="text/plain">
+sequenceDiagram
+  participant A as Session on Mac A
+  participant RA as Router A
+  participant C as Central
+  participant RB as Router B
+  participant B as Session on Mac B
+  A->>RA: send
+  RA-->>A: BRANCH in outbox
+  RA->>C: BRANCH SendMessage with a request id
+  Note over C: MAIN admits it, stores it and its cutoff
+  C-->>RA: MAIN Queued, with the message id
+  C->>RB: MAIN Deliver. NEW it carries the cutoff
+  Note over RB: BRANCH saves it in the inbox
+  RB->>C: BRANCH Ack accepted
+  Note over C: MAIN records delivered
+  Note over RB: NEW waits in the Router's line for the session
+  alt central holds proof of seen by the cutoff
+    RB->>B: NEW short notice
+    B-->>RB: the harness takes it
+    RB->>C: NEW receipt, seen
+    A->>RA: NEW asks for the status
+    RA-->>A: NEW delivered and seen. Nothing is pushed
+  else central holds no proof of seen at the cutoff
+    Note over C: NEW snapshot of the proof it holds
+    C-->>RA: NEW may queue an outcome
+    RA-->>A: NEW Mac A's own step, if it is online
+  end
+  opt later, a qualifying receipt arrives
+    RB->>C: NEW late receipt, seen before the cutoff
+    C-->>RA: NEW may queue a superseding outcome
+  end
+</script></ex-mermaid>
+    <p>MAIN marks what central does today. BRANCH marks what a Mac does on a candidate pull request: main's Mac sends nothing on this link. The first branch illustrates the proposed policy of saying nothing on a timely seen. In the second branch central does not know the message was not seen; it only holds no proof, and it may not hold the acknowledgement either. Whether it queues an outcome is the proposed policy; Mac A keeping that outcome and showing it to the session are separate steps, and Mac A can be offline. The last block can follow the second branch: the same message can get a snapshot at the cutoff and a correction later. The orders the picture leaves out are in <a href="#messages-open">the list of what is not settled</a>.</p>
+    <h3 id="messages-crosses">What crosses, and what has to change</h3>
+    <ex-markdown id="message-crossing" label="The message seam, value by value"><script type="text/markdown">
+| What | Direction | On main today | What this seam needs (PROPOSED unless marked) |
+| --- | --- | --- | --- |
+| The send | Mac to central | `SendMessage` with the target session, the text, a delivery hint, a reply-to field, and the Mac's send time. Answer: `Queued` with the message id; or one of two refusals particular to this operation, unknown target and time out of range; or one of the answers every request can get | Not settled. Main accepts three hints, auto, queue and steer, and requires the hint and the reply-to field to be present. This seam has to say exactly what each hint does before promising to keep that shape: what "queue" means once messages wait only in the Router's line, and what "steer" does when the harness cannot steer. No hint may load a session or let a message past the cutoff |
+| The offer | Central to Mac | `Deliver` with the message record and the resolved sender. Central offers queued direct messages, notices and outcomes while the Mac is connected, and offers the still-eligible ones again on reconnect, oldest first. That is not a promise of one global order across live and reconnect. Neither of central's two deadlines rides in it | A direct message's offer must carry its cutoff, unchanged across retries, and Mac B must store it. The cutoff of a direct message is not applied blindly to notices and outcomes, which have their own rules |
+| Delivered | Mac to central | `Ack` by message id, with no reply frame and no time in it: accepted, or refused because the session is unknown or ambiguous. Central checks the machine's current authority, that the message was for it, the kind and the state. It does not check that an offer ever reached that machine | To decide: whether delivered keeps its own acknowledgement beside the new receipt, or both ride in one receipt, and what goes on settling notices and outcomes. CANDIDATE: pull request 307 re-arms eligible accepted acknowledgements after a reconnect, for rows up to 24 hours old, and can re-arm one on a duplicate offer. That does not guarantee central committed it |
+| Seen | Mac to central | Nothing | A new receipt, written by the machine, on its minute flush. To design: that it names an offer central really made; a stable receipt id and the same content on every retry; the turn or attempt where there is one; a time or a bound for the observation; and a typed answer from central. Central applies the receipt, the facts and what the sender is told together. A receipt for a message never offered, or from the wrong machine, changes nothing |
+| The reasons | Mac to central, inside the receipt | Nothing | PROPOSED by both Leads, not chosen by you: five coarse reasons, with the Mac mapping its detailed state onto them: not loaded; busy the whole time; waiting on a person; gone; could not tell. Each needs its evidence rule. "Busy the whole time" needs evidence across the whole wait. "Could not tell" says what is not known and must never stand in for a proven "not seen" |
+| What the sender can ask | Mac to central | A status query by message id, answered only to the sender: queued, delivered, failed with a typed reason, cancelled because it was not delivered within 15 minutes, or not found. On main a cancellation can be undone by a late accepted acknowledgement | The answer becomes two separate facts, as you asked: delivered or not, and seen or not. Each must tell apart "no evidence yet", "definitely not", "this kind of session cannot confirm", and "yes" |
+| What the sender is told without asking | Central to Mac, as a message to the sending session | A separate outcome on a refusal, on the cancellation mark, and on an accepted acknowledgement that arrives after cancellation. An acknowledgement after the offer cutoff but before cancellation is ordinary success. Outcomes have their own window of about 24 hours. A sender central cannot resolve can stop the offer or suppress the outcome | PROPOSED: one snapshot at the deadline, and an update only when new evidence changes it. To decide with it: whether a late acknowledgement also updates the snapshot, and the order of corrections. Ordinary success stays silent, as today. A sender that is offline or has ended may never see the text |
+</script></ex-markdown>
+    <h3 id="messages-failures">When something goes wrong</h3>
+    <ex-markdown id="message-failures" label="Failure answers on the message seam"><script type="text/markdown">
+| What happens | What each side does | What the sender learns |
+| --- | --- | --- |
+| The reply to the send is lost | Inside its outbox window Mac A retries the unchanged request under its current authority, or asks by the original request id and scope. Either can be refused or lose its answer again. At its cutoff Mac A stops and reconciles. CANDIDATE on the Mac, not on main | Sent, when a retained admission comes back. Refused, when a retained refusal comes back. Unresolved otherwise: a missing answer never settles whether it left |
+| Mac A's 15 minutes in the outbox run out | If the request is proved never to have left, Mac A ends it as not sent. If it may have crossed, Mac A stops trying, calls it not confirmed, and tries to reconcile, by asking with the original request id or by waiting for a matching outcome. It can stay unresolved. Central's commit wins: Mac A's own expiry cannot undo an admission and does not allow a fresh send | Not sent, or not confirmed until it is resolved. One case is unhandled on main: central can admit an old send right at the cutoff, with no time left to offer it, so "admitted" and "can still be delivered" need separate answers |
+| The target is unknown | Three different places can say so. Central refuses at the send when it knows no such session on an enrolled machine. Mac B refuses in its acknowledgement when no session, or more than one, matches; a matching refusal from the currently authorized recipient settles a still-queued message as failed, and a refusal after cancellation has no effect. A session that goes away after Mac B saved the message is a third case | Not delivered, with the reason. In the third case custody at Mac B stands. "Not seen" needs proof that nothing reached the session in time; otherwise Mac B reports the timely evidence it kept, or that it cannot tell |
+| Mac B is offline past the deadline | Central stops offering the message at the cutoff | Central can say "not confirmed delivered". It cannot say "not delivered" if an earlier offer may have reached Mac B before the link dropped |
+| Mac B saved it and its acknowledgement was lost | CANDIDATE: Mac B re-arms the acknowledgement after reconnecting. A late acknowledgement tells central the message is in Mac B's custody. It cannot tell central when Mac B saved it, or whether Mac B showed it before the cutoff: the acknowledgement and the seen receipt can each be delayed on their own. Mac B makes no fresh attempt after the cutoff and keeps any evidence it gathered in time | Delivered. Whether seen follows only from a receipt. Central corrects exactly the fact each receipt proves, no more |
+| The session could not take it before the deadline | Mac B reports "not seen" only when it can establish that nothing reached the session in time. If an attempt may already have succeeded, it reports that it cannot tell | The two facts are reported each from its own evidence. Delivered: confirmed, or not confirmed. Seen: not confirmed, unless an authorized receipt establishes whether the event the chosen option requires happened within the cutoff; a "not seen" comes with its reason |
+| Mac B showed it in time and the link dropped before it reported | At the cutoff central may hold proof of custody, or neither proof. The receipt design has to re-send after a reconnect, as the candidate already does for acknowledgements. Central applies only what a later authorized receipt establishes. If the evidence is lost for good it never arrives | Delivered with seen not confirmed, or neither confirmed. Then an update, if the evidence arrives |
+| The two clocks disagree | Not designed. How the clocks relate, what happens exactly at the cutoff, and the fence at hand-off are all open | A fast or slow clock on either Mac can lengthen or shorten the real 15 minutes. See the list below |
+</script></ex-markdown>
+    <h3 id="messages-open">What is not settled on this seam</h3>
+    <p>Neither Lead can build its half against this page alone. These cases are settled together, in one contract in the messages design set, agreed by both Leads and reviewed before either side builds. Central's side is mine. The Mac's side is the Mac Lead's.</p>
+    <ex-markdown id="message-open-table" label="Open cases, all settled in the messages contract"><script type="text/markdown">
+| Case | What has to be decided |
+| --- | --- |
+| The three clocks | How Mac A's send time, central's cutoff and Mac B's clock at the moment of hand-off relate, with a bound, or a rule to refuse when the uncertainty is too large. Where Mac B checks the cutoff: on receipt, on reopening, before hand-off, and at the harness |
+| Who may send a receipt | That a receipt is tied to an offer central really made to that enrolled machine. Main's acknowledgement checks the machine's authority, the target, the kind and the state; whether an offer was ever made is not part of settling it |
+| Order of arrival | An acknowledgement, a receipt and the due mark can arrive in any order, also inside one batch, and must end at the same facts. Whether "seen" also proves "saved" |
+| A crash after the harness took it | The inbox removes duplicates by message id. That cannot stop a second turn when the harness accepted the first and the Router crashed before recording it. No fresh automatic attempt when the first may have succeeded |
+| A machine revoked in mid-flight | What happens to receipts from an ended enrolment, and to a message Mac B already holds or may already have shown. Closing the socket recalls nothing |
+| Mac A's expiry against central's admission | The race in the failure table above |
+| Corrections to the sender | A stable identity and order for the deadline snapshot and each update, so an older outcome arriving last cannot undo a newer one |
+| The delivery hints | What auto, queue and steer each do |
+| The reasons | The evidence rule for each of the five, and where a permanent refusal belongs |
+| The cutover | Messages already offered without a cutoff when the new rule arrives, and what an old "delivered" or "cancelled" means afterwards |
+| Receipts that conflict or come too late | A "not seen" followed by a "seen" for the same message, or the reverse; a receipt outside its window; a receipt from an enrolment not proved current |
+| A reply lost after central committed | What each side holds, and how it finds out |
+| Notices and outcomes | They ride the same offer as a direct message. Which of the new rules they share, and what settles them, must be said so the cutoff of a direct message is not applied to them by accident |
+| Whether the session can take it | Mac B needs fresh evidence that the loaded session can take input, whether it is idle or able to take input in the middle of a turn, and not only the cutoff check. Your rule that only an idle session starts a new turn on a notice stands; what the delivery hints allow in the middle of a turn is open. The Mac Lead's readiness input is the source |
+| What each Mac shows | Mac A: the short receipt with the original request id, and the caller's own pending writes. Mac B: one short notice per eligible session, and whether reading the text in the inbox can itself count as seen. Central: when a result can be read, as opposed to when it queues an outcome |
+</script></ex-markdown>
+
+    <h3 id="seen">Decided: what counts as seen</h3>
+    <p><strong>You decided on 20 November: C, the Router's completed write is enough.</strong> Your words with the choice: "for now simle is better until we nee dotherwise /. we can make this easy to chagne to the hanress receiving the steer". (Your review of this page, 496890ff, answer to "What counts as seen?")</p>
+    <p>So, for now, "seen" means the Router's write of the message to the session's harness completed, inside the 15 minutes. It does not mean the harness took the message.</p>
+    <ex-markdown id="seen-decided" label="What your choice means for each kind of session"><script type="text/markdown">
+| Kind of session | What "seen" rests on now | What is still to build or settle |
+| --- | --- | --- |
+| Codex | The Router's local send of the message completed | A report of that completed send for each message |
+| Claude or Cursor, through ACP | The Router's write of the prompt completed | There is no per-message proof today that the bytes left. That proof is new work on the Mac |
+| A Claude terminal session | The Router's write to the terminal completed | Whether a terminal session is a destination for messages at all is still open |
+</script></ex-markdown>
+    <p><strong>What you accepted with it.</strong> "Seen" can be reported for a message the harness never took. A write whose completion or time is not known stays "seen not confirmed".</p>
+    <p><strong>Keeping it easy to change, as you asked. PROPOSED by me, not your words:</strong> the receipt says which kind of evidence it carries, a completed write today. Central counts a completed write as seen. Moving later to "the harness received it" then changes which kinds central counts and what the Mac gathers; the receipt's shape and the sender's two facts stay as they are. The table of the four rules is kept below because it says what that later change would need.</p>
+    <p>You had asked the Mac Lead about the first option on 20 November, and it relayed your words to me: "aka its printed in the user mesage of the harness taht w can see with our router?" That reading is rule B in the table: the Router sees a user item for this message appear in the session. Rule A is a different observation: the harness answers the Router with a positive result tied to this message, without the text coming back.</p>
+    <p>Two things hold for every rule. None of them proves the model read the text. And all of them need the receipt to central built first.</p>
+    <p>There are five kinds of evidence on the receiving Mac, weakest to strongest. They are thresholds, not steps every message passes: a message accepted into a harness's own queue may never enter a turn. The first three are only the Router's own word. The last two are the harness speaking.</p>
+    <ex-mermaid id="five-facts" data-width="canvas" label="Five facts on the receiving Mac, weakest to strongest"><script type="text/plain">
+flowchart LR
+  f1[1 Saved<br/>in the inbox]
+  f2[2 Placed<br/>with the session's owner]
+  f3[3 Written<br/>to the harness]
+  f4[4 Accepted<br/>the harness replied]
+  f5[5 In a turn<br/>the harness is working on it]
+  f1 --> f2 --> f3 --> f4 --> f5
+  class f1,f2,f3 slot6
+  class f4,f5 slot2
+</script></ex-mermaid>
+    <ex-markdown id="per-harness" label="What each kind of session sends back, from the Mac Lead's reading of the code"><script type="text/markdown">
+| Kind of session | What comes back that is tied to the message | Does the text come back as the user's message? | What it cannot say |
+| --- | --- | --- | --- |
+| Codex | Its reply to a start or a steer names the turn | The Router sends a correlation with its request and can receive Codex's item events. It has not been shown that a user-item event is always sent, or that it can be tied to this exact input | Nothing follows a message that only sits in Codex's own queue |
+| Claude or Cursor, through ACP | For a steer, three reply forms matter for positive evidence. "Injected" is positive and tied to the message. "Started a new turn": the Mac Lead recommends counting it like "injected", and says no harness has been captured sending it. "Prompt required" confirms nothing: it asks the Router to send a fresh prompt, which then has its own evidence. The candidate also handles a failed reply, a malformed one and an unknown outcome. An ordinary prompt gets no reply when it starts: the first sign is an event in that turn, or the prompt's final reply, or nothing if the outcome is lost | They may echo the user's text. They are not required to, nothing ties an echo to our message, and neither has been captured doing it | Whether steering is offered on our connection needs a capture from a running harness. A first event in a turn cannot be tied to one input today. CANDIDATE: pull request 291 reports "started" when the frame is taken onto its writer's queue, before the bytes are flushed. Main reaches "started" by a different path |
+| A Claude terminal session | Nothing. The Router writes to the terminal and never hears back | Never | It cannot confirm a message was taken. The Router also cannot be sure the terminal is idle: it has only the status the terminal last published, and today it writes whether the terminal is idle or busy |
+</script></ex-markdown>
+    <p>The same message under each of the four rules that were compared; C is the one in force. It is sent at 10:00, so its cutoff is 10:15. The session is loaded and idle, and the Router hands the message over at 10:06. Where a cell depends on the write succeeding or on a particular event arriving, it says so. "Late" has two times: when the thing happened on the Mac, and when central heard of it. In every row, whether Mac B holds the message is confirmed or not confirmed on its own evidence. And in every row, "seen" is not confirmed unless authorized evidence establishes whether that option's own event happened within the cutoff.</p>
+    <ex-markdown id="seen-example" label="One message, four rules"><script type="text/markdown">
+| Option | Codex | Claude or Cursor | Terminal session | The harness's answer is lost | The evidence reaches central after 10:15 |
+| --- | --- | --- | --- | --- | --- |
+| A. The harness answered positively, tied to the message | Seen when its reply to the start or steer names the turn and matches the request, the target and its generation; for a steer the turn named must be the turn that was asked for. 10:06 if the reply comes then. Being accepted into Codex's queue does not count | A plain prompt has no reply at its start. PROPOSED: the first event of that prompt's turn, once it can be tied to that prompt, which is new work; otherwise the prompt's own final reply, if it is a positive result and its time can be attributed. A steer counts only on a positive result tied to the message | Cannot confirm: the write gets no reply. What the sender reads applies only if terminals are accepted as destinations at all | Not confirmed, unless another sign tied to the message survives. Never "not seen" | Counts only with evidence that the message was taken before 10:15. A late arrival alone proves nothing |
+| B. A user item for this message appeared in the session | Would count when a user-item event is shown to be this exact input. Not established: that the event always comes, and that it can be matched | Open. Needs a capture from each, and a way to tell this input from the same text sent twice, an older turn, or a replay. An echo of the text alone is not enough | Unavailable on this route: nothing is read back from the terminal | Losing the reply decides nothing: a matched user item could still confirm | The item must have appeared by 10:15. A report that reaches central after 10:15 can still establish that it did; how such a report corrects the sender is in the open list. An item that appeared late never counts |
+| C. The Router's write completed | A completed local send proves the bytes left, at the time it completed, and nothing more. A report of that per input is to design | Not available today: there is no per-message proof that the bytes left | A completed write to the terminal, with no sign the session took it | No effect when the write was proved complete. A partial or unknown write stays unknown | The write itself must have completed by 10:15. A report of it may reach central later. An unknown completion, or an unknown time, stays unknown |
+| D. The turn ended | The end of the exact turn, input and generation. A general "turn ended" does not say which steered inputs were in it | The prompt's own final reply can identify it. Which endings count, and steers, are open | Cannot confirm | Three cases: interrupted with a known result; ended, with the ending observed some other way; or unknown | Under D the ending is the event, so a turn that ends at 10:20 is not seen in time. A report that reaches central at 10:20 can still establish an ending that happened by 10:15. Treating an ending as evidence that the message was taken earlier is option A's rule, not D's |
+</script></ex-markdown>
+    <p><strong>Not settled by your choice.</strong> Two things sit beside it and are PROPOSED by the two Leads, not decided by you. They are designed in the messages set, and any that turns out to be a product choice comes to you with its own picture.</p>
+    <ul>
+      <li><strong>Where a message waits.</strong> Both Leads propose the Router's own line on the Mac, not a harness's own queue. Codex's delete answers only whether it deleted, which cannot tell "already taken into a turn" from "was never there", and what Codex does with a queued entry at the deadline has not been verified. A Router line still needs a point of no return at hand-off.</li>
+      <li><strong>Whether a Claude terminal session is a destination for messages at all,</strong> and, only if it is, what the sender reads.</li>
+    </ul>
+    <p>What counts as seen does not settle who may send a receipt, the clocks, or how the sender is corrected. Those are in <a href="#messages-open">the open list</a>.</p>
+
+    <h2 id="joining">Joining central, and the Mac's token source</h2>
+    <p>Three deciders. The sign-in service issues the token and sets the rules for issuing and refreshing it. Central decides whether a machine is enrolled and which workspaces it may use, and enforces that on every request. The Mac mints its own <code>machineId</code> once and holds its credential and its token. Contract 1, agreed with the Sign-in Lead on 19 November, is the written contract: <a href="contract-1-joining-central.html">Joining central</a>.</p>
+    <ex-markdown id="joining-table" label="The joining seam"><script type="text/markdown">
+| What | On main | Open, and whose |
+| --- | --- | --- |
+| Connecting | Both of central's hosts accept a peer that presents a machine token at the organization's WebSocket. Central checks the signed claims and the live enrolment, and answers `Welcome` with the machine id and central's time. The client library ignores that time | The Mac Host has no wired connection on main. Mac Lead |
+| Renewing | `RenewMachineToken` on the open link. Central checks again that it is the same organization, machine, enrolment and client, and answers the new effective expiry or a typed refusal. A refusal leaves the old authority in place only while it is still valid; a replacement connection or a revocation can end the link sooner | The agreed local contract for the token source: `availability`, a `changed` signal that is safe to cancel, and `report_renewal` with the token that was tried and the result, so a stale reply can be ignored. CANDIDATE: pull request 307 sends renewals, still calls the old hook, and does not use the returned expiry for its own schedule |
+| Revoking | A private admin request naming the organization and the enrolment, with the person and second-factor proof verified from its authorization. Central checks the revoke permission, clears the machine's allowances, raises the enrolment generation and records the revocation together, then closes the link. There is no dedicated revocation frame | Contract 1 also requires removing the machine's session entries and telling sign-in to disable the client. Main does neither. Contract 1 gives the disable to Sign-in, after central revokes; who recovers when one of the two steps fails is open. The first waits for central's session list. Mine to settle with the Sign-in Lead |
+| The Mac's token source | Nothing on main. CANDIDATE: built by the Sign-in Lead on two local branches (`feat/b3-machine-token-source`, `feat/b3-credential-store`), handed to the Mac Lead on 20 November | Sign-in owns the issuing and refresh rules. The Mac Lead owns keeping the credential on the Mac and wiring it into the Host. The link's interface is mine |
+| The Mac's identity | Main's Mac still loads the older ids | DECIDED: one new UUIDv7 per installation, kept in the machine database, at the cutover; the old ids are removed with no remapping. The credential is kept in the Keychain for this device only, replaced on every refresh, and reuse ends the login; no Secure Enclave requirement. Tokens last ten minutes; main accepts any lifespan up to ten |
+| Allowed workspaces | A column on the machine's row, with a snapshot on the approval row | DECIDED on 20 November, relayed to me by the Sign-in Lead in your words: "we want allwoance talbes". One row per machine and workspace. The design must keep the live allowance, which decides admission, apart from the snapshot taken at approval, which is history |
+| The old Mac stores at the switch | Main stopped opening the retired mail, board and fleet stores in normal startup. It still opens the separate session journal until deliverable 3d | DECIDED on 20 November, your comment on the data page, relayed to me by the Mac Lead: "we gonna mvoe them into backfodler we dont need to migrate them to be clear". The old stores move into one backup folder; nothing is migrated. The step, and the exact list of files, is the Mac Lead's to design |
+| Contract 1 itself | Agreed on 19 November | It is partly out of date: it still shows the old renewal hook, calls the client-equals-enrolment check new when main already has it, and keeps proposal wording beside the agreed target. Bringing it up to date is mine. The correction has to cover the carrier's target, the signed person and proof, the tried token and the returned expiry, re-enrolment, and recovery around the disable, and name who applies each |
+</script></ex-markdown>
+    <p>The Sign-in Lead keeps a list of where it believes main differs from the design. Read against main, it is not five confirmed differences. Three are real: main replays the existing approval when the same request arrives with a changed body, where the design refuses it; main has no check at connect or at renewal that a machine has been idle for 30 days; and main answers a malformed published key set from the issuer as rejected, where the design says retry. One is already done: the idle expiry at the time a token is minted does raise the enrolment generation. One is not central's at all: a machine id claimed across every organization is proposed, and central uses only facts local to one organization. They are listed on <a href="map.html#t2-conflicts">the map, item 2.12</a>.</p>
+
+    <h2 id="sessions">Sessions</h2>
+    <p>Two different facts, one decider each. What a session is doing, loaded or not, busy or idle, is the Mac's. Whether a session is registered, who may act as it, and who started it is central's. Central keeps no running copy of the first; the Mac sends specific facts as evidence when a feature needs them.</p>
+    <p><strong>What you said on 20 November, about the tables behind this.</strong> "access_actor_identities probablly rename the prefix? this i spart okf the sesison map / which impacts delgate tables to right /" and then "they shokkud all be aled alkong with delgate tables it doesn seem that way". Earlier the same day: "t5h actor ideitnyk and sesion id are elated dpeeoknd on our deicoin of how central hods this". On 19 November, in the Mac Lead's set, relayed by the Station Chief: "we probably want delegate system stored on central".</p>
+    <p>You are right that they are not aligned today. Central has one table on main, <code>access_actor_identities</code>, which holds one row for anything that can act: a session, a Router component or a person. For a session, that row's <code>identity</code> column already holds the session's address, as JSON text. The session table first drawn for deliverable 9b had its own key and no link to that row, so the address would have been written in two tables with nothing saying which one rules. The delegate record is decided to be part of central's session record and is not built.</p>
+    <p><strong>What is yours and what is mine here.</strong> DECIDED by you: actor identities live only in central; machine id and session id are unique together; the delegate's parent, creator, approver, kind and state are part of central's session record; the Mac keeps no delegate table. PROPOSED by me, not reviewed and not your decision: the new name, using the actor's id as the session row's key, and the exact references drawn below.</p>
+    <ex-mermaid id="actor-session-target" data-width="canvas" label="PROPOSED. One group in central for actors, sessions and delegates"><script type="text/plain">
+erDiagram
+  actor_identities ||--o| actor_sessions : "a session is an actor"
+  actor_identities ||--o{ actor_sessions : "creator of, approver for"
+  actor_sessions ||--o{ actor_sessions : "parent of, one layer"
+  actor_identities {
+    text actor_identity_id PK
+    text identity_kind
+    text identity
+    text notice_cadence
+    text created_at
+    text updated_at
+  }
+  actor_sessions {
+    text actor_identity_id PK
+    text machine_id
+    text session_id
+    text provider
+    text name
+    text kind
+    text parent
+    text creator
+    text approver
+    text secret_hash
+    text state
+    text started_at
+    text ended_at
+  }
+</script></ex-mermaid>
+    <ul>
+      <li><strong>The actor table</strong> is drawn with every column main has. Main also keeps the pair of kind and identity unique, which the picture cannot show. PROPOSED: only its name changes. The word <code>access_</code> was chosen in the FleetRuntime design, not by you.</li>
+      <li><strong>The session row</strong> is new. PROPOSED: its key is its actor's id, with a real reference to that row, and machine id with session id unique together. You approved "our uuidvk7 for our key in cetnral" for the session's key on 19 November; whether the actor's id, which is also a central UUIDv7, satisfies that is for you to confirm. The harness's session id and central's key do different jobs and both stay.</li>
+      <li><strong>Parent, creator and approver are three separate references,</strong> as in your delegate decision. The creator is who started the session. The parent is the one-layer delegate relation: a delegate has one parent and other sessions have none. The approver is where its permission prompts go. Creator and approver are separate proposed references. The parent line in the sketch is illustrative and does not encode that rule. Whether a person may be a parent is not settled. How the session was started, the start envelope, is left out of the drawing and is open.</li>
+      <li><strong>No delegate table</strong> is proposed in central, and none is kept on a Mac.</li>
+    </ul>
+    <p><strong>Not settled, and where each is settled.</strong> The <a href="deliverables/09b-sessions/index.html">sessions set</a> owns the binding and the lifecycle, and is mine. The Mac's registration page in that set owns reserve, create, register and telling a parent exactly once, and is the Mac Lead's. Open there:</p>
+    <ul>
+      <li>Which holds a session's address, the actor row or the session row, so that it is written once. The drawing above shows both possible homes, the <code>identity</code> text and the two columns, because that is the open point; it is not a proposal to keep both. The three shapes are described <a href="deliverables/09b-sessions/sessions.html#decision-address">on the sessions page</a>. The comparison there is not complete enough for you to choose from yet.</li>
+      <li>How a reservation that has no harness session id yet is bound to an actor that already exists from first use, and when a retry may reuse a reservation.</li>
+      <li>Which record survives an ended or revoked session so that its posts and roles keep their author. An ended registration and a durable author have different lifetimes.</li>
+      <li>Reopening an existing session as opposed to creating one; a previously registered session reopening on its Mac while central cannot be reached; adopting a session the harness already has; who may start a session on another Mac; who authorizes full access; revoke and how long records are kept.</li>
+      <li>Whether a person may be a delegate's parent, and where that delegate's turn-end notices then go. Yours to decide.</li>
+      <li>What the first proof uses before registration exists. An actor row created on first use is not evidence that a session is registered or reachable.</li>
+    </ul>
+    <ex-markdown id="sessions-table" label="The sessions seam"><script type="text/markdown">
+| What | On main | To design |
+| --- | --- | --- |
+| Naming a session | Central's address on the wire is a machine id with the harness's session id, and no endpoint. Yours, 18 November: "locally if sesison id is not provided by agent we need descrimant union in mcp for shortuctl type: local sesiosnId to make thigs easy. or machineId and session id. wy we need endpoint with central fyi". Main's Mac-local type still includes the endpoint and the service id | Finding the local session for a central address is CANDIDATE on pull request 307, not main. Its lookup for Claude returns on a live terminal before it looks at the stored sessions, so it does not prove both claims are found when a Claude ACP session and a Claude terminal share an id. The tool's tagged address, local or machine, is not designed here yet. Mac Lead |
+| Who is calling | The Router's claim on each request. Central stores actors itself and can create one when it resolves an identity, including a session named in a grant. A read of a status need not create one | DECIDED by you, 16 and 19 November: a secret per session minted by central, none minted locally; a session's calls go through the Router; full access needs your sign-in proof. To design: how every Router door establishes who is asking (Mac Lead), and how central verifies it on the link (mine) |
+| Registering | Nothing crosses. Types for registering and ending a session exist in code, with no route on the link | Router sessions only (DECIDED). AGREED between the Leads on 20 November, not a decision of yours: central authorizes and mints first, before the harness creates anything; then the Mac registers the harness's session id against that reservation. So the Mac's side is reserve, register, parent of, delegates of, and the Mac Lead's earlier single "register" call with a local stand-in becomes a test fake only. To design with it: end, revoke, list, and what each side holds when a step fails between reserve and the local create. A moved session is a fork; moves are out of scope |
+| Live state | Nothing crosses, and nothing should as a running copy | AGREED between the Leads: named facts as evidence, each with a consumer, and no mirror of live state. Two are named so far: seen, for a message; and one fact per turn that ends, for the notice a delegate's parent is owed, because the latest status alone is overwritten by the next turn. The contract for each is to design |
+| A message for a session central has never seen | At the send, central checks the target's actor identity on an enrolled machine and refuses an unknown one. It does not check the session can be reached | Whether registration replaces that check, and what the first proof uses before registration exists |
+</script></ex-markdown>
+
+    <h2 id="approvals">Approvals and questions</h2>
+    <p>Relayed to me by the Mac Lead from its session with you on 20 November: "aprpoval go throguh central so thers a seam". Central decides the request, where it is sent, the one hour an unanswered request may wait, and the winning answer. The Mac owns the exact pending callback, its tie to the harness request, turn and run, and the evidence that an answer was applied. It does not store the request, its destinations or the answer. An answer can be final in central even if the waiting turn ended before the Mac could apply it, and neither side's reply proves the other applied its part.</p>
+    <ex-markdown id="approvals-table" label="The approvals seam"><script type="text/markdown">
+| What | On main | To design |
+| --- | --- | --- |
+| The prompt going up | No approval or question operation exists on the link | A request that goes at once, not on the minute: its kind, its typed fields, which session's turn is waiting, and who may answer. DECIDED: one request table with a kind checked in code, and a destinations table |
+| Who may answer | Nothing | DECIDED: a delegate's parent and the eligible attached clients receive the request first. The parent can forward it to central, which adds central's people and removes no destination. The first valid answer is committed in central; later answers learn who decided; every destination learns the ending. The rules for a session that is not a delegate are on the <a href="deliverables/08c-approvals/approvals.html">Approvals page</a>. To design: the door a signed-in person answers through, which is not the machine link, and how an answer is replayed and applied exactly once |
+| The answer coming back | Nothing | The decision, applied by the Mac only to the request, turn and run that asked. And what the Mac is told when the hour passes, when another answer came first, or when the asker has gone |
+| The answer is committed and the Mac never hears | Nothing | How the Mac learns it after a reconnect, and what the harness is told meanwhile |
+| On the Mac | Main refuses managed prompts locally. For Claude and Cursor, the ACP port answers a typed "unavailable" or "cancelled". The Codex adapter refuses a recognized callback for the matching live turn in that callback's own form, including an empty answer to a request for user input, and can refuse a standalone request without interrupting a turn. Other callbacks take separate paths | The Mac Lead's: catching each harness's prompt and returning the answer to exactly the turn that asked. Answering a Codex question through central is DECIDED, 19 November, and not built |
+</script></ex-markdown>
+
+    <h2 id="timed">Wakes and schedules</h2>
+    <p>Central decides the timer, when it fires, the retry rule, and the record of each firing and each run, including the schedule's log of what ran where. The Mac owns each attempt to carry one out and reports what the harness did. The two are named separately on purpose: a stored run in central, or an acknowledged frame, does not show that a turn started on the Mac. What may open a closed session differs by feature. Keeping a session's cache warm is a separate thing in the session lane and is not a wake.</p>
+    <ex-markdown id="timed-table" label="The wakes and schedules seam"><script type="text/markdown">
+| What | On main | To design |
+| --- | --- | --- |
+| Setting and cancelling | Central has four operations: set and cancel a wake, set and disable a schedule. Setting a wake already checks that it is in the future, on a five-minute mark and within its limit, and checks the target. Stopping answers by id and state. Main gives a schedule a seven-day lifetime | DECIDED and not in these operations: one wake slot per session, with its creator; pause and resume; a schedule's explicit expiry, where none means no automatic end. No Mac tool reaches any of this |
+| A wake or run coming due | Central's timers put a row in its queue with no cutoff. The two queries that choose what to offer a Mac leave those kinds out, so no wake or run is offered to a Mac. A valid acknowledgement can settle a matching queued row of those kinds, which says nothing about carrying it out | The instruction to the Mac, addressed by machine id and session id. Wakes and runs need their own offer rule and their own results |
+| Retrying | Nothing crosses | DECIDED: a wake to an offline Mac gets one retry at the next mark, then it is skipped and retired, shown in health for an admin. A schedule gets three retries at the next three marks |
+| The result | No result of carrying it out crosses | What the Mac reports: started, could not start and why, cannot tell. Central's firing and the Mac's attempt each need their own id. The design must prevent a second local run after a reconnect or an admin's retry when the first may already have started. An attempt id alone cannot settle an unknown first result after a restart, so the rule for "cannot tell" has to be written |
+| Opening a closed session | Nothing | DECIDED: a schedule's run may. The Leads read your idle-message rule as: a message may not. What a wake may do is not decided: <a href="map.html#t6-conflicts">map item 6.2</a> |
+| Where the code lives | In mail and the engine on the FleetRuntime branch | DECIDED, 20 November: wakes, schedules and notices each get their own crate when FleetRuntime is carried onto main |
+</script></ex-markdown>
+
+    <h2 id="boards">Boards</h2>
+    <p>Central decides every board record and rule. The Mac keeps no copy of board records. It does hold three things as custody: a thread post it has not yet sent, the receipts for its own requests, and notices it has received.</p>
+    <ex-markdown id="boards-table" label="The boards seam"><script type="text/markdown">
+| What | On main | To design |
+| --- | --- | --- |
+| Requests and answers | Typed commands and reads for workspaces, areas, initiatives, projects, deliverables, issues, threads and posts, roles, dependencies, the backlog, references and links, the work log, lists, search, the inbox and read marks. Answers are typed too: a refusal by rule, not found, a conflict, unavailable, or outcome unknown. Marking something read is an existing write; the frozen link design has the Mac send it at once | The operations exist. To do, in the <a href="deliverables/09a-board-tools/index.html">board tools set</a>: map every tool, read marks included, to its operation and to a trusted stamp of the calling session |
+| The work log | An entry has a required project and author, a body, a redaction flag, and free tags. The commands are add and redact | Asked for by you on 20 November, not built: "we hav efree form tags but we hsoud have categories. -> decisions agent, decision owner, log, a status -> superceeded or something prevent the iseus we ahve with deicdions do w ehae soemthign liek tha talready?", and a reference to the deliverable. And today: "category of log decion agent, decion owner, log, for now (not part of the tags)". So the category is its own column, separate from the tags. To design: how an entry is attributed to you and not to an agent saying so; what "superseded" points at; the shape of the deliverable reference. PROPOSED by me, not yours: an owner decision needs a signed-in person as its author. No deliverable owns building this yet |
+| Notices | Central queues a board notice for each eligible session through the same offer as a direct message | DECIDED: one collected batch per session on its 15, 25 or 55 minute schedule, and a notice not delivered in 24 hours is dropped. The Mac has no path that holds and shows a notice. The <a href="deliverables/08d-notices/index.html">notices set</a> owns collecting, expiry, custody and how a notice is shown, and must say which of the new direct-message rules a notice shares, including whether "seen" applies to it at all |
+| Which requests wait for the minute | Not in main: central accepts any valid write in a batch, and main has no outbox on the Mac | In the frozen link design and both candidates: a post to a thread and a direct message wait in the outbox for the minute, each for at most 15 minutes; everything else goes at once, including creating and resolving a thread. The kind of operation decides it, at the Router's call |
+| The tools on the Mac | No tool reaches central | Fifteen tools are your approved earlier baseline. A paused branch holds tool registrations for them. To do: reconcile that list with today's operations and say, for each tool, which operation it calls and how the Router stamps the calling session. The paused branch passes the caller through from the tool's input, which is not a trusted stamp. Mac Lead |
+</script></ex-markdown>
+
+    <h2 id="next">What this page is not</h2>
+    <p>It is the index of the seams and the first level of each. It is not the full contract for any of them. Each seam's typed payloads, trust checks, failure answers, state machines and planned checks go into the design set of the deliverable that builds it, and that set is reviewed before anyone builds. The first to be written that way is messages, because the first proof needs it.</p>
+    <p>The Mac's side of this page rests on two documents by the Mac Lead, dated 20 November: what "shown" can mean for each kind of session, and how the inbox learns that a session can take a message. They are not in this tree yet. The Mac Lead will add them to the messages design set as <code>mac-shown-per-harness.html</code> and <code>mac-session-readiness.html</code>. That set has its own Decisions page; today's deadline words and the open seen choice are being added to it.</p>
+    <p><strong>Which set settles what.</strong> Messages (5 and 6): the link contract and everything in the open list above. Sessions (9b): registration and how it binds to an existing actor; the Mac owns live reopening and finding the recipient. Approvals (8c): destinations and settling the callback. Wakes and schedules (8a, 8b): a firing as opposed to carrying it out, and safe recovery. Board tools (9a): each tool mapped to a trusted call. Notices (8d): expiry, custody, and whether "seen" applies. The work log change in central has no set yet.</p>
+  </ex-document>
+</body>
+</html>

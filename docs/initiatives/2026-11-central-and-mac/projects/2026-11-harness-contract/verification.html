@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>One contract for every harness · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="common-system.html">Common system</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>One contract for every harness · Verification design</h1>
+    <p><strong>Milestones:</strong> M5a · Harness Core (<code>DEL-07</code>, <code>DEL-06</code>, <code>DEL-10</code>, <code>DEL-12</code>) · M5b · Claude SDK (<code>DEL-11</code>) · M5c · Codex App-Server (<code>DEL-02</code>) · <strong>5-Tier Verification Design (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> one session controller outside the Host reaches every supported harness (Codex, Claude, Cursor, plus configurable/opt-in Antigravity, and any configuration-only ACP agent) strictly through one trait boundary and one shared send ledger — never silently resending an uncertain <code>Unknown</code> operation, never mutating the requested input mode, never letting Host composition absorb session logic, and keeping cross-project Mac cutover guarantees aligned with <a href="../2026-11-mac-cutover/verification.html">The Mac cutover · Verification design</a>.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Honest current reality (0 / 6 deliverables accepted):</strong> Foundational slices have shipped on <code>codex-router</code> <code>origin/main</code> (<code>10e66917e</code>): <code>d17154cc7</code> (PR #468: shared run ledger for work offers, close marks, and turn membership), <code>b4fd2004d</code> (PR #482: Antigravity <code>agy</code> ACP endpoint, concurrent-prompt steer, and stdio MCP bridge — <code>DEL-12</code> Slices 1–3), <code>e47a2bf81</code> (PR #484: admitting interactive <code>agy</code> sessions and <code>SWITCHBOARD_SESSION_ID</code>), built-in Codex/Claude/Cursor plus opt-in Antigravity profiles (<code>built_in_provider_profile.rs</code> &amp; <code>provider_settings_section.rs</code>), and guarded provider-operation admission/dispatch-mark storage (<code>provider_operation_store.rs</code>, <code>session_store_lane.rs</code>, &amp; <code>recovered_admission_test.rs</code>). Separately, the 30 November production cutover work log (<code>2026-11-30-prod-cutover-and-m2-kickoff.html</code>) recorded a bounded live cutover observation using Antigravity <code>agy 1.5.20</code> with <code>Gemini 4 Neon</code> alongside Codex, Claude, and Cursor across enrolled Macs (<code>Mac A ↔ Mac B</code>); that bounded cutover run does NOT establish full <code>DEL-12 / V10</code> proof (Neon load model re-apply, same-turn non-interrupting steer, and config-only scripted ACP agent acceptance remain open). Overall, <strong>0 / 6</strong> deliverables have formal Lead acceptance (<code>DEL-07</code> is in progress / paused at candidate <code>0029bdf5b</code> with 3 of 4 issues closed; <code>DEL-06</code> is paused at candidate <code>ba7cfec35</code> with 3 of 10 issues closed and blocked on <code>DEL-07</code>; <code>DEL-02</code>, <code>DEL-11</code>, and <code>DEL-12</code> are dependency-blocked on <code>DEL-07</code>; <code>DEL-10</code> is planned). Full Tier 2 <code>Hegel</code>, Tier 3 <code>Turmoil</code>, Claude SDK steer (<code>DEL-11</code>), staging long-answer-then-steer, Tier 4 randomized real-entry sequences, and Tier 5 cold-start journeys remain <strong>open / planned</strong>.</p>
+      <p><strong>5-Tier Verification Plan (100% Canonical Traceability — 0 Drops, 0 Invented Pairs):</strong> Covers all <strong>2 Needs</strong> (<code>N3</code>, <code>N4</code>; alongside the owner-facing <code>U1</code>–<code>U9</code> summary preserved from <code>requirements.html</code>), all <strong>21 local Rules</strong> (<code>R14</code>–<code>R26</code>, <code>R28</code>, <code>R31</code>, <code>R32</code>, <code>R35</code>, <code>R36</code>, <code>R39</code>, <code>R42</code>, <code>R43</code>; <strong>25 exact <code>serves</code> edges</strong>), <strong>1 Realization</strong> (<code>M1 → R43</code>), and all <strong>7 Checks</strong> (<code>V1</code>–<code>V4</code>, <code>V6</code>, <code>V9</code>, <code>V10</code>; <strong>41 exact canonical pairs = 22 local pairs + 19 cross-project <code>mac-cutover/R*</code> pairs</strong>): (1) Tier 1 crate dependency-graph, Host composition file-body check (<code>REVIEW.md</code> <code>R004</code>), module-cycle ratchet, Codex schema-removal, refusal-move exhaustiveness, and parameterized-ACP static checks (<code>V1</code>, <code>V6</code>, <code>V10</code>), (2) Tier 2 pure Rust <code>Hegel</code> in-memory PBT over controller lifecycle, shared send ledger, <code>E5</code> input-ID vs authorization-ID dedup, controller replacement, and settings holds against an independently written pure spec oracle (<code>V2</code>, <code>V9</code>), (3) Tier 3 <code>Turmoil</code> deterministic loss/delay/reordering simulation between real candidate adapters/transports and scripted peers plus real-host SQLite exact pre-/post-image <code>SIGKILL</code> recovery giving explicit oracles for <code>Admitted</code> (unmarked), <code>MayHaveDispatched/Unknown</code>, and queued-first-dispatch with an armed/qualified wire recorder (<code>V2</code>, <code>V3</code>, <code>V9</code>, <code>V10</code>), (4) Tier 4 real signed debug-Router and staging E2E — both fixed journeys AND a bounded seeded randomized real-entry sequence — across the candidate build's dynamic supported-harness inventory (with trait counting wrapper, Claude SDK long-answer-then-steer, Antigravity on Neon + config-only agent, four cut journeys, and PID + process start time + same-PID/different-birth-time negative control; <code>V4</code>, <code>V6</code>, <code>V9</code>, <code>V10</code>), and (5) Tier 5 living <code>verify-codex-router</code> journeys mapping existing ACP/provider routes alongside the 5 planned cold-start journeys.</p>
+      <p><strong>Explicit N/A boundaries:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 Antithesis <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>harness-contract</code> is a pure Rust Router controller, trait boundary, provider-adapter, and local SQLite backend subsystem with no browser UI.</p>
+    </ex-callout>
+
+    <h2 id="proven-by">How we will know it works</h2>
+    <ex-mermaid id="ver-path" data-width="canvas" label="Five-tier verification map for One contract for every harness, from build rules to living cold-start journeys"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Build &amp; Crate Graph (V1, V6, V10)<br/>Wrong arrows, Codex schema removal, zero named agents<br/>in ACP crate, module-cycle ratchet (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel · V2, V9)<br/>Controller, shared send ledger, E5 dedup, replacement,<br/>settings hold vs independently written pure oracle"]
+  t3["Tier 3: Turmoil &amp; Real-Host SQLite (V2, V3, V9)<br/>Controller-provider loss/delay/reorder sim + exact<br/>pre/post-image SIGKILL (Admitted vs MayHaveDispatched)"]
+  t4["Tier 4: Debug Router &amp; Staging E2E (V4, V6, V9, V10)<br/>Trait counting wrapper across candidate harness inventory,<br/>4 cuts, Neon+config agent, PID+birth guard (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>Existing ACP/provider routes + 5 planned cold-start<br/>journeys (1-prompt, steer, what-loaded, 4-cuts, V10)"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+    <p><strong>Two falsifiability traps eliminated up front:</strong> "One prompt arrives" passes on a wrong build that bypasses the trait via the old path, and "the Host has only allowed dependencies" passes when session logic is copied into the Host under either a new module name OR directly inside an already-allowlisted composition file. Both are blocked here: the first by placing a counting wrapper directly at the trait where the Host wires each harness, and the second by pairing the closed Host module allowlist, workspace dependency-graph, and module-cycle checks with file-body structural inspection (<code>REVIEW.md</code> <code>R004</code> <code>review.crate.file_within_stated_job</code>) verifying allowlisted Host composition files hold strictly wiring/configuration/injection and zero session decisions, persistence/SQL, or state transitions.</p>
+
+    <div id="ver-owner" class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Owner Need (<code>requirements.html</code> <code>U1</code>–<code>U9</code> → Canonical <code>N3</code>, <code>N4</code>)</th>
+            <th scope="col">Proven By (Real Boundary)</th>
+            <th scope="col">Stays Unproven / Explicit Limit</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>U1</strong> one service for every harness (<code>N4</code>)</td>
+            <td>Build the controller crate with zero harness dependencies (<code>V1</code>, <code>V6</code>), then wire a scripted harness in test support by adding one file and one registry entry without touching any controller file (<code>V9</code>).</td>
+            <td>A future harness whose protocol shape nobody has written yet.</td>
+          </tr>
+          <tr>
+            <td><strong>U2</strong> a core, traits, and what each model injects (<code>N4</code>)</td>
+            <td>Run one shared contract suite (<code>V2</code>, <code>V9</code>, <code>V10</code>) against ACP (built-in + config-only), Codex, Claude SDK, and two scripted harnesses through the trait only.</td>
+            <td>Codex (<code>DEL-02</code>) and Claude SDK (<code>DEL-11</code>) remain blocked on <code>DEL-07</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>U3</strong> all supported harnesses in the candidate inventory (<code>N4</code>)</td>
+            <td>One real prompt per supported harness declared by the candidate build (Codex, Claude, Cursor, plus opt-in Antigravity on Neon) through the debug Router with a counting wrapper at the trait showing exactly one send, matching the harness's own record (<code>V4</code>, <code>V9</code>, <code>V10</code>).</td>
+            <td>Opt-in Antigravity witness limits when an environment lacks an active Neon account or config opt-in (tracked under <code>DEL-12</code> / <code>V10</code>); Claude SDK until <code>DEL-11</code> lands.</td>
+          </tr>
+          <tr>
+            <td><strong>U4</strong> no magic; refuse with why and what is valid (<code>N3</code>)</td>
+            <td>Force every ending (withdrawn before handover, lost answer, timeout, close, writer full, controller killed mid-send, pre-/post-commit <code>SIGKILL</code>) in Tier 2 <code>Hegel</code> and Tier 3 <code>Turmoil</code> / real-host SQLite, comparing caller outcome against what the harness actually received (<code>V2</code>, <code>V3</code>, <code>V9</code>).</td>
+            <td>Unusual endings a live upstream harness emits that scripted doubles do not yet model.</td>
+          </tr>
+          <tr>
+            <td><strong>U5</strong> a steer does not interrupt (<code>N3</code>, <code>N4</code>)</td>
+            <td>Send a steer during a long running answer on Claude SDK and Antigravity Neon: the original answer finishes whole and the steer lands after the next tool call; on a harness without steer (e.g., Cursor or an unconfigured agent), the caller gets an explicit refusal naming valid moves with zero send (<code>V4</code>, <code>V9</code>, <code>V10</code>).</td>
+            <td>Models beyond the tested target models; Claude SDK steer remains untried until <code>DEL-11</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>U6</strong> the Host holds no logic (<code>N3</code>, <code>mac-foundation/N5</code>)</td>
+            <td>Closed module allowlist on the Host crate plus <code>cargo metadata</code>/module-cycle checks refusing any Host dependency into session-controller internals (<code>V1</code>, <code>V6</code>).</td>
+            <td>Fresh macOS service-manager install start-up (owned by <a href="../2026-11-mac-cutover/verification.html"><code>mac-cutover</code></a> and cross-project <code>V4</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>U7</strong> harnesses as they are today (<code>N4</code>)</td>
+            <td>Compare a session launched through the Router against one started by hand on the same Mac: matching loaded tools, skills, and settings apart from declared Router overrides (<code>V4</code>, temporary <code>what loaded</code> journey).</td>
+            <td>Settings the Router never touches or samples.</td>
+          </tr>
+          <tr>
+            <td><strong>U8</strong> the traits as compiling code, first (<code>N4</code>, <code>mac-foundation/N5</code>)</td>
+            <td>The shared traits crate builds standalone depending on nothing of ours except identifiers, with every refusal variant carrying valid moves or explicitly declaring none (<code>V1</code>, <code>V9</code>).</td>
+            <td>Nothing; build-enforced fact.</td>
+          </tr>
+          <tr>
+            <td><strong>U9</strong> a connection is not a session (<code>N3</code>)</td>
+            <td>Four cut journeys (caller drop, Central link cut, Codex socket cut with app-server alive, harness process kill) on debug Router and Tier 3 <code>Turmoil</code>: live turns finish or end with explicit <code>harness gone</code> while the session stays open and reloads (<code>V3</code>, <code>V4</code>, <code>V9</code>).</td>
+            <td>Router restart mid-turn currently terminates child harnesses; any change to child ownership is a separate owner decision.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p>Every verification tier is declared explicitly below with strict separation between Tier 1 static/unit checks, Tier 2 pure in-memory <code>Hegel</code> PBT, Tier 3 <code>Turmoil</code> network/fault simulation and real-host SQLite crash/reopen PBT, Tier 4 debug-Router &amp; staging E2E, and Tier 5 living <code>verify-codex-router</code> journeys.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt at <code>10e66917e</code>)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit, Crate Graph &amp; Static Rules</td>
+            <td>Rust <code>cargo test</code> + <code>cargo metadata</code>/<code>cargo tree</code> closed dependency comparisons + Host composition file-body check (<code>REVIEW.md</code> <code>R004</code>) + module-cycle ratchet + Codex schema-generation checks.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — pure Rust controller, provider-trait, and local SQLite subsystem with no browser UI.</em></td>
+            <td>Enforces closed dependency graphs (controller crate reaches only session machine and shared traits; traits crate depends only on identifiers; only provider crates reach vendor protocols and zero crate anywhere in the workspace — including the provider crate itself — imports a Codex crate, with Codex using generated wire formats only; Host holds strictly composition modules with zero arrows into controller/session internals, reinforced by file-body/structural inspection per <code>REVIEW.md</code> <code>R004</code> <code>review.crate.file_within_stated_job</code> verifying allowlisted composition files contain zero session decisions, persistence/SQL, stored/wire formats, retry/supervision loops, caches, or state transitions; ACP harness crate names zero built-in agents per <code>R43</code>/<code>M1</code>), fails build when a used Codex schema field is removed, proves all 10 declared state machines remain declared in their owning crates (<code>R21</code>), verifies every refusal variant specifies valid moves or none, and checks snapshot/model-list/clock/script-digest parity across <code>DEL-06</code> (<code>V6</code>).</td>
+            <td><strong>Partial slices on <code>origin/main</code>:</strong> PR #468 (<code>d17154cc7</code>) declared the three harness run state machines and shared run ledger; <code>built_in_provider_profile.rs</code> centralizes built-in profiles in the Host; <code>0 / 6</code> deliverables accepted (<code>DEL-07</code> 3/4 closed at <code>0029bdf5b</code>, <code>DEL-06</code> 3/10 closed at <code>ba7cfec35</code>, <code>DEL-02</code>/<code>DEL-10</code>/<code>DEL-11</code>/<code>DEL-12</code> unaccepted).</td>
+            <td><ex-badge tone="note">Partial slices shipped; 0/6 DEL accepted</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> strictly in-memory controller, send-ledger, replacement, and settings-hold suite (<code>V2</code>, <code>V9</code>)</td>
+            <td>Generates compound multi-caller command sequences across session loading, prompt/steer/cancel/close, shared send-ledger <code>offer → take → withdraw → give_up</code> interleavings, <code>E5</code> input-ID vs authorization-ID deduplication (ensuring no second offer after <code>Unknown</code> without a new caller decision while keeping lawful <code>promptRequired</code> steer→prompt positive control), controller failure &amp; single-winner replacement with late results ignored (<code>R35</code>), unconfirmed restored mode vs uncertain live setting hold (<code>R36</code>), Codex no-queue refusal (<code>R17</code>), input-mode preservation (<code>R18</code>), and cross-project crash/stop/start/version-staging sequences (<code>mac-cutover/R2, R5, R33</code>) against an <strong>independently written pure spec oracle</strong> (zero production helper or SQL-view imports).</td>
+            <td><strong>Unbuilt / Partial (Planned):</strong> Scoped unit/ledger tests exist in PR #468 (<code>d17154cc7</code>), but the full pure <code>hegeltest</code> campaign with independent spec oracle and compound-race run floors for <code>V2</code> and <code>V9</code> has not been built or run yet.</td>
+            <td><ex-badge tone="risk">Unbuilt (Full V2/V9 Hegel planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br><code>Turmoil</code> Simulation &amp; Real-Host SQLite Crash/Reopen PBT</td>
+            <td>Rust <strong><code>Turmoil</code></strong> deterministic controller↔provider loss/delay/reordering simulation executing the real candidate adapter &amp; transport paths against scripted upstream peers (<code>V3</code>, <code>V9</code>, <code>V10</code>) + real-host local SQLite concurrency &amp; exact pre-/post-image <code>SIGKILL</code> reopen PBT (<code>V2</code>, <code>V3</code>, <code>V9</code>)</td>
+            <td>(1) <strong><code>Turmoil</code> controller↔provider simulation (<code>V3</code>, <code>V9</code>, <code>V10</code>):</strong> executes real candidate controller + provider adapter/transport code against scripted peers, injecting agent exit, silence, malformed frames, transport loss, delayed/reordered replies, writer-full backpressure, claim-expiry racing notice handover, stream loss before/after go-live and during close, paired Codex client races in both orders (<code>R25</code>), all 5 Codex permission-request kinds on current vs stale turns (<code>R20</code>), controller replacement while a watcher streams (<code>mac-cutover/R13</code>, <code>R35</code>), AND explicit barrier-controlled per-harness legs: <em>(a) Claude SDK steer vs long-answer truncation</em> (real Claude SDK adapter + transport against scripted streaming peer held at a mid-turn barrier, asserting exact payload/ordered markers &amp; terminal event, one steer on the <strong>original turn</strong> after the next tool boundary, and zero interrupt or extra prompt), <em>(b) Codex shared-socket cut &amp; reconnect while app-server survives</em> (real Codex socket adapter against scripted app-server preserving the <strong>same app-server identity</strong> across the cut, forcing BOTH resume outcomes per <code>program-design.html:247–264</code> — <strong>still running</strong> [delivering exact subsequent same-turn output AND its terminal event] AND <strong>already ended</strong> [delivering the original terminal event strictly once] — requiring same-ID pending-request replay only where applicable, one surfaced request &amp; one matching response, and keeping the no-queue refusal positive for that capability case), and <em>(c) ACP parameterized / Antigravity &amp; config-only fault legs</em> (real ACP transport + stdio MCP bridge against scripted ACP peers with 4 independent subcase floors for transport interruption, load reapply, bridge drain vs timeout, and config-only isolation — noting a simulated model label never qualifies the real Neon account).<br>(2) <strong>Real-host SQLite exact pre-/post-image <code>SIGKILL</code> recovery (aligned verbatim with <a href="../2026-11-mac-cutover/verification.html"><code>mac-cutover/verification.html</code></a>):</strong> opens metadata-only <code>provider-operations.sqlite</code> (zero auth secrets per <code>initiative/D110</code> and <code>mac-cutover/R24</code>'s 5-DB M2 layout with dedicated <code>chmod 0600</code> <code>credentials.sqlite</code>), seeds every write cut to mutate a row (keeping duplicate <code>INSERT OR IGNORE</code> / repeat-mark no-ops out of the durable write denominator), and runs separate mid-write fault, pre-commit <code>SIGKILL</code> (exact pre-image on first read-only reopen), and post-commit reply-withheld <code>SIGKILL</code> (exact complete post-image on first read-only reopen) across: <em>(i) <code>provider_operation_admit</code></em> (unmarked <code>Admitted/None</code>: reads <code>Pending</code>, allows fresh load AND distinctly identified successor while sending zero resends of old prompt per <code>recovered_admission_test.rs:155–193</code>), <em>(ii) <code>provider_operation_dispatch_mark</code></em> (<code>MayHaveDispatched/Unknown</code> via <code>mark_may_have_dispatched_if</code>: preserves <code>mac-cutover/verification.html:99</code> uncertain branch — <code>ConversationOperationFailureKind::Busy</code> naming the uncertain <code>operation_id</code> scoped to the reopening fixture &amp; binding it governs, <code>Unloaded</code>, <code>epoch == 0</code>, empty replay), <em>(iii) shipped queued-first-dispatch transaction</em> (<code>admit_queued_prompt_at_dispatch</code> where enabled, per <code>session_store_lane.rs:630–650</code> &amp; <code>provider_operation_store.rs:279–352</code>: inserts target &amp; mark together so pre-image = no row and post-image = already marked), and <em>(iv) terminal-commit &amp; Codex-close writes</em> — always arming and qualifying the provider wire recorder across reopen (via strictly one distinctly identified permitted successor on the unmarked <code>Admitted/None</code> branch, and via a known observed request on a separate, unaffected/allowed binding on the blocked <code>MayHaveDispatched/Unknown</code> branch) so an absent wire receipt file alone never passes.</td>
+            <td><strong>Bounded shipped tests + Planned Uplift:</strong> <code>provider_operation_store.rs</code>, <code>session_store_lane.rs</code>, and <code>recovered_admission_test.rs</code> exist on <code>origin/main</code> (<code>10e66917e</code>), and PR #482 (<code>b4fd2004d</code>) added deterministic stdio bridge drain/timeout tests; full <code>Turmoil</code> controller↔provider campaign (incl. Claude SDK, Codex dual-outcome socket-cut, and 4 independent ACP subcases) and exact pre-/post-image <code>SIGKILL</code> per-cell matrix with armed/qualified recorder remain <strong>unbuilt / planned</strong>.</td>
+            <td><ex-badge tone="risk">Partial (Turmoil &amp; exact SIGKILL PBT planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Debug Router &amp; Staging Real-Harness E2E (+ Randomized Real-Entry Leg)</td>
+            <td>Real compiled <strong>signed</strong> debug Router (qualified via the adopted signed debug harness launch recipe in <code>.agents/skills/verify-codex-router/SKILL.md:33–47</code> — verifying the skill recipe's strict debug codesign identity (verified via <code>codesign</code>), binary SHA-256, executable path, isolated <code>--router-root</code>, PID, and OS birth time, refusing unsigned builds) &amp; staging Router against the tested candidate build's dynamic supported-harness inventory (Codex, Claude, Cursor, plus configurable/opt-in Antigravity per <code>built_in_provider_profile.rs</code> &amp; <code>provider_settings_section.rs</code>) + config-only scripted ACP agent.<br><em><code>Bombadil</code> browser UI E2E PBT: <strong>N/A</strong> — backend Router/provider subsystem with no browser UI.</em></td>
+            <td>(1) <strong>Fixed real-entry acceptance journeys:</strong> drives real sessions through the trait with a counting wrapper verifying zero old-path bypass, verifies <code>V6</code> <code>unconfirmedCancel</code> (Haiku) / <code>refusedSteer</code> (Grok) / <code>cancelQueued</code> / save-restart journeys, verifies <code>V9</code> real claimed-notice handover on real ACP (zero self-injected fake dispatch) and truthful setting readback/ACK/not-offered, verifies <code>V10</code> Antigravity on Neon (load model re-apply, stdio MCP injection, non-interrupting steer) + config-only scripted agent, verifies Claude SDK long-answer-then-steer against the 91,000-character truncation wrong build, runs the four cut journeys, and enforces cross-project <code>V4</code> production-Router protection via qualified signed executable, <code>--router-root</code>, and <strong>PID + process start time</strong> paired with a <strong>same-PID / different-birth-time negative control</strong>.<br>(2) <strong>Bounded seeded randomized real-entry sequence (per <code>verification-standard.md:49–59, 124–130</code>):</strong> drives a seeded randomized multi-process sequence over the real signed debug Router entry points (interleaving known-prompt, mid-turn steer, detach, reload, and setting changes) with independently computed expectations, recorded seed &amp; action sequence, end-state verification, and same-owner readback.</td>
+            <td><strong>Partial / Open:</strong> PR #482 (<code>b4fd2004d</code>) and PR #484 (<code>e47a2bf81</code>) landed Antigravity ACP/interactive foundations; earlier 1.5.18 probes ran on Hydrogen Low while the 30 Nov cutover work log (<code>2026-11-30-prod-cutover-and-m2-kickoff.html</code>) recorded a bounded live cutover observation using <code>agy 1.5.20</code> with Neon across enrolled Macs (not covering Neon load re-apply, same-turn steer, or config-only acceptance); Claude SDK steer (<code>DEL-11</code>), staging long-answer-then-steer, four cut journeys, randomized real-entry sequences, and full <code>V4</code>/<code>V6</code>/<code>V9</code>/<code>V10</code> acceptance remain <strong>open</strong>.</td>
+            <td><ex-badge tone="risk">Open (Staging, randomized E2E &amp; V4/V6/V9/V10 open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>Maps existing ACP/provider verification routes (<code>codex-acp-journeys</code>, <code>acp-metadata</code>, <code>mcp-control-journeys</code>, <code>provider-only-debug-host</code>) and declares the 5 planned cold-start journeys needed to close <code>harness-contract</code>: <em>one prompt per harness</em> (with counting wrapper), staging <em>long-answer-then-steer</em>, temporary <em>what loaded</em> comparison, <em>cut the connection</em> four-cut journey, and <code>DEL-12 / V10</code> Antigravity Neon + config-only agent journey.</td>
+            <td><strong>Existing ACP baselines + 5 Planned Journeys:</strong> Existing ACP journeys remain partially qualified/draft in <code>verify-codex-router/SKILL.md</code>; all 5 new contract journeys are explicitly marked <strong>Needed · Planned</strong>.</td>
+            <td><ex-badge>Partial baselines · 5 journeys planned</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Strict Tier 2 vs Tier 3 Separation, Independent Oracle, Per-Cell Floors &amp; Zero-Redispatch Crash Protocol)</summary>
+      <ul>
+        <li><strong>Pure Tier 2 generators &amp; structural compound rules (strictly in-memory — zero <code>assume()</code> starvation):</strong> Multi-caller generator emits arbitrary interleaved session opens, prompts, steers, cancels, closes, explicit setting changes, send-ledger <code>offer</code>/<code>take</code>/<code>withdraw</code>/<code>give_up</code> steps, controller failures with delayed stale callbacks, Codex no-queue requests, unknown-session requests, and service crash/stop/start/version-staging events against an <strong>independently written pure spec oracle (zero production helper or SQL-view imports)</strong>, recording seeds and independently tabulated expected reply, exact effects, and state at every step. Structural compound rules guarantee decisive races without filtering starvation: (a) <code>Unknown</code> after timeout/loss followed by readback and follow-up calls proving zero re-offer without a new caller decision (<code>E5</code> input-ID vs authorization-ID dedup), paired with the positive control of an ordinary steer answered <code>promptRequired</code> lawfully re-dispatched as a prompt after unmarking, (b) double controller failure racing single-winner replacement while late results arrive from the retired controller (<code>R35</code>), (c) unconfirmed restored mode allowing prompts while an uncertain live setting change holds prompts until settled or accepted (<code>R36</code>), (d) writer-full backpressure keeping a prompt/steer/setting offered until timer withdrawal while withdrawing a cancel immediately. Minimum <code>&gt;= 300</code> sequences with nonzero per-cell assertion floors across every compound race. Zero SQLite/network/process faults belong in Tier 2.</li>
+        <li><strong>Tier 3 independent per-cell floors &amp; exact pre-/post-image crash discipline (strictly separated from Tier 2; count a scenario ONLY after its planned barrier and deciding assertion have run):</strong>
+          (a) <strong><code>Turmoil</code> controller↔provider simulator cells (<code>V3</code>, <code>V9</code>, <code>V10</code>):</strong> executes the real candidate controller and provider adapter/transport code (real Claude SDK adapter/transport, real Codex app-server socket adapter, real parameterized ACP transport + stdio MCP bridge) against scripted upstream peers with an independent simulator denominator of <code>&gt;= 5</code> assertion-bearing hits per cell across <code>{provider_exit_mid_turn, provider_silent_timeout, malformed_frame, codex_close_save_fail_unknown_and_post_close_noise, codex_5_permission_kinds_current_vs_stale_turn, paired_client_race_both_orders, watcher_controller_replacement_restart_marker, stream_loss_live_vs_closing_vs_conn_drop, claimed_notice_withdraw_race_handover, replay_gap_reported_not_complete, claude_sdk_steer_vs_long_answer_truncation, codex_shared_socket_cut_and_reconnect_app_server_alive, acp_transport_interruption, acp_load_model_reapply, acp_stdio_mcp_bridge_drain_vs_timeout, acp_config_only_agent_isolation}</code> — explicitly pinning:
+            <em>(i) <code>claude_sdk_steer_vs_long_answer_truncation</code></em> (<code>DEL-11</code>; real Claude SDK adapter + transport against scripted streaming peer held at an explicit mid-turn barrier inside an active turn — preventing any fixture from waiting until completion to send a second prompt: asserts exact expected payload / ordered markers <code>&gt; 100,000</code> chars and terminal event, strictly one steer delivered on the <strong>original turn</strong> after the next tool boundary, and zero interrupt or extra prompt; wrong build truncating early at ~91k chars, interrupting the turn, or sending a second prompt turns red),
+            <em>(ii) <code>codex_shared_socket_cut_and_reconnect_app_server_alive</code></em> (<code>DEL-02</code>; real Codex socket adapter against scripted app-server peer observing the <strong>same app-server identity</strong> across the socket cut: forces BOTH resume outcomes per <code>program-design.html:247–264</code> — <strong>still running</strong> [explicitly asserting exact subsequent same-turn output AND its terminal event] AND <strong>already ended</strong> [explicitly asserting the original terminal event delivered strictly once] — requiring same-ID pending-request replay ONLY where a request was genuinely waiting pre-cut, strictly one surfaced request and one matching response, zero premature <code>harness gone</code>, and keeping the <strong>no-queue refusal</strong> positive for the no-queue capability case rather than assuming an un-admitted queued prompt; wrong builds emitting false <code>harness gone</code>, dropping or duplicating a waiting approval, skipping either resume outcome, OR <strong>reconnecting cleanly, classifying both outcomes, handling pending approvals, and suppressing <code>harness gone</code> while dropping subsequent output or the turn's terminal event</strong> each turn red), and
+            <em>(iii) four independent ACP (<code>DEL-12 / V10</code>) subcases (<code>&gt;= 5</code> assertion-bearing hits EACH</em>, real ACP transport + stdio MCP bridge against scripted ACP peers; a simulated model label never qualifies the real Neon account): <code>acp_transport_interruption</code> (exact turn/request settlement on mid-turn pipe/transport break), <code>acp_load_model_reapply</code> (exact <code>session/set_model</code> re-applied after load before next prompt), <code>acp_stdio_mcp_bridge_drain_vs_timeout</code> (exact <code>EOF_DRAIN</code> / <code>ClientStoppedReading</code> / <code>DrainTimedOut</code> / <code>REQUEST_TIMEOUT</code> output-release semantics matching <code>b4fd2004d</code>), and <code>acp_config_only_agent_isolation</code> (config-only scripted agent opens, answers one prompt, returns <code>not offered</code> for undeclared extensions, zero cross-agent state/fault leakage);
+          (b) <strong>Real-host local SQLite crash cells (explicit valid <code>(check, operation_family, store_owner, participating_central_host, fault_cut)</code> tuples — strictly for actual mutating durable writes, seeding every write cut so it mutates a row and keeping duplicate <code>INSERT OR IGNORE</code> (<code>Existing</code>) and repeat-mark no-op paths strictly OUT of this durable write denominator in separate zero-mutation controls; strictly aligned with <a href="../2026-11-mac-cutover/verification.html"><code>mac-cutover/verification.html</code></a>):</strong> <code>&gt;= 3</code> assertion-bearing hits per valid tuple across <code>fault_cut ∈ {mid_write_fault, pre_commit_SIGKILL, post_commit_reply_withheld_SIGKILL}</code> (targeting metadata-only <code>provider-operations.sqlite</code> under <code>mac-cutover/R24</code>'s 5-DB M2 layout with dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> and zero auth secrets in <code>provider-operations.sqlite</code> per <code>initiative/D110</code> — distinct from <code>harness-contract/R24</code>; <code>participating_central_host = N/A (Mac-local SQLite store)</code>):
+          <strong><code>V2</code> / <code>V9</code></strong> → <code>provider_operation_admit</code> (guarded admission inserting a fresh <code>Admitted/None</code> row; pre-image: no row; post-image: <code>Admitted/None</code>; store owner: <code>provider_sessions_writer</code>),
+          <strong><code>V2</code> / <code>V9</code></strong> → <code>provider_operation_dispatch_mark</code> (separate guarded <code>mark_may_have_dispatched_if</code> updating an existing <code>Admitted</code> row to <code>MayHaveDispatched/Unknown</code> with <code>dispatched_at_ms</code> per <code>10e66917e:provider_operation_store.rs:340–352,438–478</code>; pre-image: row strictly remains <code>Admitted/None</code>; post-image: <code>MayHaveDispatched/Unknown</code> + <code>dispatched_at_ms</code>; store owner: <code>provider_sessions_writer</code>),
+          <strong><code>V2</code> / <code>V9</code></strong> → <code>provider_operation_queued_first_dispatch</code> (shipped queued-first-dispatch transaction <code>admit_queued_prompt_at_dispatch</code> where enabled per <code>10e66917e:session_store_lane.rs:630–650</code> &amp; <code>provider_operation_store.rs:279–352</code>, inserting target and dispatch mark atomically together: pre-image: <strong>no row</strong>; post-image: row <strong>already marked <code>MayHaveDispatched/Unknown</code> with target &amp; <code>dispatched_at_ms</code></strong>; store owner: <code>provider_sessions_writer</code>),
+          <strong><code>V2</code> / <code>V9</code></strong> → <code>provider_operation_terminal_commit</code> (terminal effect &amp; stop reason update on an active row; store owner: <code>provider_sessions_writer</code>), and
+          <strong><code>V3</code></strong> → <code>codex_router_close_commit</code> (saved Codex close never undone by subsequent Codex activity; store owner: <code>provider_sessions_writer</code>).
+          At the <strong>pre-commit cut</strong>, the barrier stops explicitly <strong>after a dependent write and before commit</strong>, records independent OS exit evidence of the actual owning writer process (no orderly shutdown, no surviving child writer), and runs the <strong>first read-only same-root reopen BEFORE retry or any state-advancing recovery</strong> asserting exact <strong>pre-image</strong>; at the <strong>post-commit cut</strong>, the barrier stops at a durable commit barrier with reply withheld, records independent OS exit evidence of the actual owning writer process, and runs the <strong>first read-only same-root reopen BEFORE retry or any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong>.
+          <strong>Explicit branch-specific recovery oracles &amp; armed/qualified wire recorder:</strong> always arm the provider wire recorder across reopen AND <strong>qualify the recorder with a known observed request</strong> (so an absent wire receipt file alone can never pass!), applying branch-specific recovery and recorder-qualification oracles:
+          <em>(1) Unmarked <code>Admitted/None</code> recovery</em> (per <code>10e66917e:recovered_admission_test.rs:155–193</code>): row remains <code>Admitted/None</code>, <code>wait</code> reads <code>Pending</code>, fresh <code>load</code> succeeds, AND a distinctly identified permitted successor prompt completes normally on that binding while the armed provider wire recorder qualifies on that known successor (observing strictly <strong>zero</strong> resends of the old admitted prompt and strictly <strong>one</strong> send of the distinctly identified successor; failing red if the old prompt resends OR if all future inputs are blocked);
+          <em>(2) Uncertain <code>MayHaveDispatched/Unknown</code> recovery</em> (including committed queued-first-dispatch, preserving <code>mac-cutover/verification.html:99</code> &amp; <code>10e66917e:recovered_admission_test.rs:108–153</code>): scoped to the reopening fixture and binding it governs, a fresh <code>load</code> is refused with <code>ConversationOperationFailureKind::Busy</code> naming the uncertain <code>operation_id</code>, the affected binding stays <code>Unloaded</code> with <code>epoch == 0</code> and empty replay snapshot (never modified or bypassed), and the armed provider wire recorder is qualified across reopen using a <strong>known observed request on a separate, unaffected/allowed binding</strong> (proving the recorder captures real wire traffic across reopen without modifying or bypassing the blocked binding) while asserting strictly <strong>zero</strong> sends on the blocked binding;
+          <em>(3) Separate zero-mutation controls (outside durable crash denominator):</em> duplicate <code>INSERT OR IGNORE</code> (returning <code>Existing</code>) and repeat-mark no-op calls assert identical pre-/post-store snapshots without claiming a dependent-write crash cut.</li>
+        <li><strong>Dynamic supported-harness inventory, signed debug binary qualification, randomized real-entry leg &amp; exact process-identity guard (Tier 4 &amp; Tier 5):</strong> Every "every harness kind" assertion resolves dynamically against the tested candidate build's declared supported-harness inventory (currently Codex, Claude, Cursor, plus configurable/opt-in Antigravity per <code>10e66917e:built_in_provider_profile.rs:59–71</code> &amp; <code>provider_settings_section.rs:88–105</code>), explicitly attributing gated/config-only Antigravity Neon witness limits to <code>DEL-12 / V10</code>. Live debug-Router runs bind directly to the <strong>adopted signed debug harness launch recipe</strong> in <code>.agents/skills/verify-codex-router/SKILL.md:33–47</code> (verifying the skill recipe's strict debug codesign identity (verified via <code>codesign</code>), binary SHA-256, qualified executable path, isolated <code>--router-root</code>, PID, and OS process start time — refusing unsigned or unqualified binaries before any requester runs), pair fixed journeys with a <strong>bounded seeded randomized multi-process sequence on the real signed entry points</strong> (driving known-prompt, steer, detach, reload, and setting changes with independent expectations, recorded seed/sequence, end-state &amp; same-owner readback per <code>verification-standard.md:49–59, 124–130</code>), and verify production isolation via qualified executable, <code>--router-root</code>, and <strong>PID + process start time</strong> paired with a <strong>same-PID / different-birth-time negative control</strong> where a mutated PID-only checker falsely reports unchanged identity and the negative-control harness fails that mutated checker while the healthy PID + start-time checker detects process replacement.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate in isolated scratch: (1) bypass the trait via the old path so prompt succeeds while trait counter reads <code>0</code> (<code>V4</code>, <code>V9</code>), (2) <strong>two independent Host composition reds</strong> per <code>REVIEW.md</code> <code>R004</code>: <em>(a)</em> add a new non-allowlisted executor module to Host (caught by module allowlist), AND <em>(b)</em> <strong>copy session decision, persistence, or state-transition logic directly into an already-allowlisted Host composition file</strong> (caught by file-body/structural inspection even while allowlist, dependency graph, and cycle checks remain green; <code>V1</code>, <code>V6</code>), (3) resend an unmarked <code>Admitted</code> prompt on reopen, block all future inputs on an unmarked <code>Admitted</code> row, re-authorize an <code>Unknown</code> input after timeout, or resend a <code>MayHaveDispatched</code> row on reopen (<code>V2</code>, <code>V9</code>), (4) check notice claim before handover instead of inside the lock or drop the claim guard on return (<code>V9</code>), (5) report Claude SDK setter as <code>applied</code>/read-back when it returns nothing (<code>V9</code>), (6) name a built-in agent inside the ACP harness crate (<code>V10</code>), (7) weaken Tier 4 production guard to PID-only (caught by the same-PID / different-birth-time negative-control harness; <code>V4</code>); verify each named check turns red and restores green on revert.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every canonical record from <code>harness-contract/design.ts</code> — <strong>2 Needs</strong> (<code>N3</code>, <code>N4</code>), <strong>21 local Rules</strong> (<strong>25 exact <code>serves</code> edges</strong>), <strong>1 Realization</strong> (<code>M1 → R43</code>), and <strong>7 Checks</strong> (<code>V1</code>–<code>V4</code>, <code>V6</code>, <code>V9</code>, <code>V10</code>) — is traced below across <strong>41 exact canonical check-to-rule pairs (22 local pairs + 19 cross-project <code>mac-cutover/R*</code> pairs, 0 drops, 0 invented pairs)</strong>. Note that <code>R35</code> is verified by both <code>V2</code> and <code>V3</code>.</p>
+
+    <h3 id="local-coverage">Local Rules &amp; Checks (21 Local Rules · 22 Local Pairs across V1–V4, V6, V9, V10)</h3>
+    <div id="ver-rows" class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule, Need &amp; Realization (Exact <code>serves</code>)</th>
+            <th scope="col">Check &amp; Deliverable</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R14</strong> (serves <strong>N3</strong>; gov <code>D9</code>, <code>D17</code>; relies on <code>A5</code>)<br>One controller, one outcome per request, one saving path</td>
+            <td><strong>V2</strong> (<code>DEL-07</code>, <code>DEL-10</code>)</td>
+            <td>T2, T3</td>
+            <td>Independent pure multi-caller sequence oracle + <code>DEL-10</code> store-contract / single-saving-path invariant + exact pre-/post-image SQLite reopen oracle.</td>
+            <td>Generated multi-caller requests for one session in arbitrary order produce strictly one registered controller, strictly one outcome per request, and saved records matching the independent oracle in one saving order; Tier 3 pre-/post-commit <code>SIGKILL</code> checks on <code>provider_operation_admit</code> and <code>provider_operation_terminal_commit</code> preserve exact pre-image vs complete post-image on first read-only reopen before retry.</td>
+            <td>Allow two concurrent controllers for one session, double-settle one request, let the event hub read/write the store directly, or corrupt saved order across <code>SIGKILL</code>: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-07 paused; DEL-10 planned; A5 open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R15</strong> (serves <strong>N3</strong>; gov <code>D17</code>)<br>A failing agent program leaves the session in a named state</td>
+            <td><strong>V3</strong> (<code>DEL-07</code>)</td>
+            <td>T3, T4</td>
+            <td><code>Turmoil</code> fault injection spec (exit, silence, malformed frame at every turn point) + session named-state transition table.</td>
+            <td>When the agent program exits, goes silent, or emits a malformed frame at any point of a turn, the session transitions to a declared named state, every held request receives a typed outcome (<code>harness gone</code> / <code>not sent</code> / <code>unknown</code>), and the session program stays alive serving later requests; on debug Router kill-harness cut journey, queued inputs end <code>not sent</code> and the session stays open and reloads.</td>
+            <td>Leave a held request hanging indefinitely, crash the session daemon on malformed provider frames, or mark the session permanently closed when only the child harness process died: <code>V3</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (Turmoil V3 &amp; cut journey unbuilt)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R16</strong> (serves <strong>N3</strong>; gov <code>D15</code>)<br>For Codex, close is the Router's act</td>
+            <td><strong>V3</strong> (<code>DEL-02</code>)</td>
+            <td>T3</td>
+            <td>Codex Router-owned close state machine + post-close noise immunity rule + Tier 3 <code>codex_router_close_commit</code> exact pre-/post-image SQLite crash oracle.</td>
+            <td>Closing a Codex session whose save fails answers <code>not closed</code>; whose save is uncertain answers <code>unknown</code>; whose save commits answers <code>closed</code> (on Codex, provider-side close reads <code>not offered</code>) and is never undone even if Codex refuses release or subsequently reports activity; Tier 3 pre-/post-commit <code>SIGKILL</code> proves exact pre-image vs durable closed post-image on first read-only reopen.</td>
+            <td>Report <code>closed</code> before save commits, or flip a durably saved Codex close back to live when late Codex events arrive: <code>V3</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 blocked on DEL-07)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R17</strong> (serves <strong>N3</strong>; gov <code>D15</code>)<br>A queue request on a Codex with no queue is refused</td>
+            <td><strong>V2</strong> (<code>DEL-02</code>)</td>
+            <td>T2</td>
+            <td>Codex capability refusal oracle + zero-provider-send wire counter.</td>
+            <td>A queue request targeting a Codex session without a native queue is refused immediately naming valid alternatives, with zero frames sent to Codex and zero Router-side synthetic queuing.</td>
+            <td>Silently queue the request inside the Router, rewrite it into a prompt/steer, or forward any frame to Codex: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 blocked on DEL-07)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R18</strong> (serves <strong>N3</strong>; gov <code>D15</code>)<br>The way of sending input is never changed</td>
+            <td><strong>V2</strong> (<code>DEL-02</code>)</td>
+            <td>T2, T4</td>
+            <td>Strict input-mode preservation oracle + harness evidence rule (<code>accepted</code> ≠ <code>started</code>).</td>
+            <td>Every prompt, steer, or queue input is executed strictly in the requested mode or refused with reason and valid moves; an accepted input is never reported as having started a turn without harness evidence (matching the harness's own wire record).</td>
+            <td>Silently convert a refused steer into a queued or immediate prompt without explicit <code>promptRequired</code> policy, or report <code>started</code> when Codex only acknowledged receipt: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 blocked on DEL-07)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R19</strong> (serves <strong>N3</strong>; gov <code>D17</code>)<br>Unknown stays unknown and is never resent on a guess</td>
+            <td><strong>V2</strong> (<code>DEL-07</code>)</td>
+            <td>T2, T3</td>
+            <td><code>E5</code> input-ID vs authorization-ID dedup oracle + branch-specific <code>Admitted/None</code>, <code>MayHaveDispatched/Unknown</code>, and queued-first-dispatch <code>SIGKILL</code> reopen oracles with armed/qualified wire recorder (<code>10e66917e:provider_operation_store.rs:279–352,438–478</code>, <code>session_store_lane.rs:630–650</code>, <code>recovered_admission_test.rs:108–193</code>).</td>
+            <td>When provider receipt cannot be proved, outcome is persisted as <code>MayHaveDispatched/Unknown</code> and answered <code>unknown</code>; inspecting/reconciling sends zero provider frames; without a new caller decision no fresh authorization is offered; on reopen with an armed &amp; qualified provider wire recorder: <em>(a) unmarked <code>Admitted/None</code></em> reads <code>Pending</code>, allows fresh load AND strictly one distinctly identified permitted successor on that binding (qualifying the recorder) with zero resends of the old prompt; <em>(b) uncertain <code>MayHaveDispatched/Unknown</code></em> (and committed queued-first-dispatch) refuses fresh load on its reopening fixture/binding with <code>ConversationOperationFailureKind::Busy</code> naming the uncertain <code>operation_id</code> (affected binding stays <code>Unloaded</code>, <code>epoch == 0</code>, empty snapshot, never modified or bypassed), qualifying the recorder across reopen via a known observed request on a separate, unaffected/allowed binding while asserting strictly zero sends on the blocked binding.</td>
+            <td>Auto-resend after timeout, issue a fresh authorization for the same input after <code>Unknown</code> without caller input, send a wire probe on readback, resend an unmarked <code>Admitted</code> prompt or block all future inputs on an unmarked <code>Admitted</code> row, resend a <code>MayHaveDispatched</code> row on reopen, or pass without qualifying the wire recorder: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Partial (store &amp; recovery test on 10e66917e; full Hegel &amp; SIGKILL PBT open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R20</strong> (serves <strong>N3</strong>; gov <code>D22</code>)<br>A managed Codex permission request is refused in its exact form</td>
+            <td><strong>V3</strong> (<code>DEL-02</code>)</td>
+            <td>T3</td>
+            <td>Five-kind Codex permission refusal wire schema + exact-turn interrupt rule.</td>
+            <td>For each of the five Codex permission-request kinds, arriving from both the current turn and a stale turn: Router emits strictly one refusal in the exact non-granting wire form for that request ID and interrupts strictly the turn that asked (never a newer unrelated turn).</td>
+            <td>Omit any of the five kinds, emit a granting/wrong-shape reply, answer twice, or interrupt the current turn for a stale-turn request: <code>V3</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 blocked on DEL-07)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R21</strong> (serves <strong>N3</strong>, <strong>mac-foundation/N5</strong>; gov <code>D9</code>)<br>Every lifecycle stays a declared state machine</td>
+            <td><strong>V1</strong> (<code>DEL-07</code>)</td>
+            <td>T1</td>
+            <td>Declared state-machine inventory before and after move (all 10 machines at <code>main</code> + activation/version machines) + PR #468 shared run-ledger state machines.</td>
+            <td>Workspace build/inventory check proves every declared state machine remains declared in the crate that drives it, paired with generated tests (including the three shared run-ledger machines landed in <code>d17154cc7</code>).</td>
+            <td>Drop a declared state machine, replace it with ad-hoc unmodeled booleans, or move its declaration out of its driving crate: <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Partial (PR #468 landed 3 run machines; DEL-07 piece 2c open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R22</strong> (serves <strong>N4</strong>; gov <code>D11</code>)<br>The same request has the same kinds of outcome on every harness kind</td>
+            <td><strong>V4</strong> (<code>DEL-02</code>, <code>DEL-11</code>, <code>DEL-12</code>)</td>
+            <td>T4, T5</td>
+            <td>Closed outcome-kind &amp; capability-refusal contract across the candidate build's dynamic supported-harness inventory (Codex, Claude, Cursor, opt-in Antigravity).</td>
+            <td>Driving start, resume, prompt, steer, interrupt, settings, and close across every supported harness kind in the candidate build yields identical outcome kinds; missing abilities (e.g., steer on Cursor, close on Codex) return structured <code>not offered</code> naming the missing ability and valid moves; zero harness-named caller operations exist.</td>
+            <td>Expose a harness-named caller operation, return an untyped error instead of capability refusal, or diverge outcome kinds for the same refusal across harnesses: <code>V4</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-02, DEL-11, DEL-12 blocked on DEL-07)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R23</strong> (serves <strong>N4</strong>, <strong>mac-foundation/N5</strong>; gov <code>D12</code>)<br>No Codex code above the provider; formats are generated</td>
+            <td><strong>V1</strong> (<code>DEL-02</code>)</td>
+            <td>T1</td>
+            <td>Workspace dependency graph + pinned Codex schema generation check.</td>
+            <td><code>cargo metadata</code>/graph check proves no code unit above the provider uses Codex-specific code, only the provider crate reaches a vendor protocol, and <strong>zero crate anywhere in the workspace — including the provider crate itself — imports a Codex crate</strong> (Codex uses generated wire formats only); removing any used field from the pinned Codex schema fails the build deterministically.</td>
+            <td>Import a Codex crate anywhere in the workspace (including directly in the provider crate), let a non-provider crate import a vendor protocol or Codex-specific type, or allow removal of a used Codex schema field to compile cleanly: <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 blocked on DEL-07)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R24</strong> (serves <strong>N4</strong>, <strong>mac-foundation/N5</strong>; gov <code>D11</code>)<br>The deciding code cannot use the provider code</td>
+            <td><strong>V1</strong> (<code>DEL-07</code>)</td>
+            <td>T1</td>
+            <td>Closed dependency-graph check + negative compile fixture naming a provider type inside the decider crate.</td>
+            <td>Real workspace graph passes with zero path from deciding code to provider crates; the negative fixture naming a provider type inside the decider fails to compile.</td>
+            <td>Add a direct or transitive dependency from deciding code to a provider crate (or allow the negative fixture to compile): <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-07 paused at 0029bdf5b)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R25</strong> (serves <strong>N3</strong>; gov <code>D14</code>, <code>D19</code>)<br>What a paired Codex client does is recorded, in either order</td>
+            <td><strong>V3</strong> (<code>DEL-02</code>)</td>
+            <td>T3</td>
+            <td>Paired Codex client ordering oracle (turn start + permission resolution before vs after Router refusal window).</td>
+            <td>A turn started by a paired Codex client appears as running without crediting/settling any waiting Router request; a permission request resolved by the paired client before the Router could reply is recorded <code>resolved elsewhere</code>, and if after the Router's refusal may have been sent is recorded <code>unattributable</code> — never <code>approved</code>.</td>
+            <td>Credit a paired-client turn to a waiting Router request, record a racing paired-client resolution as <code>approved</code>, or drop either race order: <code>V3</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-02 blocked on DEL-07)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R26</strong> (serves <strong>N4</strong>; gov <code>D54</code>; relies on <code>A6</code>)<br>Adding a harness kind changes nothing above the provider</td>
+            <td><strong>V1</strong> (<code>DEL-02</code>, <code>DEL-11</code>, <code>DEL-12</code>)</td>
+            <td>T1, T2</td>
+            <td>Closed architecture boundary + scripted-harness plug-in test + <code>A6</code> line-by-line trait fit check.</td>
+            <td>Adding a scripted harness or new provider requires strictly one adapter module and one Host registry entry with zero edits to controller, interface, events, or store; dependency check confirms zero harness-kind branches above the provider boundary.</td>
+            <td>Switch on harness kind inside controller/interface/store, or require a controller edit to wire a scripted harness: <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (A6 open; DEL-02/11/12 blocked)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R28</strong> (serves <strong>mac-foundation/N5</strong>; gov <code>D9</code>)<br>Every seam is written once and enforced by the build</td>
+            <td><strong>V1</strong> (<code>DEL-07</code>, <code>DEL-10</code>)</td>
+            <td>T1</td>
+            <td>Closed seam, Host module-allowlist, AND file-body composition check (<code>REVIEW.md</code> <code>R004</code> <code>review.crate.file_within_stated_job</code>, incl. <code>DEL-10</code> event-hub-cannot-reach-store rule).</td>
+            <td>Every declared seam has one contract crate, one owner per side, and a build rule refusing every forbidden arrow (including event hub → store and non-allowlisted Host modules), paired with file-body/structural inspection proving allowlisted Host composition files hold zero session decisions, persistence/SQL, stored/wire formats, retry loops, caches, or state transitions.</td>
+            <td>Duplicate a seam contract, allow the event hub to import the store crate, add a non-composition logic module inside Host, OR copy session decision/persistence/state-transition logic into an already-allowlisted Host composition file: <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-07 paused; DEL-10 planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R31</strong> (serves <strong>mac-foundation/N5</strong>; gov <code>D9</code>)<br>One program; only the Router's own types cross between interface and decider</td>
+            <td><strong>V1</strong> (<code>DEL-07</code>)</td>
+            <td>T1</td>
+            <td>Single-program boundary &amp; interface-to-decider type-purity build rule.</td>
+            <td>Interface, decider, provider, events, and store run in one Router program, and build checks refuse any vendor protocol type or SQLite database row crossing between interface and decider.</td>
+            <td>Expose a vendor protocol struct or raw SQLite row across the interface↔decider boundary: <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-07 paused at 0029bdf5b)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R32</strong> (serves <strong>N3</strong>; gov <code>D7</code>)<br>Each earlier obligation still holds as its row says</td>
+            <td><strong>V4</strong> (<code>DEL-07</code>)</td>
+            <td>T4, T5</td>
+            <td>Retained session-control &amp; 18 November regression-journey specification across every supported harness kind in the candidate build.</td>
+            <td>Existing start, resume, prompt, steer, interrupt, and restore journeys on every supported harness kind declared by the candidate build return their retained behavioral outcomes unchanged, alongside matching loaded tools/settings against hand-started harnesses (<code>what loaded</code>).</td>
+            <td>Regress any retained start/resume/prompt/steer/interrupt/restore outcome or strip operator-configured tool servers on launch: <code>V4</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-07 paused; regression journeys unaccepted)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R35</strong> (serves <strong>N3</strong>; gov <code>D17</code>; relies on <code>A4</code>)<br>A failed controller is replaced once, and its late results change nothing</td>
+            <td><strong>V2</strong> &amp; <strong>V3</strong> (<code>DEL-07</code> · <em>2 local pairs: <code>V2→R35</code>, <code>V3→R35</code></em>)</td>
+            <td>T2, T3</td>
+            <td>Single-winner replacement oracle (<code>V2</code>) + watcher stream-restart &amp; late-result fencing simulation (<code>V3</code>) + <code>A4</code> panic/non-input settling check.</td>
+            <td>(<code>V2</code>) Failing a controller at every point of a send, under competing double failure and late results, installs strictly one replacement, ignores all retired-controller late results, and settles held inputs as <code>not sent</code> (never taken) or <code>possibly applied</code> (taken); (<code>V3</code>) a caller watching the session during replacement observes an explicit stream-restart marker rather than stitched history.</td>
+            <td>Install two replacements, mutate new controller state from a retired controller's late reply, report a taken input <code>not sent</code>, or silently stitch pre-/post-replacement watcher streams: <code>V2</code> / <code>V3</code> fail red and restore green on revert.</td>
+            <td><ex-badge tone="risk">Open (A4 panic &amp; non-input gaps open; DEL-07 paused)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R36</strong> (serves <strong>N3</strong>; gov <code>D21</code>)<br>An unconfirmed restored mode leaves the session usable; an uncertain live change holds prompts</td>
+            <td><strong>V2</strong> (<code>DEL-07</code>)</td>
+            <td>T2, T3</td>
+            <td>Restored-mode vs uncertain-live-setting state oracle.</td>
+            <td>When reopen's mode readback is withheld, the session remains usable for prompts while granting nothing based on the unconfirmed mode; when a live setting change's reply is lost/uncertain, subsequent prompts are held until that exact attempt settles or settings are explicitly accepted.</td>
+            <td>Block all prompts on an unconfirmed restored mode, grant auto-permissions on an unconfirmed restored mode, or dispatch prompts past an uncertain live setting change: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (DEL-07 paused)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R39</strong> (serves <strong>mac-foundation/N5</strong>, <strong>N3</strong>; gov <code>mac-foundation/D23</code>)<br>The session controller and the request code are a crate named for that job</td>
+            <td><strong>V6</strong> (<code>DEL-06</code>)</td>
+            <td>T1, T3, T4</td>
+            <td>All 11 canonical <code>V6</code> cases in <code>harness-contract/design.ts</code>: test-name/priority inventory, closed dependency graph, snapshot &amp; model-list parity, injected-clock timestamps, module-cycle ratchet, script/hook digests, <code>DEL-01</code> restart check, Haiku <code>unconfirmedCancel</code>, retained Grok/Claude/door tests, and real Host startup pruning-custody wakeup.</td>
+            <td>All 11 cases pass unchanged: (1) zero lost/newly-ignored tests and identical FIFO queue scheduling group/priority, (2) made-up controller→<code>collaboration-runtime</code> &amp; →<code>collaboration-mcp</code> graphs refused while real workspace passes, (3) identical request snapshots &amp; error, (4) identical model lists &amp; missing-vs-unavailable split, (5) every settlement write, scratch folder, and supervisor stamp equals injected clock, (6) module-cycle ratchet passes normally and fails on injected top-level cycle, (7) identical script/hook digests outside Host folder, (8) <code>DEL-01</code> same-DB restart lists session then replays history + live, (9) Haiku <code>unconfirmedCancel</code> reads <code>Unknown</code> before/after query with strictly one wire send of original prompt and one of distinct successor, (10) old-door, Grok <code>refusedSteer</code>, delivery-route, and Claude <code>cancelQueued</code> pass unchanged, (11) Host startup pruner keeps held record until publication then wakes on new committed old-enough record with clock unmoved.</td>
+            <td>Drop or weaken any moved test/scheduling rule, allow a controller→<code>collaboration-runtime</code>/<code>mcp</code> edge or top-level module cycle, read wall clock instead of injected clock, resend original prompt during <code>unconfirmedCancel</code>, or prune a supervisor-held record early: <code>V6</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Partial (DEL-06 3/10 closed at ba7cfec35; paused &amp; blocked on DEL-07)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R42</strong> (serves <strong>N4</strong>; gov <code>D26</code>)<br>The controller reaches a harness only through traits every harness can implement truthfully</td>
+            <td><strong>V9</strong> (<code>DEL-07</code>, <code>DEL-11</code>, <code>DEL-12</code>)</td>
+            <td>T1, T2, T3, T4</td>
+            <td>All 15 individually addressable canonical <code>V9</code> cases in <code>harness-contract/design.ts:508–569</code> + real claimed-notice handover on real ACP + Claude SDK truthful setting readback/steer.</td>
+            <td>Every single one of the 15 canonical cases passes with exact per-case send count (<code>0</code>, <code>1</code>, or exact set) at its real boundary:
+              <strong>(1) Ledger order:</strong> withdrawn/stale offer returns <code>0</code> frames, second take returns none, ended authorization cannot re-offer, give-up touches zero other owners;
+              <strong>(2) Real ACP counting-writer lock races:</strong> competing close/admit/take-back waits until take finishes, a setting that becomes unwanted between reserve and record is <strong>NOT taken and NOT sent</strong> (<code>0</code> takes and <code>0</code> sends for the withdrawn setting — not merely counting whatever was taken), writer receives strictly the wanted taken frames (exact set), callback finds approval strictly after take, writer-full keeps prompt/steer/setting offered while withdrawing cancel immediately (<code>0</code> sends), failed offer leaves <code>0</code> approvals, and real claimed-notice handover blocks expired claims and orders withdrawal vs recorded handover without both;
+              <strong>(3) Controller failure &amp; gone state:</strong> taken input settles <code>unknown</code>, untaken settles <code>not sent</code> (<code>0</code> new frames after give-up), store cleanup queues ahead of single-winner replacement, gone state settles <code>0</code> inputs as <code>not sent</code>;
+              <strong>(4) Uncredited running turn:</strong> running turn with stale-run &amp; session-scoped events keeps waiting request uncredited until exact completion;
+              <strong>(5) ACP policy-double routing:</strong> eligible turn, retired turn, two possible owners, unseen tool with one eligible turn, <strong>exact duplicate approval request</strong> (answered once), AND <strong>same request ID under a different method</strong> (distinct routing/refusal), plus cancel timeout returning exact unanswered list (each placed answer written strictly <code>1</code> time);
+              <strong>(6) Legacy ACP mode call:</strong> Auto ACK without readback gives today's exact auto-grant;
+              <strong>(7) Duplicate create &amp; restore windows:</strong> second create returning a taken ID is refused <strong>before any configure (<code>0</code> configure sends)</strong>; adopted create whose configure fails settles as created-with-configure-failed; restore cases (close &amp; connection loss before load answer and while each setting waits, <strong>mode time limit tied with its answer</strong>, both readiness failures) each settle with their <strong>exact attempt stamp</strong>;
+              <strong>(8) Dependency graphs:</strong> shipping &amp; test graphs refuse direct or transitive controller↔provider edges;
+              <strong>(9) Minimal-truthfulness scripted harness:</strong> <code>received</code>-only, empty setting reply, no close, late interrupt after normal end → <code>0</code> fabricated <code>started</code>/<code>applied</code>/<code>closed</code>/<code>interrupted</code> and <code>0</code> infinite waits (Claude SDK empty-return setter never reports read-back <code>applied</code>);
+              <strong>(10) Multi-input / no-turn-ID / lost-bridge scripted harness:</strong> exact per-input credit, <code>0</code> invented turns, <code>0</code> <code>not sent</code> after bridge loss;
+              <strong>(11) Replay &amp; live event identity/ordering:</strong> replayed history in first commit, each live event delivered strictly <code>1</code> time in exact order across open / ready→activate / post-activate windows with full buffer, each request arriving in all three windows (before open answers, between ready and activate, and just after activate) receives its <strong>exact request-kind-specific answer</strong> (matching what that kind gets today, alongside event identity and ordering), stale-run event dropped (<code>0</code> forwards), <code>0</code> pre-acceptance grants, <code>0</code> controller task blocking;
+              <strong>(12) Stream-loss cuts:</strong> live run retires preserving caller success with <code>0</code> writer handoff for waiting prompt; closing run completes closed; lost connection during close settles by time limit;
+              <strong>(13) Form approval turn binding &amp; provider-visible form answers:</strong> a form arriving <strong>both when a running turn's approval is in place AND when none is in place</strong> delivers the <strong>exact provider-visible form answer</strong> matching what the agent receives today each time, joins strictly its original turn's wait across turn replacement, and refusal-triggered cancel reaches <strong>strictly the form's original turn</strong> (<code>0</code> cancels to replacement turn);
+              <strong>(14) Retired-run mode answer:</strong> frees strictly the old attempt's hold leaving the new run's settings untouched;
+              <strong>(15) Haiku &amp; Grok debug-Router journeys:</strong> create+prompt (<code>1</code> prompt send), cancel, setting change, saved mode across restart, reopen with no answer, and close match retained outcomes with trait counting wrapper confirming exact per-case send counts (<code>0</code> on refused steer/close, <code>1</code> on single prompt, exact set on multi-step journeys).</td>
+            <td>Bypass the trait (counter reads <code>0</code> while prompt arrives), take or send a setting that became unwanted between reserve and record, check notice claim outside the lock or self-inject fake notice results, double-take an offer, settle <code>not sent</code> with state gone, configure a duplicate create (<code>&gt; 0</code> configure sends), mis-stamp a restore attempt or mishandle a mode time-limit tie, conflate an exact duplicate approval with same ID under a different method, drop/duplicate/reorder replay vs live events or return a wrong/missing request-kind-specific answer in any open/ready/activate window, return a wrong provider-visible form answer with or without prior turn approval or route a late form cancellation to a replacement turn, claim <code>applied</code>/<code>started</code> without harness evidence, block controller task on full event buffer, or add a controller↔provider edge in shipping or test graphs: <code>V9</code> fails red on its specific case and restores green on revert.</td>
+            <td><ex-badge tone="note">Partial (PR #468 ledger landed; DEL-07 paused; DEL-11/12 blocked)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>R43</strong> (serves <strong>N4</strong>; realized by <strong>M1</strong>; gov <code>D82</code>)<br>The ACP harness names no agent; agents are parameterized</td>
+            <td><strong>V10</strong> (<code>DEL-12</code>)</td>
+            <td>T1, T3, T4, T5</td>
+            <td>All 5 canonical <code>V10</code> cases in <code>harness-contract/design.ts:594–624</code>: zero built-in agent names inside ACP harness crate, built-in Antigravity on Neon (distinct from earlier 1.5.18 Hydrogen Low probes and from the bounded 30 Nov cutover observation), eligible-turn Neon steer, no-turn / non-steering refusal, and config-only scripted ACP agent.</td>
+            <td>(1) Build/source check confirms the ACP harness crate names zero built-in agents (Claude, Cursor, Antigravity) and receives all agent specifics by parameter (matching Host-side <code>10e66917e:built_in_provider_profile.rs</code>); (2) built-in Antigravity launches over ACP on Neon, re-applies Neon across session load, receives Router MCP via stdio injection, and answers one real prompt; (3) steer sent to an eligible running Neon turn succeeds on that original turn without interrupting/truncating the answer; (4) steer sent with no running turn or to a non-steering configured agent queues/substitutes nothing and returns explicit refusal with reason and valid moves; (5) configuration-only scripted ACP agent opens a session, answers one prompt, and returns <code>not offered</code> for undeclared extensions with zero edits inside the ACP harness crate.</td>
+            <td>Hard-code Claude, Cursor, or Antigravity inside the ACP harness crate, drop Neon model re-apply on session load, interrupt/truncate the running Neon turn on steer, queue a steer with no running turn, or require an ACP crate edit to run a configured agent: <code>V10</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">Partial slices (PR #482 b4fd2004d, PR #484 e47a2bf81; bounded 30 Nov cutover run w/ agy 1.5.20 + Neon); full V10 Neon &amp; config-only acceptance OPEN</ex-badge> Earlier 1.5.18 probes ran on Hydrogen Low (observing <code>-32601</code> on Router-specific steer RPC and HTTP MCP gate); the 30 Nov kickoff log recorded a bounded live cutover observation using <code>agy 1.5.20</code> with Neon across enrolled Macs, but Neon load re-apply, same-turn steer, and config-only scripted ACP agent acceptance remain open.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="cross-project-coverage">Cross-Project <code>mac-cutover</code> Pairs Owned by <code>harness-contract/V1</code>–<code>V4</code> (19 Canonical Cross-Project Pairs)</h3>
+    <p><code>harness-contract/design.ts</code> canonically checks <strong>19 cross-project rules</strong> owned by <a href="../2026-11-mac-cutover/verification.html"><code>2026-11-mac-cutover</code></a> across <code>V1</code> (3), <code>V2</code> (3), <code>V3</code> (1), and <code>V4</code> (12). Every pair is aligned verbatim with <a href="../2026-11-mac-cutover/verification.html#cross-project-coverage"><code>mac-cutover/verification.html#cross-project-coverage</code></a>.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Check</th>
+            <th scope="col">Covered <code>mac-cutover</code> Rules (19 Pairs)</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Passing Observation (Aligned with <code>mac-cutover/verification.html</code>)</th>
+            <th scope="col">Wrong Build That Must Fail</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>V1</strong> (3 cross-project + 6 local = 9 total pairs)</td>
+            <td><code>mac-cutover/R27</code> (Host uses no session code; CLI uses no service code), <code>mac-cutover/R29</code> (<code>collaboration-runtime</code> does not exist), <code>mac-cutover/R30</code> (canonical <code>switchboard-router</code>, <code>switchboard-router-host</code>, <code>switchboard-router-cli</code>, provider proxy names)</td>
+            <td>T1</td>
+            <td>All 5 canonical <code>V1</code> build/graph cases aligned with <code>harness-contract/design.ts:320–341</code> and <code>mac-cutover/verification.html:206–210</code>: (1) typed negative fixture naming a provider type inside the decider fails compile, (2) workspace dependency graph confirms <strong>only the provider crate reaches a vendor protocol and zero crate anywhere in the workspace — including the provider crate itself — imports a Codex crate</strong> (Codex uses generated wire formats only), Host reaches zero session/interface/event/store/provider crates, and CLI reaches zero service crates, (3) workspace member inventory confirms <code>collaboration-runtime</code> is absent and all three canonical <code>switchboard-*</code> crate names exist while installed command/Homebrew/signing names stay unchanged, (4) removing a used field from the pinned Codex schema fails the build, (5) declared state-machine inventory matches before and after move in each owning crate.</td>
+            <td>Add a Host→session or CLI→service edge, <strong>allow a non-provider crate to import a vendor protocol</strong>, <strong>add a Codex crate dependency anywhere in the workspace (including directly in the provider crate)</strong>, allow decider→provider fixture to compile, re-introduce <code>collaboration-runtime</code>, rename a canonical crate/command, <strong>allow the build to pass/accept a removed used field from the pinned Codex schema</strong>, or drop a declared state machine: <code>V1</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (mac-cutover DEL-04/05 open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>V2</strong> (3 cross-project + 6 local = 9 total pairs)</td>
+            <td><code>mac-cutover/R2</code> (crash restarts automatically; deliberate stop stays stopped), <code>mac-cutover/R5</code> (staging a new version never changes active version), <code>mac-cutover/R33</code> (unknown session refused at once, nothing saved/held)</td>
+            <td>T2, T3</td>
+            <td>Pure <code>Hegel</code> sequences against an independent oracle (aligned with <a href="../2026-11-mac-cutover/verification.html#cross-project-coverage"><code>mac-cutover/verification.html#cross-project-coverage</code></a>) prove generated crash, stop, start, login, non-start command, and version-staging sequences auto-restart crashed programs on the previously active version, keep deliberately stopped programs stopped across crashes, logins, AND non-start commands, never switch active version when staging a new binary, and refuse unknown session IDs immediately with no-such-session refusal and unchanged saved records.</td>
+            <td>Restart a deliberately stopped program on login, crash, OR a non-start command, switch to a staged version on crash restart, or save/hold an unknown session request: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (mac-cutover DEL-05 open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>V3</strong> (1 cross-project + 5 local = 6 total pairs)</td>
+            <td><code>mac-cutover/R13</code> (ordered events for every harness kind including Codex, with gaps and controller replacements shown, never hidden)</td>
+            <td>T3</td>
+            <td><code>Turmoil</code> simulation and real-harness stream checks prove ordinary in-order event delivery across every supported harness kind declared by the candidate build (Codex, Claude, Cursor, plus opt-in Antigravity per <code>built_in_provider_profile.rs</code> &amp; <code>provider_settings_section.rs</code>, attributing any gated/config-only Antigravity witness limit to <code>DEL-12 / V10</code>) AND explicit gap/controller-replacement stream-restart markers whenever events are lost or a controller is replaced.</td>
+            <td>Scramble/drop ordinary event order on any enabled supported harness kind, omit a supported harness kind without recording an environment gate, or silently stitch pre-/post-replacement streams without a gap/restart marker: <code>V3</code> fails red.</td>
+            <td><ex-badge tone="risk">Open (mac-cutover DEL-03 open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>V4</strong> (12 cross-project + 2 local = 14 total pairs)</td>
+            <td><code>mac-cutover/R1</code>, <code>R3</code>, <code>R4</code>, <code>R6</code>, <code>R7</code>, <code>R8</code>, <code>R9</code>, <code>R10</code>, <code>R11</code>, <code>R12</code>, <code>R34</code>, <code>R37</code></td>
+            <td>T4, T5</td>
+            <td>All 8 canonical <code>V4</code> cases + document/ownership audit (aligned with <a href="../2026-11-mac-cutover/verification.html#cross-project-coverage"><code>mac-cutover/verification.html#cross-project-coverage</code></a> &amp; <a href="../2026-11-mac-cutover/verification.html#local-coverage"><code>mac-cutover/V14</code></a>): (1) single install on clean debug root starts both programs under service manager AND both return after next owner login <strong>unless deliberately stopped</strong> (<code>R1</code>); (2) each program starts healthy <strong>alone, in either order, with only its own settings files</strong> (<code>R3</code>), and every Host command exits leaving strictly two long-running Router programs <strong>plus launched agents preserved</strong> (<code>R4</code>); (3) unguarded commands on a production-marked install change zero production processes verified via qualified executable, <code>--router-root</code>, and <strong>PID + process start time</strong> + same-PID/different-birth-time negative control (<code>R6</code>); (4) read-only <code>status</code> reports exact 4 states, active version, and health without mutating state then exits (<code>R7</code>); (5) recording service-manager registration emits identical calls in identical order (<code>R8</code>); (6) exact <code>R9</code> three-endpoint MCP catalog (<code>ServiceManifest</code> v4 serving strictly <code>/mcp/session</code>, <code>/mcp/coordination</code>, and <code>/mcp/workspace</code> with legacy <code>/mcp</code> returning HTTP <code>404</code>; delegated 8-seam catalog verification in <a href="../2026-11-mac-cutover/verification.html#local-coverage"><code>mac-cutover/V14</code></a>), only owner socket + loopback listen (zero ACP/app-server/non-local/Tailscale listeners), zero <code>native</code>/<code>acp</code> bridge commands, and identical valid &amp; refused answers from CLI on owner socket and agent on loopback with zero provider dispatch on refusal (<code>R9</code>–<code>R12</code>); (7) Claude lists skills/commands, invokes a skill as a skill, answers folder trust, refuses unsupported effort, and all supported harnesses in the candidate build pass start/resume/prompt/steer/interrupt/restore journeys (<code>R34</code>; opt-in Antigravity Neon witness attributed to <code>DEL-12 / V10</code>); (8) document &amp; ownership inspection confirms the full named inventory of unbuilt Phase 2 contracts (<strong>sessions, views, questions, model list, settings offers, and versioned TUI contract</strong>) is explicitly named with an owner in the design set and unbuilt here (<code>R37</code>).</td>
+            <td>Fail owner-login return OR revive a deliberately stopped program on login (<code>R1</code>), fail standalone startup in either order or require extra files beyond the program's settings (<code>R3</code>), leave a lingering Host CLI or terminate launched agents on a Host command (<code>R4</code>), mutate production Router or pass PID-only check under PID reuse (<code>R6</code>), mutate state or misreport any of the 4 states in <code>status</code> (<code>R7</code>), diverge service-manager calls (<code>R8</code>), break the 3-endpoint MCP catalog / serve <code>200</code> on legacy <code>/mcp</code> / diverge socket vs loopback answers / dispatch refused calls to provider / retain bridge commands or non-local listeners (<code>R9</code>–<code>R12</code>), drop Claude skill invocation / unsupported-effort refusal / any supported-harness regression journey (<code>R34</code>), or omit any of the 6 named Phase 2 contracts from owned design records (<code>R37</code>): <code>V4</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="risk">Open (mac-cutover DEL-03/04/05 open)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped against <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>. Existing ACP/provider routes are reported honestly alongside the 5 planned cold-start journeys needed to verify <code>harness-contract</code> end-to-end.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Existing ACP &amp; provider routes</strong> (<code>codex-acp-journeys</code>, <code>acp-metadata</code>, <code>mcp-control-journeys</code>, <code>provider-only-debug-host</code>)</td>
+            <td><code>verification/observations/runtime/owned-runtime.ts "$RUNTIME_PLAN" --check</code> + <code>capture-run.ts</code> / <code>provider-only-debug-host --help</code></td>
+            <td>Existing provider observation and crash-recovery baseline (e.g., provider binding uncertainty across graceful vs abrupt Host death, J1–J3 partial Claude/Cursor ACP captures); does not yet wire the trait counting wrapper, Claude SDK steer, Antigravity Neon, or the four cut journeys.</td>
+            <td>Exact recorded process-inventory settle + read-only Codex home fingerprint guard.</td>
+            <td><ex-badge tone="note">Existing partial / draft baselines</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>"One prompt per harness" (with trait counting wrapper)</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing cold-start script with <code>--help</code> bound to the signed debug harness launch recipe (<code>SKILL.md:33–47</code>: strict debug signature, binary SHA-256, executable path, isolated <code>--router-root</code>, PID &amp; OS birth time); readiness via isolated debug Router health + declared candidate supported-harness inventory check</td>
+            <td>Runs one real prompt per supported harness declared by the candidate build (Codex, Claude, Cursor, opt-in Antigravity) through the Router with the Host-wired counting wrapper proving <code>trait_sends == 1</code> and matching each harness's own record (<code>U3</code>, <code>R22</code>, <code>R42</code>; <code>V4</code>, <code>V9</code>).</td>
+            <td>Stops owned debug Router &amp; child harnesses, verifies pre-existing production Router untouched (qualified signed executable, <code>--router-root</code>, <strong>PID + process start time</strong> + same-PID/different-birth-time negative control), removes temp root.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Staging "long-answer-then-steer" case</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> extension of the 25 Nov staging message journey (PR #441) with <code>--help</code> and staging readiness probe</td>
+            <td>Sends a steer mid-turn during a long answer on Claude SDK (<code>DEL-11</code>) and verifies the full answer completes without truncation (rejecting the 91k-of-108,893-char wrong build) and the steer lands after the next tool call; confirms Cursor mid-turn steer returns typed refusal naming valid moves (<code>U5</code>, <code>R18</code>, <code>R22</code>, <code>R42</code>; <code>V4</code>, <code>V9</code>).</td>
+            <td>Closes synthetic staging sessions and retains sanitized wire/reply receipts outside Git.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>"What loaded" comparison</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing comparison script with <code>--help</code>; run when a harness is added or launch configuration changes</td>
+            <td>Compares tools, skills, and sampled settings loaded by a Router-started session against a hand-started session on the same Mac for each supported harness, confirming exact parity apart from declared Router overrides (<code>U7</code>, <code>R32</code>; <code>V4</code>).</td>
+            <td>Stops owned debug Router and temporary comparison sessions; leaves normal user configs read-only.</td>
+            <td><ex-badge>Needed · Planned (Temporary)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>"Cut the connection" four-cut journey</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing cold-start script with <code>--help</code> and isolated debug Router + harness readiness</td>
+            <td>Drives all four cuts mid-turn across supported harnesses: (1) caller drop (turn finishes, result readable after), (2) Central link cut (turn finishes, Central-dependent work waits), (3) Codex socket cut while app-server survives (per <code>D56</code> / <code>program-design.html:247–264</code>: adapter restores transparently with zero false <code>harness gone</code>, delivering exact subsequent same-turn output AND its terminal event when still running, AND delivering the original terminal event strictly once when the turn ended during the cut; wrong build that reconnects cleanly while dropping subsequent output or the terminal event fails red), (4) harness process kill (turn ends <code>harness gone</code>, queued inputs <code>not sent</code>, session stays open and reloads) (<code>U9</code>, <code>R15</code>, <code>R16</code>, <code>R42</code>; <code>V3</code>, <code>V4</code>, <code>V9</code>).</td>
+            <td>Terminates only recorded owned PIDs/start-times, verifies production Router untouched, removes temp roots.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong><code>DEL-12 / V10</code> Antigravity Neon + config-only ACP agent journey</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing cold-start script with <code>--help</code>; readiness via isolated debug Router + opt-in <code>agy</code> ACP health &amp; config-only scripted agent launch</td>
+            <td>Proves built-in Antigravity opens on Neon, re-applies Neon across load, receives Router MCP via stdio injection, handles mid-turn steer without truncation, refuses no-turn steer cleanly, and runs a configuration-only scripted ACP agent with zero ACP-crate edits returning <code>not offered</code> for undeclared extensions (<code>R43</code>, <code>M1</code>; <code>V10</code>).</td>
+            <td>Stops owned debug Router, <code>agy</code> child, and scripted agent; confirms production Router untouched via qualified executable + root + PID + start time; removes temp root.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What has to be built to run these</h2>
+    <div id="ver-needed" class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier &amp; Deliverable</th>
+            <th scope="col">Used By (Rules / Checks)</th>
+            <th scope="col">Lifetime</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Build rules: executors import nothing of ACP; controller crate depends only on session machine + traits; Host closed module allowlist PLUS file-body structural inspection (<code>REVIEW.md</code> <code>R004</code>) with both new-module and copied-into-allowed-module reds; event hub cannot reach store; ACP crate names zero built-in agents; zero Codex crate anywhere in workspace + Codex schema-removal build check</td>
+            <td>Tier 1 · <code>DEL-07</code>, <code>DEL-06</code>, <code>DEL-10</code>, <code>DEL-02</code>, <code>DEL-12</code></td>
+            <td><code>R21</code>, <code>R23</code>, <code>R24</code>, <code>R26</code>, <code>R28</code>, <code>R31</code>, <code>R39</code>, <code>R43</code>, <code>mac-cutover/R27,R29,R30</code> · <code>V1</code>, <code>V6</code>, <code>V10</code></td>
+            <td>Lasting</td>
+          </tr>
+          <tr>
+            <td>Two scripted harnesses in test support (minimal-truthfulness + multi-input/lost-bridge) and the full 15-case contract suite driven strictly at the trait</td>
+            <td>Tier 1 &amp; Tier 2 · <code>DEL-07</code></td>
+            <td><code>R14</code>, <code>R17</code>, <code>R18</code>, <code>R19</code>, <code>R26</code>, <code>R35</code>, <code>R36</code>, <code>R42</code> · <code>V2</code>, <code>V9</code></td>
+            <td>Lasting</td>
+          </tr>
+          <tr>
+            <td>Pure Rust <code>hegeltest</code> campaign with independently written spec oracle (zero production imports) covering controller lifecycle, shared send ledger, <code>E5</code> input-ID vs authorization-ID dedup, double controller failure, settings holds, and cross-project <code>mac-cutover/R2,R5,R33</code></td>
+            <td>Tier 2 · <code>DEL-07</code>, <code>DEL-02</code></td>
+            <td><code>R14</code>, <code>R17</code>, <code>R18</code>, <code>R19</code>, <code>R35</code>, <code>R36</code>, <code>R42</code>, <code>mac-cutover/R2,R5,R33</code> · <code>V2</code>, <code>V9</code></td>
+            <td>Lasting</td>
+          </tr>
+          <tr>
+            <td><code>Turmoil</code> deterministic controller↔provider loss/delay/reordering simulation (real candidate adapters against scripted peers: mid-turn Claude SDK steer vs truncation, dual-outcome Codex shared-socket recovery with same app-server identity, and 4 independent ACP subcases) AND real-host SQLite exact pre-/post-image <code>SIGKILL</code> reopen matrix covering unmarked <code>Admitted/None</code>, <code>MayHaveDispatched/Unknown</code>, queued-first-dispatch, and <code>codex_router_close_commit</code> with an armed &amp; qualified wire recorder</td>
+            <td>Tier 3 · <code>DEL-07</code>, <code>DEL-02</code>, <code>DEL-11</code>, <code>DEL-12</code></td>
+            <td><code>R14</code>, <code>R15</code>, <code>R16</code>, <code>R19</code>, <code>R20</code>, <code>R25</code>, <code>R35</code>, <code>R42</code>, <code>R43</code>, <code>mac-cutover/R13</code> · <code>V2</code>, <code>V3</code>, <code>V9</code>, <code>V10</code></td>
+            <td>Lasting</td>
+          </tr>
+          <tr>
+            <td>Host-wired counting wrapper at the trait + bounded seeded randomized real-entry multi-process sequence on signed debug Router + Tier 5 "One prompt per harness" cold-start journey across the candidate build's dynamic supported-harness inventory</td>
+            <td>Tier 4 &amp; Tier 5 · <code>DEL-07</code>, <code>DEL-02</code>, <code>DEL-11</code>, <code>DEL-12</code></td>
+            <td><code>R22</code>, <code>R32</code>, <code>R42</code> · <code>V4</code>, <code>V9</code></td>
+            <td>Lasting</td>
+          </tr>
+          <tr>
+            <td>Staging "long-answer-then-steer" case (<code>DEL-11</code> Claude SDK + Cursor refusal), "Cut the connection" four-cut journey, and <code>DEL-12 / V10</code> Antigravity Neon + config-only ACP agent cold-start journey</td>
+            <td>Tier 4 &amp; Tier 5 · <code>DEL-11</code>, <code>DEL-02</code>, <code>DEL-12</code></td>
+            <td><code>R15</code>, <code>R16</code>, <code>R18</code>, <code>R22</code>, <code>R42</code>, <code>R43</code> · <code>V3</code>, <code>V4</code>, <code>V9</code>, <code>V10</code></td>
+            <td>Lasting</td>
+          </tr>
+          <tr>
+            <td>"What loaded" comparison script comparing Router-launched vs hand-started harnesses on the same Mac</td>
+            <td>Tier 4 &amp; Tier 5 · <code>DEL-02</code>, <code>DEL-11</code>, <code>DEL-12</code></td>
+            <td><code>R32</code> · <code>V4</code></td>
+            <td>Temporary</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps, Open Assumptions &amp; Owner Decisions</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap / Open Item</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>0 / 6</code> deliverables formally accepted (<code>DEL-07</code>, <code>DEL-06</code> paused; <code>DEL-02</code>, <code>DEL-11</code>, <code>DEL-12</code> blocked; <code>DEL-10</code> planned)</td>
+            <td>Shared run ledger (PR #468 <code>d17154cc7</code>) and Antigravity ACP/interactive slices (PR #482 <code>b4fd2004d</code>, PR #484 <code>e47a2bf81</code>) shipped on <code>origin/main</code>, but <code>DEL-07</code> piece 2c, <code>DEL-06</code> crate extraction, <code>DEL-10</code> store contract, <code>DEL-11</code> Claude SDK, <code>DEL-02</code> Codex provider, and full <code>DEL-12 / V10</code> Neon verification remain open.</td>
+            <td>Mac Lead + Cross-Family Verifier</td>
+          </tr>
+          <tr>
+            <td>Open owner decision <strong><code>harness-contract/D60</code></strong> ("When the Router says done, is it done?")</td>
+            <td>Whether one uniform post-success readiness promise governs every completion answer across controller/provider transitions (or case-by-case fixes) remains an open owner choice in <code>decision-what-a-success-answer-guarantees.html</code>; once settled, its exact assertion is locked into <code>V2</code> and <code>V9</code>.</td>
+            <td>Owner, then Mac Lead</td>
+          </tr>
+          <tr>
+            <td>Open design assumptions <strong><code>A4</code></strong>, <strong><code>A5</code></strong>, <strong><code>A6</code></strong></td>
+            <td><code>A4</code>: controller task panic recovery and non-input waiting-request typed settlement are not yet closed (settled by <code>V2</code>/<code>V3</code>/<code>V9</code> double-failure &amp; panic tests); <code>A5</code>: zero unintended schema drift across the move (settled by <code>DEL-01</code> same-DB comparison); <code>A6</code>: line-by-line trait fit for Codex, Claude, and Cursor including per-message completed-write signal (settled as <code>DEL-07</code>, <code>DEL-02</code>, <code>DEL-11</code> land).</td>
+            <td>Mac Lead (<code>DEL-07</code>, <code>DEL-02</code>, <code>DEL-11</code>)</td>
+          </tr>
+          <tr>
+            <td>No Tier 2 pure <code>Hegel</code> campaign, Tier 3 <code>Turmoil</code> simulation, or exact pre-/post-image <code>SIGKILL</code> per-cell matrix executed yet</td>
+            <td><code>provider_operation_store.rs</code> and <code>recovered_admission_test.rs</code> prove targeted recovery cases on <code>origin/main</code> (<code>10e66917e</code>), but full independent-oracle <code>Hegel</code>, <code>Turmoil</code> link/provider loss simulation, and pre-/post-commit <code>SIGKILL</code> reopen runs remain unbuilt/unrun.</td>
+            <td>Mac Lead + Cross-Family Verifier</td>
+          </tr>
+          <tr>
+            <td>Antigravity <code>DEL-12 / V10</code> Neon witness, Claude SDK steer (<code>DEL-11</code>), Tier 4 randomized real-entry leg, and 5 planned Tier 5 cold-start journeys</td>
+            <td>Earlier 1.5.18 Antigravity probes ran on Hydrogen Low (observing <code>-32601</code> on Router-specific steer RPC and HTTP MCP injection gate), and the 30 November cutover work log (<code>2026-11-30-prod-cutover-and-m2-kickoff.html</code>) separately recorded a bounded live cutover observation using <code>agy 1.5.20</code> with Neon across enrolled Macs (<code>Mac A ↔ Mac B</code>); full <code>V10</code> Neon load model re-apply, same-turn non-interrupting steer, config-only scripted agent acceptance, Claude SDK long-answer-then-steer, bounded seeded randomized real-entry sequences, and the 5 planned <code>verify-codex-router</code> scripts remain open.</td>
+            <td>Mac Lead + Cross-Family Verifier</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

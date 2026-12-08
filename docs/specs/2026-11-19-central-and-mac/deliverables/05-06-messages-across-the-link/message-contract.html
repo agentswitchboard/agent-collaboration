@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Messages: the contract between central and the two Macs</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-document id="content">
+    <p><a href="index.html">Back to the messages set</a></p>
+    <h1>Messages: the contract between central and the two Macs</h1>
+    <p>Written by the central Lead on 21 November 2026 at 11:27 EST, from <a href="message-model.html">the model</a> you decided the same morning; rewritten at 11:37 EST and corrected at 11:43 EST, each after an independent review. This page is the seam: what crosses the link for a direct message, and what each side must do. Central's half is mine. The Mac's half is a proposal to the Mac Lead, who has not answered yet. Nothing here is built.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p>Four things change on the link, and one goes away. The offer of a message carries the time it has left. The receiving Router writes that into the expiry column on its inbox row. Receipts replace today's acknowledgement: up to 64 in a frame, written by the Router as the machine, each answered with "stop" or nothing. The sender's status read returns one of six plain answers. Today's acknowledgement frame, which has no answer, is removed.</p>
+    </ex-callout>
+
+    <ex-callout title="What the review changed" tone="note">
+      <p>A separate Sol session reviewed the first version and found it "not sound (9 blockers)": <code>tmp/2026-11-19-unravel/message-contract-review.md</code> in the main checkout, 109 lines, read whole. It was right that two builders could have built different things from it. I answered it mostly by making the contract smaller, not larger:</p>
+      <ul>
+        <li><strong>The receipt's answer no longer carries central's facts.</strong> The Router only needs to know whether to stop sending.</li>
+        <li><strong>A waiting reason is reported once,</strong> with "delivered", and once more with "not seen". No updates in between, so nothing has to be ordered.</li>
+        <li><strong>The Router always saves the message first,</strong> as you decided on 15 November, so a refusal never has to say whether it was saved.</li>
+        <li><strong>The status read is one list of six answers,</strong> so no impossible combination can be written.</li>
+        <li><strong>Recovery rules are stated</strong> for a crash around a write, a lost answer, and a Mac revoked in the middle of a frame.</li>
+        <li><strong>Notices and outcomes keep everything they have today</strong> except the frame that settles them.</li>
+      </ul>
+      <p>The same reviewer then made four more passes on the rewrite, each smaller than the last, and its final line at 11:55 EST is "CONTRACT-REREVIEW-4: sound". It read source only: nothing was built or run.</p>
+    </ex-callout>
+
+    <h2 id="decided">What this is built on</h2>
+    <ex-markdown id="decided-table" label="Decided by you. Details and quotes are on the decisions page"><script type="text/markdown">
+| Decided | When |
+| --- | --- |
+| Every message goes through central; the receiving Router always takes it into its inbox; the agent gets one short notice and reads the text from the inbox | 12 to 19 November |
+| One limit of 15 minutes from sending to shown; never shown after it. This is the intent as first decided; how it is held, with its stated limits, is the expiry column below | 19 November |
+| The receiving Router tells central with a receipt on its minute flush; central is an explicit state machine moved by events | 20 November |
+| Delivered and seen are kept apart; at the deadline central says what it holds | 20 November |
+| "Seen" is the Router's completed write, for now | 20 November |
+| The inbox row carries an expiry column, filled when the Router saves the message, with the arrival time plus the time central says is left | 21 November |
+| News after the first outcome changes the record only | 21 November |
+| No cancelling of a message | 21 November |
+</script></ex-markdown>
+    <p>Everything below that is not in this table is PROPOSED.</p>
+
+    <h2 id="trip">What crosses, in order</h2>
+    <ex-mermaid id="trip-frames" data-width="canvas" label="PROPOSED. One direct message. MAIN: central's side is on main today. CHANGED or NEW: this contract. Nothing on a Mac sends any of this on main yet"><script type="text/plain">
+sequenceDiagram
+  participant A as Session on Mac A
+  participant RA as Router A
+  participant C as Central
+  participant RB as Router B
+  participant B as Session on Mac B
+  A->>RA: send
+  RA->>C: MAIN SendMessage, in the minute's batch
+  Note over C: admits it, state Queued
+  C-->>RA: MAIN Queued, with the message id
+  C->>RB: CHANGED Deliver, with the time left
+  Note over RB: saves the row: arrival and expiry
+  RB->>C: NEW Receipts: delivered
+  C-->>RB: NEW ReceiptResults: recorded
+  Note over RB: row not expired, session idle
+  RB->>B: one short notice
+  RB->>C: NEW Receipts: seen, with the time
+  C-->>RB: NEW ReceiptResults: recorded
+  A->>RA: asks what happened
+  RA->>C: MAIN status request, CHANGED answer
+  C-->>RA: seen, with the time
+</script></ex-mermaid>
+
+    <h2 id="time">The time limit, exactly</h2>
+    <ex-markdown id="time-rules" label="PROPOSED rules under your decided expiry column"><script type="text/markdown">
+| Rule | What it says |
+| --- | --- |
+| Central's cutoff | Fixed when central admits the send, as on main: 15 minutes from the Mac's send time, never later than 15 minutes after central's own acceptance and never earlier than that acceptance. So a send stamped more than 15 minutes old is admitted with no time left. Stored with the message and never changed |
+| The time left | Whole milliseconds from central's clock at the moment it hands this offer to the link, to the cutoff, rounded down. Worked out again for every offer, including after a reconnect. A message with no time left is not offered. So a direct message's offer always carries a time left greater than zero, and a notice's or an outcome's carries none; the time left is never more than the 15 minutes either, and central sends at most that even if its own clock was set back. An offer outside these rules, or whose expiry cannot be worked out, is a malformed frame, refused by the same decoder on central, both hosts and the Mac, and nothing is saved from it |
+| The expiry | The Router writes "arrived at" and "expires at" in one write: expires at is arrived at plus the time left. A repeated offer of a message it already has changes nothing, so the first expiry stands |
+| The one check | The Router takes a row from "waiting" to "writing" in one guarded step, and only if its clock is before "expires at" at that step. Two events that both want to write the same row cannot both take it; the one that loses writes nothing. The check is the same after a restart or a sleep |
+| A send admitted with no time left | Central admits it, as on main, never offers it, and at the mark tells the sender "delivery not confirmed". "Never" is decided from the stored cutoff and acceptance time, which are equal for such a send, on both offer paths; it does not depend on central's clock at the moment of an offer, so a clock set back later cannot make it offerable |
+| Who checks what on an offer | The shared decoder checks the kind and the range of the time left. The Router's save checks that arrival plus the time left can be worked out. Either failure leaves nothing saved |
+</script></ex-markdown>
+    <p><strong>What this rule does not promise.</strong> These were on the model page when you chose the fill rule, with one addition, the last row. The limit is "central stops offering at its cutoff, and the Router starts no write after its row expires". It is not "nothing can reach a session later than 15 minutes after sending".</p>
+    <ex-markdown id="time-limits" label="What the 15 minutes can be off by"><script type="text/markdown">
+| What | Effect |
+| --- | --- |
+| The trip of the offer from central to the Mac | The Router counts from arrival, so the expiry is late by the trip. A frame held up for 30 seconds makes that message's expiry 30 seconds late |
+| A write already under way when the row expires | It finishes, and is reported as seen with the time on that Mac's clock |
+| The time between the agent sending and central accepting | A wrong clock on the sending Mac can stretch the limit by at most this wait |
+| The receiving Mac's clock being set back after it saved the message | The row expires later by that amount. A clock that is merely wrong, but steady, has no effect |
+</script></ex-markdown>
+
+    <h2 id="wire">What crosses, value by value</h2>
+    <ex-markdown id="wire-table" label="Each frame: what it is on main, and what it becomes. The 'on main' column is read today from the link's codec and the mail model at c172f363b"><script type="text/markdown">
+| What | Direction | On main | In this contract |
+| --- | --- | --- | --- |
+| The send | Mac to central | `SendMessage`, a member of the write batch, with a request id, the target session, the text, a delivery hint, a reply-to field and the Mac's send time. Answer: `Queued` with the message id, or a refusal | Unchanged |
+| The offer | Central to Mac | `Deliver` with the message record and the resolved sender. No time in it | A direct message's offer also carries the time left. A notice or an outcome carries none |
+| The receipt | Mac to central | `Ack` with the message id and "accepted" or "refused". No answer comes back | **Removed, and replaced by `Receipts`:** 1 to 64 receipts in one frame, written by the Router as the machine |
+| The receipt's answer | Central to Mac | Nothing | **New, `ReceiptResults`:** exactly one result per receipt, in the same order |
+| The status read | Mac to central, by the sending session | Queued, delivered, failed, cancelled, or not found | Six answers, below |
+| The outcome | Central to the sender's Mac, as a message of its own | Refused; not delivered within 15 minutes; delivered after all | Refused, with the reason; not seen, with the reason; and the two snapshots at the mark: "delivery not confirmed" and "delivered, seen not confirmed", with the waiting reason if central has one. "Delivered after all" goes away: you decided there is no second outcome |
+</script></ex-markdown>
+    <ex-code id="wire-types" lang="rust" title="PROPOSED. The new types, as a sketch. Names are for the review to challenge"><script type="text/plain">
+enum DataFrame {
+    // ... the others as on main; `Ack` is removed
+    Deliver { message: Box<MessageRecord>, sender: ResolvedSender, time_left: Option<TimeLeft> },
+    /// Router to central, on the minute flush. Written by the machine, not a session.
+    Receipts { correlation_id: CorrelationId, receipts: ReceiptBatch },        // 1..=64
+    /// Central to Router. Same length and order as the receipts it answers.
+    ReceiptResults { correlation_id: CorrelationId, results: Vec<ReceiptResult> },
+}
+
+struct Receipt { message_id: MessageId, kind: ReceiptKind }
+
+enum ReceiptKind {
+    /// The message is in the inbox, saved at this time on the Mac's clock.
+    /// For a direct message, why it was waiting at that moment, if it was.
+    Delivered { arrived_at: Timestamp, waiting: Option<WaitingReason> },
+    /// A write into the session completed. The time is the Mac's clock reading.
+    Seen { completed_at: Timestamp },
+    /// Saved, and it will never be written: no session, two sessions, or a closed one.
+    Refused { reason: MessageRefusal },
+    /// The row expired and no write completed or may have completed.
+    NotSeen { waiting: WaitingReason },
+}
+
+enum WaitingReason { SessionNotOpen, WaitingOnAPerson, NeedsSignIn, Busy, NotKnown }
+enum MessageRefusal { UnknownSession, AmbiguousSession, SessionClosed }   // SessionClosed is new
+
+/// All four mean "stop sending this receipt". Anything else means send it again.
+enum ReceiptResult {
+    Recorded,        // applied, or already covered by what central holds
+    AlreadySettled,  // a final decision already stands and prevents it: a different final
+                     // receipt, or a notice or outcome that expired or was cancelled
+    NotApplicable,   // this kind of receipt does not apply to this kind of message
+    NoSuchMessage,   // no such message for this machine
+}
+
+/// What the sending session reads. One list, so no impossible pair can be written.
+enum MessageStatus {
+    Sent      { deadline_passed: bool },
+    Delivered { arrived_at: Timestamp, waiting: Option<WaitingReason>, deadline_passed: bool },
+    Seen      { completed_at: Timestamp },
+    NotSeen   { waiting: WaitingReason },
+    Refused   { reason: MessageRefusal },
+    NotFound,
+}
+</script></ex-code>
+    <ul>
+      <li><strong>"Deadline passed"</strong> is worked out when the status is read, from the stored cutoff. It does not wait for central's due work.</li>
+      <li><strong>The waiting reason has one time: when the Mac saved the message.</strong> It is that Mac's clock reading, sent once with "delivered" and stored as sent. The sender reads "waiting, session not open, as of the receiving Mac's 10:01". The outcome at the mark repeats it with that time.</li>
+      <li><strong>The status read stays as it is on main in every other way:</strong> by message id, answered only to the session that sent it; anyone else, or a missing message, reads "not found". A person who sent a message has no way to read it on this link today, and this contract adds none.</li>
+      <li><strong>Which receipts apply to which message.</strong> A direct message takes all four. A notice, an outcome, and the wake and schedule messages take "delivered" and "refused", which is what the acknowledgement settles for them on main; "seen" and "not seen" get "not applicable". Which kind applies is checked first: "seen" for a notice is "not applicable" whatever state the notice is in. Then, a "delivered" or "refused" for a notice or an outcome that central has already expired or cancelled gets "already settled", as the acknowledgement is treated on main. The 24-hour offer is for notices and outcomes; wake and schedule messages are not offered on these paths on main, and this contract adds no offer for them.</li>
+    </ul>
+
+    <h2 id="frame-rules">How a frame of receipts is handled</h2>
+    <ul>
+      <li><strong>In order, one at a time.</strong> Central applies each receipt as its own small transaction: the message's state and any outcome it queues commit together. Then one <code>ReceiptResults</code> for the frame.</li>
+      <li><strong>Authority is checked for each receipt, in the same step that applies it:</strong> the frame's machine is the one the message was sent to, and its enrolment is current. If a Mac is revoked halfway through a frame, the receipts before that point stay applied, the rest are not applied, and the link closes with no <code>ReceiptResults</code> at all.</li>
+      <li><strong>What counts as an answer.</strong> A <code>ReceiptResults</code> on the same connection, with the frame's correlation, and exactly as many results as receipts were sent. The Router then retires those receipts, each by its position. Anything else, including an answer of the wrong length or one that belongs to an earlier connection, retires nothing.</li>
+      <li><strong>No answer means send again.</strong> If the Router gets no valid answer for a frame, whatever the reason, it keeps every receipt of that frame and sends them again once it is connected and admitted again. Applying a receipt twice changes nothing, so this is safe whether central had applied none, some or all.</li>
+      <li><strong>A re-enrolled Mac keeps its receipts.</strong> Authority goes by the machine id and its current enrolment, so a Mac that was revoked and enrolled again can report on messages it received before.</li>
+    </ul>
+
+    <h2 id="central">Central's half</h2>
+    <p>The state machine for a direct message is the one on <a href="message-model.html#machine">the model page</a>: Queued, Delivered, Past the mark, Seen, Not seen, Refused. This table is what the mail slice has to change; the slice's own written cut lists the files.</p>
+    <ex-markdown id="central-table" label="PROPOSED. Central's side. Mine to build, in the mail crate, as one slice"><script type="text/markdown">
+| Part | On main | Becomes |
+| --- | --- | --- |
+| A direct message's state machine | Four states; "cancelled" can still become "delivered" | Six states, three final, every state against every event listed. In the mail crate |
+| Who writes a direct message's state | The state machine, and two places beside it: the first insert, and "sender cannot be resolved" at offer time | The first insert at admission, and the state machine. "Sender cannot be resolved" becomes a failure of the store |
+| Notices, outcomes, wake and schedule messages | Their own rules: the 24-hour expiry, the editing and cancelling of a queued notice, and settlement by the acknowledgement | All kept as they are. Only the entry changes: a "delivered" or "refused" receipt does what "accepted" or "refused" does today |
+| What a direct message's row keeps | State and a failure reason | State; whether delivered; the time the Mac saved it and the waiting reason, as sent; the time seen; the cutoff, which is already stored. Additive columns, validated in Rust, no check constraints |
+| Due work | Scheduled for a queued direct message only | Scheduled for a queued or a delivered one, which means the due list, the alarm's input and the index behind them change together. At the mark: Past the mark, and one outcome |
+| The offer | Live, and a paged backlog on reconnect, with a recheck per row | The same two paths; each works out the time left at the moment it hands the frame to the link |
+| Receipts and the request log | An acknowledgement is not in the request log | Receipts are not either |
+| The queries | Text in the code, run through the shared statement port | SQLx compile-time checked files in the mail crate's repository. That conversion is the mail slice of the path, on the plan page; the check has to cover the statements that actually run, on both hosts |
+</script></ex-markdown>
+
+    <h2 id="mac">The Mac's half</h2>
+    <p>PROPOSED to the Mac Lead. It owns this side; its own page will hold the full state table. These are the rules the seam needs from it.</p>
+    <ex-markdown id="inbox-row" label="PROPOSED. The inbox row. One row per message, keyed by the message id central made"><script type="text/markdown">
+| Column | Filled | What it is for |
+| --- | --- | --- |
+| Message id | On arrival | The key. A repeated offer of the same message changes nothing |
+| Arrived at | On arrival | When the Router saved it. Cleanup at 60 days counts from here |
+| **Expires at** | On arrival, in the same write | Arrived at plus the time left. Empty for a notice or an outcome |
+| Sender, target session, text | On arrival | The message |
+| State | Changes | Waiting, writing, seen, refused, not seen, or unknown |
+| Seen at | With the state "seen" | The time on this Mac's clock |
+| Receipts owed | With each state change, in the same write | Which receipts central has not answered |
+</script></ex-markdown>
+    <ex-mermaid id="inbox-machine" data-width="canvas" label="PROPOSED. A direct message in the inbox. It is always saved first. Every ending owes at most one final receipt"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Waiting: saved, expiry filled
+  Waiting --> Refused: no session, two sessions, or closed
+  Waiting --> Writing: not expired, and the session can take it
+  Waiting --> NotSeen: the row expired
+  Writing --> Seen: the write completed
+  Writing --> Waiting: known that nothing was written
+  Writing --> Unknown: cannot tell, or the Router restarted
+  Seen --> [*]
+  Refused --> [*]
+  NotSeen --> [*]
+  Unknown --> [*]
+</script></ex-mermaid>
+    <ul>
+      <li><strong>"Writing" is saved before the write starts, by one guarded step from "waiting".</strong> Only the event that takes that step may write. It checks the expiry in that step, and once more at the instant it hands the notice to the session, after any wait in between. If the row expired in that gap and nothing was handed over, the row goes back to "waiting" and ends by the ordinary rule for a waiting row: "refused" if its session is closed or missing, otherwise "not seen". So two events cannot both write one row, and after a crash the Router knows a write may have happened. A row found in "writing" at start-up becomes "unknown". If the step was taken and it is certain nothing was sent, the row goes back to "waiting".</li>
+      <li><strong>Unknown is an ending.</strong> No second write, no final receipt. Central stays at "delivered, seen not confirmed".</li>
+      <li><strong>A state and the receipt it owes are saved in one write,</strong> so a crash cannot leave "seen" stored with no receipt owed.</li>
+      <li><strong>Receipts:</strong> "delivered" once, when the row is saved, with the waiting reason at that moment; then at most one of "seen", "refused", "not seen". A waiting row whose session is found closed or missing is "refused", and that wins if the row has also expired at that moment; a waiting row that only ran out of time is "not seen".</li>
+      <li><strong>Reading the text goes by the row's stored state and its expiry,</strong> the same for listing and for reading one message by its id. Only the session a message is addressed to can do either, as now. The table below has every case. Reading is not reported to central.</li>
+      <li><strong>The delivery hint</strong> (auto, queue, steer) stays on the send as on main. What each does on the Mac is not settled by this contract. Whatever it does, a hint may not start a session, and may not put a message anywhere the expiry check cannot reach it.</li>
+    </ul>
+
+    <ex-markdown id="read-table" label="PROPOSED. What the addressed session can list and read, by the row's state"><script type="text/markdown">
+| State of the row | Before it expires | At or after its expiry |
+| --- | --- | --- |
+| Waiting | Listed and readable | Not listed, not readable. It is about to become "not seen" |
+| Writing | Listed and readable | Listed and readable |
+| Unknown | Listed and readable | Listed and readable |
+| Seen | Listed and readable | Listed and readable |
+| Not seen | Does not occur | Not listed, not readable |
+| Refused | Not listed, not readable | Not listed, not readable |
+</script></ex-markdown>
+    <p>The rows "writing" and "unknown" after expiry are a choice of mine, proposed, and not a decision of yours. There the Router cannot tell whether the session got the notice. Hiding the text would break a notice that did arrive; showing it matters only if the session looks in its inbox unprompted. The stricter reading hides both.</p>
+
+    <h2 id="failures">When something goes wrong</h2>
+    <ex-markdown id="failure-table" label="PROPOSED. Each failure, what each side does, what the sender reads"><script type="text/markdown">
+| What happens | Central | The receiving Mac | The sender reads |
+| --- | --- | --- | --- |
+| The Mac is offline for the whole 15 minutes | Stops offering at the cutoff. At the mark: Past the mark, one outcome | Nothing: it never had it | Sent, deadline passed |
+| The Mac saves it; central never applies "delivered" | Stays Queued; at the mark, Past the mark | Sends "delivered" again after reconnecting | Sent, deadline passed; then delivered, when the receipt lands |
+| Central applies a receipt; its answer is lost | Has the fact | Sends the whole frame again; gets "recorded" | Already correct |
+| The session never opens | Delivered. If "not seen" is applied before central's due work at the mark: Not seen and one outcome with the reason. If the mark comes first: Past the mark and one outcome; "not seen" later changes the record only | At expiry: "not seen", with the reason | Delivered, with the waiting reason; then not seen |
+| The Mac writes it and loses its link | Past the mark at the mark; Seen when the receipt arrives | Keeps "seen" owed and sends it after reconnecting | Delivered, deadline passed; then seen |
+| The Router crashes around a write | Stays where it was | "Unknown": no retry, no final receipt | Delivered, deadline passed, for good. Or sent, deadline passed, if "delivered" had not been applied yet; it is applied when that receipt is sent again |
+| A waiting row's session is found closed | Refused, and one outcome if "refused" is applied before central's due work at the mark | "Refused: session closed" | Refused |
+| The session closes after the write completed | Seen | "Seen" stands | Seen |
+| The Mac is revoked after saving | Keeps what it applied before the revocation; applies nothing after; the message goes Past the mark | Keeps its receipts; they are accepted if it is enrolled again | Delivered or sent, deadline passed |
+| The same receipt twice, or "seen" before "delivered" | No change the second time; "seen" also records "delivered" | Stops on "recorded" | The same either way |
+| A second final receipt disagrees with the first | "Already settled"; no change | Must not happen: one ending per row | The first |
+| A receipt for a notice says "seen" | "Not applicable"; no change | Stops | Nothing |
+| The answer to the sender's own send is lost | A repeat of the same request, by the same session, within the request log's 24 hours and while that session is still admitted, returns the first answer, as on main. Central can also answer that it cannot tell yet | | The sending Mac stops at its own cutoff and asks by the request id; it never sends the same message as a new request. This is the seam's rule and the Mac Lead's side |
+</script></ex-markdown>
+
+    <h2 id="cutover">Changing over</h2>
+    <p>A hard change, with nothing kept for compatibility. The acknowledgement frame is removed in the same change that adds receipts. That is safe only where nothing still speaks or holds the old form. So before any environment switches, all of this is true there, and is checked, not assumed:</p>
+    <ul>
+      <li>Central, both hosts, and every Mac that connects are on builds with this contract. An old frame is rejected by the decoder, and a test shows it.</li>
+      <li>No connection from an older build is open.</li>
+      <li>Central's message table holds no rows written by an older build: no direct message, and no outcome or notice either, because an old outcome can say "delivered after all", which the new reader no longer knows, and one unreadable row can hold up a whole backlog.</li>
+      <li>No Mac's inbox or outbox holds anything written by an older build: no old offer, receipt, outcome, or unsent message.</li>
+    </ul>
+    <p>Today: no Mac on main sends on this link (a helper's search of main; the Mac's side is on branches). Staging gets a fresh central. Production's check belongs to the switch, deliverable 10. None of the four conditions is verified for any environment today.</p>
+
+    <h2 id="proof">What proves it</h2>
+    <ex-markdown id="proof-table" label="PROPOSED. Planned; none of this exists yet"><script type="text/markdown">
+| Claim | Evidence |
+| --- | --- |
+| The state machine does what the matrix says | Generated sequences of receipts and marks, valid and invalid, checked against the model page's matrix as an oracle written separately from the code: every cell; final states never left; exactly the outcomes the matrix names, counted, with the mark before and after each receipt; the status read before the cutoff, between the cutoff and the mark, and after a late receipt. Seeds recorded |
+| It holds on real storage on both hosts | The same sequences through the real receipt entry and the real due callback on Tokio's SQLite and on a Durable Object in the local Workers runtime, reading the stored row and the outcome rows after each step, and again after reopening the store |
+| The link carries it on both hosts | Frames of 0, 1, 64 and 65 receipts; a lost answer after some receipts were applied, then the same frame again; a Mac revoked between two receipts of a frame; "seen" for a notice; the time left on a live offer and on a backlog offer across a page boundary; an old `Ack` frame rejected |
+| The queries are checked | SQLx compile-time checks of the statements that run, against the migrated schema, with one of those statements broken on purpose as the control |
+| The inbox machine (the Mac Lead's) | Generated sequences against its own table, with a clock and a write the test controls: a crash before the write, during it, and after it but before the state is saved; expiry at the exact instant and during a write; a clock set back; a repeated offer; what the session can list and read in each state. With the expiry check removed, the test must fail |
+| The whole trip | The two-Mac proof on central on Cloudflare and on central on Tokio: a real session sends, a real session is shown the notice, the sender reads "seen"; and one message left to expire, which the session is never shown |
+</script></ex-markdown>
+
+    <h2 id="open">Still open, and whose it is</h2>
+    <ex-markdown id="open-table" label="Open items"><script type="text/markdown">
+| Item | Whose |
+| --- | --- |
+| The Mac's half: the full state table; whether each kind of session can report a completed write per message; when a session "can take it" | Mac Lead |
+| What "queue" and "steer" do | Mac Lead; you, if it turns out to be a product choice |
+| How central comes to know a receiving session before session registration exists | Settled for the first proof by your decision of 21 November: it does not need to. Central checks that the receiving machine is enrolled and the Mac answers for the session; no registration call comes first. It ends when central creates every session |
+| The exact words of each outcome and status line | Mine, with the build |
+| The sending Mac's outbox: its own 15 minutes and a send whose answer was lost | Mac Lead; the seam's rules stand |
+| The Mac Lead's reading of its half | Asked on 21 November; not answered yet |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

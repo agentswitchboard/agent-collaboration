@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One choice for you: Codex Remote Control and the approval system</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D35">Back to the records</a></p>
+<h1>Decided: Codex Remote Control is left alone</h1>
+<p data-design-record="approvals/D35"></p>
+
+<ex-card id="c-d35" title="Remote Control stays as Codex ships it" tone="decision" tag="Owner selected · 22 Nov, to the Central Lead" pick>
+<p>"I said leave remote control alone and just start app server and communicate with it so what's the issue?"</p>
+<p>That is option C below. You had already kept Remote Control on (<a href="../2026-11-harness-contract/moved-records.html#D14">D14</a>); I should not have brought it back as an open choice, and my recommendation of A is withdrawn. The Router starts the Codex app server, is its only local client (<a href="index.html#D36">D36</a>), and does nothing about Remote Control.</p>
+<p><strong>What follows, accepted:</strong> if you answer a Codex permission request in Remote Control, Codex itself resolves it. The Router sees Codex take the request back, writes nothing, and tells central to stop that request; central records it as cancelled because the agent program withdrew it. Central's rule that a lasting answer needs a fresh second factor does not apply to an answer you give there. The rest of this page is the record of what was proposed.</p>
+</ex-card>
+<p><strong>In one sentence:</strong> you kept Codex Remote Control on and asked whether it would cause issues; with the approval system it does, because a Remote Control client can answer a Codex permission request itself, before central, so in the new system one of the two has to give.</p>
+<p>Written by the Mac Lead on 22 November 2026. Nothing here is built. This is about the new system only: your Macs stay on 0.1.125, where Remote Control keeps working exactly as it does today, until the change-over.</p>
+
+<h2 id="decided">What you already decided</h2>
+<ex-card id="d14-card" title="Codex Remote Control stays on for now" tone="decision" tag="Owner selected · 21 Nov · D14" pick>
+<p>"We can turn it off later, it's useful for me for now, it won't cause issues, right?"</p>
+<footer><a href="../2026-11-harness-contract/moved-records.html#D14">D14</a></footer>
+</ex-card>
+<ex-card id="q4-card" title="What needs your say goes through the approval system, built whole" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"It goes through approval system. Approval system is what I wanted, I mentioned many times." and "Build the whole thing." Central's design then says: nothing that depends on approvals is served until no path can answer around central.</p>
+</ex-card>
+
+<h2 id="today">What a source read found, and a live run confirmed</h2>
+<p>When Codex asks for a permission, its app-server sends the request to every client attached to that thread and takes the first reply. It does not check which client replied. So a client attached through Remote Control sees the same request the Router sees and can answer it first. The Router's own reply then lands on nothing, and the Router cannot tell that it lost. This was first read from the Router's code and Codex's own source at version 0.166.0.</p>
+<ex-callout id="race-observed" tone="note" title="Watched for real on 22 November">
+<p>A verifier attached two clients to one Codex thread (Codex 0.170.0, started by a signed debug Router built from current main, on the debug model route) and let both answer the same permission request, in every order.</p>
+<ul>
+<li>Both clients received the identical request, including a client that attached after the request was already waiting.</li>
+<li>In all four ordered cases the command did what the <strong>first</strong> reply said: run when the first reply accepted, not run when it declined.</li>
+<li>The late reply got no answer and no error. The only thing either client is told is one "resolved" notice, which does not say who answered or what was chosen.</li>
+<li>With the two replies written 395 microseconds apart, one decision took effect; which reply Codex received first cannot be told from outside.</li>
+</ul>
+<p><strong>Limits:</strong> both clients were local connections to the app-server and Remote Control was switched off throughout, so this shows the rule for any attached client; it did not attach a client through Remote Control itself. It was run on 0.170.0, not the 0.166.0 the source read used; the same lookup is in both. Receipts are in the Mac Lead worktree, <code>tmp/2026-11-22-codex-two-client-race/observation.md</code>.</p>
+</ex-callout>
+<ex-mermaid id="race-pic" label="Today: Codex takes the first reply, whoever sends it" data-width="canvas"><script type="text/plain">
+flowchart TB
+  codex["Codex app-server<br/>asks: may I run this command?"]
+  router["Router<br/>raises it to central and waits for your answer"]
+  rc["A Remote Control client<br/>attached to the same thread"]
+  central["Central<br/>the one approval list"]
+  win["First reply wins<br/>Codex does not check who sent it"]
+  codex --> router
+  codex --> rc
+  router --> central
+  rc -->|answers first| win
+  router -->|answers later| win
+</script></ex-mermaid>
+<p>The paired local Codex client that could do the same is already going away: you retired that pass-through on 21 November. Every other local way into a managed Codex session is closed by a Lead decision (<a href="index.html#D36">D36</a>): the Router reaches Codex over one private pipe with no socket. Remote Control is the one path that decision cannot close, because it is a transport inside Codex itself.</p>
+<p>Since this page was written, the approval system's model has named the same thing as a premise it depends on: <strong>only the Router may answer a request it manages</strong>. With that premise false for Codex, the model's guarantees do not hold for Codex sessions.</p>
+
+<h2 id="choice">The choice</h2>
+<ex-mermaid id="options-pic" label="Who can reply to a Codex permission request in the new system, under each option" data-width="canvas"><script type="text/plain">
+flowchart TB
+  ask["Codex asks for a permission<br/>on a session the Router manages"]
+  a["A · Remote Control off for managed sessions<br/>only the Router can reply"]
+  b["B · Remote Control stays, view only<br/>needs a change inside Codex"]
+  c["C · Remote Control stays as it is<br/>a remote client can reply first"]
+  ask --> a
+  ask --> b
+  ask --> c
+</script></ex-mermaid>
+<ex-choice id="remote-control" title="In the new system, what happens to Codex Remote Control on sessions the Router manages?">
+<ex-option id="rc-off" title="**A · Off for managed sessions** (recommended)">
+<template slot="summary">
+The new Router starts its Codex app-server with Remote Control switched off explicitly (leaving the switch out is not enough: Codex can restore a saved preference). Only the Router can reply to Codex, so central decides every approval.
+
+- **Gain:** the approval system is whole for Codex. No path answers around central.
+- **Cost:** you lose Remote Control into Router-managed Codex sessions in the new system. The Phase 2 client and the approval list in central are what replace it.
+- **Who pays:** you, at the change-over, not before. On 0.1.125 it keeps working.
+</template>
+</ex-option>
+<ex-option id="rc-view-only" title="**B · Keep it, view only**">
+<template slot="summary">
+Remote Control stays attached and can watch, but Codex accepts a reply to a permission request only from the Router.
+
+- **Gain:** you keep the remote view.
+- **Cost:** Codex has no such check today. It needs a change inside Codex itself: a fork that we carry, or a change accepted upstream. Your rule is that a fork needs your approval.
+- **Who pays:** the Mac line, for as long as the fork is carried; and the approval system waits for it.
+</template>
+</ex-option>
+<ex-option id="rc-as-is" title="**C · Keep it as it is**">
+<template slot="summary">
+Remote Control keeps working fully, and a remote client can answer a Codex permission request before central.
+
+- **Gain:** nothing changes for you.
+- **Cost:** for Codex, the approval system is not whole: an approval can be given that central never saw. Central's rule then says nothing that depends on approvals may be served for Codex sessions.
+- **Who pays:** the approval system; it contradicts "build the whole thing".
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>I recommend A.</strong> It is the only option that makes the approval system true for Codex without changing Codex. If the remote view matters enough to carry a fork, B is the honest way to keep it, and I would bring you that fork as its own decision.</p>
+
+<h2 id="waits">What waits, and what does not</h2>
+<p><strong>Waits on this choice:</strong> the Codex part of the Mac's half of approvals (<a href="../2026-11-approvals/index.html#DEL-12">DEL-12</a>). <strong>Does not wait:</strong> the two approval state machines, which are being built now; the Claude and Cursor paths; and everything in central.</p>
+<p><strong>What would change my recommendation:</strong> if Codex turns out to offer a way to make one client the only one allowed to answer, B needs no fork. The read found such a rule only for one special kind of request (user verification), not for ordinary permissions. I would also want the race watched once on a debug Router before relying on the reading.</p>
+</ex-document>
+</body>
+</html>

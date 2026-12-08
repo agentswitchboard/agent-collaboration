@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "10 · The switch", "href": "index.html", "icon": "rocket" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Decisions", "description": "Decided and open for the switch.", "icon": "user", "children": [
+      { "title": "Decided", "description": "The old Mac stores at the switch.", "icon": "user", "target": { "page": "decisions", "fragment": "decided" } },
+      { "title": "Open", "description": "Open items from the overview.", "icon": "file", "target": { "page": "decisions", "fragment": "open" } }
+    ] }
+  ]
+}

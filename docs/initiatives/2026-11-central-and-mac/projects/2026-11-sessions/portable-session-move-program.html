@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Program Design · Portable Session Move (DEL-21 · D111 + D114)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Sessions in central</a> &rsaquo; <strong>Program design (DEL-21)</strong></p>
+    <h1>Program Design — Portable Session Move Primitives (<code>DEL-21</code> · <code>D111</code> + <code>D114</code> Option B)</h1>
+    <p class="lead">Structural <strong>How</strong> for <code>DEL-21</code> atop <code>origin/main @ 6766fecb1</code> (PR <code>#521</code> mig <code>0027</code>): transactional Tokio/Workerd pre-commit validation of <code>owner_person_id</code> (conditional on <code>D87</code>), staged-F9 Option B <code>AuthorizeLiveSessionMoveRpc</code>, <code>expected_central_session_id</code>-bound <code>ReattachSessionRpc</code>, strict <strong>verify &rarr; activate &rarr; signal</strong> Mac B readiness (preserving settled S4b retry/miss policy), and exact <code>actor_session_attachment_history</code>-scoped Mac A retirement.</p>
+
+    <ex-callout tone="note" title="Four-document set &amp; scope note">
+      <p><a href="portable-session-move-requirements.html">Requirements (<code>U16</code>)</a> &middot; <a href="portable-session-move-spec.html">Specification (<code>R51</code>&ndash;<code>R56</code>)</a> &middot; <strong>Program design</strong> (this page) &middot; <a href="portable-session-move-verification.html#del-21">Verification design (<code>V17</code>&ndash;<code>V20</code>)</a> &middot; <a href="overview.html">Sessions overview</a>. <code>DEL-21</code> delivers closed <strong>operator/orchestrator move primitives</strong> over CLI and the Host Unix socket (not an autonomous background scheduler).</p>
+    </ex-callout>
+
+    <h2 id="architecture">1. End-to-End Option B Live Move Sequence (Verify &rarr; Activate &rarr; Signal)</h2>
+    <ex-mermaid id="del21-option-b-seq" data-width="canvas" label="Option B move primitives: VerifyAttachmentCurrentRpc before activation, SignalSessionReadyRpc AFTER activation, exact-history Mac A retirement"><script type="text/plain">
+sequenceDiagram
+  autonumber
+  participant Op as Operator / Orchestrator
+  participant MacA as Mac A Router Host
+  participant Central as Central (Tokio / Workerd)
+  participant MacB as Mac B Router Host
+
+  Op->>MacA: OperatorRequest::AuthorizeLiveSessionMove { operation_id, central_session_id, target... }
+  MacA->>MacA: Load sealed SessionSecret (v1 AAD) from credentials.sqlite
+  MacA->>Central: AuthorizeLiveSessionMoveRpc (Machine WS + PresentedSessionSecret)
+  Note over Central: ONE transaction: live proof first (MissingSecret/InvalidSecret)<br/>+ Active on Mac A at gen + continuous floor &amp; allowance witnesses.<br/>Stage F9 Unconfirmed->Confirmed ONLY if admitted (refusal rolls back!)
+  Central-->>MacA: Authorized { authorization_id, valid_until_millis }
+  MacA-->>Op: OperatorReply::AuthorizedMove (non-secret)
+
+  Op->>MacB: OperatorRequest::ReattachSession { operation_id, expected_central_session_id, authorization_id, target_agent_session_id, ... }
+  MacB->>MacB: Serialized pre-flight: MustExist sealer + reject foreign occupant<br/>(allow unused OR same expected_central_session_id MovedAway / verified Superseded)<br/>+ persist durable ReattachAttempt(InFlight)
+  MacB->>Central: ReattachSessionRpc { authorization_id, expected_central_session_id, target_agent_session_id }
+  Note over Central: Verify auth.central_session_id == expected_central_session_id BEFORE consume!<br/>Revalidate continuous standing (org/owner floors + allowance change_request_id).<br/>Rotate secret_hash, bump gen, append actor_session_attachment_history.
+  Central-->>MacB: Reattached { central_session_id, address, enrollment_id, workspace_id, agent_program, gen+1, fresh_secret }
+  Note over MacB: Stage locally (NOT yet usable for Hop 1!):<br/>1. Seal fresh_secret (v1 AAD) -> credentials.sqlite<br/>2. Upsert provider_session_records as Adopting (gen+1, zero secrets)
+  MacB->>Central: VerifyAttachmentCurrentRpc { central_session_id, attachment_generation: gen+1 }
+  Note over Central: Read-only generation check (NO premature redrive yet!).<br/>If WrongAttachment/Ended -> Mac B aborts, deletes gen+1, returns SupersededBeforeReady.
+  Central-->>MacB: Current {}
+  Note over MacB: Activate FIRST (now 100% ready to accept work!):<br/>Flip Adopting -> Adopted (gen+1) + activate BoundSessionMcpToken (real Hop 1 custody)
+  MacB->>Central: SignalSessionReadyRpc { central_session_id, attachment_generation: gen+1 }
+  Note over Central: AFTER B is active: idempotently redrive owed mail, S4a wake, &amp; approval notices<br/>on same connection (S4b preserves settled RetryDue / Missed policy!).<br/>If WrongAttachment/Ended -> Mac B rolls back gen+1 credential, row &amp; exact Hop 1 lease!
+  Central-->>MacB: ReadyAcknowledged {}
+  MacB-->>Op: OperatorReply::AdoptedSession { central_session_id, address, attachment_generation }
+
+  Op->>MacA: OperatorRequest::RetireMovedSession { central_session_id, retired_attachment_generation, retired_agent_session_id }
+  MacA->>Central: VerifyAttachmentRetiredRpc (scoped via actor_session_attachment_history)
+  Central-->>MacA: Superseded {} | Ended {} (StillCurrent/Detached/NotAuthorizedOrNotFound -> refuse!)
+  Note over MacA: ONLY after Superseded/Ended:<br/>delete_session_credential_if_generation(id, retired_gen)<br/>+ MovedAway WHERE gen=retired_gen + revoke_lease(exact lease). NEVER EndFleetSessionRpc!
+  MacA-->>Op: OperatorReply::RetiredMovedSession { central_session_id, retired_attachment_generation }
+</script></ex-mermaid>
+
+    <h2 id="storage">2. Central &amp; Mac Schema Upgrades + Transactional Host Validation Seams</h2>
+    <p><em>Merge-order migration numbering &amp; <code>D87</code> conditionality:</em> Final Central version number is bound at merge order (<code>0028</code> if <code>DEL-21</code> merges before <code>DEL-04</code>, <code>0029</code> if after). Production migrations <code>0001..0027</code> stay byte-identical; <code>workspace_migrations_test.rs</code> tail/probe assertions update atomically. The <code>approved_by_person_id</code> backfill below applies if the owner selects recommended <code>D87</code> Option 1; if <code>D87</code> Option 2 is chosen, historical rows fail closed until explicit device-owner assignment.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Central Host</th>
+            <th scope="col">Exact Transactional Migration &amp; Pre-Commit Validation Seam (<code>origin/main @ 6766fecb1</code>)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Cloudflare Workerd</strong> (<code>crates/collaboration-central-cloudflare/src/statement_store.rs:501-514</code>)</td>
+            <td>Inside <code>statement_store::migrate</code>&rsquo;s existing DO storage transaction: check whether the <code>DEL-21</code> migration version is already in <code>_sqlx_migrations</code> BEFORE calling <code>run_migrations(&amp;transaction, &amp;migrator)</code>; ONLY when the <code>DEL-21</code> migration was just applied in this transaction, run shared <code>fleet_storage_schema::validate_and_seed_del21_migration(&amp;transaction).await?</code> BEFORE returning <code>Ok(())</code> so any failure rolls back BOTH DDL AND <code>_sqlx_migrations</code> atomically. On subsequent opens with no pending <code>DEL-21</code> migration, legacy Option-A reconstruction NEVER runs.</td>
+          </tr>
+          <tr>
+            <td><strong>Tokio SQLite</strong> (<code>crates/fleet-store-sqlx/src/sqlite_object_store.rs:46-66</code>)</td>
+            <td>Inside a single-connection <code>BEGIN IMMEDIATE</code> transaction (<code>open_and_migrate_with_validator</code>): check whether the <code>DEL-21</code> migration version is already in <code>_sqlx_migrations</code> BEFORE running pending migrations + <code>_sqlx_migrations</code> inserts inside <code>&amp;mut tx</code>; ONLY when <code>DEL-21</code> was just applied, call the exact same shared <code>fleet_storage_schema::validate_and_seed_del21_migration(&amp;mut *tx).await?</code> BEFORE <code>tx.commit().await?</code>. Subsequent reopens skip legacy reconstruction completely.</td>
+          </tr>
+          <tr>
+            <td><strong>One-time validator &amp; history seed</strong> (<code>fleet_storage_schema::validate_and_seed_del21_migration</code>)</td>
+            <td>Runs <strong>strictly once</strong> inside the transaction committing the <code>DEL-21</code> migration receipt: (1) parses every raw <code>owner_person_id</code> strictly via <code>workspace_ids::PersonId::try_from</code> (canonical lowercase UUIDv7, zero silent normalization); (2) reconstructs pre-upgrade <code>actor_session_attachment_history</code> (real UUIDv7 <code>history_id</code>s) from <code>actor_machine_sessions</code> launch tuple (<code>gen = 1</code>) PLUS every <code>state = 'consumed'</code> row in <code>actor_session_reattachment_authorizations</code> (<code>gen = expected_attachment_generation + 1</code>; <code>state = 'issued'</code> creates ZERO history entries), verifying gap-free <code>1..=current.attachment_generation</code> whose highest tuple matches <code>(current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation)</code>. Any invalid owner, gap, duplicate, or mismatch rolls back the entire transaction. Subsequent opens read persisted <code>actor_session_attachment_history</code> directly (never rebuilding from legacy Option-A grants, so Option B moves survive reopen cleanly!).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details>
+      <summary>Executable SQLite DDL (verified clean on <code>0001..0027</code> in <code>node:sqlite</code>) + Mac Store Upgrade</summary>
+      <pre><code class="language-sql">-- Portable session owner identity, exact attachment history &amp; Option B authorizations (sessions/DEL-21, D114).
+-- Zero SQL enum CHECK constraints (AGENTS.md); one-time pre-commit canonical UUIDv7 validation runs in
+-- fleet_storage_schema::validate_and_seed_del21_migration inside each host's migration transaction.
+
+-- 1. Immutable owner_person_id on actor_machine_sessions (conditional on D87 Option 1).
+-- Joins strictly on BOTH (approval_id = launch_enrollment_id AND machine_id = launch_machine_id);
+-- does NOT require historical launch enrollment to remain active; NEVER substitutes current_enrollment_id.
+ALTER TABLE actor_machine_sessions
+    ADD COLUMN owner_person_id TEXT;
+
+UPDATE actor_machine_sessions
+SET owner_person_id = (
+    SELECT a.approved_by_person_id
+    FROM login_machine_approvals a
+    WHERE a.approval_id = actor_machine_sessions.launch_enrollment_id
+      AND a.machine_id = actor_machine_sessions.launch_machine_id
+)
+WHERE owner_person_id IS NULL;
+
+-- 2. Exact former-attachment history witness for VerifyAttachmentRetiredRpc.
+-- Records every (central_session_id, machine_id, enrollment_id, agent_session_id, attachment_generation)
+-- actually held at RegisterFleetSession (gen 1) and ReattachSession (gen N), seeded for existing rows.
+CREATE TABLE actor_session_attachment_history (
+    history_id TEXT PRIMARY KEY NOT NULL,
+    central_session_id TEXT NOT NULL REFERENCES actor_machine_sessions(central_session_id),
+    machine_id TEXT NOT NULL,
+    enrollment_id TEXT NOT NULL,
+    agent_session_id TEXT NOT NULL,
+    attachment_generation INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX actor_session_attachment_history_generation
+    ON actor_session_attachment_history (central_session_id, attachment_generation);
+CREATE INDEX actor_session_attachment_history_lookup
+    ON actor_session_attachment_history (central_session_id, machine_id, enrollment_id, agent_session_id, attachment_generation);
+
+-- (Pre-existing sessions are seeded into actor_session_attachment_history with real UUIDv7 history_ids
+--  by the one-time Rust validate_and_seed_del21_migration step inside the SAME Tokio/Workerd migration
+--  transaction before commit — never re-run on subsequent reopens!)
+
+-- 3. Dedicated Option B single-use, short-lived live-move authorization table.
+-- Snapshots org/owner floor revisions AND source/target allowance change_request_id witnesses
+-- (login_machine_allowances mig 0008) for genuine continuous standing across issue -&gt; claim.
+CREATE TABLE actor_session_live_move_authorizations (
+    authorization_id TEXT PRIMARY KEY NOT NULL,
+    operation_id TEXT NOT NULL,
+    central_session_id TEXT NOT NULL REFERENCES actor_machine_sessions(central_session_id),
+    owner_person_id TEXT NOT NULL,
+    organization_revision INTEGER NOT NULL,
+    owner_person_revision INTEGER NOT NULL,
+    source_allowance_change_request_id TEXT NOT NULL,
+    target_allowance_change_request_id TEXT NOT NULL,
+    source_machine_id TEXT NOT NULL,
+    source_enrollment_id TEXT NOT NULL,
+    target_machine_id TEXT NOT NULL,
+    target_enrollment_id TEXT NOT NULL,
+    target_agent_session_id TEXT NOT NULL,
+    expected_attachment_generation INTEGER NOT NULL,
+    normalized_ttl_seconds INTEGER NOT NULL,
+    valid_until_ms INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX actor_session_live_move_authorizations_operation
+    ON actor_session_live_move_authorizations (operation_id);
+CREATE INDEX actor_session_live_move_authorizations_session
+    ON actor_session_live_move_authorizations (central_session_id, authorization_id);</code></pre>
+      <p><em>UUIDv7 PK compliance:</em> Both runtime inserts (<code>context.ids.next_id()</code>) and one-time pre-existing migration seed rows inside <code>validate_and_seed_del21_migration</code> mint real UUIDv7 <code>history_id</code> primary keys inside the migration transaction before commit.</p>
+      <p><strong>Mac store upgrade (<code>switchboard-session-store</code>):</strong> (1) Add nullable <code>attachment_generation INTEGER</code> to <code>provider_session_records</code> and backfill existing <code>registration_phase = 'registered'</code> rows to <code>1</code>. (2) Extend phase codec cleanly: <code>Registered</code> (gen &ge; 1, readable &amp; restartable), <code>Adopting</code> (gen &ge; 2, NOT yet usable for Hop 1; restartable ONLY by running <code>VerifyAttachmentCurrentRpc</code> &rarr; activate &rarr; <code>SignalSessionReadyRpc</code>, or aborting on <code>WrongAttachment</code>/<code>SessionEnded</code>), <code>Adopted</code> (gen &ge; 2, readable &amp; restartable for Hop 1 activation + <code>SignalSessionReadyRpc</code>, carries <code>attachment_generation</code> through reads/proof/End), and <code>MovedAway</code> (local-only terminal marker, excluded from startup recovery and forbidden from <code>EndFleetSessionRpc</code>). (3) Add non-secret <code>provider_reattach_attempts (operation_id PK, authorization_id, expected_central_session_id, target_agent_session_id, enrollment_id, state, created_at, updated_at)</code> surviving restarts.</p>
+    </details>
+
+    <h2 id="wire">3. Closed Wire &amp; Host Operator Contracts</h2>
+    <details>
+      <summary>Correlated Central Machine WS RPCs &amp; Closed Non-Secret Host Operator Socket Primitives</summary>
+      <pre><code class="language-rust">// 1. CentralCall::AuthorizeLiveSessionMove ("authorizeLiveSessionMove") on Machine WS
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthorizeLiveSessionMove {
+    pub operation_id: RequestId,
+    pub central_session_id: CentralSessionId,
+    pub session_secret: PresentedSessionSecret, // Nothing -&gt; MissingSecret; wrong -&gt; InvalidSecret
+    pub expected_attachment_generation: AttachmentGeneration,
+    pub target_machine_id: MachineId,
+    pub target_enrollment_id: EnrollmentId,
+    pub target_agent_session_id: SessionId,
+    pub ttl_seconds: Option&lt;u32&gt;, // normalized: None =&gt; 300; valid range 1..=600
+}
+
+// 2. CentralCall::ReattachSession ("reattachSession") on Machine WS — extended request &amp; reply:
+//    Request: { authorization_id, expected_central_session_id, target_agent_session_id }
+//             (Central checks auth.central_session_id == expected_central_session_id BEFORE consume -&gt; TargetMismatch!)
+//    Reply::Reattached: { central_session_id, address, enrollment_id, workspace_id, agent_program, attachment_generation, secret }
+//    ReattachSessionRefusal += OwnerMismatch {}, SourceStandingChanged {}
+//    AuthorizeSessionReattachmentRefusal += OwnerMismatch {}
+
+// 3. CentralCall::VerifyAttachmentCurrent ("verifyAttachmentCurrent") on Machine WS (Mac B -&gt; Central, read-only)
+//    Request:  { central_session_id, attachment_generation }
+//    Reply:    Current {} | Refused { WrongAttachment | SessionEnded }
+//    Rule:     Checks current active attachment WITHOUT releasing redriven work yet! Gates Mac B activation.
+
+// 4. CentralCall::SignalSessionReady ("signalSessionReady") on Machine WS (Mac B -&gt; Central, POST-activation, idempotent)
+//    Request:  { central_session_id, attachment_generation }
+//    Reply:    ReadyAcknowledged {} | Refused { WrongAttachment | SessionEnded }
+//    Rule:     Called ONLY AFTER Mac B flips Adopting -&gt; Adopted and activates Hop 1 custody!
+//              Idempotently resumes owed mail, active S4a wake, and owed approval notices on the SAME connection.
+
+// 5. CentralCall::VerifyAttachmentRetired ("verifyAttachmentRetired") on Machine WS (Mac A -&gt; Central, read-only)
+//    Request:  { central_session_id, expected_attachment_generation, expected_agent_session_id }
+//    Authz:    Central checks actor_session_attachment_history for exact
+//              (central_session_id, caller.machine_id, caller.enrollment_id, expected_agent_session_id, expected_attachment_generation).
+//              Unrelated machine, different enrollment, wrong address, unknown session, or never-held generation -&gt; NotAuthorizedOrNotFound {}!
+//    Reply:    Superseded {} | Ended {} | StillCurrent {} | Detached {} | NotAuthorizedOrNotFound {}
+//    Rule:     Returns minimal retirement decision (no newer generation leak); ONLY Superseded or Ended permits Mac A local deletion!
+
+// 6. Closed Host Unix Operator Socket Primitives (codex-router-host::operator_messages):
+//    Requests (caller supplies operation_id; never carries secrets):
+//      - AuthorizeLiveSessionMove { operation_id, central_session_id, target_machine_id, target_enrollment_id, target_agent_session_id, ttl_seconds }
+//      - ReattachSession { operation_id, expected_central_session_id, authorization_id, target_agent_session_id, endpoint_service_id, endpoint_id }
+//      - RetireMovedSession { central_session_id, retired_attachment_generation, retired_agent_session_id }
+//    Closed Non-Secret Replies (NEVER contains SessionSecret or Hop 1 MCP bearer token):
+//      - AuthorizedMove { authorization_id, central_session_id, valid_until_millis }
+//      - AdoptedSession { central_session_id, address, workspace_id, agent_program, attachment_generation }
+//      - RetiredMovedSession { central_session_id, retired_attachment_generation, retired_local_state: bool }
+//      - NotSent { reason }                      // Includes AddressOccupiedByForeignSession / KeyUnavailable / PredecessorStillLive
+//      - Refused { code, detail }                // Includes SessionStillAttachedHere / NotAuthorizedOrNotFound / TargetMismatch
+//      - Busy { reason }
+//      - OutcomeUnknown { operation_id }
+//      - SupersededBeforeReady { central_session_id, attachment_generation }
+//      - SecretLostRequiresOwnerRecovery { authorization_id }</code></pre>
+    </details>
+
+    <h2 id="transaction">4. Central Issue/Claim Rules, Verify-Activate-Signal Handoff &amp; Mac Custody</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Boundary</th>
+            <th scope="col">Exact Mechanism &amp; Failure Semantics</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Option B Issue (staged F9 + live-proof-first replay)</strong></td>
+            <td>Live secret proof runs FIRST (<code>MissingSecret</code> / <code>InvalidSecret</code>) against active attachment at <code>expected_attachment_generation</code>; an exact post-move issue replay naturally fails here with <code>WrongAttachment</code> / <code>StaleAttachmentGeneration</code>. Next check <code>operation_id</code> replay (exact source, session, target, gen, normalized TTL &rarr; returns retained handle only if unexpired, never renewing TTL; expired returns <code>AuthorizationExpired</code>; mismatch returns <code>OperationIdReused</code>). Next validate allowances (capturing both <code>change_request_id</code> witnesses), target enrollment &amp; owner, live org &amp; owner person floors (capturing revisions), and address claim. <strong>Stage F9 <code>Unconfirmed &rarr; Confirmed</code> so it commits ONLY when the issue succeeds</strong> (refusal rolls back with zero confirmation and zero grant writes).</td>
+          </tr>
+          <tr>
+            <td><strong>Option B Claim Standing &amp; Crossed-Handle Guard</strong></td>
+            <td><code>ReattachSessionRpc</code> FIRST verifies <code>auth.central_session_id == request.expected_central_session_id</code> BEFORE consuming the authorization or touching any session (<code>TargetMismatch</code> on crossed handle!). Look up <code>authorization_id</code> in BOTH Option A and Option B tables (dual presence = <code>corrupt</code>). Option A preserves recovery from revoked/detached source enrollments plus <code>OwnerMismatch</code>. Option B enforces <strong>continuous standing</strong> for org floor (<code>organization_revision</code>), owner person floor (<code>owner_person_revision</code>), AND both machine workspace allowances (<code>source_allowance_change_request_id</code> &amp; <code>target_allowance_change_request_id</code>), plus point-in-time <code>Current</code> source &amp; target enrollments, active session at expected generation, matching target owner, and free/self-owned address claim. Commit appends the new row to <code>actor_session_attachment_history</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Verify &rarr; Activate &rarr; Signal Handoff, Post-Activation Rollback &amp; S4b Policy</strong></td>
+            <td>(1) <strong>Pre-activation check:</strong> Mac B calls read-only <code>VerifyAttachmentCurrentRpc(id, gen)</code> (releases ZERO work yet!). If <code>WrongAttachment</code>/<code>SessionEnded</code>, Mac B aborts, deletes gen, and returns <code>SupersededBeforeReady</code>. (2) <strong>Activate FIRST:</strong> ONLY after <code>Current</code> does Mac B flip <code>Adopting &rarr; Adopted</code> and activate <code>BoundSessionMcpToken</code> (so Mac B is 100% ready!). (3) <strong>Signal AFTER activation &amp; post-activation rollback:</strong> Mac B emits idempotent <code>SignalSessionReadyRpc(id, gen)</code> and waits for <code>ReadyAcknowledged</code> before returning <code>AdoptedSession</code> (lost acks safely retry). If Central answers <code>WrongAttachment</code>/<code>SessionEnded</code> on <code>SignalSessionReadyRpc</code> (because a move occurred AFTER <code>Current</code> and BEFORE readiness!), Mac B <strong>withholds operator success</strong>, immediately runs generation-pinned local rollback for ONLY <code>gen</code> &mdash; <code>delete_session_credential_if_generation(id, gen)</code>, <code>MovedAway WHERE attachment_generation = gen</code>, and <code>SessionMcpTokenRegistry::revoke_lease(session, &amp;activated_lease)</code> (sparing any successor!) &mdash; and returns <code>SupersededBeforeReady</code>. Per-path semantics: <strong>Mail</strong>, <strong>S4a Wake</strong>, and <strong>Parent Approval Notice</strong> stay durable during <code>Adopting</code> and are redriven on the same connection by <code>SignalSessionReadyRpc</code>; <strong>S4b Schedule Runs</strong> preserve settled <code>s4b_run_machine.rs</code> retry/miss policy (<code>StartFailed { reason: SessionBusy }</code> runs <code>retry_or_miss</code>: respects <code>RetryDue</code> without early take-up if retries remain, or settles <code>Missed</code> on the last attempt, with future fires targeting Mac B via <code>target_central_session_id</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>Mac B Serialized Pre-Flight (incl. Same-Mac Re-Enrollment Recovery), <code>A &rarr; B &rarr; A</code> &amp; Crash Cuts</strong></td>
+            <td><strong>Serialized pre-flight</strong> (under Host registration mutex): verify <code>SessionSecretSealer::load</code> (<code>MustExist</code>); inspect <code>target_agent_session_id</code> in BOTH <code>credentials.sqlite</code> and <code>provider_session_records</code> &mdash; allow in ALL FOUR safe cases: (a) unused; (b) occupied by a <code>MovedAway</code> row of the same <code>expected_central_session_id</code>; (c) occupied by a local <code>EnrollmentEnded</code> (or old-enrollment <code>attachment.enrollment_id != current_link.enrollment_id</code>) predecessor row of the <strong>same <code>expected_central_session_id</code></strong> (supporting Option A recovery on the same Mac after re-enrollment without querying <code>VerifyAttachmentRetiredRpc</code> under the new enrollment!); or (d) occupied by a same-enrollment lower-gen row of the same <code>expected_central_session_id</code> confirmed <code>Superseded</code> via <code>VerifyAttachmentRetiredRpc</code> (refusing <code>PredecessorStillLive</code> if <code>StillCurrent</code>). Refuse any foreign <code>central_session_id</code> with <code>AddressOccupiedByForeignSession</code> (<code>NotSent</code>); persist durable <code>ReattachAttempt(InFlight)</code>. <strong>Three-way lost-reply retry:</strong> not committed &rarr; retry succeeds; committed + local credential saved &rarr; verify &rarr; activate &rarr; signal &rarr; <code>AdoptedSession</code> (or rollback &rarr; <code>SupersededBeforeReady</code>); committed + secret lost before save &rarr; Central returns <code>AuthorizationAlreadyUsed</code> &rarr; <code>SecretLostRequiresOwnerRecovery</code>. Preserves existing <strong>v1 <code>SessionSecretContext</code></strong> AAD.</td>
+          </tr>
+          <tr>
+            <td><strong>Mac A Exact-History Central-Verified Retirement</strong></td>
+            <td><code>retire_moved_session</code> FIRST calls <code>VerifyAttachmentRetiredRpc { central_session_id, expected_attachment_generation: retired_gen, expected_agent_session_id }</code>. Central requires an exact match in <code>actor_session_attachment_history</code> for <code>(central_session_id, caller.machine_id, caller.enrollment_id, expected_agent_session_id, expected_attachment_generation)</code>; unrelated machine, same machine under different enrollment, wrong address, or never-held generation all return <code>NotAuthorizedOrNotFound</code> (zero disclosure). <code>StillCurrent</code> / <code>Detached</code> / <code>NotAuthorizedOrNotFound</code> refuse deletion and leave Mac A untouched. ONLY affirmative <code>Superseded</code> or <code>Ended</code> permits <code>delete_session_credential_if_generation(id, retired_gen)</code>, <code>MovedAway WHERE attachment_generation = retired_gen</code>, and <code>SessionMcpTokenRegistry::revoke_lease(session, &amp;retired_lease)</code> &mdash; sparing gen 3 on <code>A &rarr; B &rarr; A</code> and strictly forbidding <code>EndFleetSessionRpc</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="realizations">5. Realizations (<code>M2</code>&ndash;<code>M6</code>)</h2>
+    <p data-design-record="M2"></p>
+    <p data-design-record="M3"></p>
+    <p data-design-record="M4"></p>
+    <p data-design-record="M5"></p>
+    <p data-design-record="M6"></p>
+
+    <h2 id="decisions">6. Design Decisions (<code>D87</code> Owner Choice; <code>D88</code>&ndash;<code>D89</code> Agent Design Decisions)</h2>
+    <p id="D87"><span data-design-status="sessions/D87"></span> &rarr; Review and choose on <a href="../../decisions-2026-12-05-owner-review.html">5 Dec Open Owner Decisions</a> (interactive decision card).</p>
+    <p data-design-record="D88"></p>
+    <p data-design-record="D89"></p>
+  </ex-document>
+</body>
+</html>

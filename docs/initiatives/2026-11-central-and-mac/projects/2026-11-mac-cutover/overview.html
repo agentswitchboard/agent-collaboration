@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The Mac cutover</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M1">M1</a> (<code>DEL-14</code>) · <a href="../../milestones.html#M3">M3 · TUI MVP</a> (<code>DEL-11</code> Stage 1 types, <code>DEL-15</code> Stage 2 serving) · <a href="../../milestones.html#M6">M6 · Cutover &amp; Release</a> (<code>DEL-01,12,03,04,05</code>) · <a href="../../milestones.html">All milestones</a></p>
+    <h1>The Mac cutover</h1>
+    <p>One interface does everything the old ones did, and the old interfaces, the old identities and the Tailscale exposure are gone.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="cutover-work" data-width="canvas" label="This project's deliverables and what each waits on, updated 1 December 2026"><script type="text/plain">
+flowchart LR
+  mac_cutover_DEL_11["DEL-11 · Read slice types<br/>&amp; schema (Stage 1)<br/>being built"]
+  session_stream_DEL_14(["Session stream · DEL-14<br/>hub watch port (Stage 2a)"])
+  mac_cutover_DEL_15["DEL-15 · Serve read slice on<br/>/mcp/session (Stage 2b)<br/>waits on hub port &amp; M2 D104"]
+  sessions_DEL_03(["Sessions · DEL-03<br/>live-session admission D104"])
+  approvals_DEL_08(["Approvals · DEL-08<br/>M2 admission gate D104"])
+  mac_cutover_DEL_01["DEL-01 · One machine identity<br/>and the session address<br/>being built"]
+  mac_cutover_DEL_03["DEL-03 · One interface that does<br/>everything the old ones did<br/>waits on another deliverable"]
+  mac_cutover_DEL_04["DEL-04 · The old client interfaces<br/>and the Tailscale exposure removed<br/>waits on another deliverable"]
+  mac_cutover_DEL_05["DEL-05 · Two programs the service<br/>manager starts<br/>waits on another deliverable"]
+  mac_cutover_DEL_12["DEL-12 · One core database,<br/>old storage deleted<br/>waits on another deliverable"]
+  harness_contract_DEL_06(["Harness contract · DEL-06<br/>the controller's move<br/>paused"])
+  harness_contract_DEL_02(["Harness contract · DEL-02<br/>Codex behind the interface<br/>waits on another deliverable"])
+  messages_DEL_03(["Messages · DEL-03<br/>sending<br/>being built"])
+  messages_DEL_04(["Messages · DEL-04<br/>receiving<br/>built, to be verified"])
+  mac_cutover_DEL_11 --> mac_cutover_DEL_15
+  session_stream_DEL_14 --> mac_cutover_DEL_15
+  sessions_DEL_03 --> mac_cutover_DEL_15
+  approvals_DEL_08 --> mac_cutover_DEL_15
+  harness_contract_DEL_06 --> mac_cutover_DEL_03
+  harness_contract_DEL_06 --> mac_cutover_DEL_05
+  harness_contract_DEL_02 --> mac_cutover_DEL_04
+  mac_cutover_DEL_03 --> mac_cutover_DEL_04
+  mac_cutover_DEL_01 --> mac_cutover_DEL_12
+  messages_DEL_03 --> mac_cutover_DEL_12
+  messages_DEL_04 --> mac_cutover_DEL_12
+  class mac_cutover_DEL_11,mac_cutover_DEL_01,messages_DEL_03,messages_DEL_04 slot3
+  class mac_cutover_DEL_15,session_stream_DEL_14,sessions_DEL_03,approvals_DEL_08,mac_cutover_DEL_03,mac_cutover_DEL_04,mac_cutover_DEL_05,mac_cutover_DEL_12,harness_contract_DEL_02 slot5
+  class harness_contract_DEL_06 slot4
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · updated 1 December 2026 to split Stage 1 read-slice types (DEL-11) from M2-admission-gated Stage 2b serving (DEL-15 after session-stream/DEL-14) -->
+    <p><ex-badge tone="note">being built</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge> <ex-badge tone="decision">paused</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-11 · The read slice: inspect, load and watch a session through types-only crates (Stage 1) · being built · <a href="index.html#DEL-11">Open deliverable</a></li>
+      <li>Session stream · DEL-14 · Hub watch port serving memory stream (Stage 2a) · <a href="../2026-11-session-stream/overview.html">Open project</a></li>
+      <li>DEL-15 · The read slice serving: serve inspect, load and watch on /mcp/session after hub port &amp; M2 admission (Stage 2b) · waits on hub port &amp; M2 admission · <a href="index.html#DEL-15">Open deliverable</a></li>
+      <li>Sessions · DEL-03 · The switch to live-session admission (M2 admission gate per D104) · <a href="../2026-11-sessions/overview.html">Open project</a></li>
+      <li>Approvals · DEL-08 · The whole approval system accepted on each host (M2 admission gate per D104) · <a href="../2026-11-approvals/overview.html">Open project</a></li>
+      <li>DEL-01 · One machine identity and the session address · being built · <a href="index.html#DEL-01">Open deliverable</a></li>
+      <li>DEL-03 · One interface that does everything the old ones did · waits on another deliverable · <a href="index.html#DEL-03">Open deliverable</a></li>
+      <li>DEL-04 · The old client interfaces and the Tailscale exposure removed · waits on another deliverable · <a href="index.html#DEL-04">Open deliverable</a></li>
+      <li>DEL-05 · Two programs the service manager starts, and the Host as commands · waits on another deliverable · <a href="index.html#DEL-05">Open deliverable</a></li>
+      <li>DEL-12 · One core database, prefixed tables, old storage deleted · waits on another deliverable · <a href="index.html#DEL-12">Open deliverable</a></li>
+      <li>One contract for every harness · DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are · paused · <a href="../2026-11-harness-contract/../2026-11-mac-side/del-06-controller-crate.html#DEL-06">Open deliverable</a></li>
+      <li>One contract for every harness · DEL-02 · Codex behind the provider interface (Schema Lead) · waits on another deliverable · <a href="../2026-11-harness-contract/moved-records.html#DEL-02">Open deliverable</a></li>
+      <li>Messages across the link · DEL-03 · Sending: the outbox on the minute mark · being built · <a href="../2026-11-messages/index.html#DEL-03">Open deliverable</a></li>
+      <li>Messages across the link · DEL-04 · Receiving: the inbox and the hand-over to a session · built, waiting to be verified · <a href="../2026-11-messages/index.html#DEL-04">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="mac_cutover_DEL_11" title="DEL-11 · The read slice: inspect, load and watch a session through types-only crates (Stage 1)" tone="note">
+      <p><strong>Where it stands:</strong> being built (Stage 1 types &amp; schema export — independent of Stage 2 serving).</p>
+      <p><strong>Waits on:</strong> The Mac's session store and events · DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-15 · Read slice serving (Stage 2); Daemon → Gateway → TUI · DEL-01 (Stage 1 cutover &amp; local gateway).</p>
+      <p><strong>Work:</strong> 1 of 7 done.</p>
+      <ul>
+        <li>Done: Prove private load requests and positions with operation IDs</li>
+        <li>Open: Add IDs to decisions, turns, items, and calls; page reads</li>
+        <li>Open: Inspect request and result ready saved not loaded or unavailable</li>
+        <li>Open: Admit load requests with caller-held operation IDs</li>
+        <li>Open: Watch request records positions and end as closed types</li>
+        <li>Open: Schema and serialized examples published from the Rust types</li>
+        <li>Open: Compare three crates with an isolated consumer build</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed (<code>V12</code>).</p>
+      <p><a href="index.html#DEL-11"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="session_stream_DEL_14" title="Session stream · DEL-14 · Hub watch port serving memory stream (Stage 2a)" tone="risk">
+      <p><strong>Where it stands:</strong> waits on <code>session-stream/DEL-12</code>, <code>mac-cutover/DEL-11</code>, <code>sessions/DEL-03</code>, and <code>approvals/DEL-08</code>. Implements <code>switchboard-session-ports</code> (<code>V17</code>) ahead of <code>DEL-15</code> endpoint serving.</p>
+      <p><a href="../2026-11-session-stream/overview.html"><strong>Open Session Stream Overview</strong></a></p>
+    </ex-card>
+    <ex-card id="mac_cutover_DEL_15" title="DEL-15 · The read slice serving: serve inspect, load and watch on /mcp/session after M2 admission (Stage 2b)" tone="risk">
+      <p><strong>Where it stands:</strong> waits on <code>DEL-11</code>, <code>session-stream/DEL-14</code> (hub watch port), <code>sessions/DEL-03</code>, and <code>approvals/DEL-08</code> (<code>D34</code>, <code>initiative/D104</code> Option A).</p>
+      <p><strong>Holds up:</strong> Daemon → Gateway → TUI · DEL-02 (which owns the mandatory real Phase 2 TUI + daemon live journey).</p>
+      <p><strong>Work:</strong> 0 of 1 done.</p>
+      <ul>
+        <li>Open: Serve new session shapes on <code>/mcp/session</code> over the accepted hub watch port under M2 admission; refuse the three-part form everywhere (proved via direct admitted <code>/mcp/session</code> caller)</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed (<code>V10</code> direct endpoint proof).</p>
+      <p><a href="index.html#DEL-15"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="sessions_DEL_03" title="Sessions · DEL-03 · Live-session admission switch (D104)" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable. Required before <code>DEL-15</code> serves live sessions.</p>
+      <p><a href="../2026-11-sessions/overview.html"><strong>Open Sessions Overview</strong></a></p>
+    </ex-card>
+    <ex-card id="approvals_DEL_08" title="Approvals · DEL-08 · Whole approval system accepted on each host (D104)" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable. Required before <code>DEL-15</code> serves live sessions.</p>
+      <p><a href="../2026-11-approvals/overview.html"><strong>Open Approvals Overview</strong></a></p>
+    </ex-card>
+    <ex-card id="mac_cutover_DEL_01" title="DEL-01 · One machine identity and the session address" tone="note">
+      <p><strong>Where it stands:</strong> being built.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-12 · One core database, prefixed tables, old storage deleted.</p>
+      <p><strong>Work:</strong> 2 of 4 done.</p>
+      <ul>
+        <li>Done (migrating to <code>credentials.sqlite</code> per <code>D110</code>): Mint machine_identity once in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code></li>
+        <li>Open: Do not read the old identity</li>
+        <li>Open: Resolve local and machine addresses consistently</li>
+        <li>Done: Refuse unknown or ambiguous sessions</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="mac_cutover_DEL_03" title="DEL-03 · One interface that does everything the old ones did" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> One contract for every harness · DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are (paused); Board and work-log tools · DEL-04 · thread_create, thread_join, area_list, inbox tools, and 20 Nov work-log schema alignment (waits on another deliverable); Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm (waits on another deliverable); Schedules and runs · DEL-02 · Mac schedule and run-log tools (U16, CO3) (waits on another deliverable); Isolated notices and cadence · DEL-01 · Isolated notices and cadence (O2 bad-notice isolation) (waits on another deliverable); Approvals · DEL-08 · The whole system accepted, on each host (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> DEL-04 · The old client interfaces and the Tailscale exposure removed.</p>
+      <p><strong>Work:</strong> 0 of 4 done.</p>
+      <ul>
+        <li>Open: The Router's interface calls the controller through its interfaces</li>
+        <li>Open: No such session refusal</li>
+        <li>Open: Expose Claude skills and commands at the Router's interface</li>
+        <li>Open: Check folder trust and effort at the Router's interface</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 3 passed.</p>
+      <p><a href="index.html#DEL-03"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="mac_cutover_DEL_04" title="DEL-04 · The old client interfaces and the Tailscale exposure removed" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> One contract for every harness · DEL-02 · Codex behind the provider interface (Schema Lead) (waits on another deliverable); One contract for every harness · DEL-11 · Claude through its SDK (waits on another deliverable); One contract for every harness · DEL-12 · Antigravity through ACP (waits on another deliverable); Sessions in central · DEL-14 · Join and prove: sessions through central, on the Mac (waits on another deliverable); Sessions in central · DEL-19 · Codex · The same lifecycle: launch, first message, then single D57 register (waits on another deliverable); DEL-03 · One interface that does everything the old ones did (waits on another deliverable).</p>
+      <p><strong>Work:</strong> 0 of 5 done.</p>
+      <ul>
+        <li>Open: App server pass through removed</li>
+        <li>Open: Remove the Router's ACP interface and the ACP command</li>
+        <li>Open: Remove the Router's app-server-shaped interface and native command</li>
+        <li>Open: Tailscale exposure removed</li>
+        <li>Open: Collaboration runtime crate removed</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 2 passed.</p>
+      <p><a href="index.html#DEL-04"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="mac_cutover_DEL_05" title="DEL-05 · Two programs the service manager starts, and the Host as commands" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> One contract for every harness · DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are (paused).</p>
+      <p><strong>Work:</strong> 0 of 5 done.</p>
+      <ul>
+        <li>Open: Switchboard Router program</li>
+        <li>Open: Service registration interface with launchd</li>
+        <li>Open: Install status and upgrade commands</li>
+        <li>Open: Crash returns same version</li>
+        <li>Open: Deliberate stop stays stopped</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 3 passed.</p>
+      <p><a href="index.html#DEL-05"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="mac_cutover_DEL_12" title="DEL-12 · One core database, prefixed tables, old storage deleted" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-01 · One machine identity and the session address (being built); Messages across the link · DEL-03 · Sending: the outbox on the minute mark (being built); Messages across the link · DEL-04 · Receiving: the inbox and the hand-over to a session (built, waiting to be verified).</p>
+      <p><strong>Work:</strong> 2 of 3 done.</p>
+      <ul>
+        <li>Open: Five M2 database files (dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> per <code>D110</code>; queues-only <code>machine_local.sqlite</code>; M3 content DB separate)</li>
+        <li>Done: Every core table prefixed</li>
+        <li>Done: Old Mac storage deleted first</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-12"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="harness_contract_DEL_06" title="One contract for every harness · DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are" tone="decision">
+      <p><strong>Where it stands:</strong> paused 27 Nov by the owner's stop, until the layout is agreed.</p>
+      <p>This one belongs to another project: <a href="../2026-11-harness-contract/overview.html"><strong>One contract for every harness</strong></a>.</p>
+    </ex-card>
+    <ex-card id="harness_contract_DEL_02" title="One contract for every harness · DEL-02 · Codex behind the provider interface (Schema Lead)" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p>This one belongs to another project: <a href="../2026-11-harness-contract/overview.html"><strong>One contract for every harness</strong></a>.</p>
+    </ex-card>
+    <ex-card id="messages_DEL_03" title="Messages across the link · DEL-03 · Sending: the outbox on the minute mark" tone="note">
+      <p><strong>Where it stands:</strong> being built.</p>
+      <p>This one belongs to another project: <a href="../2026-11-messages/overview.html"><strong>Messages across the link</strong></a>.</p>
+    </ex-card>
+    <ex-card id="messages_DEL_04" title="Messages across the link · DEL-04 · Receiving: the inbox and the hand-over to a session" tone="note">
+      <p><strong>Where it stands:</strong> built, waiting to be verified.</p>
+      <p>This one belongs to another project: <a href="../2026-11-messages/overview.html"><strong>Messages across the link</strong></a>.</p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The plan: deliverables, what each builds, how each is proven</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>The plan: deliverables, what each builds, how each is proven</h1>
+    <p>Superseded on 20 November 2026. Kept for the record. <a href="../overview.html">Start from the overview.</a></p>
+    <p>Written 19 November 2026. <a href="index.html">The design</a> says how each objective will work. This page is the one numbered list of deliverables: for each, the objective it serves, what is built and where, how Sol proves it, and what it needs first.</p>
+
+    <h2 id="mvp">The first goal: one message between your two Macs</h2>
+    <p>You asked on 19 November for the smallest sequence that gets a working central, built for quality, with production staying on 0.1.125 until you are happy. This is it. Everything else on this page comes after step 5.</p>
+    <ex-mermaid id="mvp-flow" label="The first goal, in order"><script type="text/plain">
+flowchart TB
+  s0[Old central removed:<br/>DONE, merged 19 Nov] --> s1[1 Central's half of<br/>the link on main:<br/>DONE, merged 19 Nov]
+  s1 --> s2[2 Central running on<br/>staging, both Macs<br/>enrolled]
+  s1 --> s3[3 Old Mac storage<br/>deleted: wakes, boards,<br/>old mail, journal]
+  s3 --> s4[4 The Mac's new side:<br/>core database with the<br/>Router's one id,<br/>notice to the agent,<br/>message tools]
+  s2 --> s5[5 PROOF: a message<br/>crosses the two Macs<br/>once, and the failure<br/>cases behave]
+  s4 --> s5
+  class s0,s1 slot6
+  class s2 slot1
+  class s3,s4 slot2
+  class s5 slot6
+</script></ex-mermaid>
+    <ex-markdown id="mvp-table" label="The first goal"><script type="text/markdown">
+| Step | Deliverables | State |
+| --- | --- | --- |
+| Old central removed | C1 | Merged to main on 19 Nov after Sol's verification and review |
+| 1. Central's half of the link on main | C2 | Merged to main on 19 Nov (pull request 311). Sol verified it on both hosts and a second Sol reviewed it; the review found six problems the tests had missed, five were fixed and one was settled with the Sign-in Lead. Not released |
+| 2. Central on staging | C9 | Waits on the Sign-in Lead, who said on 19 Nov it is not this week: their sign-in work is not finished on their main, and their staging deployment is not built. They need from central a staging central their sign-in can reach privately, the token settings central expects, and the admin route switched on |
+| 3. Old Mac storage deleted | M1 to M4 | Design on the <a href="../deliverables/03-mac-deletions/mac-deletion.html">Mac deletion page</a>, reviewed by Sol. Nothing open with you. Wakes and schedules are deleted and merged (pull request 312, 19 Nov; its live check with a model passed the same night). Boards and replication are deleted and merged (pull request 313, 20 Nov). The whole old message store, in one step as you decided, is being mapped now; then the journal. Staging (step 2) runs alongside and is needed only for step 5. The identity files go with step 4 |
+| 4. The Mac's new side | M5, M6 | Being designed by the Lead on your decisions of 19 Nov: Router sessions only, registered with central as they are created; a notice begins a turn in any Idle session; a message not shown within 15 minutes expires and the sender is told. Nothing open with you |
+| 5. The proof | Proof 1 | In two stages, so it does not wait on staging sign-in. First: two debug Routers, one on each of your Macs, through a central you run yourself on your private network (the Tokio host), with the test sign-in that ships for verification. This proves the link, the message trip and the failure cases across two real Macs. Second, when staging sign-in exists: the same journey through staging central with real sign-in. The Lead recommends this split; overturn it if you want only the staging proof |
+</script></ex-markdown>
+    <p><strong>Moved behind the first goal:</strong> the crate split (C3), which reshuffles central's code and adds nothing you can try; wakes, schedules, approvals, notices, board tools and starting a session on the other Mac. Each still gets its page and your decisions, but none is built until a message works end to end. Moving the crate split changes the order you picked earlier the same day; it is the Lead's recommendation and yours to overturn.</p>
+    <p><strong>How quality is kept:</strong> one deliverable at a time; the builder maps what it will touch and stops before building; nothing is built from a design you have not seen on a page; Sol checks each on a real Router and a real central before the Lead accepts; and if a deliverable comes back from review twice with the same kind of defect, the Lead stops patching, finds what is wrong with the design, and tells you. On 19 November you said the Lead may merge anything once verification and the quality bars pass.</p>
+
+    <h2 id="next">What happens next</h2>
+    <ex-markdown id="next-table" label="Next three things"><script type="text/markdown">
+| Who | Does what | Outcome you can check | Allowed to start? |
+| --- | --- | --- | --- |
+| Done | Delete local wakes and schedules | Merged as pull request 312. 6,797 tests pass; checked on a real debug Router, without a model and then with one | Merged 19 Nov |
+| Done | Delete boards and replication | Merged as pull request 313: about 135,000 lines and three crates removed, 96 board tools gone (33 tools remain). Checked on a real debug Router with and without a model; a local message still arrives | Merged 20 Nov |
+| A Sol mapper, then the Lead's rulings, then a Sol builder, verifier and reviewer | Delete the whole old message store | The Router starts without opening the old store; a session can still be created and prompted; a session that asks for permission is refused with a reason | Mapping since the early morning of 20 Nov |
+| The Lead | Writes the design for the Mac's new side (inbox, notice to the agent, message tools) and agrees the session-state contract with the Mac Lead | Pages you can read, reviewed by Sol | Running |
+</script></ex-markdown>
+
+    <h2 id="how">How each deliverable runs</h2>
+    <ex-mermaid id="work-loop" label="One deliverable, start to merge"><script type="text/plain">
+flowchart TB
+  design[Lead writes<br/>the design set] --> dreview[Sol reviews the design]
+  dreview --> build[Opus builds]
+  build --> verify[Sol checks it on<br/>the real path]
+  verify -- defects --> build
+  verify --> accept[Lead reads the core<br/>path and accepts]
+  accept --> creview[Sol reviews the code]
+  creview -- findings --> build
+  creview --> merge[Lead merges<br/>after green CI]
+  class design,accept,merge slot1
+  class dreview,verify,creview slot3
+  class build slot2
+</script></ex-mermaid>
+    <p>The Lead thinks, decides, sequences, delegates and accepts; it writes no product code. A deliverable's Program Design says which part of the system owns each behaviour and state. Its Verification Design says, for each rule, what is observed, on what, and what result passes. The tables below give the one-line version of both; the full versions are in the design sets. Nothing is released from main and neither Mac is upgraded until the switch.</p>
+
+    <h2 id="order">The order</h2>
+    <ex-mermaid id="order-flow" label="Deliverables and the three proofs"><script type="text/plain">
+flowchart TB
+  c1[C1 Remove old central:<br/>DONE] --> c2[C2 Central half<br/>of the link: DONE]
+  c2 --> c9[C9 Central on staging]
+  c2 --> m1[M2, M1, M3, M4a:<br/>delete wakes, boards,<br/>old message store,<br/>journal]
+  m1 --> m5[M5 Mac core,<br/>the Router's one id,<br/>hand-over to the agent]
+  m5 --> m6[M6 Message tools]
+  m6 --> p1[PROOF 1 Messages<br/>between two Macs]
+  c9 --> p1
+  p1 --> c3[C3 Crate split]
+  c3 --> c4[C4 Time library]
+  c4 --> c5[C5 Wakes]
+  c4 --> c6[C6 Schedules and<br/>run log]
+  c3 --> c7[C7 Approvals in central]
+  c3 --> c8[C8 Notices: one bad<br/>item set aside]
+  p1 --> t1[T1 Board tools]
+  t1 --> p2[PROOF 2 Boards<br/>through central]
+  p1 --> s1[S1 Remote session start]
+  s1 --> p3[PROOF 3 Start a<br/>session on the<br/>other Mac]
+  c7 --> t3[T3 Mac side<br/>of approvals]
+  c5 --> t2[T2 Remaining tools]
+  c6 --> t2
+  p2 --> x1[X1 Switch production]
+  p3 --> x1
+  t2 --> x1
+  t3 --> x1
+  c8 --> x1
+  class c1,c2,c3,c4,c5,c6,c7,c8,c9 slot1
+  class m1,m5,m6 slot2
+  class p1,p2,p3 slot6
+  class t1,s1,t2,t3,x1 slot3
+</script></ex-mermaid>
+
+    <h2 id="central">Central</h2>
+        <ex-card id="d-c1" title="C1 Remove the old central" tone="planned" tag="Serves F2">
+        <p><strong>Builds.</strong> Deletes the old central server, its object hosts, its admin client and tests; removes Turso and the old workflow engine from central's crates. No new behaviour</p>
+        <p><strong>Proven by.</strong> The new central's behaviour tests pass on both hosts at the new head; a dependency check shows no central crate uses Turso or the old engine; the list of removed tests is reviewed against what each tested</p>
+        <p><strong>Needs first.</strong> Nothing: both build orders begin with it. Sol verified it at <code>3741e0274</code> on 19 Nov: every suite and gate passed (Tokio 289 of 289, core 251 of 251, the Cloudflare worker runtime 279 of 279 run, the whole workspace compiles). The Lead has accepted it with seven follow-ups assigned to later deliverables. The final Sol review asked for three things before merge: delete one leftover old crate, record who re-proves the surviving cleanup checks (the table under "Proof carried forward"), and correct stale notes. An Opus builder is doing those. You answered question 4 with yes, so the MCP Lead gets a one-line notice when it merges</p>
+        <p><strong>Design set.</strong> Rip-out, written 17 Nov</p>
+    </ex-card>
+    <ex-card id="d-c2" title="C2 Central half of the link" tone="planned" tag="Serves O1, F1, O2">
+        <p><strong>Builds.</strong> In central, on both hosts: the connection endpoint (admission, token renewal, a batch of up to 64 writes each answered separately, commands and reads at once, deliver and acknowledge, replay on reconnect). In central's mail rules: the 15-minute deadline as a state machine on the 5-minute pass, the outcome sent to the sender, the status read, notices dropped at 24 hours. Table prefixes, one machine id, required descriptions, open lead-taking, the self-hosted command. Mostly carried over from the link branch</p>
+        <p><strong>Proven by.</strong> Behaviour tests on the Tokio host and on a real Cloudflare worker runtime: forged, foreign and revoked tokens refused; a batch with one bad member; recipient offline past the deadline; acknowledgement lost then recovered on reconnect. Sol also builds deliberately wrong versions and shows the tests catch each</p>
+        <p><strong>Needs first.</strong> C1; contract 1</p>
+        <p><strong>State.</strong> Merged to main on 19 Nov as pull request 311. Left out on purpose: the link branch's changed inbox for board areas, because it dropped a "link removed" entry that C1 keeps; it will be designed with the board work. Added after review: only a session on the connected Mac may act over the link; revoking a Mac needs its own permission; a repeated request id cannot be replayed against a different workspace; a revoked Mac's connection is dropped even when a reply to it is stuck; both hosts answer a batch the same way when one member hits a temporary failure</p>
+        <p><strong>Design set.</strong> Link and Mac core, in progress</p>
+    </ex-card>
+    <ex-card id="d-c3" title="C3 Crate split" tone="planned" tag="Serves F2">
+        <p><strong>Builds.</strong> Central's one large crate becomes the named <code>fleet-*</code> crates, with C2's behaviour, migrations and host wiring carried across together</p>
+        <p><strong>Proven by.</strong> The same behaviour tests, same counts, pass on both hosts at the new head; the module-dependency check passes; no test is dropped without being named</p>
+        <p><strong>Needs first.</strong> C2</p>
+        <p><strong>Design set.</strong> Crate split, written 17 Nov; needs a revision</p>
+    </ex-card>
+    <ex-card id="d-c4" title="C4 Time library" tone="planned" tag="Serves O5">
+        <p><strong>Builds.</strong> Schedule timing behind one seam, using jiff 1 for our own types. Scope to be defined: the cron library schedules use needs chrono today</p>
+        <p><strong>Proven by.</strong> The existing timing tests and property tests pass unchanged</p>
+        <p><strong>Needs first.</strong> C3</p>
+        <p><strong>Design set.</strong> To write; small</p>
+    </ex-card>
+    <ex-card id="d-c5" title="C5 Wakes" tone="planned" tag="Serves O5">
+        <p><strong>Builds.</strong> A wake state machine in central's engine (Active, Paused, Cancelled, Finished), one-shot or repeating; the one-slot rule and creator in the set-wake rule and its table; off-grid times refused at the request; a fired wake's message actually offered to the target's Router, which it is not today; delivery retry through the one attempts table</p>
+        <p><strong>Proven by.</strong> Property tests over every state and event; on both hosts: an off-grid time is refused, a second wake for an occupied session is refused, an offline target is retried once then shows retired in health</p>
+        <p><strong>Needs first.</strong> C4</p>
+        <p><strong>Design set.</strong> To write</p>
+    </ex-card>
+    <ex-card id="d-c6" title="C6 Schedules and run log" tone="planned" tag="Serves O5">
+        <p><strong>Builds.</strong> Depends on question 5 (where a run lives). Under the recommended answer: central tables for your schedule definitions, instruction text and run record, prefixed <code>automation_</code>; a schedule state machine; the required "end, or none" input; three retries; the Mac executes each run and reports its steps</p>
+        <p><strong>Proven by.</strong> The Mac's existing schedule tests, carried over and run against central on both hosts; the run log read back showing what ran, for which machine and session, when, and the result</p>
+        <p><strong>Needs first.</strong> C4</p>
+        <p><strong>Design set.</strong> To write</p>
+    </ex-card>
+    <ex-card id="d-c7" title="C7 Approvals in central" tone="planned" tag="Serves O4">
+        <p><strong>Builds.</strong> One approvals table (shown to you first); an approval state machine; operations to request, list, decide and report "asker gone"; the decision delivered at once</p>
+        <p><strong>Proven by.</strong> Two clients decide the same approval at the same moment: one wins and both are told; the asker disappears: cancelled; central restarts: a pending approval survives; property tests over the state machine</p>
+        <p><strong>Needs first.</strong> C3; contract 2; your answer on questions (question 1)</p>
+        <p><strong>Design set.</strong> To write</p>
+    </ex-card>
+    <ex-card id="d-c8" title="C8 Notices" tone="planned" tag="Serves O2">
+        <p><strong>Builds.</strong> In the notice path, one failing item is set aside and recorded; the others go out</p>
+        <p><strong>Proven by.</strong> A deliberately bad row is seeded: the other notices are delivered and the bad one shows in health; the 24-hour drop and the 60-day rule still hold</p>
+        <p><strong>Needs first.</strong> C3</p>
+        <p><strong>Design set.</strong> To write</p>
+    </ex-card>
+    <ex-card id="d-c9" title="C9 Central on staging" tone="planned" tag="Serves F4">
+        <p><strong>Builds.</strong> Both kinds of central object deployed to staging; reset and enrollment procedure; no Cloudflare Worker cron</p>
+        <p><strong>Proven by.</strong> Launch, sign in, enroll a Mac, write, restart, read back; a load run of 5 requests a second for one minute with 99% under 1 second and none refused</p>
+        <p><strong>Needs first.</strong> C5 to C8</p>
+        <p><strong>Design set.</strong> To write</p>
+    </ex-card>
+    <p>C5 to C8 are accepted against central alone, with a stand-in for the Mac. Their check with a real Router happens after M5 and is listed with the proofs.</p>
+
+    <h2 id="mac">The Mac</h2>
+    <p>Each deletion removes a store together with everything that calls it, so main builds after each step. Production is untouched.</p>
+        <ex-card id="d-m1" title="M1 Old boards and replication" tone="planned" tag="Serves F3">
+        <p><strong>Builds or removes.</strong> Removes the board storage, the replication crates and every caller: 96 board tools, 91 CLI commands, background replication</p>
+        <p><strong>Proven by.</strong> The whole workspace builds with all tests; session-control tests still pass; a removed tool answers that it is not available on this build</p>
+        <p><strong>Dark on main until rebuilt.</strong> Projects, boards, roles, subscriptions, board inbox, until T1</p>
+        <p><strong>State.</strong> Merged to main on 20 Nov as pull request 313, after two review rounds and two verification passes. Both review rounds came from one requirement the Lead wrote wrongly: it asked the builder to tidy away old stored board notifications, inside a store that the next step deletes whole. The Lead removed that requirement instead of finishing it. Known limits until the next step: old stored board notifications are left where they are; one that reaches delivery is dropped; on a folder where they have filled the old inbox's 256 MiB allowance a new local message is refused. Not seen: file opens at kernel level (needs root); the fingerprints of the old files were unchanged</p>
+        <p><strong>Design set.</strong> Mac deletion</p>
+    </ex-card>
+    <ex-card id="d-m2" title="M2 Local wakes and schedules" tone="planned" tag="Serves F3">
+        <p><strong>Builds or removes.</strong> Removes the local automation store, its workers and the bridge that passes their messages on: 36 tools, 35 CLI commands</p>
+        <p><strong>Proven by.</strong> Same checks; tests that used wakes as a fixture are given another</p>
+        <p><strong>Dark on main until rebuilt.</strong> Wake and schedule tools, until T2</p>
+        <p><strong>State.</strong> Merged to main on 19 Nov as pull request 312, after Sol's verification and a Sol review whose four findings were fixed. Seen on a real debug Router: start from an empty root and from a root with old wake files, session create and list, a local message. The finished model prompt and the live approval were seen later the same night (CO7 below)</p>
+        <p><strong>Design set.</strong> Mac deletion</p>
+    </ex-card>
+    <ex-card id="d-m3" title="M3 Old delivery store" tone="planned" tag="Serves F3">
+        <p><strong>Builds or removes.</strong> Removes the old delivery store and the mail handlers on it. Session control's routes for answering a provider's approval or question move first, as contract 3 says</p>
+        <p><strong>Proven by.</strong> Same checks; the last Turso dependency is gone from the lock file; a provider session can still be started and prompted</p>
+        <p><strong>Dark on main until rebuilt.</strong> Message tools until M6; approval and question answering as contract 3 decides</p>
+        <p><strong>Design set.</strong> Mac deletion</p>
+    </ex-card>
+    <ex-card id="d-m4" title="M4 Journal and identity files" tone="planned" tag="Serves F3, F1">
+        <p><strong>Builds or removes.</strong> Removes the session journal store, the identity JSON files and the old router-list probe. The live discovery file local clients read is kept or replaced first</p>
+        <p><strong>Proven by.</strong> Same checks; a fresh Router start writes no identity file; local clients still find the Router</p>
+        <p><strong>Dark on main until rebuilt.</strong> Journal reads; <code>whoami</code> changes shape</p>
+        <p><strong>Design set.</strong> Mac deletion</p>
+    </ex-card>
+    <ex-card id="d-m5" title="M5 Mac core and hand-over" tone="planned" tag="Serves O1, F1">
+        <p><strong>Builds or removes.</strong> The core database: identity, outbox, inbox, with prefixed tables. The link driver. A hand-over task that gives a saved message to the agent's provider session once, in per-minute batches. The Router's credentials for central. The one machine id replacing every old id</p>
+        <p><strong>Proven by.</strong> Simulated-network tests (loss, restart, the same message offered three times); property tests on the outbox and inbox state machines; on a real debug Router against a real Tokio central: a message is delivered once to a real provider session</p>
+        <p><strong>Dark on main until rebuilt.</strong> Nothing new</p>
+        <p><strong>Design set.</strong> Link and Mac core, in progress</p>
+    </ex-card>
+    <ex-card id="d-m6" title="M6 Message tools" tone="planned" tag="Serves O1">
+        <p><strong>Builds or removes.</strong> The smallest tool surface on the one entry the link offers: send, ask status, see own unsent writes, receive outcomes; a target is "local session" or "machine and session"</p>
+        <p><strong>Proven by.</strong> Through the real MCP endpoint and the real CLI on a debug Router: each tool, each refusal, and the "in outbox" marking</p>
+        <p><strong>Dark on main until rebuilt.</strong> Nothing new</p>
+        <p><strong>Design set.</strong> Link and Mac core</p>
+    </ex-card>
+
+    <h2 id="proofs">Proofs, tools and the switch</h2>
+        <ex-card id="d-proof-1" title="Proof 1" tone="note" tag="Serves O1">
+        <p><strong>Builds.</strong> Nothing; this is the acceptance of C2, M5 and M6 together</p>
+        <p><strong>Proven by.</strong> Two real Macs through staging central. Seen separately: the sender's "in outbox"; central's "delivered" when Router B has saved it; the message appearing once in the session on Mac B. Then Mac B off for 16 minutes (sender told it was cancelled) and Router B restarted mid-delivery (nothing lost or doubled)</p>
+    </ex-card>
+    <ex-card id="d-t1" title="T1 Board tools" tone="note" tag="Serves O2">
+        <p><strong>Builds.</strong> Board tools and CLI commands on central: workspace, area, project, thread, post, list, inbox and read marks</p>
+        <p><strong>Proven by.</strong> Each tool through the real MCP endpoint and CLI against central</p>
+    </ex-card>
+    <ex-card id="d-proof-2" title="Proof 2" tone="note" tag="Serves O2">
+        <p><strong>Builds.</strong> Nothing; acceptance of T1 with C8</p>
+        <p><strong>Proven by.</strong> An agent on each Mac creates a project and a thread in one workspace; each posts; each sees the other's post and gets one combined notice</p>
+    </ex-card>
+    <ex-card id="d-s1" title="S1 Remote session start" tone="note" tag="Serves O3">
+        <p><strong>Builds.</strong> A start-session operation in central and its delivery to the target Router; session control starts the session. Built with the Mac Lead</p>
+        <p><strong>Proven by.</strong> To be designed after your answer on session tokens (question 3) and contract 4</p>
+    </ex-card>
+    <ex-card id="d-proof-3" title="Proof 3" tone="note" tag="Serves O3">
+        <p><strong>Builds.</strong> Nothing; acceptance of S1</p>
+        <p><strong>Proven by.</strong> From Mac A, start a session on Mac B, send it a message, receive its reply</p>
+    </ex-card>
+    <ex-card id="d-t2" title="T2 Remaining tools" tone="note" tag="Serves O2, O5">
+        <p><strong>Builds.</strong> Each of the other central-facing tools is returned, changed or retired by name, including wakes and schedules</p>
+        <p><strong>Proven by.</strong> Each through the real MCP endpoint and CLI</p>
+    </ex-card>
+    <ex-card id="d-t3" title="T3 Mac side of approvals" tone="note" tag="Serves O4">
+        <p><strong>Builds.</strong> The Router holds a waiting approval, sends it to central, applies the decision to the provider session; the delegate-to-parent path</p>
+        <p><strong>Proven by.</strong> A delegate on Mac B asks; its parent on Mac A answers; the delegate continues. Two clients answer; the first wins</p>
+    </ex-card>
+    <ex-card id="d-x1" title="X1 The switch" tone="note" tag="Serves F4">
+        <p><strong>Builds.</strong> The cutover procedure: back up project databases on each Mac only, empty central, fresh machine ids, upgrade both Macs</p>
+        <p><strong>Proven by.</strong> Rehearsed end to end on staging; you run it in production</p>
+        <p><strong>Gates found along the way.</strong> Before production moves off 0.1.125: a Codex session's settings (access mode, private scratch folder) need a durable home in the session record. They lived only in the old message store. Until then, on main, a Codex session reopened after a Router restart comes back without its private scratch folder. Owned by the Mac Lead, after their sessions pull request and the old message store deletion are both on main. Found 20 Nov while building that deletion</p>
+    </ex-card>
+
+    <h2 id="carried">Proof carried forward from C1</h2>
+    <p>(The table below now also carries two items from C2.) Removing the old central deleted six test scenarios whose setup ran on it. Three of them also checked behaviour that survives: how the verification harness cleans up the wakes and schedules it creates. Those checks are owed again. The Lead owns each; none is re-proven by C1.</p>
+    <ex-markdown id="carried-table" label="Carried obligations"><script type="text/markdown">
+| Id | Behaviour that must be proven again | Deliverable | Where its proof row goes |
+| --- | --- | --- | --- |
+| CO1 | When the Router is stopped mid-cleanup, every cleanup attempt is reported "unknown", none is retried, and the stores are unchanged | C5 and T2 (changed 19 Nov: was M2) | Wakes set, verification, with the harness cleaning up central's wakes. M2 removes the local wakes, so there is nothing local left to prove it on |
+| CO2 | After a failure that follows a wake's receipt, cleanup removes exactly the items known to have been created, no more | C5 and T2 (was M2) | Same |
+| CO3 | A schedule created before its preparation step is still owned by cleanup | C6 and T2 (was M2 and C6) | Schedules set, verification |
+| CO5 | From C2: the Sign-in Lead's exact test vectors run through central's code on both hosts, but not inside the compiled Cloudflare program itself | C9 | Staging, against the real sign-in service |
+| CO6 | From C2: when a revoke drops a reply whose work was already saved, the Mac can ask central for that saved answer after it is allowed back. Central's side is built; the Mac's asking is not | M5 | Link and Mac core set, verification |
+| CO7 | From M2: on main with wakes deleted, a real Luna prompt finishes and the session's approver answers a live approval | Done, night of 19 Nov | Seen on a debug Router with a freshly built, hash-checked program: the prompt ran on credits, the approval was listed, the approver session's decision was accepted and the asking session continued; a local message arrived with its id. The earlier refusal was not a defect: the proxy spends credits on model traffic only, never on the model list, and the Lead's check had wrongly waited for the list. Not seen: a model deciding the approval by itself; the verifier submitted the decision as the approver session |
+| CO4 | The old checks on an enabled schedule, the first reader and the two board roots with their permissions tested Mac stores that are deleted | Retired with M1 and M2 | Named as retired in the Mac deletion set; the timer behaviour they touched is covered by the wakes and schedules sets |
+</script></ex-markdown>
+    <p>Two gates from the 17 November rip-out design are changed here and recorded: its requirement of a crate-split pull request stacked directly on C1 no longer applies, because you chose on 19 November to build the link's central half between them; and no record was found of an independent design review before that build began, which the Lead notes as a missed process step, with four implementation reviews and this verification standing in its place.</p>
+
+    <h2 id="contracts">Contracts between lanes</h2>
+    <ex-markdown id="contract-table" label="Contracts"><script type="text/markdown">
+| No. | With | About | Needed before |
+| --- | --- | --- | --- |
+| 1 | Sign-in Lead | Admission to central, token renewal on the open connection, where the Router gets its credentials, a staging enrollment | C2 |
+| 2 | Mac Lead | The shape of an approval a delegate raises and the answer its parent returns | C7 |
+| 3 | Mac Lead | What session control needs from the Mac to deliver to a provider session and to answer its approvals and questions, once the old delivery store is gone | M3 |
+| 4 | Mac Lead and Sign-in Lead | Starting a session on another Mac: who may ask, how the new session is set up, what comes back | S1 |
+</script></ex-markdown>
+    <p>You said to message the MCP Lead only once approvals are ready for delegates. Contracts 2 to 4 need his agreement earlier, so that is question 4 on the Decisions page.</p>
+
+    <h2 id="boundaries">How this fits your earlier delivery decisions</h2>
+    <ul>
+      <li><strong>The link stays one deliverable</strong> (17 Nov: "pr3 is both 4a and 4b"): one design set and one acceptance, proof 1. Because the Mac's old storage is deleted first, it merges in two parts: C2, then M5 and M6. That splits the single pull request you asked for; it is the Lead's call under "you can sequence the work" and is listed on the Decisions page.</li>
+      <li><strong>The rip-out and the crate split stay one design</strong> (17 Nov: "1 and 2 is one design deliverable"). You approved them as two stacked pull requests; this plan puts C2 between them. The alternative is question 2 on the Decisions page.</li>
+    </ul>
+
+    <h2 id="sets">Design sets</h2>
+        <ul>
+      <li><strong><a href="../deliverables/05-06-messages-across-the-link/link-and-mac-core/index.html">Link and Mac core</a></strong> (C2, M5, M6): All four documents written. Sol's integrated review found 5 blockers, chiefly that the receiving half as drawn does not fit the existing delivery routes; revision 3 waits on question 6</li>
+      <li><strong>Rip-out and crate split</strong> (C1, C3): Written 17 Nov; C3 needs a revision for its new base</li>
+      <li><strong>Wakes</strong> (C5): To write by hand. A first draft was generated by script on 19 Nov, which you do not want, and has been removed. Sol's review of it found that where central gives up on a wake's delivery and where the Mac takes over must be designed together with the link set</li>
+      <li><strong>Schedules, run log, time library</strong> (C4, C6): Code model done; waits on question 5 (where a run lives)</li>
+      <li><strong>Approvals and questions</strong> (C7, T3): Code model done; to write; waits on question 1</li>
+      <li><strong>Notices</strong> (C8): To write</li>
+      <li><strong>Leftover clean-up</strong> (not yet numbered): seven example programs your rip-out list named that sit outside central, and stale commands in the project's verification notes. Found by the C1 verification</li>
+      <li><strong>Staging and the switch</strong> (C9, X1): To write</li>
+      <li><strong>Mac deletion</strong> (M1 to M4): <a href="../deliverables/03-mac-deletions/mac-deletion.html">Written</a> and reviewed by Sol; M2 and M1 merged, M3 being mapped</li>
+      <li><strong>Follow-ups found while deleting wakes</strong> (not yet numbered): turn the lifecycles still carried by flags into state machines in our state machine crate; a CI check that builds each program alone, so a test-only build cannot stand in for the real one; the project's verification notes disagree with the commands that work, and should say that a live check must not wait for the model list; stopping the Router while a turn is running leaves a stale pair of socket files (seen on main before and after the boards deletion, so not caused by it)</li>
+      <li><strong>Tools</strong> (T1, T2): Tool-by-tool mapping done; to write</li>
+      <li><strong>Sessions across Macs</strong> (S1): To write; waits on question 3</li>
+    </ul>
+
+    <h2 id="now">People and branches</h2>
+    <p>As reported by the builders or read from their worktrees on 19 Nov; not independently verified.</p>
+    <ex-markdown id="now-table" label="Builders and branches"><script type="text/markdown">
+| Who | Branch | State |
+| --- | --- | --- |
+| Crate-split builder and verifier | `feat/fleet-runtime` | Held, clean, pushed at `d82ee7381` |
+| Link central builder | `feat/central-link-pr3` | Pushed `a3beb20a2` at 07:22 after the first hold; told again to stop at 07:37; no reply yet |
+| Link Mac-side builder | `feat/link-router-inbox` | Pushed two commits at 07:31 after reporting held; now reports stopped at `5ef053a50` |
+| Contracts builder | `feat/fleet-runtime-s4b` | Told to stop; no reply |
+| Sol researchers and reviewers | none (read-only) | Done: two inventories, two reviews, one code model. Running: three code models |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

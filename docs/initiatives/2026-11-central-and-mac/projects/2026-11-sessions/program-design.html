@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sessions in central: program design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to the sessions set</a></p>
+<h1>Sessions in central: program design</h1>
+<p>How the rules in <a href="specification.html">the specification</a> are built: which process, service and crate owns each part, what is stored, the session's lifecycle, what crosses between a Mac and central, and where each rule can be observed. Fifth version, written by the central Lead on the night of 21 November 2026 from an executable model of the protocol, after four review rounds. Nothing here is built.</p>
+
+<ex-callout title="Superseded link protocol (D57) &amp; D110–D113 refinements (2026-12-04)" tone="changed">
+  <p><strong>The older four-call create, bind, end, and reconcile protocol, launch-enrollment pinning, and row-embedded secret storage described on this page are superseded by settled owner decisions <a href="index.html#D57-source">D57</a>, <code>initiative/D110</code>, <code>initiative/D111</code>, and <code>initiative/D113</code> (owned by <code>sessions/DEL-16</code>).</strong> Specifically: (1) Under <code>D57</code> there are no reservations or growing create attempt numbers — the Router launches first and sends a single register call (plus end and ended-since). (2) Under <code>initiative/D110</code>, encrypted Central auth material (<code>machine_identity</code> + universal <code>session_credentials</code>) lives exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (zero secrets on the session metadata row in <code>provider-operations.sqlite</code> or in <code>machine_local.sqlite</code>). (3) Under <code>initiative/D111</code> (migration <code>0027</code>) and Lane 3 Option A, <code>actor_machine_sessions</code> separates portable <code>central_session_id</code> identity from mutable current host attachment (<code>current_machine_id</code>, <code>current_enrollment_id</code>, <code>current_agent_session_id</code>, <code>attachment_generation</code>): enrollment end/replacement fences the old host attachment immediately without killing portable <code>central_session_id</code> or its wakes/schedules/roles, and Owner-authorized <code>AuthorizeSessionReattachmentRpc</code> + <code>ReattachSessionRpc</code> rotates <code>secret_hash</code>, bumps <code>attachment_generation</code>, and attaches the session to the new host/enrollment. (4) Under <code>initiative/D113</code>, M2 Goal #1 covers Claude, Cursor, and Antigravity ACP with Hop 1 per-session MCP proof.</p>
+</ex-callout>
+
+<ex-callout title="In short" tone="tldr">
+  <p>One crate in central owns the record of who acted, sessions included: a typed service, a state machine that is the only writer of a session's state, and a repository of compile-time-checked statements. Four requests cross the link: create, bind, end, and reconcile. Central stores a session's address in real columns and a check value for its secret. A session's state is worked out from its record and two stored facts every time it is read; background work only writes that answer down. Every request made in a session's name carries the session's secret, and central checks it on the record it already reads. The Router's picture of central is a cache that catches up; central is the authority.</p>
+</ex-callout>
+
+<ex-callout title="Where this version comes from" tone="changed">
+  <p>The first two versions failed independent review on the same thing: orderings of a start across the Router, central and the agent program. So the protocol was written as a small program and every ordering was tried, up to a stated bound, against the properties that must hold: lost, repeated, delayed and reordered messages, restarts, a revoke of the session or the machine at any moment, a replaced enrollment, and two starts that claim the same id. It explored about 90 million states and broke my version in four places; each was repaired by the smallest change and the search run again until nothing broke. The two tables below (<a href="#lifecycle">central's</a> and <a href="#recovery">the Router's</a>) are that program's tables, not mine. The Mac Lead read the Router's and accepted its shape with eight points, all taken here. What the program does not cover is listed under <a href="#model-limits">its limits</a>.</p>
+</ex-callout>
+
+<h2 id="parts">The parts, and who owns each</h2>
+<ex-mermaid id="parts-picture" data-width="canvas" label="PROPOSED. Each box says whether it is a process, a service, a crate or a store"><script type="text/plain">
+flowchart TB
+  subgraph mac[Process: the Router on a Mac]
+    interface[Service: the Router's interfaces.<br/>Check the caller's secret,<br/>then pass it on]
+    ctl[Service: the harness<br/>session controller.<br/>Starts and ends sessions]
+    keep[(Store: metadata row in<br/>provider-operations.sqlite;<br/>sealed secrets ONLY in<br/>credentials.sqlite per D110)]
+  end
+  subgraph wire[The Mac's one authenticated link]
+    types[Crate: fleet-identity-protocol.<br/>Types only: create, bind, end,<br/>reconcile, ended hint]
+  end
+  subgraph org[Process: central's organization object]
+    admit[Service: admission.<br/>Is this request from<br/>a live session?]
+    svc[Service: the actor identity service]
+    sm[State machine: the only writer<br/>of a session's state]
+    repo[Repository: checked SQL on a<br/>transaction supplied by the host]
+    db[(Store: actor_* tables)]
+  end
+  interface -- a session's request,<br/>with its secret --> admit
+  ctl -- create, bind, end,<br/>reconcile --> types
+  types --> svc
+  admit --> svc
+  svc --> sm
+  sm --> repo
+  repo --> db
+  svc -- the secret at creation;<br/>ended hints --> ctl
+  ctl --> keep
+  interface --> keep
+  class admit,svc,sm,repo,db slot1
+  class ctl,interface,keep slot2
+  class types slot3
+</script></ex-mermaid>
+<p>"A transaction supplied by the host" means: central runs on two hosts, a Tokio process and a Cloudflare Durable Object; each opens the database transaction and hands it to the service, and holds no session logic itself. The crate for that hand-over exists (<code>fleet-lent-transaction</code>, in pull request 335).</p>
+<p><strong>Each part, its job, and its owner</strong></p>
+<table>
+  <thead><tr><th>Part</th><th>Kind</th><th>Its one job</th><th>Owner</th></tr></thead>
+  <tbody>
+    <tr id="part-crate"><td>The actor identity crate (name and home are <a href="index.html#Q5">Q5</a>)</td><td>Crate</td><td>The one owner of the <code>actor_*</code> tables: the service, the session state machine, the repository. Names no host</td><td>Central Lead</td></tr>
+    <tr id="part-service"><td>The actor identity service</td><td>Service, in the organization object</td><td>Takes a typed request, runs the state machine inside one transaction, returns a typed reply. Also answers "who is this actor" for every other feature</td><td>Central Lead</td></tr>
+    <tr id="part-machine"><td>The session state machine</td><td>Reducer, built on the <code>state-machine-core</code> library, living in that crate</td><td>Decides every state change. Nothing else writes a session's state, address, secret check value or settlement</td><td>Central Lead</td></tr>
+    <tr id="part-repo"><td>The repository</td><td>Checked SQL in that crate</td><td>Every statement on <code>actor_*</code>, compile-time checked, with private typed rows that refuse a stored value they do not recognise</td><td>Central Lead</td></tr>
+    <tr id="part-schema"><td>The migration</td><td>In <code>fleet-storage-schema</code>, the one owner of central's schema</td><td>Creates the tables and indexes</td><td>Central Lead</td></tr>
+    <tr id="part-types"><td>Request, reply and hint types</td><td>In <code>fleet-identity-protocol</code>, a crate of types on main</td><td>The shapes both sides compile against. They replace the unrouted <code>RegisterFleetSession</code> and <code>EndFleetSession</code> that crate holds today. Central's half is built on central's existing identifier pair (<a href="#cut">the cut</a>); the one set both sides share comes with <a href="../2026-11-mac-side/decision-session-name.html">what names a session</a>, and the Mac adapts at its edge until then</td><td>Central Lead, with the Mac Lead</td></tr>
+    <tr id="part-enroll"><td>Machine and enrollment</td><td>Machine login, today in <code>collaboration-central-core</code></td><td>Says which enrollment of a machine is current and, for one that ended, the ordered time it ended. The actor identity service asks it through one typed read in the same transaction. Machine login also owns one read-only view, of enrollments that have ended and when; the actor identity crate reads that view and never machine login's tables, the way the engine reads sign-in's provisioned state on main</td><td>Central Lead (sign-in owns issuing)</td></tr>
+    <tr id="part-engine"><td>The alarm</td><td><code>fleet-engine</code>, as on main</td><td>Historical pre-D57/pre-D111 note: reservations are removed under <code>D57</code>, and under <code>initiative/D111</code> ending an enrollment fences the old host attachment immediately without settling portable <code>central_session_id</code> rows (so no enrollment-end mass-kill sweep runs against portable sessions).</td><td>Central Lead</td></tr>
+    <tr id="part-hosts"><td>The two central hosts</td><td>Tokio and Cloudflare</td><td>Supply their transaction; hold no session logic</td><td>Central Lead</td></tr>
+    <tr id="part-controller"><td>The harness session controller</td><td>Service in the Mac's Router</td><td>Runs the start as stages of its existing create operation record; reports the harness's id and the end; reconciles</td><td>Mac Lead</td></tr>
+    <tr id="part-doors"><td>The Router's interfaces</td><td>Service in the Mac's Router</td><td>Check a caller's secret against the Router's own copy, then pass on what the caller presented</td><td>Mac Lead</td></tr>
+  </tbody>
+</table>
+<p><strong>One owner for the actor tables.</strong> On main three places write them: a person or session is recorded on first use, a session is recorded when it is named as a role holder or lead, and the notice cadence is updated through a planner in <code>fleet-workspace-access</code> (helper's report from main, 21 November). In this design every read and write of <code>actor_*</code> goes through the one repository. The record-on-first-use and record-on-being-named writes for sessions are removed; a person is still recorded at first sign-in, by this service; the cadence update becomes one of its operations; mail's look-up of a sender for display and the look-up of old authors read through it. The crate design of 17 November gives these tables to <code>fleet-workspace-access</code> and says it stays their only planner. Whether sessions join that crate or the tables move to their own is <a href="index.html#Q5">Q5</a>.</p>
+
+<h2 id="tables">What is stored in central</h2>
+<p>All of it is in central's organization store, one per organization.</p>
+<ex-mermaid id="tables-picture" label="PROPOSED. The actor tables, with every column. A column marked 'unset' holds SQL NULL until it has a value, never an empty text"><script type="text/plain">
+erDiagram
+  actor_identities ||--o| actor_sessions : "a session is an actor"
+  actor_identities ||--o| actor_persons : "a person is an actor"
+  actor_sessions ||--o| actor_delegates : "may be a delegate"
+  actor_identities |o--o{ actor_sessions : "created"
+  actor_identities ||--o{ actor_delegates : "is parent of"
+  actor_identities {
+    text actor_identity_id PK
+    text identity_kind
+    text notice_cadence
+    text created_at
+    text updated_at
+  }
+  actor_sessions {
+    text actor_identity_id PK
+    text machine_id
+    text session_id "unset until bound"
+    text enrollment_id
+    text create_operation_id
+    text create_request_digest
+    integer create_attempt
+    text provider
+    text session_kind
+    text creator_kind
+    text creator_actor_id "unset for the operator"
+    text secret_check_value
+    text state
+    text reserved_until
+    text bound_at "unset until bound"
+    text settled_cause "unset until final"
+    text settled_fact_at "unset until final"
+    text created_at
+    text updated_at
+  }
+  actor_persons {
+    text actor_identity_id PK
+    text person_id
+  }
+  actor_delegates {
+    text actor_identity_id PK
+    text parent_actor_id
+  }
+</script></ex-mermaid>
+<ex-markdown id="tables-table" label="Each table, what it holds, and what binds to it from the specification"><script type="text/markdown">
+| Table | Holds | Binds | Notes |
+| --- | --- | --- | --- |
+| `actor_identities` | One row per actor: its id (our UUIDv7), its kind, its notice cadence, row times | E1 | The JSON `identity` column of main is gone (L1, A2). Which kinds exist is checked in Rust, not by a database constraint, so a further kind later needs no rebuild |
+| `actor_sessions` (renamed `actor_machine_sessions` in mig 0017; portable attachment in mig 0027 per `D111`) | Keyed by stable `central_session_id` (UUIDv7) separated from mutable current host attachment (`current_machine_id`, `current_enrollment_id`, `current_agent_session_id`, `attachment_generation`). Holds `workspace_id`, agent program, kind, creator, one-way `secret_hash`, `secret_binding_state` (`Unconfirmed` \| `Confirmed`), and explicit `Ended` settlement columns (`settled_cause`, `settled_at`). Reservations are removed under `D57`; Owner-authorized `AuthorizeSessionReattachmentRpc` + `ReattachSessionRpc` rotates `secret_hash` and updates current host attachment (`initiative/D111`) | E2, E3, E4, E6 | Historical pre-D57/pre-D111 ER columns above are superseded by migrations `0017`, `0025`, and `0027` (`R47`) |
+| `actor_persons` | One row per person actor: the person's id, unique | E1 | Replaces reading a person out of the JSON text |
+| `actor_delegates` | One row per delegate, keyed by the delegate's session: its parent's actor id | E5 | Only delegates have a row. The approver is not stored until it is defined (A7) |
+</script></ex-markdown>
+<p><strong>Plain defaults a builder should not have to invent.</strong> Every time is text in central's existing fixed-width form (UTC, to the millisecond), so that comparing text compares time. A secret is 32 random bytes, sent as URL-safe text; central stores its SHA-256 and compares in constant time. The digest of a create is the SHA-256 of central's existing canonical JSON form of its creator kind, creator's actor id, kind, agent program and parent. An attempt number is 1 or more. The kind is one of two, ordinary or delegate, and a create has a parent exactly when it is a delegate; the agent program is one of the closed set central already has; a typed row refuses anything else. A new actor's notice cadence is main's default. A column with no value yet holds SQL NULL: the session id until bound, the bound time until bound, the creator's actor id for the operator, and the settlement columns until final.</p>
+<p><strong>The actor row and the session row are written together when central reserves</strong>, as measured. A row that has no session id yet is turned into "no public actor" by the repository's typed row: the session kind of actor can be built only from a row that has an address. That one rule is what makes R16 hold for every reader, and a reference by address cannot reach an unbound row at all.</p>
+<p><strong>Central's clock (refined by <code>D57</code> &amp; <code>initiative/D111</code>).</strong> Under <code>D57</code> there are no expiring reservations, and under <code>initiative/D111</code> enrollment loss fences the old host attachment without settling portable <code>central_session_id</code>; only explicit permanent end or owner revocation settles a session to <code>Ended</code>, and every final answer is stored before anyone sees it so a restarted clock never changes a settled answer.</p>
+<aside class="design-item" data-design-item="decision" data-authority="author" data-reads="L5">
+  <p><strong>D11.</strong> The tables share the prefix <code>actor_</code>. That is mine, after your question of 20 November: "access_actor_identities probablly rename the prefix?". These pages also draw a session's row as keyed by its actor's id, so that a session has one id in central. That is a proposal and not a decision: the stored key was kept as yours on the decisions page of 19 November, and it is put to you as <a href="index.html#Q7">Q7</a>. Until you answer, no schema is fixed.</p>
+  <p>Depends on it: <a href="#tables">the tables</a>.</p>
+
+<p data-design-record="D11"></p>
+</aside>
+
+<h3 id="indexes">The indexes</h3>
+<ex-markdown id="indexes-table" label="Each index and the question it answers"><script type="text/markdown">
+| Index | Answers |
+| --- | --- |
+| Unique on machine id and create operation id | Recognise a create that was asked before |
+| Unique on machine id and session id | Find a session by its address; admit a request or a message |
+| Machine, bound time, actor id; bound rows only | A machine's sessions, last 30 days or all, a page at a time |
+| Bound time, actor id; bound rows only | The organization's sessions, the same |
+| Enrollment and actor id; Reserved and Active rows only | The unsettled sessions of one enrollment, to write them down as settled after it ends, without reading the same machine's sessions under a later enrollment |
+| Reservation time and actor id; Reserved rows only | Reservations past their time |
+</script></ex-markdown>
+
+<h3 id="budgets">What each query may read</h3>
+<p>A stored row read is what central is billed for on Cloudflare and what makes a query slow anywhere. Each query has its own ceiling, checked by a permanent test on both hosts. "Measured" is a helper's measurement of 21 November on scratch tables holding 10,000 actors on the local Workers runtime, not on the product (<code>tmp/2026-11-19-unravel/reports/session-address-evidence.md</code> in the central Lead's worktree, section "Read benchmark"). The list was measured with the address, machine and agent program as its columns; the parent, the kind and the state as read are not in that measurement, so the list's ceiling is provisional until the real query is measured in the first pull request.</p>
+<table>
+  <thead><tr><th>Query</th><th>Rows returned</th><th>Rows read, measured</th><th>Without the index</th><th>Ceiling</th></tr></thead>
+  <tbody>
+    <tr id="budget-find"><td>Find by address: found, missing</td><td>1, 0</td><td>1, 0</td><td>The same</td><td>2, 1</td></tr>
+    <tr id="budget-admit"><td>Admit a request or a message: live, ended, missing</td><td>1, 0, 0</td><td>4, 2, 0</td><td>The same</td><td>5, 3, 1</td></tr>
+    <tr id="budget-list-machine"><td>A machine's list, by bound time: first page, next page</td><td>25, 5</td><td>25, 7</td><td>1,026</td><td>Not set yet: the measured query had no parent, kind or state as read. Set from the real query in the first pull request</td></tr>
+    <tr id="budget-list-org"><td>The organization's list, by bound time: first page, next page</td><td>25, 25</td><td>25, 26</td><td>5,060</td><td>Not set yet: the measured query had no parent, kind or state as read. Set from the real query in the first pull request</td></tr>
+    <tr id="budget-revoke"><td>An ended enrollment's unsettled sessions</td><td>20</td><td>21, measured with the machine leading the index; to be measured again with the enrollment leading it</td><td>1,021</td><td>Returned + 2, provisional, plus one look-up in machine login's view per enrollment met</td></tr>
+    <tr id="budget-expiry"><td>Reservations past their time: some, none</td><td>6, 0</td><td>7, 1</td><td>5,006</td><td>Returned + 2</td></tr>
+    <tr id="budget-reconcile"><td>Reconcile a list of ids</td><td>One per id asked</td><td>Not measured; one row by its key per id, plus the enrollment read</td><td>Not applicable</td><td>Two per id asked, provisional</td></tr>
+  </tbody>
+</table>
+
+<h2 id="effective">A session's state is worked out, then written down</h2>
+<p>A stored state alone can be stale: a reservation's time can pass, or its machine's enrollment can end, before anything has touched the row. So one pure function gives the state everyone uses, from the stored row and two stored times: the reservation's time T, and the time E at which the row's enrollment ended, if it has. Only a revoke or a replacement ends an enrollment; a machine's token running out, or its link dropping, does not.</p>
+<ex-markdown id="effective-table" label="The state a session reads as"><script type="text/markdown">
+| Stored state | Reads as |
+| --- | --- |
+| Abandoned or Ended | Itself, with the cause and fact time already stored. Nothing later changes it |
+| Reserved | Abandoned, cause machine revoked, at E: when the enrollment ended strictly before the reservation's time. Otherwise Abandoned, cause time ran out, at T: once the enrollment has ended at or after T, which needs no clock, or once central's clock is at or past T. Otherwise Reserved. If the two times are equal, the reservation's time wins |
+| Active | Ended, cause machine revoked, at E, once its enrollment has ended; otherwise Active. The reservation's time means nothing once a session is bound |
+</script></ex-markdown>
+<p>Admission, every look-up, the list and the state machine all call this function.</p>
+<p><strong>No answer shows a settlement that is not stored.</strong> When a request is about to answer with a session's final state, cause and time, and the row is stored otherwise, central writes the three down in that request's transaction, before the answer leaves. That holds for a create, a bind, an end, your revoke of a session, and for Reconcile too, which for that one case is not read-only. What is written is the cause and the time of the fact, never the time of the write, and once stored nothing changes it. Put as a partition, so nobody has to judge which side an answer is on: every answer that shows a session's state, cause and time (a create answered Settled, a bind answered with the settlement, including a first bind after the time, an end or a revoke answered Already settled, a Reconcile answer of Abandoned or Ended) stores them first; every other answer (no secret, no such session, session ended, wrong secret, already bound to a different id, address taken, conflict, not yours to end, no such start, creator not allowed, parent not valid, another machine's row) writes nothing, and its validity is checked before any state is worked out. The alarm's two jobs write down the rows nobody has asked about, in bounded batches.</p>
+<p>Two kinds of answer need no write, because no clock is in them. A bound session reads Ended exactly when its enrollment's end is stored, so admission and the list, which show only bound sessions, give the same answer however often they are asked. And an answer that an enrollment has been revoked is a fact of the enrollment, already stored with it. Ending a machine's enrollment therefore stops its sessions in the same transaction as the revoke, before a single session row has changed.</p>
+<aside class="design-item" data-design-item="decision" data-authority="author">
+  <p><strong>D15.</strong> State is computed on read from two stored times, and a final answer is stored before it is shown. The third reviews showed that my "order number" for facts could not be built, because nothing commits when a deadline passes; the model then showed the simpler rule holds: compare the two times, and let the reservation's time win a tie. The fourth reviews showed that rule leaned on central's clock never going backwards, which the clock central reads on the Cloudflare host does not promise. The model's fourth round removed the need instead of adding a guard: with a restart to any earlier time allowed, 24,354 states and 119,803 final answers, no final answer ever changed once given.</p>
+  <p>What an earlier clock can still do: a reservation whose time had passed, and which nobody had been told was abandoned, reads Reserved again until the clock reaches its time, and a first bind with the right secret then succeeds. Nobody was told otherwise, so nothing is contradicted. The model treats each request as one step at central; that the product commits before it replies, on both hosts, is for the product's own tests (<a href="verification.html#V1">V1</a>).</p>
+  <p>Depends on it: <a href="specification.html#R7">R7</a>, <a href="specification.html#R13">R13</a>, <a href="#lifecycle">the lifecycle</a>.</p>
+
+<p data-design-record="D15"></p>
+</aside>
+
+<h2 id="lifecycle">Central's table</h2>
+<p>From the model. One reducer takes the session's state as it reads (above) and a request, and returns the reply and the writes; the service applies them in the one transaction. The machine's link is authenticated first: a frame from an enrollment that has ended is answered Revoked and nothing else happens. Every request then reaches only rows of the link's own machine: a row of another machine, bound or not, is treated exactly as "no record", so one Mac can neither change nor learn of another's sessions. A current link may ask about sessions of the same machine's earlier enrollment; they read as settled, since their enrollment has ended, which is also why no request is ever answered "wrong enrollment": a session whose enrollment is not the link's has, by that fact, already ended. <strong>The order of every request, which the table below assumes:</strong> first the caller is authenticated, on every send and every repeat: a create asked by a session carries that session's secret each time, and one whose session has ended or whose secret is wrong is refused before any kept result is shown or any secret replaced. Then the operation id is looked at (a repeat or a conflict). Only a new start goes on to the policy check, whether this creator may create and whether a delegate's parent is valid; a repeat of an admitted start is not asked that again. A create whose operation id central has seen for that machine with different contents is a conflict in every state, and a conflict changes nothing: the record that already holds that operation id belongs to the start that made it. An end that names the operation id, which a Router uses only when it never learned central's id, also carries the create's contents; it can settle only a Reserved record with the same contents. Against different contents, or a record that is already Active, it answers "not yours to end" and changes nothing. An Active session is ended by central's id.</p>
+<p><strong>Three kinds of answer, kept apart.</strong> <em>Revoked</em> is said only of the link's own authority, when the enrollment it was opened under has ended; it says nothing about any row. <em>A settlement</em> is a row's final state, cause and time: it is stored before it is given (<a href="#effective">above</a>), and a stored one wins over anything worked out later, so a revoke whose time is set earlier than an expiry already given cannot replace it. A first bind that arrives at or after the reservation's time gets a settlement, the Abandoned row below, even where these pages call that bind "refused as expired". <em>A refusal</em> (no secret, wrong secret, already bound to a different id, address taken, a conflict, not yours to end, no such start, another machine's row) changes nothing in any row.</p>
+<p><strong>The state as read, the request, and what central does and answers</strong></p>
+<table>
+  <thead><tr><th>Reads as</th><th>Create, same contents</th><th>Bind</th><th>End, by central's id or the operation id</th><th>Reconcile, by id</th><th>A request in the session's name</th><th>You revoke this session</th></tr></thead>
+  <tbody>
+    <tr id="life-none"><td>No record</td><td>Admit on the current enrollment (the creator is allowed; a delegate's parent is valid). Insert <strong>Reserved</strong> with central's id, the fixed time and the attempt as the secret's generation. Answer: Reserved, with id, secret and time</td><td>No such start</td><td>No such start</td><td>Missing</td><td>Refused: no such session</td><td>No such start</td></tr>
+    <tr id="life-reserved"><td>Reserved</td><td>A higher attempt replaces the secret and leaves the time alone. Answer: Reserved, same id and time, new secret. An equal or lower attempt changes nothing. Answer: Superseded</td><td>Checked in this order: the secret is the current one (else: wrong secret); the address is free (else: address taken, and the row stays Reserved). Then store <strong>Active</strong> and the harness's id. Answer: Active, with the address</td><td>By central's id, or by the operation id with the same contents: store <strong>Abandoned</strong> (given up). Answer: the settlement. By the operation id with other contents: not yours to end</td><td>Reserved</td><td>Refused: no such session (it has no address)</td><td>Store <strong>Abandoned</strong> (revoked). Send a hint, which may be lost</td></tr>
+    <tr id="life-active"><td>Active</td><td>Answer: Active, with id and address. No secret</td><td>Checked in this order: the secret is the current one (else: wrong secret); the harness id is the one bound (else: already bound to a different id). Answer: Active again, with the address, however long after the reservation's time</td><td>By central's id: store <strong>Ended</strong> with the cause given. Answer: the settlement. By the operation id: not yours to end</td><td>Active</td><td>Admitted only for its own address, with its current secret</td><td>Store <strong>Ended</strong> (revoked). Send a hint, which may be lost</td></tr>
+    <tr id="life-abandoned"><td>Abandoned</td><td>Answer: settled, with state, cause and time</td><td>Answer: its settlement (expired, or the cause it was abandoned for)</td><td>By central's id, or by the operation id with the same contents: already settled, with state, cause and time. By the operation id with other contents: not yours to end</td><td>Abandoned, with cause and time</td><td>Refused: no such session</td><td>Already settled, with state, cause and time</td></tr>
+    <tr id="life-ended"><td>Ended</td><td>Answer: settled, with state, cause and time</td><td>Answer: its settlement</td><td>The same as for Abandoned</td><td>Ended, with cause and time</td><td>Refused: session ended</td><td>Already settled, with state, cause and time</td></tr>
+  </tbody>
+</table>
+<p>Three callers are told apart by type. <strong>The machine</strong>, by its link: bind, end, reconcile, and what happened to a delivered message. <strong>A session</strong>, by its address and secret: every workspace, mail and status request an agent makes, and a create that a session asks for, which carries that session's secret on the first send and on every repeat. <strong>A person</strong>, by proof of sign-in: your revoke, which arrives through central's existing person admission. Bind is a machine's request that also carries the reservation's secret; that secret proves the bind belongs to the reply of the create, not that a session is calling.</p>
+<aside class="design-item" data-design-item="decision" data-authority="author">
+  <p><strong>D14.</strong> While a session is only Reserved, asking again for the same create with a higher attempt number returns the same session with a fresh secret. Central keeps only a check value and cannot send a secret twice. The attempt number is what the model added: without it, a delayed older create arriving after a newer one replaced the secret again and left the Router holding a dead one. The time does not move, so repeating cannot hold a reservation open.</p>
+  <p>Depends on it: <a href="specification.html#R3">R3</a>, <a href="#recovery">the Router's table</a>.</p>
+
+<p data-design-record="D14"></p>
+</aside>
+
+<h2 id="recovery">The Router's table</h2>
+<p>From the model, with the Mac Lead's eight points. A start is the stages of the Router's existing create operation record, not a second record. This is what central needs the Mac's half to do; how it is stored is the Mac Lead's.</p>
+<ex-mermaid id="create-flow" label="PROPOSED. Creating a session, with the one failure path that decides whether a second session can appear"><script type="text/plain">
+sequenceDiagram
+  participant W as Whoever asks
+  participant R as Router on the Mac
+  participant P as Agent program
+  participant C as Central
+  W->>R: start a session
+  R->>R: Asked: write down attempt 1
+  R->>C: create, attempt 1
+  Note over R,C: no answer: write down attempt 2, send again.<br/>Only the answer to the latest attempt is kept
+  C-->>R: reserved: central's id, the secret, the time
+  R->>R: ReservationSaved
+  R->>R: LaunchDispatched: write down the launch
+  R->>P: start a conversation
+  alt the answer never arrives and the agent program cannot be asked
+    R->>R: Ending
+    R->>C: end (given up), repeated until answered
+    R->>R: write down: a conversation may exist, never offered
+    R-->>W: the start failed
+  else the agent program answers
+    P-->>R: the harness's id
+    R->>R: Launched
+    R->>C: bind: central's id, the harness's id, the secret
+    C-->>R: active: the address
+    R->>R: Bound, then the one offer
+    R-->>W: started
+  end
+</script></ex-mermaid>
+<p><strong>Each stage, what can happen in it, and what the Router writes, does and tells the asker</strong></p>
+<table>
+  <thead><tr><th>Stage written down</th><th>What happens</th><th>What it writes</th><th>What it does</th><th>The asker is told</th></tr></thead>
+  <tbody>
+    <tr id="rec-asked-send"><td>Asked</td><td>It sends, or sends again</td><td>A higher attempt number and the fact that a create may now have been sent, before sending</td><td>Create with the same operation id and contents</td><td>Still starting</td></tr>
+    <tr id="rec-asked-reserved"><td>Asked</td><td>Reserved arrives for the latest attempt</td><td>Central's id, the secret and its generation, the row's enrollment; ReservationSaved</td><td>Nothing yet</td><td>Still starting</td></tr>
+    <tr id="rec-asked-other"><td>Asked</td><td>Superseded to the latest attempt sent, no answer, or no link</td><td>Keeps the operation; a higher attempt to try again, or Ending to give up</td><td>Tries again, or settles by the operation id</td><td>Still starting, or settling the failure; central being unreachable can be the reason given</td></tr>
+    <tr id="rec-asked-refused"><td>Asked</td><td>Refused: the creator is not allowed, or the parent is not valid</td><td>Closed, failed</td><td>Nothing. This request reserved nothing; if an earlier attempt of the same start was admitted, its reservation runs out by itself</td><td>The start failed, with central's reason</td></tr>
+    <tr id="rec-asked-surprise"><td>Asked</td><td>A conflict, or Active with no secret saved here: the operation id already belongs to another start (a different request under the same id, or an id used again after its finished record was deleted)</td><td>Closed, failed</td><td>Nothing, and above all no End: the record at central is not this start's to settle</td><td>The start failed: that operation id is already in use</td></tr>
+    <tr id="rec-asked-creator-gone"><td>Asked</td><td>The create was asked by a session, and central refuses that session itself: it has ended, or its secret is no longer right</td><td>Ending</td><td>End by the operation id with the create's contents, because an earlier attempt of this start may have been admitted while the creator was still live</td><td>The start failed, being settled</td></tr>
+    <tr id="rec-asked-stale"><td>Asked, or later</td><td>Any answer to a create attempt older than the latest sent, other than a settlement; any create answer other than a settlement that arrives after Asked; or any ordinary answer obtained by an earlier run or on an earlier connection</td><td>Nothing</td><td>Ignored. The one exception is the link being refused as revoked: that is about the enrollment, not about a run, and a later run may act on it</td><td>No change</td></tr>
+    <tr id="rec-reserved"><td>ReservationSaved</td><td>It goes on</td><td>The launch it is about to make; LaunchDispatched</td><td>Permission to make that one launch, for this run of the Router only</td><td>Still starting</td></tr>
+    <tr id="rec-dispatched-invoke"><td>LaunchDispatched</td><td>This run holds the permission for this written-down launch and has not used it; or an agent program that can be asked confirms that exact launch was never made</td><td>Nothing new</td><td>Asks the agent program for the conversation. A restart loses the permission, so a launch is not made twice blindly</td><td>Still starting</td></tr>
+    <tr id="rec-dispatched-answer"><td>LaunchDispatched</td><td>The agent program answers with the conversation, or one that can be asked finds it</td><td>The harness's id; Launched</td><td>Bind with the saved secret</td><td>Still starting</td></tr>
+    <tr id="rec-dispatched-unknown"><td>LaunchDispatched</td><td>It fails, or the Router cannot tell. Claude and Cursor can never be asked about a launch</td><td>Ending; then, if still unknown, "a conversation may exist, never offered"</td><td>End, repeated. Closes the conversation if it ever becomes nameable</td><td>The start failed, being settled</td></tr>
+    <tr id="rec-launched"><td>Launched, or Bound before the offer</td><td>Bind is needed, its answer was lost, or the Router restarted or reconnected before the offer</td><td>Nothing new</td><td>The same bind again on the current link</td><td>Still starting</td></tr>
+    <tr id="rec-bound"><td>Launched, or Bound before the offer</td><td>Active arrives for the saved secret, obtained by this run on this connection</td><td>Bound; from here central's id, the enrollment and the secret live on the session's own row</td><td>May make the one offer. A restart or reconnect takes that permission away until the bind is confirmed again</td><td>Still starting, until the offer is made</td></tr>
+    <tr id="rec-bind-refused"><td>Launched, or Bound before the offer</td><td>Bind is refused: wrong secret, already bound to a different id, or address taken. "No such start" needs no end sent, only the local cleanup. A bind answered with the session's settlement is the row <a href="#rec-settled-by-central">below</a>, not this one</td><td>Ending</td><td>End, repeated; closes that conversation</td><td>The start failed, being settled</td></tr>
+    <tr id="rec-offer"><td>Bound, before the offer</td><td>It has permission and has learned of no settlement</td><td>The first and only offer</td><td>Offers the conversation: it can now be listed, inspected by address and prompted</td><td>Started</td></tr>
+    <tr id="rec-after-offer"><td>Bound, after the offer</td><td>The caller ends it, or central settles it. Giving up the start is no longer possible</td><td>Ending, with the cause</td><td>End as needed; closes the conversation</td><td>The start's outcome stays "started"; the session's own state says it ended</td></tr>
+    <tr id="rec-settled-by-central"><td>Any stage not settled</td><td>An exact final answer from central for this session</td><td>The state, cause and time central gave; Ending, with central's settlement known</td><td>Stops serving it. Closes the conversation, confirms there is none, or writes down "may exist, never offered"</td><td>Settling, until the launch is accounted for</td></tr>
+    <tr id="rec-fenced"><td>Any stage not settled</td><td>The link refused as revoked, for the enrollment this session was created under</td><td>That the enrollment is ended; Ending. Anything exact already learned is kept. The refusal does not say how the session itself settled</td><td>The same</td><td>Settling, until the launch is accounted for</td></tr>
+    <tr id="rec-giveup-early"><td>Asked</td><td>The caller gives up before any create could have been sent</td><td>Closed, failed</td><td>Nothing</td><td>Failed</td></tr>
+    <tr id="rec-giveup"><td>Any stage before the offer</td><td>The caller gives up after a create may have been sent</td><td>Ending, first</td><td>End by central's id if known; otherwise by the operation id with the create's contents</td><td>The start failed, being settled</td></tr>
+    <tr id="rec-ending-retry"><td>Ending</td><td>End's answer is lost, or no link</td><td>Nothing new</td><td>End again, or learns the enrollment is revoked</td><td>Still settling</td></tr>
+    <tr id="rec-ending-late"><td>Ending</td><td>A create or bind answer that is not a settlement arrives, or the agent program answers the launch that was written down</td><td>The harness's id if it is now known; nothing for the start answers</td><td>Ignores the start answers. Closes the conversation that belongs to the written-down launch. Never binds it, never offers it</td><td>Still settling</td></tr>
+    <tr id="rec-ending-answered"><td>Ending</td><td>End is answered: settled, already settled, no such start (whichever way the session was named), or, for an end by operation id, not yours to end</td><td>The exact result if one came; otherwise that this start owes no further End</td><td>Closes the launch, confirms there is none, or writes down "may exist, never offered". After "no such start", a create that arrives late makes only a reservation, which runs out</td><td>Still settling, until the launch is accounted for</td></tr>
+    <tr id="rec-closed"><td>Ending</td><td>Central has answered, or the enrollment is known to have ended (the link was refused as revoked; if the Mac is never enrolled again there will be no other answer), and the launch is closed, absent, written down as "may exist, never offered", or was already offered and its agent program refuses to close it, in which case it is no longer served</td><td>Closed. The start's outcome is "failed" if it was never offered and stays "started" if it was; the session's state is ended. An offered conversation whose agent program refuses to close it is no longer served and is noted as such</td><td>Nothing more for this start</td><td>Failed, or ended</td></tr>
+    <tr id="rec-late"><td>Closed</td><td>A create or bind answer arrives late; or the agent program gives an answer that can be tied to the exact launch written down</td><td>Nothing for start answers; the clean-up note when that exact conversation is closed</td><td>Closes that conversation only. An answer that cannot be tied to the launch does nothing. Nothing here can offer</td><td>The stored outcome again</td></tr>
+    <tr id="rec-restart"><td>Any</td><td>The Router restarts, or the link reconnects</td><td>Keeps the start and everything final it has learned</td><td>Drops answers meant for the earlier run or connection. Reconciles, resumes the operation, and confirms the bind again before any first offer</td><td>The stored outcome, or still starting</td></tr>
+    <tr id="rec-reconcile"><td>Any</td><td>A hint arrives, the link reconnects, or a reconcile is due</td><td>Only a settlement, which is kept for good. A "reserved" or "live" answer is not written over anything: it can be older than what the Router already knows from a bind. "Missing" for a session the Router holds as bound means central has no record of it: the Router stops serving it and treats it as ended by central, with nothing owed to central</td><td>Asks about every id of its own it has not seen settled, including binds in flight and sessions of earlier enrollments. A "live" or "reserved" answer never permits an offer and never moves a start that is in flight; only a settlement does</td><td>What the Router shows can lag central; an exact answer is asked of central</td></tr>
+    <tr id="rec-repeat"><td>Any</td><td>The caller repeats the same create</td><td>Nothing new</td><td>Resumes if still in flight. A finished start cannot launch or offer again</td><td>The start's stored outcome: still starting, started, or failed</td></tr>
+  </tbody>
+</table>
+<aside class="design-item" data-design-item="assumption" data-authority="unknown">
+  <p><strong>A21.</strong> Claude and Cursor are driven through a protocol whose create has no key the Router could use to ask later whether a launch happened (read in the pinned contracts by the Schema Lead, as the Mac Lead reports: none of the three lets the caller choose the conversation's id at creation). So when the answer to a launch is lost, a conversation may exist that the Router can neither close nor offer; the Router writes that down and never offers it. The model counted those states and they are real. Whether Codex can be asked afterwards, by listing its conversations, is not checked. A session id that the agent program repeats on one Mac is refused at bind and that conversation is closed; how often Cursor's ids could repeat is not known. A managed Codex session has no session row on main today, so the Mac's half is first proven with Claude or Cursor.</p>
+  <p>Depends on it: <a href="#recovery">this table</a>, <a href="specification.html#R3">R3</a>.</p>
+
+<p data-design-record="A21"></p>
+</aside>
+<aside class="design-item" data-design-item="assumption" data-authority="unknown">
+  <p><strong>A22.</strong> The Router needs nothing new stored to tell one of its runs from another. The model was run again with the identity the Router already makes new at each start, compared only for "is this the current run", and every property held over the same 90 million states. What must stay: an answer from central counts only if it was obtained by the current run on the current connection, and an agent program's direct answer only if obtained by the current run; the model shows that accepting an old bind answer as current is exactly what would let a session be offered after a restart without being confirmed. What this rests on: only one Router can be alive per folder at a time. Read in source by the Mac Lead on 21 November: starting takes an exclusive lock on a file in the folder and a second start is refused; replacing the running Router hands the held lock to the new program, so it is never released in between. Its limits: it is a lock on the local file system, so a folder on a network volume is not covered, and it stops a second Router, not another program opening the stored files directly. Requests a dead run already sent can still arrive at central; central's table handles them.</p>
+  <p>Depends on it: <a href="#recovery">this table</a>.</p>
+
+<p data-design-record="A22"></p>
+</aside>
+
+<h2 id="seam">What crosses between a Mac and central</h2>
+<p>This is the seam the Mac Lead builds its half against. Create, bind, end and reconcile are single calls with one reply each. The ended hint is one item on the stream central already sends the Router.</p>
+<ex-markdown id="seam-shapes" label="1. The shapes that cross. Names are proposals; the types live in fleet-identity-protocol"><script type="text/markdown">
+| Request, Mac to central | Carries | Replies |
+| --- | --- | --- |
+| Create a session | The Router's operation id for this start; an attempt number that only grows; who is creating it: a session, in which case this is that session's request and carries its address and secret on every send, or the Router's operator, in which case it is the machine's own request; the agent program; the kind; for a delegate, its parent, which must be the session asking | Reserved (central's id, the secret, the time); Superseded; Active (id and address, no secret); Settled (state, cause, time); Refused (creator not allowed; parent not valid); Conflict (the same operation id with different contents). When a session asks, the four refusals of any session request come first, before the operation id is looked at: no secret, no such session, session ended, wrong secret |
+| Bind a session | Central's id; the harness's session id; the secret | Active (the address); Wrong secret; Already bound to a different id; Address taken; its settlement; No such start |
+| End a session | Central's id; or, when the Router never learned it, the operation id with the create's contents; the cause, which from a Router is one of two: ended for good, or given up. The other causes (revoked, machine revoked, time ran out) are central's own and a Router cannot give them | The settlement; Already settled, with what it settled as; No such start; Not yours to end (by operation id only) |
+| Reconcile | A list of at most 100 of central's ids; a repeated id counts once | For each: missing, Reserved, Active, or its settlement with cause and time |
+
+| A request in a session's name | Carries, beside the request itself |
+| --- | --- |
+| Any workspace, mail or status request an agent makes, including a repeat and a question about an earlier request | The session's address and the secret the agent presented. Central refuses with: no secret; no such session; session ended; wrong secret |
+
+| From central to a Mac | Carries | When |
+| --- | --- | --- |
+| A hint that a session was settled | Central's id | You revoked a session. It may be lost; it only prompts a reconcile |
+| The link refused or closed as Revoked | Nothing more | The enrollment has ended. Every dial under it gets the same answer |
+</script></ex-markdown>
+<ex-markdown id="seam-mac-stores" label="2. What the Mac must keep, so that the rules hold. Each is new stored data on the Mac; the Mac Lead brings them to you as one decision with its half"><script type="text/markdown">
+| What | Where | Why |
+| --- | --- | --- |
+| The stage of a start, its highest attempt sent, the intent to end and central's answer to it, the clean-up result, the outcome reported, and the create's contents or a digest of them until the start is settled (central compares it when an end names the operation id) | On the create operation's record, which the Router already has. Each of these is a new saved fact: that record holds none of them today, the contents included (Mac Lead's read of main). They are one decision, the Mac Lead's "start record", which it brings to you | So a restart knows where it was (R3). Finished operation records are deleted two months after they finish (Mac Lead's read of main), so nothing a live session needs may stay only there |
+| Central's id for the session, the enrollment it was created under, and the generation of its secret | On the session's own row, from Bound on | They are needed for the session's whole life (R5, R15) |
+| The secret itself, in a form the Router can hand to the session's agent program again when it reopens | Where the Mac Lead decides | The agent presents it on every call (R5) |
+</script></ex-markdown>
+<ex-markdown id="seam-offline" label="3. What the Router can check with central unreachable"><script type="text/markdown">
+| Question | Answer |
+| --- | --- |
+| Is this caller the session it says it is? | Yes, without central. The Router holds each of its sessions' secrets; an interface compares what the caller presents with the Router's own copy |
+| Has central ended this session? | Not without central. The Router acts on what it last learned and reconciles when the link returns. A link refused as Revoked means all sessions of that enrollment have ended |
+| May a new session start? | No (R1) |
+| What may a session central already created do meanwhile? And a Router that has never enrolled with a central at all? | Decided by you on 21 November: nothing, in both cases (<a href="index.html#Q3">Q3</a>) |
+</script></ex-markdown>
+<ex-markdown id="seam-doors" label="4. What an interface answers. The Mac Lead designs the interfaces; these are the cases central needs them to tell apart"><script type="text/markdown">
+| The caller presents | The interface answers | Then |
+| --- | --- | --- |
+| A session's secret that matches one of this Router's offered sessions | Goes on | The request carries that session's address and the secret to central, which checks again |
+| A secret that matches none of this Router's sessions | "Secret rejected" | Nothing is attributed to any session |
+| The secret of a session the Router knows has ended | "Session ended" | Nothing is attributed |
+| No secret, on an interface agents use | "A session's secret is required" | Nothing happens before an approval (R9); until the Approvals design lands, the call is refused |
+| No secret, on your own socket | Yours: <a href="index.html#Q4">Q4</a> | A session's own shell can reach that socket as the same user of the Mac |
+</script></ex-markdown>
+<p><strong>The list and your revoke</strong> are two more operations of the service. Both are built and checked at the service in central's half, where nothing outside central calls them yet; they get their way in with the switch: the list as a request an agent's session makes, the revoke as one more owner request through sign-in. The list takes a scope (the organization, or one machine), a mode (the last 30 days, or all) and a page size of 25 unless asked, 100 at most; no other filter. Its first page fixes the moment the 30 days are counted back from, and every continuation carries the scope, the mode, that moment and the last session returned; a continuation used with a different scope or mode is refused. The revoke names a session by central's id, or by its address when it has one, inside the organization the person's request is for.</p>
+<p>A start that is not yet Bound is visible only to the caller that asked for it, by its operation id, as "starting". It is not listed, cannot be inspected by address and cannot be prompted. That is a change at the interface: today a session can be used as soon as the agent program has created it, and it adds one round trip to every start (Mac Lead's reading of main). The secret is presented on every interface call in one named carrier, a request header; how it reaches an agent program and a shell started inside a session is the Mac Lead's. The Mac's name for what happens to a session central settled is "Router close, cause central-ended".</p>
+
+<h2 id="admission">Admission: deciding whether a request or a message counts</h2>
+<ex-markdown id="admission-table" label="What is checked, in what order, before anything is written"><script type="text/markdown">
+| What arrives | Checked, in the organization's one transaction | If it fails |
+| --- | --- | --- |
+| A request in a session's name, including a repeat and a question about an earlier request | In this order: a secret is present; a bound session exists at that address on the link's machine; it reads Active (a session of an earlier enrollment does not); the secret is the current one. Only then is a kept answer to an earlier identical request returned, for the same session and the same contents, or the request run | Refused at the first failure with that step's reason (a reservation or another machine's session answers "no such session"); nothing is recorded under the session; no kept answer is returned |
+| A message addressed to a session | The session at that address reads Active on its machine's current enrollment | Refused before a message row exists: no such session, or session ended |
+| A new wake or schedule that targets a session | The same check as a message | The same refusals |
+| A Router's own request: a create for its operator, bind, end, reconcile, what happened to a delivered message | The link's machine and enrollment, as today; the row named is one of that machine's | As today; another machine's row is "no record" |
+</script></ex-markdown>
+<p>Because the check and the write share the organization's transaction, a send and an end are always in one order. A message accepted before an end is not touched by the end: the mail state machine stays the only writer of a message's state, and the message ends the way the message contract says, by the receiving Router refusing an offer for a session it has closed or by the time limit. In the first proof, before sessions exist, the receiving Router's refusal of an unknown session stands in for central's (messages D6): there an offer is saved first and then refused; here it is refused before it is saved. Where a request's effect lands in a workspace's own store, the admission above is the point of authority: a session ended after it was admitted does not undo a write already under way.</p>
+
+<h2 id="model-limits">What the model covers, and what it does not</h2>
+<ex-markdown id="model-limits-table" label="The executable model: tmp/2026-11-21-sessions-model in the central Lead's worktree, RESULTS.md. Its builder's run, read by me"><script type="text/markdown">
+| | |
+| --- | --- |
+| What was tried | One start with an agent program that can be asked about a launch, one with one that cannot, and two starts claiming the same id. Up to three create attempts, two Router restarts, a dropped link, a session revoke, a machine revoke, a replaced enrollment, and every message lost, repeated once, delayed or reordered with two in flight |
+| How much | 93,843,706 states in all in the model as it now stands, by exhaustive search, not sampling: 92,460,771 in the three main configurations to depth 18, 18 and 13, and the rest in smaller searches added after the third and fourth reviews for a conflicting create, a second machine, and central restarting with its clock at any earlier time (24,354 states to depth 12, with 119,803 final answers checked) |
+| What held | One record per admitted start. At most one offer, and only from a bind confirmed for the current secret. A secret that is not the current one never binds or admits, and none does once the row reads final. A Router run that is no longer current causes nothing. Nothing in the start ends a session once it was reported started. A conflicting or refused create changes no existing record. One machine can neither change nor see another's. A final state, cause and time, once given in any answer, is stored and never changes, with central's clock allowed to jump back at a restart. Every start can reach Bound or Closed. A failed start's record settles and its launch is closed or written down as possibly existing. After a quiet reconcile the Router's picture equals central's |
+| What does not hold, and why it is not promised | That the Router's picture equals central's at the moment an answer arrives. A revoke can land after central answered and before the answer is read. Central refuses at admission regardless |
+| Not covered | Two Macs working together: the second machine was searched only for what one Mac's requests can do to another's records, not for two Macs working together. Who may create is given to the model as an input, and a secret is a number in it, so it proves nothing about authentication itself. A real agent program's behaviour; a crash in the middle of one stored write; the secret's own cryptography; roles, delegates and messages; paging; central itself restarting, except for its clock; that the product stores before it answers, which the model takes as one step; depths beyond the bound |
+</script></ex-markdown>
+
+<h2 id="replaces">What this replaces on main</h2>
+<ex-markdown id="replaces-table" label="Today's behaviour and what takes its place. 'Helper's report' means a helper read main on 21 November and I have not re-read it"><script type="text/markdown">
+| On main today | Becomes | Label |
+| --- | --- | --- |
+| A workspace request records its calling session the first time it is seen (<code>workspace_request_gate.rs:64-115</code>, <code>workspace_actor_identity.rs:109-145</code>) | Admission of a session central created; anything else is refused | Read today, and helper's report |
+| A direct send records its sender, even when the send is then refused (<code>central_mail_requests.rs:36-74</code>) | The same admission | Helper's report |
+| Naming a session as a project lead or role holder creates its record, even on another machine (<code>workspace_rule_dispatch.rs:148-187</code>) | An exact look-up of a bound session; unknown is refused | Helper's report |
+| "Known session" for a direct send, a wake and a schedule (<code>central_timer_plans.rs:17</code>); for the first proof the direct send checks only the machine | One check for all three: an Active session at that address on its current enrollment | Helper's report; the first-proof rule was decided on 21 November |
+| The address held as JSON text in the <code>identity</code> column of <code>access_actor_identities</code> | Real columns on the session's row | Real columns: decided by you on 21 November. That the JSON copy is not kept as well is my reading (A2) |
+| A Router-component kind of actor in the type | Dropped. Nothing in central creates one | Helper's report |
+| <code>RegisterFleetSession</code> and <code>EndFleetSession</code> in <code>fleet-identity-protocol</code>, which nothing routes | Removed; the create, bind, end and reconcile shapes take their place there. Their start facts (who started it, isolation, launch context, machine environment) are the shape of "how it was started" when that part of U15 is built | Read today |
+| Three sets of identifier types (central's, and two on the Mac) | One set for both sides, by <a href="../2026-11-mac-side/decision-session-name.html">the decision on what names a session</a> | Helper's report; the decision is open |
+</script></ex-markdown>
+
+<h2 id="trace">Rules to where they are built and where they can be seen</h2>
+<p><strong>One row per rule</strong></p>
+<table>
+  <thead><tr><th>Rule</th><th>Needs</th><th>Things</th><th>Built in, and by whom</th><th>The failure it must survive</th><th>Where it can be observed</th></tr></thead>
+  <tbody>
+    <tr id="trace-R1"><td>R1 no session without central</td><td>U7, U8</td><td>E2</td><td>The harness session controller does not launch before ReservationSaved and never offers before Bound. Mac Lead</td><td>Central unreachable; a conversation that turns up late</td><td>On a Mac with the link down: the start's answer, whether the agent program was ever called, and the conversations offered</td></tr>
+    <tr id="trace-R2"><td>R2 reserve, then bind once</td><td>U1, U4, U5</td><td>E2, E3, E4</td><td>Central's table, rows Reserved and Active; the unique address. Central Lead</td><td>A wrong secret, another enrollment, a second id, a taken address</td><td>The service's replies and the stored row, on both hosts</td></tr>
+    <tr id="trace-R3"><td>R3 one start, one usable session</td><td>U5, U8</td><td>E2, E3</td><td>The unique operation id per machine, the digest and the attempt number in central; the stages of the Router's table. Central Lead and Mac Lead</td><td>A lost or late reply at each stage; a restart at each stage; an agent program that cannot be asked</td><td>Central's record, the Mac's conversations and the asker's answer, read together</td></tr>
+    <tr id="trace-R4"><td>R4 an address for ever</td><td>U1, U6, U12</td><td>E4</td><td>The unique address including ended rows; the repository has no statement that removes a bound row or clears an address. Central Lead</td><td>A second bind of an ended session's address</td><td>That bind's refusal; a look-up after the end; the repository's full statement list</td></tr>
+    <tr id="trace-R5"><td>R5 a session's only with its secret</td><td>U4</td><td>E3, E6</td><td>Admission in central (D10); the Router's interfaces. Central Lead and Mac Lead</td><td>An interface that forgets its check; a mixed-up session; a stolen machine token</td><td>Central's reply to each case of the rule, sent on a real link</td></tr>
+    <tr id="trace-R6"><td>R6 message only for a live session</td><td>U1</td><td>E2, E4, E6</td><td>The one admission check, used by direct send, wake and schedule. Central Lead</td><td>A send racing an end; a replaced enrollment</td><td>The sends of the rule and the stored messages, on both hosts</td></tr>
+    <tr id="trace-R7"><td>R7 ending is final, at once</td><td>U4, U12</td><td>E2, E6</td><td>The state-as-read function (D15); central's table. Central Lead</td><td>A read between a revoke and its batch; a revoke and an expiry at the same clock value; a Mac that is offline</td><td>Central's answers after each cause, with the alarm held back, in both orders</td></tr>
+    <tr id="trace-R8"><td>R8 list and cost</td><td>U2, U10, U11</td><td>E2, E4</td><td>The list statements and indexes. Central Lead</td><td>Many sessions bound at one instant; a very old population</td><td>Rows read per statement on both hosts against <a href="#budgets">the ceilings</a>; a full walk of the pages</td></tr>
+    <tr id="trace-R9"><td>R9 no secret, no sign-in</td><td>U14</td><td>E3</td><td>The Router's interfaces refuse; central has no caller kind for it. Mac Lead</td><td>A session's shell on your socket</td><td>Each interface with neither proof; the approved path is a named gap</td></tr>
+    <tr id="trace-R10"><td>R10 delegate with its parent</td><td>U13, U15</td><td>E5</td><td><code>actor_delegates</code>, written in the same transaction as the reservation; the creator columns. Central Lead</td><td>An ended parent; a parent in another organization</td><td>The stored rows; the refused creates</td></tr>
+    <tr id="trace-R11"><td>R11 no full access</td><td>U9</td><td>E3</td><td>The Router's interfaces and each agent program's start. Mac Lead</td><td>An approval mistaken for your sign-in</td><td>The three cases per agent program</td></tr>
+    <tr id="trace-R12"><td>R12 roles, and nothing lost</td><td>U3, U12</td><td>E1</td><td>The exact look-up that replaces record-on-being-named; the actor row is unchanged at an end. Central Lead</td><td>A role for an address central never bound</td><td>The grant and its refusal; an old post, a role, a work-log entry and a read mark after the end</td></tr>
+    <tr id="trace-R13"><td>R13 reservation abandoned</td><td>U8, U11</td><td>E2</td><td>The state-as-read function; the write-down before a bind; the alarm's batch. Central Lead</td><td>A bind at the exact time, before the alarm has run</td><td>Binding one tick before and at the time, with the alarm held back</td></tr>
+    <tr id="trace-R14"><td>R14 nothing crosses organizations</td><td>Silos</td><td>E2</td><td>One store per organization, chosen by the organization the link was admitted to; no request carries an organization. Central Lead</td><td>A request naming another organization's session</td><td>Two organizations: look-up, list, bind and end</td></tr>
+    <tr id="trace-R15"><td>R15 a Router catches up with central</td><td>U4</td><td>E2, E6</td><td>Reconcile; the hint; the Revoked refusal of the link. Central Lead; the Router's close, Mac Lead</td><td>A Mac offline during a revoke; a hint lost; an answer that is already stale when read</td><td>The three ways of the rule, on a real link, with a disconnect</td></tr>
+    <tr id="trace-R16"><td>R16 a reservation is nobody</td><td>U7, U12</td><td>E1, E2</td><td>The repository's typed row: no address, no public actor. Central Lead</td><td>A look-up by central's id through a generic actor read</td><td>Every reading path an agent has, for a Reserved and an Abandoned record</td></tr>
+  </tbody>
+</table>
+
+<h2 id="cut">The cut</h2>
+<p><strong>PROPOSED. Three pieces of work, in order, each its own deliverable</strong></p>
+<table>
+  <thead><tr><th>#</th><th>What</th><th>Who builds</th><th>What it waits for</th></tr></thead>
+  <tbody>
+    <tr id="cut-1"><td>DEL-01</td><td>The crate, the tables and indexes beside main's actor table, the state machine, the repository, the four requests and the hint on the link, on both hosts. Main's own requests and messages are admitted exactly as before. The four new requests work against the new tables, so the Mac's half can be built and proven against them while everything else still uses the old path</td><td>Central Lead's builder, in two pull requests: storage and lifecycle, then the link</td><td>Central's half of messages on main; machine login on main (for the typed Revoked refusal and the enrollment's end time); your answer to Q5, and separately your word on a session's row being keyed by its actor's id (D11), which the earlier decisions page kept as yours. The requests on the link use central's own identifier pair until the decision on what names a session gives both sides one set; the Mac adapts at its edge meanwhile. Before the switch only two kinds of creator exist: a session that central itself created through these new requests, and the Router's operator. A session known only to main's old actor table cannot ask for a create</td></tr>
+    <tr id="cut-2"><td>DEL-02</td><td>The Mac's half: the controller's stages, the Router keeping the secret, bind, end, reconcile; the interfaces check and pass on the secret. First proven with Claude or Cursor</td><td>Mac Lead</td><td>DEL-01; the Mac side's interface and the removal of its old interfaces; the decision on what names a session; your answer to Q4; Q3 is decided: one mode, nothing without central</td></tr>
+    <tr id="cut-3"><td>DEL-03</td><td>The switch: requests and messages need a live session; the first-proof rule and the three record-on-first-use paths go; main's old actor table goes; the stores start fresh</td><td>Central Lead's builder</td><td>DEL-01 and DEL-02 proven together on a pinned pair of builds; the first proof of a message between two Macs done on the transient rule; an answer to Q6</td></tr>
+  </tbody>
+</table>
+<aside class="design-item" data-design-item="decision" data-authority="author">
+  <p><strong>D18.</strong> The switch is its own deliverable and waits for the Mac's half. Until it, the new requests are live and the old admission is untouched, so a Mac can register sessions before anything depends on them.</p>
+  <p>Depends on it: <a href="#cut">the cut</a>, <a href="index.html#delivery">the deliverables</a>.</p>
+
+<p data-design-record="D18"></p>
+</aside>
+
+<h3 id="stores">Which stores start fresh</h3>
+<ex-markdown id="stores-table" label="At the switch. Posts and role holders in a workspace's store keep an actor's id as a plain value (L4), so central's store and the workspace stores are emptied together or not at all"><script type="text/markdown">
+| Where | What happens | On whose word |
+| --- | --- | --- |
+| Tests and local proofs | Each starts from empty stores, as now | Nothing to decide |
+| Development machines' debug central | Central's store and the workspace stores are emptied together | Mine |
+| Staging, both hosts | The same | Yours, 21 November: "yes deploy and do what ever you want for stagign" |
+| Production | Not touched by this design | Mine to leave alone: your standing rule keeps production on the released version until you say otherwise, and this design asks for nothing there |
+| A Mac's own record of its sessions | Not emptied. What happens to those sessions is <a href="index.html#Q6">Q6</a> | Open |
+</script></ex-markdown>
+<aside class="design-item" data-design-item="assumption" data-authority="unknown">
+  <p><strong>A12.</strong> Not verified: what the staging stores hold today. Before the switch empties staging, its contents are listed and the list is kept.</p>
+  <p>Depends on it: <a href="#stores">this table</a>.</p>
+
+<p data-design-record="A12"></p>
+</aside>
+
+<h2 id="open">Not designed here</h2>
+<ex-markdown id="open-table" label="Open in this page, and whose it is"><script type="text/markdown">
+| What | Whose |
+| --- | --- |
+| The approver of a session, and the approved path for a call without a secret (R9, A7) | Mine, with the Approvals design; a later deliverable |
+| Who may create a delegate, and whether a delegate may create anything | Not found in your record; it comes to you with the rest of the session tree |
+| How the secret reaches an agent program and a shell started inside a session; the header's name; how the Mac stores it | Mac Lead |
+| Which events on a Mac end a session for good, per agent program | Mac Lead |
+| The reservation's time (A9): ten minutes until measured | Mine |
+| The request that asks another Mac to start a session (U5) | Mine; a later deliverable |
+| The screen or command by which you revoke one session | Not designed |
+| Clearing Abandoned records | The clean-up work; not decided |
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

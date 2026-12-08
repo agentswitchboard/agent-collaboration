@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Track 2 — Timed Approval Grant Leases &amp; Connected Systems (Overview)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="overview.html">Approvals Overview</a> &middot; <a href="releases-and-milestones-review.html">Track 1 vs Track 2 Split (D43)</a> &middot; <a href="track-2-requirements-and-spec.html">Requirements &amp; Spec</a> &middot; <a href="track-2-program-and-verification.html">Program &amp; Verification Design</a></p>
+
+    <h1>Track 2 &mdash; Timed Approval Grant Leases &amp; Connected Systems</h1>
+    <p><ex-badge tone="planned">Post-M2 Standalone Design &middot; Revised After Sol Review Round 1</ex-badge> <ex-badge tone="done">Core Model Locked (approvals/D43)</ex-badge></p>
+    <p><strong>Plain-English Summary:</strong> Track 1 is the simple pipe that sends one waiting ask to either a Parent agent or a Human and delivers one answer back to the original holder. <strong>Track 2</strong> adds the smart policy layer on top: time-limited auto-approval grants (&ldquo;approve matching single-use asks for the next 30 minutes&rdquo;) whose <strong>authority lives in Central</strong>, whose <strong>armed monotonic countdown runs in the qualifying Router</strong> (backed by Central&rsquo;s hard fail-closed ceiling), whose <strong>auto-approve decision and audit log run in Central</strong>, and which connect cleanly with Switchboard&rsquo;s other systems (Tool Portal and Agent VMs) without ever relying on harness-native bypass flags.</p>
+
+    <ex-callout title="Locked Core Architecture (Owner Confirmed 2026-12-05 · approvals/D43)" tone="done" icon="shield-check" data-width="canvas">
+      <ol>
+        <li><strong>Child delegates ALWAYS go to Parent first:</strong> Because Switchboard allows strictly 1 layer of delegates (and in-harness subagents stay inside the harness), a Child Delegate&rsquo;s ask always hits its Parent session first &mdash; a Human timed lease never skips behind the Parent&rsquo;s back.</li>
+        <li><strong>Timed leases attach at the Parent / Top Session OR Workspace Root (Human gate):</strong> Zero child-tree inheritance. Leases evaluate strictly on a <em>new</em> entry into the Human gate (future gate entry only; never retroactively sweeping already-waiting asks), and always deliver the answer back to the <strong>original holder Router</strong>.</li>
+        <li><strong>Armed countdown + honest fail-closed ceiling, never from the harness:</strong> Central creates the grant in <code>PendingActivation</code> until the qualifying Router arms its monotonic countdown (never extending Central&rsquo;s hard wall-clock ceiling). Central commits one unambiguous single-use <code>allow_once</code> (<code>ThisRequest</code>) and records explicit <strong>Auto-approved by Lease</strong> (never faking a human click).</li>
+      </ol>
+    </ex-callout>
+
+    <h2 id="how-it-works">1. How Track 2 Works End-to-End</h2>
+    <ex-mermaid id="track2-e2e-flow" data-width="canvas" label="Track 2 end-to-end architecture: Portal standing block at ingress, Parent-first 1-layer routing, separate Parent/Holder Routers, armed Router countdown + Central hard ceiling, and single-use Track 1 Allow back to the original Holder"><script type="text/plain">
+flowchart LR
+  portal["Tool Portal Standing Policy\n(Evaluated BEFORE Central Raise)"] -->|"blocked"| blocked["Refused Immediately\n(Never enters Approvals)"]
+  portal -->|"allow_without_approval"| direct["Runs Without Approval"]
+  portal -->|"requires_approval\n(when Portal bridge ships)"| holder
+
+  subgraph holderMac["Holder Mac / VM (Where Tool Waits)"]
+    child["Child Delegate\n(1-layer max)"] -->|"1. Tool ask held on\nHolder Router"| holder["Holder Router\n(Owns one-time handover)"]
+  end
+
+  subgraph parentMac["Parent Mac / VM (Human-Gate Entrant)"]
+    parent["Parent / Top Session\n(Human-gate entrant)"]
+    timer["Armed Router Lease Timer\nMonotonic RuntimeClock\nFails closed on expire / retire"]
+  end
+
+  subgraph central["Switchboard Central (Policy + Audit Owner)"]
+    source["Human Issuer (/ws/web or /ws/cli)\nGrants / revokes timed lease\nStarts PendingActivation until armed"] -->|"ActivateApprovalLease\n(exact run + version)"| timer
+    timer -->|"ActivateAck / ExpireRpc\nor observed run retire"| engine
+    holder -->|"2a. Child Raise routes\nto Parent FIRST (Track 1)"| parent
+    parent -->|"2b. Ordinary Raise or Parent PassOn\nenters Human gate (new People edge)"| engine["Track 2 Auto-Approve Engine\n1. Track 1 admission, replay &amp; 256 cap first\n2. Exclude Question, UnprovenCall, non-ThisRequest\n3. Match armed TopSession &gt; WorkspaceRoot\n4. Check live run, hard ceiling &amp; pinned issuer standing"]
+    engine -->|"3a. Unique Allow+ThisRequest match:\nCommit DecidedBy::ApprovalLease"| track1["Track 1 DeliverEnding\n(To Original Holder Router)"]
+    engine -->|"3b. Eligible ask, no active lease match"| human["Human Inbox (/approvals &amp; CLI)"]
+  end
+
+  track1 -->|"Single allow_once to\nOriginal Holder (R7)"| holder
+
+  class blocked slot5
+  class direct,child slot1
+  class holder,parent,track1 slot6
+  class source,timer,engine,portal slot3
+  class human slot4
+    </script></ex-mermaid>
+
+    <h2 id="connected-systems">2. How Connected Systems Plug Into Track 2</h2>
+    <ex-grid cols="3" data-width="canvas">
+      <ex-card title="Switchboard Tool Portal" tone="note" icon="plug" tag="Standing Policy First">
+        <p>Tool Portal&rsquo;s standing policy runs <strong>before</strong> Central approvals: <code>blocked</code> refuses immediately and never raises an approval; <code>allow_without_approval</code> skips approvals cleanly. Portal <code>requires_approval</code> becomes eligible for Track 2 only once its verified signed invocation bridge is built (native provider offers never pretend to carry verified Portal classes).</p>
+      </ex-card>
+      <ex-card title="Agent VMs &amp; Cloud Machines" tone="note" icon="cloud" tag="Same Fail-Closed Rule">
+        <p>Agent VMs run the same Router link and approval custody contract. Observed run retirement immediately stops auto-approval for that run; silent VM pause or network partition is bounded fail-closed by Central&rsquo;s hard wall-clock ceiling (and optional freshness window per <code>T2-4</code>).</p>
+      </ex-card>
+      <ex-card title="Workspace Governance &amp; Joins" tone="risk" icon="lock" tag="Explicitly Excluded">
+        <p>Bilateral <code>workspace_collaborations</code>, <code>workspace_members</code>, <code>workspace_join_requests</code>, future <code>external_bot_workspace_grants</code>, and owner decisions (<code>R46</code>) stay in dedicated governance tables and are <strong>never</strong> eligible for Track 2 timed auto-approval leases.</p>
+      </ex-card>
+    </ex-grid>
+
+    <h2 id="open-choices">3. Five Owner Decisions Needed Before Track 2 Implementation Planning</h2>
+    <p>Track 2 design review continues cleanly while Track 1 ships. Before Track 2 implementation planning starts, five concrete policy tradeoffs need your pick (proposed options below &mdash; none preselected as decided):</p>
+
+    <ex-compare id="t2-open-choices" label="Five open Track 2 policy choices (Proposed — Not Yet Decided)" data-width="canvas">
+      <section id="t2-c1" label="T2-1 · Action Scope Granularity" icon="shield-check">
+        <section data-compare-row="question"><p><strong>Question</strong></p><p>When you grant a timed lease to a Top Session or Workspace Root, which single-use asks should it auto-approve?</p></section>
+        <section data-compare-row="recommended"><p><strong>Proposed Option A (Recommended)</strong></p><p><strong>All unambiguous <code>Allow Once</code> (<code>ThisRequest</code>) provider asks first:</strong> Cleanly avoids pretending raw harness labels are verified Portal action classes, while always excluding <code>ProviderQuestion</code>, <code>UnprovenCall</code>, <code>ThisTurn</code>, <code>ThisSession</code>, <code>KeptUntilChanged</code>, <code>NotVerified</code>, and ambiguous multi-Allow offers. Fine-grained classes layer on when the verified Portal bridge ships.</p></section>
+        <section data-compare-row="alternative"><p><strong>Option B (Wait for Verified Classes)</strong></p><p><strong>Require verified Tool Portal / harness action classes before shipping Track 2:</strong> Adds typed classes (<code>ReadAndEdit</code>, <code>LocalShellAndTests</code>, etc.), coupling Track 2&rsquo;s first ship to the Portal bridge.</p></section>
+        <section data-compare-row="tradeoff"><p><strong>Tradeoff</strong></p><p>Option A ships honestly without trusting unverified provider strings as policy classes; Option B gives tighter scoping at the cost of waiting for verified Portal/harness classes.</p></section>
+      </section>
+      <section id="t2-c2" label="T2-2 · Duration Presets &amp; Hard Ceiling" icon="clock">
+        <section data-compare-row="question"><p><strong>Question</strong></p><p>What is the maximum duration allowed for one timed lease?</p></section>
+        <section data-compare-row="recommended"><p><strong>Proposed Option A (Recommended)</strong></p><p><strong>Presets <code>15m / 30m / 1h / 4h</code>, hard cap <code>4h</code> (default <code>30m</code>):</strong> Matches active supervised coding blocks while capping unattended exposure; renew explicitly for longer runs.</p></section>
+        <section data-compare-row="alternative"><p><strong>Option B (Overnight)</strong></p><p><strong>Hard cap <code>12h</code> (adding <code>8h</code> overnight preset):</strong> Covers overnight autonomous runs without renewal, with wider exposure if a run goes off-rails.</p></section>
+        <section data-compare-row="tradeoff"><p><strong>Tradeoff</strong></p><p><code>4h</code> keeps blast radius tight; <code>12h</code> supports unattended overnight work without manual renewal.</p></section>
+      </section>
+      <section id="t2-c3" label="T2-3 · Router Restart &amp; Partition Freshness" icon="bell">
+        <section data-compare-row="question"><p><strong>Question</strong></p><p>If a Router restarts, disconnects, or an Agent VM silently pauses while a lease is active, how strict should Central be?</p></section>
+        <section data-compare-row="recommended"><p><strong>Proposed Option A (Recommended)</strong></p><p><strong>Fail-closed on observed run retirement + Central hard ceiling + active-link requirement:</strong> If the qualifying Router&rsquo;s link is offline or retired, Central does not auto-approve (asks wait for Human). Same-run reconnect before ceiling stays armed; a restarted Router run starts clean with zero active leases.</p></section>
+        <section data-compare-row="alternative"><p><strong>Option B (Re-arm Across Restart Until Ceiling)</strong></p><p><strong>Logical lease stays active until <code>hard_expires_at_ms</code>:</strong> Central arms a fresh per-run activation row on the new Router run with remaining duration (never extending the original ceiling) so brief restarts don&rsquo;t break a 30-minute lease.</p></section>
+        <section data-compare-row="tradeoff"><p><strong>Tradeoff</strong></p><p>Option A guarantees zero surprise auto-approvals after a crash/reboot; Option B avoids interrupting active work across brief restarts while still failing closed when offline.</p></section>
+      </section>
+      <section id="t2-c4" label="T2-4 · Multi-Machine WorkspaceRoot Timer Custody" icon="cloud">
+        <section data-compare-row="question"><p><strong>Question</strong></p><p>A <code>WorkspaceRoot</code> lease can cover a workspace with agents on both your Mac and an Agent VM. Which Router owns the countdown?</p></section>
+        <section data-compare-row="recommended"><p><strong>Proposed Option A (Recommended)</strong></p><p><strong>Logical WorkspaceRoot lease with per-run activation rows &amp; shared hard ceiling:</strong> Each live Router run allowed in that workspace arms its own <code>approval_lease_activations</code> countdown bounded by the single Central <code>hard_expires_at_ms</code>. Only asks whose Human-gate entrant&rsquo;s Router run is armed &amp; live auto-approve; retiring Mac A stops Mac A without breaking VM C.</p></section>
+        <section data-compare-row="alternative"><p><strong>Option B (Single Custodian Run)</strong></p><p><strong>Bind the WorkspaceRoot lease to one chosen Router run:</strong> Simpler (one timer), but retiring or pausing that one Mac stops auto-approval for every VM in the workspace.</p></section>
+        <section data-compare-row="tradeoff"><p><strong>Tradeoff</strong></p><p>Option A handles multi-machine workspaces cleanly without null-as-wildcard ambiguity; Option B is strictly single-custodian.</p></section>
+      </section>
+      <section id="t2-c5" label="T2-5 · Fallback When a TopSession Lease Ends Under an Active WorkspaceRoot Lease" icon="key">
+        <section data-compare-row="question"><p><strong>Question</strong></p><p>If a specific <code>TopSession</code> lease expires or is revoked while a broader <code>WorkspaceRoot</code> lease is still active, should the WorkspaceRoot lease take over?</p></section>
+        <section data-compare-row="recommended"><p><strong>Proposed Option A (Recommended)</strong></p><p><strong>Explicit revocation suppresses Root fallback for that session; natural expiry falls back to Root:</strong> Revoking a <code>TopSession</code> lease atomically records a session-scoped <code>RootFallbackSuppressed</code> fence (until session end or explicit new grant) so revoking a session never gets silently overridden by a Root lease, while natural expiry lets an active <code>WorkspaceRoot</code> lease match normally.</p></section>
+        <section data-compare-row="alternative"><p><strong>Option B (Pure Independent Match)</strong></p><p><strong>Any armed matching lease applies:</strong> Each lease is evaluated purely on its own state (TopSession preferred while armed; if expired, revoked, or pending, an armed WorkspaceRoot lease applies until revoked itself).</p></section>
+        <section data-compare-row="tradeoff"><p><strong>Tradeoff</strong></p><p>Option A eliminates the surprise of revoking a session lease only to see a Root lease keep auto-approving; Option B has the simplest independent rule table.</p></section>
+      </section>
+    </ex-compare>
+
+    <h2 id="read-next">4. Full Track 2 Design Documents</h2>
+    <ex-grid cols="2" data-width="canvas">
+      <ex-card title="Requirements &amp; Specification" tone="planned" icon="book-open">
+        <p>Authorized needs (<code>T2-N1..N4</code>), seven domain entities (<code>T2-E1..E7</code>), and ten observable rules (<code>T2-R1..R10</code>) covering Parent-first gating, gate-entrant vs holder separation, armed countdown + fail-closed ceiling, pinned issuer standing, overlap/selection rules, and honest <em>Auto-approved by Lease</em> audit attribution.</p>
+        <p><a href="track-2-requirements-and-spec.html">Open Requirements &amp; Specification &rarr;</a></p>
+      </ex-card>
+      <ex-card title="Program Design &amp; Verification Design" tone="planned" icon="stack">
+        <p>Exact Central tables (<code>approval_grant_leases</code> + <code>approval_lease_activations</code>), two-phase <code>approval-request-protocol</code> cutover, 24h replay contracts, bounded retirement, and falsifying verification checks (<code>T2-V1..V5</code>) with Hegel, Turmoil, and dual-host <code>SIGKILL</code> proof.</p>
+        <p><a href="track-2-program-and-verification.html">Open Program &amp; Verification Design &rarr;</a></p>
+      </ex-card>
+    </ex-grid>
+  </ex-document>
+</body>
+</html>

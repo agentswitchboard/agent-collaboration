@@ -1,0 +1,2466 @@
+{
+  "selected": 18,
+  "full": 7,
+  "actions": 7,
+  "alternative": 4,
+  "sampleCount": 1307,
+  "errors": [],
+  "loads": [
+    13.47705078125,
+    45.0908203125
+  ],
+  "details": [
+    {
+      "cell": "home-stock",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-stock-phone-short-Ik62tm",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449768751,
+        "ms": 461.318834,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 127779896,
+            "heapUsed": 40767787,
+            "external": 16113163,
+            "arrayBuffers": 166316
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 2000,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 ",
+          "produced": 72,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 153322624,
+            "heapUsed": 51372553,
+            "external": 15201505,
+            "arrayBuffers": 190660
+          },
+          "home": {
+            "id": 1,
+            "rows": 2000,
+            "delivered": 205204,
+            "requests": 10,
+            "completed": 10,
+            "finished": true,
+            "total": 2000
+          },
+          "label": "Round 7 fixture"
+        },
+        "stockLoadingMs": 26,
+        "progressMs": null,
+        "arrived": 35028,
+        "homeBeginAt": 8,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 205204,
+        "pageReads": 10,
+        "completedPages": 10,
+        "sampleCount": 144,
+        "shownLive": 140,
+        "maxHeap": 62469500,
+        "maxRSS": 167101568,
+        "progressSamples": 0,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": {
+          "at": 34965,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 140,
+        "shownLive": 140,
+        "maxVisible": 70,
+        "lastProduced": 70,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 41,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        13.77978515625,
+        12.30517578125,
+        15.13916015625
+      ],
+      "loadEnd": [
+        17.89453125,
+        13.6728515625,
+        15.51611328125
+      ]
+    },
+    {
+      "cell": "home-progress",
+      "profile": "good",
+      "shape": "short",
+      "path": "home-progress-good-short-xNtZDC",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449806624,
+        "ms": 367.27325,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 5865,
+        "rtt": 50
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 151585896,
+            "heapUsed": 40844712,
+            "external": 16108520,
+            "arrayBuffers": 168316
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 2000,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 ",
+          "produced": 14,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 146244736,
+            "heapUsed": 57400958,
+            "external": 19273806,
+            "arrayBuffers": 165404
+          },
+          "home": {
+            "id": 1,
+            "rows": 2000,
+            "delivered": 205204,
+            "requests": 10,
+            "completed": 10,
+            "finished": true,
+            "total": 2000
+          },
+          "label": "History ready"
+        },
+        "stockLoadingMs": 16,
+        "progressMs": 22,
+        "arrived": 6032,
+        "homeBeginAt": 10,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 205204,
+        "pageReads": 10,
+        "completedPages": 10,
+        "sampleCount": 28,
+        "shownLive": 24,
+        "maxHeap": 59171612,
+        "maxRSS": 149652608,
+        "progressSamples": 24,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": {
+          "at": 6012,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 24,
+        "shownLive": 24,
+        "maxVisible": 12,
+        "lastProduced": 12,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 24,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        17.89453125,
+        13.6728515625,
+        15.51611328125
+      ],
+      "loadEnd": [
+        19.26416015625,
+        14.02685546875,
+        15.6298828125
+      ]
+    },
+    {
+      "cell": "home-progress",
+      "profile": "good",
+      "shape": "large",
+      "path": "home-progress-good-large-v1Kp1m",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449853255,
+        "ms": 441.573583,
+        "sessionCount": 400,
+        "bodyBytes": 407374,
+        "olderPages": 2,
+        "olderReplyBytes": 432095,
+        "pageBytes": [
+          413641,
+          18454
+        ],
+        "homeMs": 5865,
+        "rtt": 50
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_0381",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 154764440,
+            "heapUsed": 36402225,
+            "external": 15127882,
+            "arrayBuffers": 212565
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 400,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 ",
+          "produced": 14,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 150520984,
+            "heapUsed": 50805784,
+            "external": 18845480,
+            "arrayBuffers": 170096
+          },
+          "home": {
+            "id": 1,
+            "rows": 400,
+            "delivered": 432095,
+            "requests": 2,
+            "completed": 2,
+            "finished": true,
+            "total": 400
+          },
+          "label": "History ready"
+        },
+        "stockLoadingMs": 40,
+        "progressMs": 46,
+        "arrived": 6055,
+        "homeBeginAt": 14,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 432095,
+        "pageReads": 2,
+        "completedPages": 2,
+        "sampleCount": 28,
+        "shownLive": 24,
+        "maxHeap": 50805784,
+        "maxRSS": 150520984,
+        "progressSamples": 24,
+        "progressMismatches": 0,
+        "byteProgressSamples": 0,
+        "byteProgressMismatches": 0,
+        "byteAheadSamples": 0,
+        "reducerFirstFullFrame": {
+          "at": 6014,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 24,
+        "shownLive": 24,
+        "maxVisible": 12,
+        "lastProduced": 12,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 24,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        22.55810546875,
+        15.33740234375,
+        16.0234375
+      ],
+      "loadEnd": [
+        25.52099609375,
+        16.240234375,
+        16.3369140625
+      ]
+    },
+    {
+      "cell": "home-progress",
+      "profile": "phone",
+      "shape": "large",
+      "path": "home-progress-phone-large-a5st1q",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449861373,
+        "ms": 319.110375,
+        "sessionCount": 400,
+        "bodyBytes": 407374,
+        "olderPages": 2,
+        "olderReplyBytes": 432095,
+        "pageBytes": [
+          413641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_0381",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 140035200,
+            "heapUsed": 40627425,
+            "external": 16289377,
+            "arrayBuffers": 169332
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 400,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 ",
+          "produced": 73,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 135120024,
+            "heapUsed": 42235098,
+            "external": 15514420,
+            "arrayBuffers": 223092
+          },
+          "home": {
+            "id": 1,
+            "rows": 400,
+            "delivered": 432095,
+            "requests": 2,
+            "completed": 2,
+            "finished": true,
+            "total": 400
+          },
+          "label": "History ready"
+        },
+        "stockLoadingMs": 31,
+        "progressMs": 43,
+        "arrived": 35802,
+        "homeBeginAt": 14,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 432095,
+        "pageReads": 2,
+        "completedPages": 2,
+        "sampleCount": 147,
+        "shownLive": 143,
+        "maxHeap": 48654794,
+        "maxRSS": 155731096,
+        "progressSamples": 143,
+        "progressMismatches": 0,
+        "byteProgressSamples": 0,
+        "byteProgressMismatches": 0,
+        "byteAheadSamples": 0,
+        "reducerFirstFullFrame": {
+          "at": 35642,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 143,
+        "shownLive": 143,
+        "maxVisible": 71,
+        "lastProduced": 71,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 43,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        25.52099609375,
+        16.240234375,
+        16.3369140625
+      ],
+      "loadEnd": [
+        38.41650390625,
+        20.56005859375,
+        17.90380859375
+      ]
+    },
+    {
+      "cell": "home-progress",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-progress-phone-short-3BZm3w",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449975887,
+        "ms": 355.476916,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 154502248,
+            "heapUsed": 40657023,
+            "external": 15933327,
+            "arrayBuffers": 168140
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 2000,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 ",
+          "produced": 73,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 141427840,
+            "heapUsed": 51521453,
+            "external": 15185364,
+            "arrayBuffers": 179180
+          },
+          "home": {
+            "id": 1,
+            "rows": 2000,
+            "delivered": 205204,
+            "requests": 10,
+            "completed": 10,
+            "finished": true,
+            "total": 2000
+          },
+          "label": "History ready"
+        },
+        "stockLoadingMs": 9,
+        "progressMs": 14,
+        "arrived": 35520,
+        "homeBeginAt": 7,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 205204,
+        "pageReads": 10,
+        "completedPages": 10,
+        "sampleCount": 146,
+        "shownLive": 142,
+        "maxHeap": 51521453,
+        "maxRSS": 150848640,
+        "progressSamples": 142,
+        "progressMismatches": 0,
+        "progressAheadSamples": 0,
+        "byteProgressSamples": 0,
+        "byteProgressMismatches": 0,
+        "byteAheadSamples": 0,
+        "reducerFirstFullFrame": {
+          "at": 35479,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 142,
+        "shownLive": 142,
+        "maxVisible": 71,
+        "lastProduced": 71,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 66,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        41.8779296875,
+        26.17041015625,
+        20.28076171875
+      ],
+      "loadEnd": [
+        41.31201171875,
+        28.37939453125,
+        21.40869140625
+      ]
+    },
+    {
+      "cell": "home-progress-bytes",
+      "profile": "phone",
+      "shape": "large",
+      "path": "home-progress-bytes-phone-large-sQOZYE",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449977817,
+        "ms": 2079.4025,
+        "sessionCount": 400,
+        "bodyBytes": 407374,
+        "olderPages": 2,
+        "olderReplyBytes": 432095,
+        "pageBytes": [
+          413641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_0381",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 152863920,
+            "heapUsed": 40554401,
+            "external": 16514225,
+            "arrayBuffers": 167964
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 400,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 ",
+          "produced": 73,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 128025776,
+            "heapUsed": 42264155,
+            "external": 15541443,
+            "arrayBuffers": 210484
+          },
+          "home": {
+            "id": 1,
+            "rows": 400,
+            "delivered": 432095,
+            "requests": 2,
+            "completed": 2,
+            "finished": true,
+            "total": 400
+          },
+          "label": "History ready"
+        },
+        "stockLoadingMs": 23,
+        "progressMs": 28,
+        "arrived": 35537,
+        "homeBeginAt": 6,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 432095,
+        "pageReads": 2,
+        "completedPages": 2,
+        "sampleCount": 146,
+        "shownLive": 142,
+        "maxHeap": 48104659,
+        "maxRSS": 130647240,
+        "progressSamples": 142,
+        "progressMismatches": 0,
+        "progressAheadSamples": 0,
+        "byteProgressSamples": 142,
+        "byteProgressMismatches": 3,
+        "byteAheadSamples": 0,
+        "reducerFirstFullFrame": {
+          "at": 35484,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 142,
+        "shownLive": 142,
+        "maxVisible": 71,
+        "lastProduced": 71,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 48,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [
+        {
+          "n": 30,
+          "elapsed": 7535,
+          "value": [
+            83615,
+            432095
+          ],
+          "expected": [
+            86148,
+            432095
+          ]
+        },
+        {
+          "n": 50,
+          "elapsed": 12532,
+          "value": [
+            146326,
+            432095
+          ],
+          "expected": [
+            149493,
+            432095
+          ]
+        },
+        {
+          "n": 110,
+          "elapsed": 27534,
+          "value": [
+            333826,
+            432095
+          ],
+          "expected": [
+            336993,
+            432095
+          ]
+        }
+      ],
+      "abortToStop": null,
+      "loadStart": [
+        45.0908203125,
+        27.09716796875,
+        20.64208984375
+      ],
+      "loadEnd": [
+        41.31201171875,
+        28.37939453125,
+        21.40869140625
+      ]
+    },
+    {
+      "cell": "home-stock",
+      "profile": "phone",
+      "shape": "large",
+      "path": "home-stock-phone-large-9dqLXH",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796450016477,
+        "ms": 354.814916,
+        "sessionCount": 400,
+        "bodyBytes": 407374,
+        "olderPages": 2,
+        "olderReplyBytes": 432095,
+        "pageBytes": [
+          413641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_0381",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 153453744,
+            "heapUsed": 39529082,
+            "external": 15834778,
+            "arrayBuffers": 191964
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 400,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 ",
+          "produced": 72,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 128418968,
+            "heapUsed": 54750001,
+            "external": 20815422,
+            "arrayBuffers": 216836
+          },
+          "home": {
+            "id": 1,
+            "rows": 400,
+            "delivered": 432095,
+            "requests": 2,
+            "completed": 2,
+            "finished": true,
+            "total": 400
+          },
+          "label": "Round 7 fixture"
+        },
+        "stockLoadingMs": 9,
+        "progressMs": null,
+        "arrived": 35260,
+        "homeBeginAt": 6,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 432095,
+        "pageReads": 2,
+        "completedPages": 2,
+        "sampleCount": 145,
+        "shownLive": 141,
+        "maxHeap": 54750001,
+        "maxRSS": 135595184,
+        "progressSamples": 0,
+        "progressMismatches": 0,
+        "progressAheadSamples": 0,
+        "byteProgressSamples": 0,
+        "byteProgressMismatches": 0,
+        "byteAheadSamples": 0,
+        "reducerFirstFullFrame": {
+          "at": 35083,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 141,
+        "shownLive": 141,
+        "maxVisible": 70,
+        "lastProduced": 70,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 38,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        41.31201171875,
+        28.37939453125,
+        21.40869140625
+      ],
+      "loadEnd": [
+        44.28955078125,
+        30.64990234375,
+        22.521484375
+      ]
+    },
+    {
+      "cell": "home-end",
+      "profile": "phone",
+      "shape": "large",
+      "path": "home-end-phone-large-9Wg7Po",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449769759,
+        "ms": 317.668,
+        "sessionCount": 400,
+        "bodyBytes": 407374,
+        "olderPages": 2,
+        "olderReplyBytes": 432095,
+        "pageBytes": [
+          413641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_0381",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 148849792,
+            "heapUsed": 39310719,
+            "external": 15660123,
+            "arrayBuffers": 194832
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_0381",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 ",
+          "produced": 7,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 130188416,
+            "heapUsed": 43335201,
+            "external": 17539081,
+            "arrayBuffers": 191620
+          },
+          "home": {
+            "id": 1,
+            "rows": 20,
+            "delivered": 21537,
+            "requests": 1,
+            "completed": 0,
+            "finished": false,
+            "total": 400,
+            "abortedAt": 1796449772545,
+            "bytesAtAbort": 21537
+          },
+          "label": "History fetch cancelled"
+        },
+        "stockLoadingMs": 11,
+        "progressMs": 16,
+        "arrived": null,
+        "homeBeginAt": 7,
+        "bytesAtAbort": 21537,
+        "bytesAfterStop": 21537,
+        "abortAt": 2033,
+        "completedBytes": null,
+        "pageReads": 1,
+        "completedPages": 0,
+        "action": {
+          "at": 1796449772540,
+          "elapsed": 2028,
+          "firstFeedback": 23,
+          "finishedAt": 1796449772564
+        },
+        "sampleCount": 14,
+        "shownLive": 14,
+        "maxHeap": 43335201,
+        "maxRSS": 141378688,
+        "progressSamples": 9,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": null
+      },
+      "visible": {
+        "pendingSamples": 9,
+        "shownLive": 9,
+        "maxVisible": 5,
+        "lastProduced": 5,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 0,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": 0,
+      "loadStart": [
+        13.77978515625,
+        12.30517578125,
+        15.13916015625
+      ],
+      "loadEnd": [
+        13.47705078125,
+        12.2666015625,
+        15.10888671875
+      ]
+    },
+    {
+      "cell": "home-end-no-cancel",
+      "profile": "phone",
+      "shape": "large",
+      "path": "home-end-no-cancel-phone-large-B3Mwfa",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449774272,
+        "ms": 315.573042,
+        "sessionCount": 400,
+        "bodyBytes": 407374,
+        "olderPages": 2,
+        "olderReplyBytes": 432095,
+        "pageBytes": [
+          413641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_0381",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 156697704,
+            "heapUsed": 40597112,
+            "external": 16262456,
+            "arrayBuffers": 172332
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_0381",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 ",
+          "produced": 69,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 55,
+          "scrollHeight": 82,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 133858384,
+            "heapUsed": 47762566,
+            "external": 20507518,
+            "arrayBuffers": 228356
+          },
+          "home": {
+            "id": 1,
+            "rows": 220,
+            "delivered": 413641,
+            "requests": 1,
+            "completed": 1,
+            "finished": false,
+            "total": 400,
+            "abortedAt": 1796449777097,
+            "bytesAtAbort": 21537
+          },
+          "label": "History fetch cancelled"
+        },
+        "stockLoadingMs": 25,
+        "progressMs": 30,
+        "arrived": null,
+        "homeBeginAt": 7,
+        "bytesAtAbort": 21537,
+        "bytesAfterStop": 413641,
+        "abortAt": 2057,
+        "completedBytes": null,
+        "pageReads": 1,
+        "completedPages": 1,
+        "action": {
+          "at": 1796449777087,
+          "elapsed": 2047,
+          "firstFeedback": 33,
+          "finishedAt": 1796449777120
+        },
+        "sampleCount": 137,
+        "shownLive": 137,
+        "maxHeap": 47762566,
+        "maxRSS": 140444776,
+        "progressSamples": 8,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": null
+      },
+      "visible": {
+        "pendingSamples": 8,
+        "shownLive": 8,
+        "maxVisible": 4,
+        "lastProduced": 4,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 0,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": 30923,
+      "loadStart": [
+        13.47705078125,
+        12.2666015625,
+        15.10888671875
+      ],
+      "loadEnd": [
+        19.26416015625,
+        14.02685546875,
+        15.6298828125
+      ]
+    },
+    {
+      "cell": "home-pagedown",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-pagedown-phone-short-oA9WLN",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449810274,
+        "ms": 388.494167,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 25,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 143590528,
+            "heapUsed": 39616993,
+            "external": 15607073,
+            "arrayBuffers": 209332
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 ",
+          "produced": 7,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 39,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 135578752,
+            "heapUsed": 42438098,
+            "external": 16926906,
+            "arrayBuffers": 207568
+          },
+          "home": {
+            "id": 1,
+            "rows": 20,
+            "delivered": 11222,
+            "requests": 1,
+            "completed": 0,
+            "finished": false,
+            "total": 2000,
+            "abortedAt": 1796449813314,
+            "bytesAtAbort": 11222
+          },
+          "label": "History fetch cancelled"
+        },
+        "stockLoadingMs": 24,
+        "progressMs": 29,
+        "arrived": null,
+        "homeBeginAt": 5,
+        "bytesAtAbort": 11222,
+        "bytesAfterStop": 11222,
+        "abortAt": 2072,
+        "completedBytes": null,
+        "pageReads": 1,
+        "completedPages": 0,
+        "action": {
+          "at": 1796449813298,
+          "elapsed": 2056,
+          "firstFeedback": 48,
+          "before": "HIST-1987",
+          "after": "HIST-1991",
+          "finishedAt": 1796449813347
+        },
+        "sampleCount": 14,
+        "shownLive": 0,
+        "maxHeap": 42438098,
+        "maxRSS": 137856128,
+        "progressSamples": 8,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": null
+      },
+      "visible": {
+        "pendingSamples": 8,
+        "shownLive": 0,
+        "maxVisible": 0,
+        "lastProduced": 4,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 0,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": 1,
+      "loadStart": [
+        19.26416015625,
+        14.02685546875,
+        15.6298828125
+      ],
+      "loadEnd": [
+        18.76220703125,
+        14.009765625,
+        15.6142578125
+      ]
+    },
+    {
+      "cell": "home-switch",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-switch-phone-short-lkPwFX",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449814982,
+        "ms": 296.118084,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 166216928,
+            "heapUsed": 39286983,
+            "external": 15279382,
+            "arrayBuffers": 195011
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 ",
+          "produced": 8,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 146556128,
+            "heapUsed": 50411312,
+            "external": 17518416,
+            "arrayBuffers": 222640
+          },
+          "home": {
+            "id": 1,
+            "rows": 20,
+            "delivered": 10901,
+            "requests": 1,
+            "completed": 0,
+            "finished": false,
+            "total": 2000,
+            "abortedAt": 1796449817785,
+            "bytesAtAbort": 10901
+          },
+          "label": "History fetch cancelled"
+        },
+        "stockLoadingMs": 29,
+        "progressMs": 34,
+        "arrived": null,
+        "homeBeginAt": 11,
+        "bytesAtAbort": 10901,
+        "bytesAfterStop": 10901,
+        "abortAt": 2053,
+        "completedBytes": null,
+        "pageReads": 1,
+        "completedPages": 0,
+        "action": {
+          "at": 1796449817778,
+          "elapsed": 2046,
+          "firstFeedback": 50,
+          "switchBackMs": 45,
+          "finishedAt": 1796449818124
+        },
+        "sampleCount": 16,
+        "shownLive": 15,
+        "maxHeap": 50411312,
+        "maxRSS": 148620512,
+        "progressSamples": 9,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": null
+      },
+      "visible": {
+        "pendingSamples": 9,
+        "shownLive": 9,
+        "maxVisible": 5,
+        "lastProduced": 5,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 0,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": 10,
+      "loadStart": [
+        18.76220703125,
+        14.009765625,
+        15.6142578125
+      ],
+      "loadEnd": [
+        18.54052734375,
+        14.04248046875,
+        15.6162109375
+      ]
+    },
+    {
+      "cell": "home-send",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-send-phone-short-cFz3y7",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449820008,
+        "ms": 316.52775,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 151438416,
+            "heapUsed": 40235312,
+            "external": 15805480,
+            "arrayBuffers": 191172
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 21,
+          "first": "msg_a_1981",
+          "last": "msg_244c0e8e2001svz9X3I6ImWWn1",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 ",
+          "produced": 8,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 ",
+          "pending": 0,
+          "promptCount": 1,
+          "scrollTop": 55,
+          "scrollHeight": 82,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 132383896,
+            "heapUsed": 43427532,
+            "external": 17142868,
+            "arrayBuffers": 215459
+          },
+          "home": {
+            "id": 1,
+            "rows": 20,
+            "delivered": 11222,
+            "requests": 1,
+            "completed": 0,
+            "finished": false,
+            "total": 2000,
+            "abortedAt": 1796449822942,
+            "bytesAtAbort": 11222
+          },
+          "label": "History fetch cancelled"
+        },
+        "stockLoadingMs": 31,
+        "progressMs": 43,
+        "arrived": null,
+        "homeBeginAt": 8,
+        "bytesAtAbort": 11222,
+        "bytesAfterStop": 11222,
+        "abortAt": 2096,
+        "completedBytes": null,
+        "pageReads": 1,
+        "completedPages": 0,
+        "action": {
+          "at": 1796449822908,
+          "elapsed": 2062,
+          "firstFeedback": 23,
+          "loadingWhileTyping": true,
+          "promptPostMs": 19,
+          "promptAcceptedMs": 319,
+          "loadingAfterSend": false,
+          "finishedAt": 1796449823308
+        },
+        "sampleCount": 15,
+        "shownLive": 15,
+        "maxHeap": 43427532,
+        "maxRSS": 136021144,
+        "progressSamples": 9,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": null
+      },
+      "visible": {
+        "pendingSamples": 9,
+        "shownLive": 9,
+        "maxVisible": 5,
+        "lastProduced": 5,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 0,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": 4,
+      "loadStart": [
+        18.54052734375,
+        14.04248046875,
+        15.6162109375
+      ],
+      "loadEnd": [
+        18.3369140625,
+        14.07470703125,
+        15.6181640625
+      ]
+    },
+    {
+      "cell": "home-send-keep",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-send-keep-phone-short-vtMTkN",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449825102,
+        "ms": 539.323,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 146293912,
+            "heapUsed": 39315499,
+            "external": 15294141,
+            "arrayBuffers": 192878
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 2001,
+          "first": "msg_a_0001",
+          "last": "msg_244c0fc38001JqSgAIWm5N05TP",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 L074 ",
+          "produced": 74,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 L074 ",
+          "pending": 0,
+          "promptCount": 1,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 159204504,
+            "heapUsed": 52079133,
+            "external": 15695757,
+            "arrayBuffers": 187692
+          },
+          "home": {
+            "id": 1,
+            "rows": 2000,
+            "delivered": 205204,
+            "requests": 10,
+            "completed": 10,
+            "finished": true,
+            "total": 2000
+          },
+          "label": "History ready"
+        },
+        "stockLoadingMs": 18,
+        "progressMs": 27,
+        "arrived": 35784,
+        "homeBeginAt": 9,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 205204,
+        "pageReads": 10,
+        "completedPages": 10,
+        "action": {
+          "at": 1796449827853,
+          "elapsed": 2039,
+          "firstFeedback": 28,
+          "loadingWhileTyping": true,
+          "promptPostMs": 18,
+          "promptAcceptedMs": 318,
+          "loadingAfterSend": true,
+          "finishedAt": 1796449828257
+        },
+        "sampleCount": 147,
+        "shownLive": 143,
+        "maxHeap": 64273904,
+        "maxRSS": 176719000,
+        "progressSamples": 143,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": {
+          "at": 35773,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 143,
+        "shownLive": 143,
+        "maxVisible": 71,
+        "lastProduced": 71,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 39,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        18.3369140625,
+        14.07470703125,
+        15.6181640625
+      ],
+      "loadEnd": [
+        25.52099609375,
+        16.240234375,
+        16.3369140625
+      ]
+    },
+    {
+      "cell": "home-again",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-again-phone-short-KclohQ",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449863622,
+        "ms": 441.847208,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 141444200,
+            "heapUsed": 36106343,
+            "external": 14806568,
+            "arrayBuffers": 222941
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 2000,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 ",
+          "produced": 73,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 L013 L014 L015 L016 L017 L018 L019 L020 L021 L022 L023 L024 L025 L026 L027 L028 L029 L030 L031 L032 L033 L034 L035 L036 L037 L038 L039 L040 L041 L042 L043 L044 L045 L046 L047 L048 L049 L050 L051 L052 L053 L054 L055 L056 L057 L058 L059 L060 L061 L062 L063 L064 L065 L066 L067 L068 L069 L070 L071 L072 L073 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 156763288,
+            "heapUsed": 51546467,
+            "external": 15157003,
+            "arrayBuffers": 176884
+          },
+          "home": {
+            "id": 1,
+            "rows": 2000,
+            "delivered": 205204,
+            "requests": 10,
+            "completed": 10,
+            "finished": true,
+            "total": 2000
+          },
+          "label": "History ready"
+        },
+        "stockLoadingMs": 11,
+        "progressMs": 16,
+        "arrived": 35774,
+        "homeBeginAt": 8,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 205204,
+        "pageReads": 10,
+        "completedPages": 10,
+        "action": {
+          "at": 1796449866465,
+          "elapsed": 2029,
+          "loadingAfterSecond": true,
+          "homeCountBefore": 1,
+          "homeCountAfter": 1,
+          "finishedAt": 1796449866653
+        },
+        "sampleCount": 147,
+        "shownLive": 143,
+        "maxHeap": 51546467,
+        "maxRSS": 171902104,
+        "progressSamples": 143,
+        "progressMismatches": 0,
+        "byteProgressSamples": 0,
+        "byteProgressMismatches": 0,
+        "byteAheadSamples": 0,
+        "reducerFirstFullFrame": {
+          "at": 35709,
+          "scrollTop": 0,
+          "first": "msg_a_0001"
+        }
+      },
+      "visible": {
+        "pendingSamples": 143,
+        "shownLive": 143,
+        "maxVisible": 71,
+        "lastProduced": 71,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 40,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        25.52099609375,
+        16.240234375,
+        16.3369140625
+      ],
+      "loadEnd": [
+        38.41650390625,
+        20.56005859375,
+        17.90380859375
+      ]
+    },
+    {
+      "cell": "home-oldest-stock-hole",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-oldest-stock-hole-phone-short-5EqE5T",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449770992,
+        "ms": 333.356333,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 142017616,
+            "heapUsed": 40743721,
+            "external": 16073801,
+            "arrayBuffers": 167964
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 40,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 ",
+          "produced": 4,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 158,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 127370368,
+            "heapUsed": 41600607,
+            "external": 16591615,
+            "arrayBuffers": 240448
+          },
+          "home": {
+            "id": 1,
+            "rows": 40,
+            "delivered": 2094,
+            "requests": 1,
+            "completed": 1,
+            "finished": true,
+            "total": 2000
+          },
+          "label": "Round 7 fixture"
+        },
+        "stockLoadingMs": 25,
+        "progressMs": null,
+        "arrived": 1028,
+        "homeBeginAt": 8,
+        "bytesAtAbort": null,
+        "bytesAfterStop": null,
+        "abortAt": null,
+        "completedBytes": 2094,
+        "pageReads": 1,
+        "completedPages": 1,
+        "sampleCount": 8,
+        "shownLive": 4,
+        "maxHeap": 41600607,
+        "maxRSS": 132433024,
+        "progressSamples": 0,
+        "progressMismatches": 0,
+        "reducerFirstFullFrame": null
+      },
+      "visible": {
+        "pendingSamples": 4,
+        "shownLive": 4,
+        "maxVisible": 2,
+        "lastProduced": 2,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 0,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        13.47705078125,
+        12.2666015625,
+        15.10888671875
+      ],
+      "loadEnd": [
+        13.47705078125,
+        12.2666015625,
+        15.10888671875
+      ]
+    },
+    {
+      "cell": "home-oldest-plugin",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-oldest-plugin-phone-short-iJBgeF",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449774068,
+        "ms": 391.203792,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "firstFeedback": 28,
+        "firstPaint": 942,
+        "nextPaint": 938,
+        "pages": [
+          {
+            "kind": "archive-ready",
+            "at": 1796449775270,
+            "ms": 1593.885,
+            "start": 0,
+            "count": 20,
+            "covered": 20,
+            "gap": 1960,
+            "bytes": 2032
+          },
+          {
+            "kind": "archive-ready",
+            "at": 1796449776204,
+            "ms": 2527.187708,
+            "start": 20,
+            "count": 20,
+            "covered": 40,
+            "gap": 1940,
+            "bytes": 2041
+          }
+        ],
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 147031168,
+            "heapUsed": 39573690,
+            "external": 15591210,
+            "arrayBuffers": 195300
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 ",
+          "produced": 3,
+          "expectedLive": "LIVE-BASE L001 L002 L003 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 141231256,
+            "heapUsed": 41940584,
+            "external": 16712785,
+            "arrayBuffers": 288365
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        }
+      },
+      "visible": {
+        "pendingSamples": 0,
+        "shownLive": 0,
+        "maxVisible": 0,
+        "lastProduced": null,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 0,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        13.47705078125,
+        12.2666015625,
+        15.10888671875
+      ],
+      "loadEnd": [
+        19.0439453125,
+        13.4404296875,
+        15.50634765625
+      ]
+    },
+    {
+      "cell": "home-confirm-decline",
+      "profile": "phone",
+      "shape": "short",
+      "path": "home-confirm-decline-phone-short-0vtN3f",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449808251,
+        "ms": 703.914709,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 34666,
+        "rtt": 300
+      },
+      "result": {
+        "confirmMs": 26,
+        "requests": 0,
+        "bytes": 0,
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 146982016,
+            "heapUsed": 39655913,
+            "external": 15583785,
+            "arrayBuffers": 193100
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 137446528,
+            "heapUsed": 42266594,
+            "external": 16671338,
+            "arrayBuffers": 173720
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        }
+      },
+      "visible": {
+        "pendingSamples": 0,
+        "shownLive": 0,
+        "maxVisible": 0,
+        "lastProduced": null,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 0,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        17.89453125,
+        13.6728515625,
+        15.51611328125
+      ],
+      "loadEnd": [
+        17.89453125,
+        13.6728515625,
+        15.51611328125
+      ]
+    },
+    {
+      "cell": "home-confirm-accept",
+      "profile": "good",
+      "shape": "short",
+      "path": "home-confirm-accept-good-short-rWpgOR",
+      "fixture": {
+        "kind": "fixture",
+        "at": 1796449809225,
+        "ms": 423.959208,
+        "sessionCount": 2000,
+        "bodyBytes": 71974,
+        "olderPages": 10,
+        "olderReplyBytes": 205204,
+        "pageBytes": [
+          20841,
+          20841,
+          20841,
+          20841,
+          20822,
+          20641,
+          20641,
+          20641,
+          20641,
+          18454
+        ],
+        "homeMs": 5865,
+        "rtt": 50
+      },
+      "result": {
+        "confirmMs": 32,
+        "arrivedAfterConfirm": 6020,
+        "initial": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 20,
+          "first": "msg_a_1981",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE ",
+          "produced": 0,
+          "expectedLive": "LIVE-BASE ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 51,
+          "scrollHeight": 78,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 150799488,
+            "heapUsed": 40853871,
+            "external": 16164599,
+            "arrayBuffers": 166772
+          },
+          "home": null,
+          "label": "Round 7 fixture"
+        },
+        "final": {
+          "route": {
+            "type": "session",
+            "sessionID": "ses_round7A"
+          },
+          "rows": 2000,
+          "first": "msg_a_0001",
+          "last": "msg_live_tail",
+          "live": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 ",
+          "produced": 12,
+          "expectedLive": "LIVE-BASE L001 L002 L003 L004 L005 L006 L007 L008 L009 L010 L011 L012 ",
+          "pending": 0,
+          "promptCount": 0,
+          "scrollTop": 0,
+          "scrollHeight": 240,
+          "viewport": 27,
+          "draft": "",
+          "memory": {
+            "rss": 156910744,
+            "heapUsed": 59836956,
+            "external": 17856932,
+            "arrayBuffers": 167800
+          },
+          "home": {
+            "id": 1,
+            "rows": 2000,
+            "delivered": 205204,
+            "requests": 10,
+            "completed": 10,
+            "finished": true,
+            "total": 2000
+          },
+          "label": "History ready"
+        },
+        "bytes": 205204,
+        "requests": 10
+      },
+      "visible": {
+        "pendingSamples": 24,
+        "shownLive": 22,
+        "maxVisible": 11,
+        "lastProduced": 11,
+        "nonmonotonic": 0,
+        "duplicates": 0
+      },
+      "fullFrames": 4,
+      "nonzeroFirstFull": [],
+      "progressAhead": 0,
+      "byteAhead": 0,
+      "byteMismatch": [],
+      "abortToStop": null,
+      "loadStart": [
+        17.89453125,
+        13.6728515625,
+        15.51611328125
+      ],
+      "loadEnd": [
+        18.76220703125,
+        14.009765625,
+        15.6142578125
+      ]
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+   Experiment S1high             +
+  ┃  ← Patched src/example.ts
+  ┃                                                                                                 Experiment S1high
+  ┃    1   export function greet() {
+  ┃    2 -   return "hi"                                                                            Context
+  ┃    2 +   return "hello"                                                                         4,100 tokens
+  ┃    3   }                                                                                        41% used
+  ┃
+                                                                                                    ▼ Todo
+  ┃                                                                                                 [✓] Write the example module
+  ┃  # Created src/example-two.ts                                                                   [•] Run the example checks
+  ┃                                                                                                 [ ] Summarise the result
+  ┃    1 + export const two = 2
+  ┃
+
+     → Explored: 1 read, 2 searches, 1 fetch
+     → Read src/example.ts:1-40
+     ↳ Loaded src/AGENTS.md
+     ✱ Grep "greet" in src (3 matches)
+     ✱ Glob "src/**/*.ts" (2 matches)
+     % WebFetch https://example.com/docs
+
+  ┃
+  ┃  # Todos
+  ┃
+  ┃  [✓] Write the example module
+  ┃  [•] Run the example checks
+  ┃  [ ] Summarise the result
+  ┃
+
+     ✓ Explore Subagent — Explore the example module
+                                                                                                      ⬖ Getting started                ✕
+     ✓ custom_probe [target=src/example.ts, depth=2]
+                                                                                                        OpenCode includes free models so
+     All checks done.                                                                                   you can start immediately.
+
+     Fixture · Fixture model · 2m 17s                                                                   Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/exp-sc…/runs/S1high-065825/tmp/agentswitchboard-tui-rrrCnH/cwd  4.1K (41%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-rrrCnH/cwd
+

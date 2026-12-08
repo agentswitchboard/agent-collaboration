@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central&#39;s engine and machine login</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a></p>
+    <h1>Central&#39;s engine and machine login</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <ul>
+    <li>No requirements page was written; this project is finished.</li>
+    <li>No specification page was written; this project is finished.</li>
+    <li>No program design page was written; this project is finished.</li>
+    <li>No verification design page was written; this project is finished.</li>
+  </ul>
+  <p>What this project has is on this page.</p>
+</ex-callout>
+    <p>Central stores and runs its work in one transaction per write, and a Mac logs in to it through sign-in.</p>
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+    <h2 id="from-central-path">From central-path</h2>
+    <h3>N1 · Central is built so its behaviour can be proven and kept</h3>
+<p data-design-record="N1"></p>
+
+    <p>The owner's goal for central is that it is built correctly: queries checked by the compiler, lifecycles explicit, the same behaviour on Cloudflare and on Tokio. Everything on the path of one message meets that before the path is proven once.</p>
+    <h3 id="D1">D1 · Types in the client, logic in the server</h3>
+<p data-design-record="central-foundation/D1"></p>
+
+    <p>Owner, 21 November 2026: "its literally sharing types in client and putting logic in server". Central is a typed client and a service; logic lives in the service that owns the data and reaches storage only through its repository; SQL never crosses from one object to another.</p>
+    <h3>D2 · The alarm reads unfinished rows through partial indexes</h3>
+<p data-design-record="D2"></p>
+
+    <p>Owner, 21 November 2026, after the measurements: "awesome lets do that". Each job exposes its next due time as a view over its own table; partial indexes cover only unfinished rows; one short checked statement reads the views; nothing new is stored. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#c3-mail">The plan: the mail unit</a>.</p>
+    <h3>D3 · Five lines every central unit must meet before it merges</h3>
+<p data-design-record="D3"></p>
+
+    <p>The central Lead's call, 20 November 2026. The five-line gate: every query checked at compile time; each lifecycle a state machine that is the only writer, with generated tests; each reply admits only what the service can produce; hosts hold no logic; nothing of the replaced path is left. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#gate">The plan: the gate</a>.</p>
+    <h3>D4 · Sign-in trust and machine login are two units on a fresh database</h3>
+<p data-design-record="D4"></p>
+
+    <p>The central Lead's call, 21 November 2026. The ruling on the cut: trust and the organization stamp land first, machine login second, and neither carries data over from the old central. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#c3-login">The plan: the first unit</a>.</p>
+    <h3>D5 · The link closes with a typed code both sides share</h3>
+<p data-design-record="D5"></p>
+
+    <p>The central Lead's call with the Mac Lead, 21 November 2026. Read on main that day: one Cloudflare site closes with "machine authority revoked" and nine other sites say "machine authority expired or revoked"; the Mac's code matches the longer text and would redial a revoked machine. The close carries a code from one shared type, and neither side matches text. Agreed values: Revoked, Expired, Inactive. The Mac renews and dials again on Expired, stops dialling on Revoked or Inactive until a new grant, and treats a close with no code as a lost connection.</p>
+    <h3>D6 · The unused client-disable messages are removed</h3>
+<p data-design-record="D6"></p>
+
+    <p>The central Lead's call, 21 November 2026, on the Sign-in Lead's word ("DROP them") and the Mac Lead's report that nothing on the Mac uses them. They leave central's identity contract. Disabling downstream clients on revoke stays owed and undesigned.</p>
+    <h3>D7 · One allowance change record, with named fields</h3>
+<p data-design-record="D7"></p>
+
+    <p>The central Lead's call, 21 November 2026, agreed with the Sign-in Lead the same day. The page of change records that sign-in reads from central stays one list discriminated by <code>kind</code>. The six other existing kinds keep today's flat shape. The kind <code>allowanceChanged</code> is replaced by <code>machineAllowanceChanged</code>, which has named fields and no <code>targetId</code>:</p>
+    <ex-code id="d7-record" lang="json" title="AGREED between the two Leads, not built. The new record as it is serialized"><script type="text/plain">
+{
+  "id": "…",
+  "requestId": "…",
+  "kind": "machineAllowanceChanged",
+  "origin": "signInProvisioning | automatic | person",
+  "machineId": "…",
+  "workspaceId": "…",
+  "state": "active | withdrawn",
+  "createdAtMillis": 0
+}
+</script></ex-code>
+    <p>Why one kind and not two: sign-in only displays these records (the organization admin page and the owner's command-line tool) and keys on no field, and it holds no stored <code>allowanceChanged</code> rows (Sign-in Lead's report). Staging starts empty and production stays on the old central, so no database has to keep the old kind readable. Central emits the new kind only after sign-in's reader accepts it.</p>
+    <h3>D9 · Sign-in lists workspaces through one more owner route, with the look-up's row</h3>
+<p data-design-record="D9"></p>
+
+    <p>The central Lead's call with the Sign-in Lead, 21 November 2026. The route takes nothing beyond the organization its request is already scoped to, needs the permission the workspace look-up needs, and returns the look-up's own row for every workspace; sign-in shows the active ones. One shape for a workspace on this wire, not two.</p>
+    <p>Added on the night of 21 November, when the builder found that nothing on main limits how many workspaces an organization has: the list is paged. The request takes an optional "after" (the id of the last workspace it was given) and a limit of at most 100, the way the change-records route on the same wire already does, and the reply says where to continue or that there is no more. The Sign-in Lead's port changes to match.</p>
+    <h3>D10 · Decided by you, C: how central finds what is due without reading everything pending</h3>
+<p data-design-record="D10"></p>
+
+    <p><strong>Why you are asked:</strong> the repair adds stored data (a table or columns, with one migration), and what is stored and who owns it is yours. Nothing waits on it today: the behaviour is correct and at today's volume the cost is nothing. It is your "good indexes" requirement and your Cloudflare bill at volume.</p>
+    <p><strong>What was found on 22 November.</strong> An item's due time is worked out when it is read: its own timer, unless a failed attempt has moved it, and a damaged row counts as due at once. Because that time is computed, no index can order by it, so two statements read every pending item. Measured on a database built from main's migrations, on the Workers runtime's own count of rows read (a helper's and the Verifier's runs on the exact statements; not a production measurement):</p>
+    <table>
+      <thead><tr><th>Statement</th><th>When it runs</th><th>Rows read with 20 pending</th><th>With 10,000 pending</th></tr></thead>
+      <tbody>
+        <tr id="d10-list"><td>"Which are due?" for one kind (wakes, schedules, expiring system messages, direct-message marks)</td><td>Each alarm batch, once per kind</td><td>41</td><td>20,001</td></tr>
+        <tr id="d10-alarm"><td>"When is the next alarm?"</td><td>At the end of every request central completes, and every batch</td><td>33</td><td>10,013</td></tr>
+        <tr id="d10-guard"><td>The re-check of one direct message's mark before acting on it</td><td>Once per due direct message</td><td>20</td><td>10,000</td></tr>
+      </tbody>
+    </table>
+    <p>The third row is a plain defect, not a design question: the statement scans where it should look one message up. It is being fixed now as its own small change. The first two are the question.</p>
+    <ex-mermaid id="d10-picture" label="PROPOSED. Today on the left; option C on the right"><script type="text/plain">
+flowchart LR
+  subgraph now[Today]
+    direction TB
+    t1[(Each kind's own table:<br/>the item and its timer)]
+    a1[(Attempts:<br/>a failed item's retry time)]
+    v1[View: works out each item's<br/>due time when read]
+    q1[Alarm: reads every pending item,<br/>sorts, takes the first]
+    t1 --> v1
+    a1 --> v1
+    v1 --> q1
+  end
+  subgraph opt[Option C]
+    direction TB
+    t2[(Each kind's own table)]
+    a2[(Attempts)]
+    w2[Engine: on every write that moves<br/>an item's due time, in the same<br/>transaction, records it]
+    d2[(Engine's due times:<br/>kind, item, due time, indexed by time)]
+    q2[Alarm: reads only the rows<br/>it returns]
+    t2 --> w2
+    a2 --> w2
+    w2 --> d2
+    d2 --> q2
+  end
+  class t1,a1,t2,a2 slot2
+  class v1,q1 slot3
+  class w2,q2 slot1
+  class d2 slot4
+</script></ex-mermaid>
+    <ex-markdown id="d10-options" label="Four options on the same terms. Rows read are for 10,000 pending with none in backoff: the list for the first 64, then the next-alarm statement"><script type="text/markdown">
+| | Leave it | A · Two passes over today's indexes | B · A due-time column on each kind's own table | C · One table of due times, owned by the engine |
+| --- | --- | --- | --- | --- |
+| Rows read: list, next alarm | 20,001 and 10,013 | 10,194 and 10,013 | 64 and 16 | 192 and 16; the 192 is three reads per item because the measured table went back to each item for its raw time, and should fall to about 64 if the table keeps that time too, which was not measured |
+| Same items in the same order as today | Yes | Only by still scanning every pending item for damaged times, which is why it barely helps; without that scan it reads 194 and loses damaged rows | Yes on the fixtures | Yes on the fixtures |
+| What is stored | Nothing new | Nothing new | One new column and index on each of four tables | One new table with one index |
+| Who must keep it right | Nobody | Nobody | Every write that moves a due time: 19 statements across three kinds today, 23 with direct messages, each in its own crate | The same 19 to 23 writes, but each calls one engine function; the stored time has one writer |
+| What can go wrong | The cost grows with everything pending | The same, halved | A writer forgets the column and an item is never found due; four places to get it wrong | A writer forgets the call and an item is never found due; one place to check |
+| How it is kept honest | Not needed | Not needed | A check that compares the column to the computed view, per table | One check that compares the table to the computed view, in tests and available to run on a live store |
+| A row damaged outside the code | Found on the next read, as today | As today | Not found until something writes it | Not found until something writes it |
+</script></ex-markdown>
+    <p><strong>Recommendation: C</strong>, with the raw time kept in the table so the list need not go back to each item (to be measured before it is built). The due time is a fact worked out from two things with different owners; if it is going to be stored, it should have one owner and one writer, and the engine is the thing that uses it. B puts the same derived fact in four tables owned by four crates. The price of either is real and I do not want to understate it: today an item cannot be "forgotten", because nothing is stored; after this it can be, if a write that moves its time does not record it. That is why the check that compares the stored times with the computed view is part of the change and not an extra, and why the computed view stays in the code as the description the table is tested against. A does not earn its complexity. <strong>If you defer:</strong> nothing waits and nothing breaks; the cost stays proportional to what is pending, and the measurements are kept.</p>
+    <ex-card id="d10-decided" title="Decided by you: C, one table of due times owned by the engine" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>C · One table of due times, owned by the engine</strong>. It becomes a build unit, with the raw time kept in the table and the check that compares the table with the computed view as part of it.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+    <h3 id="D12">D12 · Generated types are for the internal calls between central and the authentication system, and nothing else</h3>
+<p data-design-record="central-foundation/D12"></p>
+
+    <p>Decided by the owner on 24 November 2026: "for any call scentral has to make to authenticaiton system we use specta with zod o nly this only form central to auttaicaiton for any reqeusts or infordamtion it needs taht sit". Asked whether that covers what sign-in tells central as well as what central asks: "eys to both". It replaces D8, which had said "TypeScript consumers of central's wire, sign-in first". Recorded by the Lead; the project decision that carries the whole rule is D31.</p>
+    <h3>A1 · Durable Object storage is billed by rows read and written</h3>
+<p data-design-record="A1"></p>
+
+    <p>Confirmed. Read on Cloudflare's pricing pages by the central Lead on 21 November 2026: rows read and rows written are billed at the same rates as D1, setting an alarm counts as one row written, and each index adds a written row per changed row.</p>
+    <h3>A2 · Sign-in's reader accepts every change record central writes</h3>
+<p data-design-record="A2"></p>
+
+    <p>Confirmed on 22 November 2026. Sign-in's reader rejects kinds central already writes was true until sign-in's main at <code>d1967d866</code>: its three mixed-page tests decode a targeted record, an automatic expiry and the allowance record in order, carry the last record id as the next request's cursor, and refuse a page with one unknown kind. The Lead opened that commit and found the three tests on sign-in's main.</p>
+    <p><strong>Moved on 21 November 2026:</strong> what was A3 (a go-ahead for each staging deploy) is settled by your words "yes deploy and do what ever you want for stagign", and staging is now <a href="../2026-11-staging/index.html">its own milestone</a>, which also took this page's rule R5, check V5 and deliverables DEL-04 and DEL-05. Those numbers are not reused here.</p>
+    <h3>R1 · Every query on the path is checked at compile time</h3>
+<p data-design-record="R1"></p>
+
+    <p>Each statement lives in a file its repository owns and is checked at compile time against the migrated schema.</p>
+    <h3>R2 · Each lifecycle is a state machine that is the only writer</h3>
+<p data-design-record="R2"></p>
+
+    <p>The stamp, the cached standing, issuer-key retention, machine login and a message change state only through their own machine; each is the only writer.</p>
+    <h3>R3 · Finding the next alarm reads rows in proportion to unfinished work</h3>
+<p data-design-record="R3"></p>
+
+    <p>At most 330 rows read with 50 unfinished rows among 10,000 per table. Measured by the builder on 21 November: 317 rows on Workerd with the planned indexes.</p>
+    <h3>R4 · A close the Mac must act on carries a shared code</h3>
+<p data-design-record="R4"></p>
+
+    <p>Revoked, expired or inactive each close the link with a value of one shared type, and the refusal reaches the Mac before the socket closes.</p>
+    <h3>R6 · Names in central's crates say what the thing does</h3>
+<p data-design-record="R6"></p>
+
+    <p>In a crate this milestone touches, a file, module, type, function, field or variant is named for what it does. A name fixed by a stored column, a serde tag, a wire field, a SQL identifier or another crate's trait keeps its spelling. A rename changes no behaviour. Governed by <a href="../../decisions.html#D4">the project's D4</a>.</p>
+    <h3>R7 · Central's wire types for TypeScript are generated and cannot drift</h3>
+<p data-design-record="R7"></p>
+
+    <p>The TypeScript types sign-in uses for central's wire are generated from central's Rust types by Specta, at exactly pinned versions, behind a feature that production builds do not turn on. The generated file is committed; a test fails when it differs from a fresh generation. Central's own example values are assignable to the generated types under sign-in's strict TypeScript settings. Central's JSON Schema, which the run-time checks are read from, still accepts and refuses exactly what it did.</p>
+    <h3>R8 · Sign-in can list an organization's workspaces</h3>
+<p data-design-record="R8"></p>
+
+    <p>An owner request signed by sign-in, carried and checked like the existing workspace look-up and needing the same permission, returns every workspace of the organization as the same row the look-up returns (its id, name, description and state), in a stable order, a page at a time: at most 100 rows, with where to continue when there are more; or a refusal with a reason the other read routes already have. It filters nothing by state and adds no new reason.</p>
+    <h3>R9 · The list of retired attempts never strands a row</h3>
+<p data-design-record="R9"></p>
+
+    <p>An owner who pages through the engine's retired attempts is given every visible one, whatever hidden kinds are stored among them. Found on 22 November by a helper reading main: the pager asks the database for one row more than a page before it knows which rows are hidden, drops the hidden ones, and then decides from the shortened list that there is no next page. No hidden kind exists in production today, so nobody has met it; it is fixed before one does. A review of the first fix on 22 November added the other half: a request must also read a bounded number of rows however many hidden ones lie between visible ones. So the place to continue from is the last row central examined, not the last it returned, and a page may come back short or empty while there is still more; the list has ended only when no place to continue is given. That is my call, made with the Sign-in Lead told, since sign-in reads this list: the field and its type do not change.</p>
+    <h3>R10 · The check that central's native build holds no test code covers every central crate and the program that runs</h3>
+<p data-design-record="R10"></p>
+
+    <p>The set of crates it requires is worked out from the dependency graph of the shipping program, so a new central crate is covered the day it is added, and the program that <code>central serve</code> runs from is itself scanned. Before 22 November the list was kept by hand, had fallen behind the crates added that week, and only libraries were scanned.</p>
+    <h3>R11 · A verification test waits for the event it needs, never for a clock</h3>
+<p data-design-record="R11"></p>
+
+    <p>Your rule is that no test depends on wall-clock time. The verification package had several that did: a five-second limit on a child process in the proof-receipt tests and in the driver's own read of the process table, a readiness poll, and a shared fifteen-second limit on the lifecycle tests. On a busy machine they failed with nothing wrong. Each now waits for the thing itself (the child's exit, a readiness message, the driver's settlement). A real-time bound remains only as a guard against a true hang, long enough that load never reaches it, and it cannot decide a passing run.</p>
+    <h3>R12 · Re-checking one direct message's due mark reads that one message</h3>
+<p data-design-record="R12"></p>
+
+    <p>Before central acts on a direct message's mark it re-checks that the mark is still due. On main that re-check reads the due view filtered by the message, and the view visits every pending mark: 20 rows at 20 marks, 10,000 at 10,000 (the measurements behind <a href="#D10">D10</a>). The rule: the re-check looks that one message up by its id, so what it reads does not grow, and its answer is the due view's answer for every stored value. <strong>What this costs, and it is my call:</strong> the statement now repeats the view's arithmetic for one message, so the same rule lives in two places until D10 is decided; tests that compare the two for every case that can change the answer are what keeps them equal.</p>
+    <h3>R13 · Finding what is due reads only what it returns</h3>
+<p data-design-record="R13"></p>
+
+    <p>Finding which items are due, and the inputs of the next alarm, read a number of rows that does not grow with what is pending. One table owned by the engine holds a row for every item of the four timed kinds (wakes, schedules, expiring system messages, direct-message marks) and a row for every kind's source control, with the raw time and the effective due time after a failed attempt. It is written only through the engine, in the same transaction as the write that moves it, and equals the computed view row for row. The two older whole-unit producers (notice windows and workspace drains) each contribute one time to the alarm, a stored column of their one owner: with no source control present it is read by one indexed seek on that owner's table, so they are not copied into the table. All of this holds for every time central's writers can store; a stored time the code could not have written is found by the comparison, not by the read, as you accepted when you chose this option. Your choice in <a href="#D10">D10</a>. A review of the approvals design on 22 November showed the first wording of this rule dropped four of the view's outputs and two of its producers; an index of only the four timed kinds could pass a list check and lose a live alarm. Then the builder measured, before changing any writer, that keeping one row per notice window right costs work in proportion to every pending window (134 steps at 20 windows, 60,014 at 10,000), because a cleanup deletes windows it cannot name beforehand. So the two whole-unit producers stay where their one owner keeps them, read by one seek; my call.</p>
+    <h3>V1 · The compiler and the prepared-query check</h3>
+<p data-design-record="V1"></p>
+    <h3>V2 · Generated lifecycles on real storage, both hosts, with a rule removed</h3>
+<p data-design-record="V2"></p>
+    <h3>V3 · Rows read by the alarm statement, measured on both hosts</h3>
+<p data-design-record="V3"></p>
+    <h3>V4 · A revoked machine is closed with the code and does not redial</h3>
+<p data-design-record="V4"></p>
+    <h3>V6 · A rename is shown to change names only</h3>
+<p data-design-record="V6"></p>
+    <h3>V7 · The generated types follow the Rust types</h3>
+<p data-design-record="V7"></p>
+    <h3>V8 · The workspace list, on both hosts</h3>
+<p data-design-record="V8"></p>
+    <h3>V9 · The retired-attempt list reaches every visible row</h3>
+<p data-design-record="V9"></p>
+    <h3>V10 · The no-test-code check, turned red four ways</h3>
+<p data-design-record="V10"></p>
+    <h3>V11 · The verification tests give the same result on a loaded machine</h3>
+<p data-design-record="V11"></p>
+    <h3>V12 · The mark re-check reads one message and answers as the due view does</h3>
+<p data-design-record="V12"></p>
+    <h3>V13 · The due table reads little and never disagrees with the computed view</h3>
+<p data-design-record="V13"></p>
+    <h3 id="DEL-01">DEL-01 · Sign-in trust and the organization stamp</h3>
+    <p>Merged to main on 21 November 2026 as <code>19d097732</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/335">pull request 335</a>), all eleven checks passing; the merged tree is identical to the accepted commit. Accepted by the central Lead on 21 November 2026 at commit <code>8711b3044</code>, against R1 and R2 with checks V1 and V2. First accepted at <code>f6482c334</code>; the three commits since are described below. What the acceptance rests on, none of it my own runs:</p>
+    <ul>
+      <li><strong>The Verifier's observation</strong>, five rounds, the last two at <code>08416b9fa</code> and <code>f6482c334</code>. V1: the compile-time check of every statement passes, and a column renamed without its query fails it. V2: the three lifecycles (the stamp, the cached standing, the issuer's keys) pass their generated tests on Tokio and on Workerd storage, and removing one rule from each fails exactly its named test on both hosts. Whole test suites with no name filter: 683 native, 351 Tokio and 354 Workerd pass, against main's 662, 343 and 347, with every test on main matched by name or by a documented move.</li>
+      <li><strong>The independent review</strong>, several rounds ending "mergeable". Its findings and what was done about each are on <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#c3a-review-dispositions">the plan page</a>.</li>
+      <li><strong>The last commit changes names only.</strong> The Verifier's final observation was open on one point, your naming rule: the only writer of the cached standing was called <code>apply</code>. The builder renamed it and the other single-word names the branch introduced; the Verifier showed the commit changes nothing else.</li>
+    </ul>
+    <p><strong>Three commits after the first acceptance,</strong> each read by me in full. The pull request's first run was red because nobody, me included, had run the repository's own build commands before opening it: the Cloudflare crate did not compile for the host target with the core crate's test support switched on. <code>a2a389366</code> fixes that by building the three verifiers through one constructor in the core crate. The second red was a test of the local Workers runtime that fails about three times in ten on Linux, on main as well as on this branch: its fixture reused a kept-alive connection that the runtime resets. <code>63b03d400</code> sends <code>Connection: close</code> on that one request and records the workaround; the Verifier ran the test 200 times on Linux with the repair (200 pass) and 200 without (126 pass). <code>8711b3044</code> merges main's proxy test repair; the proxy folder equals main's and nothing else moved. The builder ran every command of the repository's pipeline at this head, all exit 0. The repaired test passed on the hosted runner in the pull request's own run, once; that is one run and not a rate.</p>
+    <p><strong>What I read myself:</strong> those three commits, and the two things added when the branch took main in: the crate <code>fleet-lent-transaction</code> (one trait, fourteen lines, depending only on the database library) and the migration that gives the engine a view of whether sign-in has provisioned the organization, so the engine no longer names sign-in's table. <strong>Not covered by this acceptance:</strong> machine login, which is the next unit; two older audit reads that are still inline text and belong to it; any deployed behaviour.</p>
+    <h3 id="DEL-02">DEL-02 · One transaction per write and the checked alarm</h3>
+    <p>Merged to main on 21 November 2026 as <code>6cf6c254c</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/332">pull request 332</a>); the merged tree is identical to the reviewed and observed commit <code>0d5ca7214</code>. The evidence: an independent review over five rounds ending "mergeable", and the Verifier's observation of each round ending "holds". Both ran whole test suites with no name filter against main's totals, and the Verifier measured the rows read. What each round found, and my acceptance, are on <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/04-fleetruntime/plan.html#mail1-acceptance">the plan page</a>. All of it is the reviewer's and the Verifier's own runs; I read their reports and did not re-run anything.</p>
+    <p>One thing went wrong after the merge: main's first run failed in the new production guard, from a known bug in the Node version on the runner. A rerun passed, and the guard is being changed in pull request 333 so it cannot hit that bug.</p>
+    <h3 id="DEL-03">DEL-03 · Machine login, with the typed close code</h3>
+    <p>Building since the evening of 21 November, on main with DEL-01. Its merge waits on the sign-in milestone's reader fix. It also answers a repeated request with a conflict, which the sign-in milestone waits on.</p>
+    <p>Central on the two staging hosts is no longer here: see <a href="../2026-11-staging/index.html#delivery">the staging milestone's deliverables</a>.</p>
+    <h3 id="DEL-06">DEL-06 · The engine crate's names say what things do</h3>
+    <p>Asked for by the owner on 21 November about <code>crates/fleet-engine/src/engine/admin.rs</code>, then "emrge then fix in follow ukp". A proposal of 246 renames was reviewed by the central Lead, who removed "runtime" and "Descriptor" from new names and stopped enum variants repeating their enum's name. Applied in <a href="https://github.com/agentswitchboard/agent-collaboration/pull/334">pull request 334</a> at <code>0f128fae3</code>: 53 files, no behaviour change.</p>
+    <p>The Verifier's observation against V6, its own runs: across 44 changed Rust files the only literals that differ are one test-file path and one field name inside an error message; every SQL file, prepared-query record, schema and fixture is byte-identical to main; the test inventories match (663 native, nine at a documented new module path; 350 on the Workers runtime, identical names); 662 native and 347 Workers-runtime tests pass on both; no ruled-out name remains in the crate. The production JavaScript bundles are byte-identical. The production Wasm differs because moved source paths sit in panic-location strings (192 more bytes of data, shifted addresses, two generated drop routines swapping indices); after pairing, no instruction, branch target or local changed. The Verifier marked its result "open" on that last point because I had told it to expect differences in symbol names only; that expectation was wrong, and I accept the result as a pure rename.</p>
+    <p>Found on the way and not part of this deliverable: about a dozen statements in the engine crate are raw SQL with no compile-time check, and the retired-attempts page may end early when a hidden test kind occupies its last slot.</p>
+    <h3 id="DEL-07">DEL-07 · Central's wire types for TypeScript</h3>
+    <ex-callout title="Built wider than you decided: see DEL-16" tone="risk">
+      <p>This was built and accepted by the central Lead on 22 November, covering everything sign-in sent to central, including the typed, signed requests for what a person does. Your decisions <a href="../../decisions.html#D31">D31</a> and <a href="#D12">D12</a> of 24 November allow generated types only for the internal calls between central and the authentication system. What was built stays recorded here as built; cutting it back is <a href="../2026-11-people-without-relay/index.html#DEL-16">DEL-16</a>, which is not done.</p>
+    </ex-callout>
+    <p>The Specta export behind its own feature, one generated file with its drift test, and the three schema reshapes.</p>
+    <p>Merged to main on 22 November 2026 as <code>ac2e62323</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/341">pull request 341</a>), all eleven checks passing, main unchanged since they ran; the merged tree is identical to the accepted commit. Accepted by the central Lead on 22 November 2026 at commit <code>ea77e7b9f</code>, against R7 with check V7. What it rests on: one full independent review, which found six real defects, all corrected in one pass, and the Verifier's observation before and after those corrections. The review widened the unit in one way that matters: the export now includes the signed request and the token claims that sign-in builds by hand, with a committed example of a request and its hash, because those were the shapes most likely to drift unnoticed. The generated file has 123 declarations. <strong>One call of mine in it</strong>, in place of what the review proposed: no 64-bit number handling. Times and revision numbers on this wire must fit a JavaScript number, so central refuses a larger one when it reads it. That changes what central answers for such a value (a refusal at reading, where it used to be a later refusal or, for a repeat, the stored answer); the Sign-in Lead read the list and confirmed sign-in never sends one. <strong>What I read myself:</strong> that the last merges brought in main and the two workspace-list types and nothing else. <strong>Not covered:</strong> the totals at the accepted commit are the builder's; sign-in's own use of the file, which is the Sign-in Lead's.</p>
+    <h3 id="DEL-08">DEL-08 · The workspace list for sign-in's approval picker</h3>
+    <ex-callout title="Open with you: does this stay?" tone="question">
+      <p>When you approve a Mac, sign-in's page shows the organization's workspaces to choose from, and gets that list from central through this route. Under D31 it stays only if it counts as the authentication system asking central for information it needs to do its own job. If choosing a workspace is something a person does, it goes. Asked on 24 November; not answered yet. Until then this deliverable is left as recorded.</p>
+    </ex-callout>
+    <p>Asked for by the Sign-in Lead on 21 November: when someone approves a machine, sign-in must offer the organization's workspaces to choose from, and central has no route that lists them. A ninth owner route on sign-in's private wire, paged.</p>
+    <p>Merged to main on 21 November 2026 as <code>b0e33b15e</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/338">pull request 338</a>), all eleven checks passing; the merged tree is identical to the accepted commit. Accepted by the central Lead on 21 November 2026 at commit <code>d788c13f4</code>, against R1 and R8 with checks V1 and V8. What it rests on: one full independent review, which found three real defects (the row-read test metered a different statement from the one the signed request runs; the reply type admitted more than 100 rows or a missing continuation; the table of which owner routes need a fresh second factor was not exhaustive), all corrected in one pass; and the Verifier's observation of the corrected commit on both hosts, which also confirmed the three corrections. <strong>What I read myself:</strong> the query (a keyed range read with a look-ahead of one), the typed row that rejects a stored state it does not know, the now exhaustive second-factor table, and the driver's row counter, which exists only in test builds. <strong>Not covered:</strong> the two new types in the TypeScript export, which the wire-types unit adds; and one inconsistency left as found: the wire's workspace state lists "archiving", which central never stores.</p>
+    <h3 id="DEL-09">DEL-09 · The engine's administration statements are checked, and its pager fixed</h3>
+    <p>The owner's rule is that every statement central runs is checked at compile time. A helper's inventory of main on 22 November (<code>tmp/2026-11-19-unravel/reports/central-unchecked-sql-inventory.md</code> in the central Lead's worktree) found where it is not yet true. This is the first piece of that work, chosen because it touches nothing machine login is changing: the eight fixed statements the engine uses to read, delete and re-arm attempts, and, as its own commit, the pager of R9. The rest of the inventory waits: part for machine login, part as later pieces of its own.</p>
+    <p>Merged to main on 22 November 2026 as <code>6d48d0dd4</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/348">pull request 348</a>). Main moved under it twice while its checks ran; each time main was merged into it and the checks run again, and it was merged only when green on a main that had not moved. Accepted by the central Lead on 22 November 2026 at commit <code>1eeeccbba</code>, against R1 and R9 with checks V1 and V9. What it rests on: one full independent review, which confirmed the conversion changes no behaviour and found three real defects (the pager could read without bound and its continuation scanned the table; a stored id in an unusual spelling could make the walk skip or repeat; the compile-time checks and the shipped code were separate declarations that could drift), all corrected in one pass; and the Verifier's observation of the corrected commit on both hosts, which also confirmed the three corrections. <strong>What I read myself:</strong> the two pager statements and the paging loop. <strong>A cost to know:</strong> to keep each request's read bounded without a new index, the pager walks all attempts in id order and applies "retired" and "visible" afterwards, so attempts that are still retrying also produce short or empty pages; a page of 100 reads at most 400 rows. <strong>Not covered:</strong> the rest of the inventory; the accepted commit adds only a merge of main's test changes on top of the observed one.</p>
+    <h3 id="DEL-10">DEL-10 · The new allowance record on the wire, ahead of what writes it</h3>
+    <p>Decision D7's record kind added to the generated types as a type only, so the Sign-in Lead's reader can land before machine login starts writing it; the generated file's header corrected about which signed payloads central only reads. Carved out of machine login on 22 November to break a wait in both directions that I had created.</p>
+    <p>Merged to main on 22 November 2026 as <code>c58d1b222</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/342">pull request 342</a>), all eleven checks passing, main unchanged since they ran. Accepted by the central Lead on 22 November 2026 at commit <code>cdbd0564d</code>, against R7 with check V7, on the Verifier's observation and my own read of the Rust change and the generated difference against D7's record. No separate review: it is about 350 lines, a type and its fixtures, and it changes nothing central produces today, which the Verifier showed byte for byte on both hosts. <strong>Not covered:</strong> storing or writing the new kind, which is machine login's.</p>
+    <h3 id="DEL-11">DEL-11 · The no-test-code check covers every central crate and the running program</h3>
+    <p>A small change to the verification tooling and the pipeline step that runs it; no product code. It closes an assumption of <a href="../2026-11-first-message/index.html#messages/A6">the first-message proof</a>, which must show that the central that runs holds no test code. </p>
+    <p>Merged to main on 22 November 2026 as <code>03f35b4d9</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/344">pull request 344</a>); its own step ran and passed on the hosted Linux runner, which neither the builder nor the Verifier could observe before. Accepted by the central Lead on 22 November 2026 at commit <code>a0eddf519</code>, against R10 with check V10, on the Verifier's observation: the four ways of turning it red each did, and the scanned file was the program a real <code>central serve</code> ran from. No separate review: three files of tooling and no product code. <strong>Not covered:</strong> the hosted Linux job, until its pull request runs.</p>
+    <h3 id="DEL-12">DEL-12 · The verification tests no longer depend on a clock</h3>
+    <p>Seven files in the verification package; no product code. Found because a builder's run failed under load on the night of 21 November and the Verifier showed main fails the same way.</p>
+    <p>Merged to main on 22 November 2026 as <code>e6a52c4d2</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/346">pull request 346</a>), all eleven checks passing, main unchanged since they ran. Accepted by the central Lead on 22 November 2026 at commit <code>c7d5e0f63</code>, against R11 with check V11. The evidence is the builder's own runs, which I read, and my read of the change; no Verifier observed it, because the change is to tests and their driver and the runs are the proof: eight copies together, main 433 of 440 with seven cancelled and the branch 440 of 440; the earlier proof-receipt cases 16 of 48 on main and 48 of 48 on the branch; four wrong-behaviour controls each failing their own assertion; a hung process-table command reported as itself. The builder stopped twice to ask before widening its scope, and one stop found the real cause of a symptom that looked like a missing file. <strong>Not covered:</strong> the hosted pipeline until its pull request runs.</p>
+    <h3 id="DEL-13">DEL-13 · The engine's wake, schedule and mail-expiry statements are checked</h3>
+    <p>The second piece of the inventory: the statements by which the engine loads a wake, a schedule or a system message's expiry, moves it on, and guards its attempt. Same rule (R1) and the same shape as DEL-09: one declaration per statement that produces both the compile-time check and what ships, a private row that rejects what it does not recognise, and no change in behaviour. It touches nothing machine login is changing. After it: the engine's due table (DEL-15), then the notice queue, the workspace drain and the notification windows.</p>
+    <p>Accepted by the central Lead on 22 November 2026 at commit <code>0371f1952</code>, against R1 with check V1. One review found two real defects (two same-typed guard values could be swapped and still compile; two race tests passed with their comparison removed); both were corrected in one pass. The Verifier then observed the corrected commit on both hosts: the twelve statements answer as main's do, a swap no longer compiles, and each race test fails when its comparison is bypassed. I read the corrected guard type: each observed value now carries the identity of its column in its type. <strong>Not covered:</strong> the Workers runtime's rows-read meter for these statements, which the builder did not measure; they are point reads by key. Merged to main on 22 November 2026 as <code>5bca952a8</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/354">pull request 354</a>), all checks passing on a main that had not moved since they ran.</p>
+    <h3 id="DEL-14">DEL-14 · The re-check of one direct message's due mark reads that one message</h3>
+    <p>One statement in the mail crate and its tests on both hosts; it repairs a cost in <a href="#DEL-18">central's half of messages</a>, merged on 21 November. Found on 22 November by the same measurements as D10. No separate review: one statement, which I read.</p>
+    <p>Accepted by the central Lead on 22 November 2026 at commit <code>aa3bfb717</code>, against R12 with check V12, on the Verifier's observation: one row read at 20 and at 10,000 marks on both hosts where main read 20 and 10,000; the same answer as the old view query in 29 cases of stored values on each engine; the growth tests fail with the old statement restored and a parity test fails with the arithmetic changed. <strong>Known cost, kept:</strong> the statement repeats the view's arithmetic until the due table (DEL-15) replaces both. Merged to main on 22 November 2026 as <code>a2957b396</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/353">pull request 353</a>), all checks passing on a main that had not moved since they ran.</p>
+    <h3 id="DEL-15">DEL-15 · Central finds what is due from one engine-owned table</h3>
+    <p>Your choice in <a href="#D10">D10</a>: one table of due times owned by the engine, with one writer, the raw time kept so a list need not go back to each item, and a check that compares the table with the computed view, which stays in the code as the description the table is tested against. Planned; it starts when DEL-13 is on main, because both change the engine crate. It covers every timed kind and alarm producer on main at its commit, through one checked engine planner that later kinds register with. The approvals store (<a href="../2026-11-approvals/index.html#DEL-03">approvals DEL-03</a>) registers its one-hour limit through that planner and brings its own reference to compare against, because today's view has no approvals in it.</p>
+    <p>Accepted by the central Lead on 22 November 2026 at commit <code>bec53e4da</code> and again at the merged head <code>8f12f066a</code>, against R13 with check V13. One review found five real defects; four were corrected in one pass. The Verifier then observed the corrected commit on both hosts: at the production limit of 251, a full batch reads 251 rows where main read about 20,000 with 10,000 pending, and the alarm reads 11 where main read 60,016; cancelling one notice reads one row at any size; the comparison names all seven kinds of bad row the reviewer planted. It removed three writes of its own; one was not caught by any test, and that was closed in test files only, which I read. <strong>Merged</strong> as pull request 363, from head <code>8f12f066a</code>: after machine login landed, the review's fifth finding was closed in commit <code>1d3cd14c2</code> (the machine allowance and due-entry catalogs counted together, with the combined migration fixtures), and the branch then took main twice (the approval types and the approval machine). The Verifier's observation was at <code>bec53e4da</code>; the merged head was covered by the repository's checks, not observed again. <strong>Not covered:</strong> a store with real traffic; the hosted Workers runtime; and, by the rule you accepted with this option, a row damaged outside the code, which the comparison reports and the read does not find.</p>
+    <h2 id="from-messages">From messages</h2>
+    <h3>D3 · News after the first outcome changes the record only</h3>
+<p data-design-record="D17"></p>
+
+    <p>Owner, 21 November 2026, choosing: "A · The record only (recommended)". A late receipt updates central's record and queues no second outcome. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-model.html#choice">The model: late news</a>.</p>
+    <h3>R2 · Central holds six states, three of them final</h3>
+<p data-design-record="R17"></p>
+
+    <p>Queued, Delivered, PastTheMark, Seen, NotSeen, Refused; the last three are final, and one state machine is the only writer. Governed by D3 and D4. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-model.html#machine">The model: the state machine in central</a>.</p>
+    <h3>V1 · Generated message lifecycles against a separately written oracle</h3>
+<p data-design-record="V16"></p>
+
+    <p><a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html#proof">The contract: what proves it</a>.</p>
+    <ex-callout title="Corrected on 21 November: two of this check's cases were wrong, and the Verifier found it" tone="changed">
+      <p>I wrote the typed cases of V1 from memory. Two contradicted what is authoritative, and the Verifier, judging the build against the typed cases, reported both:</p>
+      <ul>
+        <li>"A send whose cutoff equals its acceptance settles NotSeen" was wrong. The reviewed contract and model say it is never offered and reads PastTheMark at its stored mark, delivery not confirmed. The build does what the contract says. The case now says so.</li>
+        <li>"A send to a session central does not know is refused by central" contradicted your decision D6 above, under which central accepts for an enrolled machine and the receiving Router refuses. The case now says so.</li>
+      </ul>
+      <p>The contract was right and the build was right; my typed record of the check was not.</p>
+    </ex-callout>
+    <h3 id="DEL-18">DEL-01 · Central's half of the message contract</h3>
+    <p>The wire types, the six-state machine as the only writer, the time left on every offer, and compile-time-checked statements.</p>
+    <p>Merged to main on 22 November 2026 as <code>0169c3d73</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/339">pull request 339</a>), all eleven checks passing. Accepted by the central Lead on 22 November 2026 at commit <code>c36c774de</code>, against R1, R2 and R4 with check V1. What it rests on: two independent reviews by a fresh reviewer (five blocking points, all ruled and corrected; then mergeable; then mergeable again after main was taken in, with both sides of all thirteen merge conflicts read); and two Verifiers' observations, the second on the integrated unit on both hosts. The last thing found was by the Verifier: two tests of invalid stored rows on main had only partial successors, so the tests were restored. <strong>What I read myself:</strong> the migration (four nullable columns, one index and one view rebuilt, no stored row rewritten), the state machine (Queued, Delivered, PastTheMark and a final state; the first final receipt wins; an outcome goes to the sender only from Queued or Delivered), and that the last merge brought in exactly main's workspace-list change and touched nothing of the unit. <strong>Not covered:</strong> the accepted commit's whole-package totals are the builder's and were not rerun by a Verifier after that last merge; anything on a Mac; any deployed behaviour. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html#central">The contract: central's half</a>.</p>
+    <h2 id="from-sign-in">From sign-in</h2>
+    <h3>N1 · A person approves a Mac's login through a real sign-in, on each host</h3>
+<p data-design-record="N2"></p>
+
+    <p>A person signs in with Google or GitHub and a second factor, then approves a Mac's device login for chosen workspaces. The Mac then gets machine tokens it can refresh, on the Cloudflare pair and on the Tokio pair, with no fixture sign-in. <a href="http://127.0.0.1:64901/2026-11-15-fleet-access-b3/requirements.html">B3 requirements</a>.</p>
+    <h3>D2 · The Tokio pair runs on the private network, paired by host</h3>
+<p data-design-record="D14"></p>
+
+    <p>Owner, 21 November 2026: "do we not have tailscale for local entwork?  we ahve to assume private network le tme knwo if im off?" Node sign-in and Tokio central sit on one tailnet machine, and sign-in uses central's private socket. There is no public tunnel.</p>
+    <h3>D4 · Organizations are silos: no server-side machine claim</h3>
+<p data-design-record="D15"></p>
+
+    <p>Owner, 20 November 2026: "you get rid of the mahcine then reregister.  orgnization are silos". <a href="http://127.0.0.1:64901/2026-11-15-fleet-access-b3/signin-machine-login-and-admin.html">The S5 page, section 2</a>.</p>
+    <h3>D5 · Machine allowances live in their own table</h3>
+<p data-design-record="D13"></p>
+
+    <p>Owner, 20 November 2026: "we want allwoance talbes". <a href="http://127.0.0.1:64901/2026-11-15-fleet-access-b3/signin-machine-login-and-admin.html">The S5 page, section 4</a>.</p>
+    <h3>D6 · A repeated approval with changed bound fields is a conflict</h3>
+<p data-design-record="D16"></p>
+
+    <p>The Sign-in Lead's rule; the central Lead confirmed it in the C3 cut on 21 November. Equal bound fields return the first answer. Otherwise the answer is <code>DeviceLoginRefusal::RequestConflict {}</code>, with no write. <a href="http://127.0.0.1:64901/2026-11-15-fleet-access-b3/signin-machine-login-and-admin.html">The S5 page, section 1 · Approval replay</a>.</p>
+    <h3>A3 · The B3 joint proofs still hold against central's final machine-login code</h3>
+<p data-design-record="A3"></p>
+
+    <p>Confirmed 23 Nov 2026. Re-observed on central main <code>773ad8fb</code> (machine login) by Switchboard PR #13 (merged as <code>33e445db</code>) on both pairings. Device approval with paged ListWorkspaces, the replay sequence 200, 409 <code>requestConflict</code>, 200 with nothing changed, the link welcome deadline, and the revoked 4101 close. Earlier: B2e (central <code>ea030e51</code>) and the B3 joint journey (central <code>81d6ec761</code>).</p>
+    <h3>R1 · Sign-in reads every change record central writes</h3>
+<p data-design-record="R14"></p>
+
+    <p>Today the reader accepts three of central's seven kinds and has no <code>automatic</code> origin (<code>fleet-admin-client.ts:45-60</code> against central's <code>organization_change_rows.rs:15-23, :59-66</code>). So any organization with a machine record fails to parse. This is the change-record reader that's narrower than central's writer, and it must be fixed before central writes <code>machineAllowanceChanged</code>. Governed by D5 and by central's D7 (21 November): <code>allowanceChanged</code> is replaced by its own variant <code>{id, requestId, kind: "machineAllowanceChanged", origin, machineId, workspaceId, state, createdAtMillis}</code>. The reader drops the old kind in the same commit that adds the new one, and central emits it only after that commit is on sign-in's main.</p>
+    <h3>R2 · The device-approval page answers each of central's decisions</h3>
+<p data-design-record="R15"></p>
+
+    <p>Device approval: sign-in sends <code>DecideDeviceLogin</code> and shows one outcome per <code>DeviceLoginDecision</code> variant, including <code>RequestConflict</code>. Governed by D4 and D6; relies on A3. <a href="http://127.0.0.1:64901/2026-11-15-fleet-access-b3/specification.html">The B3 specification</a>.</p>
+    <h3>R4 · The Node sign-in host reaches central only through its private socket</h3>
+<p data-design-record="R16"></p>
+
+    <p>The Tokio pair: the Node host's central transport is the absolute Unix socket path in its settings (<code>sign-in-host-node/src/central-unix-transport.ts:7</code>, checked at <code>sign-in-node-host.ts:40-43</code>).</p>
+    <h3>V1 · The reader against central's own records, with a narrow-reader broken build</h3>
+<p data-design-record="V14"></p>
+    <h3>V2 · Device approval against real central, on both hosts</h3>
+<p data-design-record="V15"></p>
+    <h3 id="DEL-16">DEL-01 · Sign-in reads every change record central writes</h3>
+    <p>Rule R1, checked by V1. Central's machine-login pull request 2 waits on it.</p>
+    <h3 id="DEL-17">DEL-02 · Machine login on Switchboard main, both hosts</h3>
+    <p>From <code>feat/b3-sign-in-carrier</code> (<code>cd2f7e5</code>): the device-approval page with <code>RequestConflict</code>, and the link carrier on both hosts. Rules R2 and R4, checked by V2. Waits on DEL-01 and on central-path/DEL-03 (machine login, emitting the conflict answer).</p>
+    <ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+  </ex-document>
+</body>
+</html>

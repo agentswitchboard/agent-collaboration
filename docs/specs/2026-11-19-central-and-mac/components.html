@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central and the Mac: components</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Components</h1>
+    <p>The crates and interfaces that connect central and the Mac Router.</p>
+    <p><a href="overview.html">Back to the overview</a></p>
+    <h2 id="components">Components: the crates, and the seams between them</h2>
+    <p>Every picture here is of one state, and says which in its title: <strong>TARGET</strong> is where the design is going and does not exist on main; <strong>TODAY</strong> is main; <strong>ON A BRANCH</strong> is built but not on main. The target comes first. In the target pictures each box also says where that crate is today. In the TODAY and ON A BRANCH pictures a solid arrow is a real, direct Cargo dependency read from the manifest at that point: the crate at the tail depends on the crate at the head. They show selected production dependencies, not all of them: an arrow that a drawn path already implies is left out, and so are the small shared leaf crates almost everything uses (the protocol and vocabulary crates, the clock, the SQLite helpers) and test-only dependencies. The target pictures are your design's own diagram, redrawn, and their arrows are the design's, since that state does not exist to read. An independent reviewer checked every drawn arrow in the TODAY and ON A BRANCH pictures against the manifests; the second target picture is new on 20 November and has not been reviewed. A seam is not an arrow: it is an interface one crate defines and another lane uses, so each box that defines a seam carries its number, and the table after the pictures says who meets there.</p>
+    <h3 id="crates-central">TARGET: central's crates, from your FleetRuntime design</h3>
+    <p>This is where central is going. None of it is on main. On main today all of central is one crate, <code>collaboration-central-core</code>, drawn further down; in the target that crate is deleted.</p>
+    <ex-mermaid id="crate-central" data-width="canvas" label="TARGET, not on main. The layers of your FleetRuntime program design, section 2, with revision 3's additions"><script type="text/plain">
+flowchart TB
+  tok[collaboration-<br/>central-tokio<br/>host · ON MAIN]
+  cf[collaboration-<br/>central-cloudflare<br/>host · ON MAIN]
+  app[fleet-application<br/>composition per<br/>organization, the<br/>sign-in HTTP router<br/>NOT BUILT]
+  feat[feature crates<br/>one per job<br/>see the next picture]
+  acc[fleet-workspace-<br/>access<br/>ON A BRANCH]
+  rt[fleet-runtime<br/>ON A BRANCH]
+  schema[fleet-storage-<br/>schema<br/>ON A BRANCH]
+  sqlx[fleet-store-sqlx<br/>native only<br/>ON A BRANCH]
+  con[fleet-contracts<br/>seam 11<br/>ON A BRANCH]
+  ports[fleet-runtime-ports<br/>seam 10<br/>ON A BRANCH]
+  leaf[leaves:<br/>central-storage,<br/>central-engine-model,<br/>state-machine-core,<br/>workspace-ids,<br/>-model, -rules,<br/>fleet-identity-protocol]
+  tok --> app
+  cf --> app
+  tok --> sqlx
+  tok --> schema
+  cf --> schema
+  app --> feat
+  app --> rt
+  app --> schema
+  feat --> acc
+  feat --> rt
+  feat --> con
+  acc --> rt
+  acc --> con
+  rt --> con
+  con --> ports
+  sqlx --> ports
+  schema --> leaf
+  ports --> leaf
+  class tok,cf,leaf slot6
+  class acc,rt,schema,sqlx,con,ports slot2
+  class app,feat slot1
+</script></ex-mermaid>
+    <p>This is your own diagram from the program design, redrawn, with revision 3's host-to-schema arrows added. Its arrows are logical: an arrow to the "leaves" box does not mean a dependency on every crate in it, and revision 3 also adds the two workspace-store adapters, which depend on the ports and the schema and are not drawn here. The leaves are on main, except <code>state-machine-core</code>, which is only on the Mac Lead's pull request 291. The old single crate is deleted at slice 6 and until then is the only place allowed to depend on every fleet crate.</p>
+    <ex-mermaid id="crate-features" data-width="canvas" label="TARGET, not on main. One crate per job, each plugging into FleetRuntime's traits. Each box says where it is today"><script type="text/plain">
+flowchart LR
+  req[fleet-workspace-requests<br/>applies board writes<br/>ON A BRANCH]
+  dir[fleet-workspace-directory<br/>the workspace list<br/>ON A BRANCH]
+  mail[fleet-mail<br/>messages only<br/>ON A BRANCH, gives up<br/>timers and notices]
+  eng[fleet-engine<br/>the generic due driver only<br/>ON A BRANCH, gives up<br/>the feature reducers]
+  wak[wakes crate<br/>NOT BUILT AS A CRATE<br/>decided 20 Nov]
+  sch[schedules crate<br/>NOT BUILT AS A CRATE<br/>decided 20 Nov]
+  ntc[notices crate<br/>NOT BUILT AS A CRATE<br/>decided 20 Nov]
+  apr[approvals crate<br/>NOT BUILT<br/>proposed]
+  ses[sessions crate<br/>NOT BUILT<br/>proposed]
+  sig[fleet-signin<br/>sign-in authority<br/>ON A BRANCH]
+  ml[fleet-machine-login<br/>DESIGNED, NOT EXTRACTED]
+  adm[fleet-admin<br/>DESIGNED, NOT EXTRACTED]
+  con[fleet-contracts<br/>and fleet-runtime:<br/>the traits a feature<br/>plugs into]
+  req --> con
+  dir --> con
+  mail --> con
+  eng --> con
+  wak --> con
+  sch --> con
+  ntc --> con
+  apr --> con
+  ses --> con
+  sig --> con
+  ml --> sig
+  adm --> sig
+  class req,dir,mail,eng,sig,con slot2
+  class wak,sch,ntc slot4
+  class apr,ses,ml,adm slot1
+</script></ex-mermaid>
+    <p><strong>Your decision of 20 November.</strong> You asked: "fleet rutime supose dto have crates for moduels like wake wehre is taht?" Revision 3 of the design had put creating and disabling wakes and schedules, and notices, inside <code>fleet-mail</code>, and running the timers inside <code>fleet-engine</code>. You then said "2. fleetrutnime has oteh r crates that plug into its traits. i dotn ukdnteand wha tyou saying c b? are you exclusign msitakes you made and findign work aroudsn i dont dunetand your qeutison" and, on fixing that while FleetRuntime is carried onto main, "no i wnat b". So wakes, schedules and notices each land as their own crate, the engine keeps only the generic driver, mail keeps only messages, and nothing lands on main in the branch's shape to be moved later.</p>
+    <p><strong>What in the picture is not yours yet.</strong> The names of the three new crates are not chosen. A crate each for approvals and for sessions is my proposal from your rule of one job per crate; neither has any code. Your rule stays: no feature depends on another feature, except that machine login and admin depend directly on sign-in; everything else between features goes through the traits. The cut itself, which file goes to which crate, is the FleetRuntime carry design, which is not written yet.</p>
+
+    <h3 id="crates-meet">TODAY: central and the link, on main</h3>
+    <ex-mermaid id="crate-bridge" data-width="canvas" label="TODAY, on main. Central is one crate, run by two hosts. The target above replaces it"><script type="text/plain">
+flowchart TB
+  tok[collaboration-central-tokio<br/>host: sockets, alarm,<br/>native store]
+  cf[collaboration-central-<br/>cloudflare<br/>host: Durable Object,<br/>alarm]
+  core[collaboration-central-<br/>core<br/>all of central:<br/>requests, mail, engine,<br/>sign-in, login, admin<br/>seam 3, central's side]
+  lc[central-link-client<br/>connection policy<br/>no production user on main]
+  lp[central-link-protocol<br/>seam 1: link frames<br/>and request envelope]
+  wr[workspace-rules<br/>board rules]
+  wm[workspace-model<br/>seam 2: board requests]
+  wi[workspace-ids]
+  cem[central-engine-model<br/>machine trait, attempts]
+  fip[fleet-identity-protocol<br/>token shapes]
+  cs[central-storage<br/>guarded statements]
+  rtm[collaboration-runtime<br/>the Mac's execution layer]
+  tok --> core
+  cf --> core
+  core --> lp
+  core --> wr
+  core --> cem
+  core --> fip
+  lc --> lp
+  lp --> wm
+  wr --> wm
+  wr --> cs
+  wm --> wi
+  cem --> cs
+  rtm -. "only on pull requests 300 and 307" .-> lc
+  class tok,cf,core,lc,lp,wr,wm,wi,cem,fip,cs slot6
+  class rtm slot2
+</script></ex-mermaid>
+    <p>On main nothing on the Mac depends on the link crates yet. The dotted arrow is the candidate on the two parked link branches, where the Mac's runtime uses the client, the frames and the request types. Only central applies the board rules.</p>
+    <p>The machine token is not a crate dependency, so it has its own picture:</p>
+    <ex-mermaid id="token-flow" data-width="canvas" label="Seam 3: how a Mac joins central (Contract 1). TODAY central's half is on main; the Mac's half is ON A BRANCH"><script type="text/plain">
+sequenceDiagram
+  participant M as Mac Router
+  participant S as Sign-in service (Sign-in Lead)
+  participant C as Central host
+  M->>S: sign in, or refresh
+  S-->>M: machine token, and a new refresh credential each time
+  M->>C: open the link, presenting the token
+  C->>C: verify issuer and claims,<br/>then check live enrollment
+  C-->>M: Welcome
+  M->>C: RenewMachineToken on the open link, before expiry
+  C-->>M: same subject renewed,<br/>or typed refusal
+  Note over C: request authorization is separate
+</script></ex-mermaid>
+    <p>The Sign-in Lead owns the issuer, sign-in, refresh, the token source and the carrier. Central owns the interface, the checks and the refusals, and these are already written in Contract 1 and built on main: the client must match the enrollment, a token is refused at its effective expiry, a renewal for the same machine extends the open link, and a bad fresh token can leave a still-valid connection in place. What is not done is on the Mac's side and in proof: binding the real token source into the Host, the call that reports which token a renewal tried, the staged proof on a deployed Worker with the real issuer, and what ending a machine's login does to its sessions, which waits for central's session list.</p>
+    <h3 id="crates-mac">TODAY: the Mac Router's crates, on main</h3>
+    <ex-mermaid id="crate-mac" data-width="canvas" label="TODAY, on main. The Mac Router's crates and their real dependencies"><script type="text/plain">
+flowchart TB
+  cli[codex-router-cli<br/>the binary;<br/>composes the Host]
+  ac[agent-collaboration<br/>command-line tool]
+  inv[agent-session-inventory<br/>session lists]
+  host[codex-router-host<br/>wires everything<br/>seam 12: service.json]
+  mcp[collaboration-mcp<br/>the MCP door]
+  cl[collaboration-client<br/>local client to the Host]
+  svc[collaboration-service<br/>APPLICATION:<br/>operations, policy]
+  rtm[collaboration-runtime<br/>EXECUTION: stores,<br/>workers, delivery<br/>seams 8, 9]
+  ctr[collaboration-contracts<br/>VOCABULARY: ports<br/>seam 4: hand over text<br/>seam 7: create, prompt]
+  ist[interaction-storage<br/>RETIRING:<br/>old message store]
+  lob[lifecycle-observation<br/>RETIRING:<br/>session journal]
+  cxa[codex-acp-adapter]
+  cni[codex-native-integration]
+  ccp[claude-code-<br/>peer-messaging]
+  apa[acp-provider-adapters<br/>Claude and Cursor]
+  acr[acp-client-runtime<br/>seam 6: permission<br/>prompt and answer]
+  sem[session-event-model<br/>seam 5: session state]
+  prx[codex-router-proxy<br/>with -auth, -state,<br/>-selection, -quota<br/>model traffic]
+  cli --> host
+  cli --> prx
+  ac --> inv
+  inv --> mcp
+  host --> mcp
+  host --> apa
+  mcp --> svc
+  mcp --> cl
+  svc --> rtm
+  svc --> ccp
+  rtm --> ctr
+  rtm --> ist
+  rtm --> lob
+  rtm --> cxa
+  ctr --> sem
+  cxa --> cni
+  cxa --> sem
+  apa --> acr
+  acr --> sem
+  ist --> sem
+  lob --> cni
+  cl --> cni
+  class cli,ac,inv,host,mcp,cl,svc,rtm,ctr,cxa,cni,ccp,apa,acr,sem,prx slot6
+  class ist,lob slot3
+</script></ex-mermaid>
+    <p>The three layers of your 26 October design are real on main: service depends on runtime, runtime on contracts, and the Host wires them. Two things the picture leaves out because longer paths imply them: the Host also depends directly on service, runtime, contracts and every adapter, and service also depends directly on the Codex adapters. So the adapters are not reached only through ports today; service and runtime name two of them directly. The two boxes marked RETIRING are the stores the Mac deletions remove. The Mac's half of the link is not here: on the parked branches it sits inside <code>collaboration-runtime</code>, and whether that is its permanent home is my proposal on the map, not a decision.</p>
+    <h3 id="crates-fleet-branch">ON A BRANCH: central on the FleetRuntime branch, as built</h3>
+    <ex-mermaid id="crate-fleet-branch" data-width="canvas" label="ON A BRANCH, feat/fleet-runtime, not on main. Twelve new crates, the old crate still composing them, timers still inside mail and the engine"><script type="text/plain">
+flowchart TB
+  tok[collaboration-central-tokio]
+  cf[collaboration-central-<br/>cloudflare]
+  core[collaboration-central-<br/>core<br/>INTERIM: composes the<br/>fleet crates, still owns<br/>machine login and admin]
+  sqlx[fleet-store-sqlx<br/>native executor]
+  sch[fleet-storage-schema<br/>schema registry]
+  eng[fleet-engine]
+  mail[fleet-mail]
+  req[fleet-workspace-requests]
+  dir[fleet-workspace-directory]
+  sig[fleet-signin]
+  acc[fleet-workspace-access]
+  rt[fleet-runtime]
+  con[fleet-contracts<br/>defines seam 11:<br/>feature to feature]
+  ports[fleet-runtime-ports<br/>defines seam 10:<br/>what a host supplies]
+  wr[workspace-rules]
+  cem[central-engine-model]
+  cs[central-storage]
+  wi[workspace-ids]
+  wm[workspace-model]
+  fip[fleet-identity-protocol]
+  tok --> core
+  tok --> sqlx
+  tok --> sch
+  cf --> core
+  cf --> sch
+  core --> eng
+  core --> mail
+  core --> req
+  core --> dir
+  core --> sig
+  eng --> rt
+  mail --> acc
+  req --> acc
+  req --> wr
+  acc --> rt
+  sig --> rt
+  dir --> con
+  rt --> con
+  con --> ports
+  con --> wm
+  con --> fip
+  sqlx --> ports
+  ports --> cem
+  ports --> cs
+  ports --> wi
+  cem --> cs
+  wm --> wi
+  wr --> wm
+  class tok,cf,wr,cem,cs,wi,wm,fip slot6
+  class core slot3
+  class sqlx,sch,eng,mail,req,dir,sig,acc,rt,con,ports slot2
+</script></ex-mermaid>
+    <p>This is an interim state. Each drawn arrow is in the branch's manifests. Both hosts build the runtime themselves and hand it to the old crate, which still composes every feature and still owns machine login and admin; the hosts also call the schema registry from the places where they open their stores. The branch was cut before the link's central half merged, so <code>central-link-protocol</code> is not in this picture at all. The twelfth new crate, <code>fleet-runtime-test-support</code>, is a test-only dependency and is not drawn.</p>
+    <ex-markdown id="seam-short" label="The numbered seams"><script type="text/markdown">
+| No. | Seam | Defined in | Who owns each side | What exists | What is not written down yet |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Link frames | `central-link-protocol` | Mine: the shared wire contract and central's dispatcher. Mac Lead: the Mac's end of it | On main: directed frames, version, correlation, a result per batch member, Welcome, status, delivery, Ack, renewal | For Shown: what a receipt names, the deadline, send time against event time, and what a late, duplicate or replayed one does. Nothing on the wire changes before that |
+| 2 | Requests a tool sends central | `workspace-model` owns board payloads; `central-link-protocol` owns the envelope and the link's own operations | Mine: the shared envelope, admission and central's ledger. Mac Lead: adapting each tool door, once its scope, caller and results are agreed | On main for central. The Mac's tool side is parked | Per request: its scope, who stamps the caller, whether it goes at once or through the outbox, replay and refusal answers |
+| 3 | Joining central | Contract 1; central's admission code | Sign-in Lead: issuer, sign-in, refresh, token source, carrier. Mine: the interface, the checks and the refusals. Mac Lead: binding the source into the Host | The contract is agreed and central's half is on main, refusals and expiry included. A joint local check passed on 19 Nov; that is history, not staging progress. The Mac's token source is built on a parked local branch | The call that reports the token a renewal tried; the real source bound into the Host; the staged proof on a deployed Worker; what ending a login does to sessions |
+| 4 | Handing text to a session | `SessionMessageDelivery` in `collaboration-contracts` | Mac Lead, both sides: the inbox that calls it and what each provider does | The port and the provider adapters exist on main, local only | What counts as Shown for each provider, and what an uncertain hand-off reports |
+| 5 | Session state and its change event | `session-event-model` | Mac Lead, both sides: readiness and its events, and the inbox that reads them | Pieces on main; more on their pull request 291 | One query and subscription across providers: stable identity, loaded or not, why blocked, generation, recovery after a gap |
+| 6 | Permission prompt and its answer | The interaction port in `acp-client-runtime`; Codex has its own callbacks | Mac Lead: catching the prompt and the live turn that waits. Mine: the approval's lifecycle in central and the first valid decision. They join on the link, break 1 | An adapter contract only; the Host wires each provider. Pull request 314 refuses prompts for now | Both directions for each provider, a delegate's parent as the target, cancellation |
+| 7 | Create, reopen and prompt a session | Session command port in `collaboration-contracts` | Mac Lead | Local ports on main | For schedules: open, start, prompt and the outcome. For remote start: who may ask, central's part, failure and retry |
+| 8 | A session's saved settings | Provider session records in `collaboration-runtime` | Mac Lead | On main; pull request 291 changes these paths | Codex resume settings need a durable local home. Central's session record is a separate thing with its own field list |
+| 9 | The Mac's two kept collaboration databases | `machine_local.sqlite`, `provider-operations.sqlite` | Mac Lead, both | The second on main; the first a candidate on pull request 307 | How the core looks up a provider session's readiness without reaching into the other database |
+| 10 | What a host supplies | `fleet-runtime-ports`: six frozen files | Mine | On the FleetRuntime branch | A comparison with the Schema Lead's adapters. Nobody has shown they agree |
+| 11 | Feature to feature inside central | Traits in `fleet-contracts`. On the branch today: WorkspaceDrain, DueWorkSource, EngineAttemptControl, AlarmRecompute, WorkspaceDirectory, OrganizationStamp, and EventCompletionHook, which the runtime borrows per call. Designed and not yet a trait: the admin adapters for the engine and the directory | Mine | On the branch | Where the link's offers after commit, live admission and guards attach. The due-work result needs to carry more; how much is not counted yet |
+| 12 | Finding the running Router | `service.json`: the manifest type is defined in `collaboration-protocol`; `collaboration-runtime` publishes and removes the file when the Host starts and stops | Mac Lead | On main | Keep or replace is my proposal, not your decision. `whoami`, the picker and MCP forwarding read it and change together at the identity cutover; the picker's hand-kept list is replaced when central can list machines |
+</script></ex-markdown>
+    <p>Joins that have no number because nobody has named an interface for them yet: how a workspace write, its change, the drain and the read marks replay across the two stores; a sender's status and a recipient's receipts and who may read them; minting, registering, listing and revoking a session, and routing a delegate's request to its parent; what a schedule or wake hears back from the provider; and moving the schema and its proofs into the fleet crates. Each needs a producer, a consumer, who owns the stored effect, and what a failure looks like. That is design work still owed, deliverable by deliverable.</p>
+    <p>More on each seam is on <a href="map.html#seams">the map</a>. <a href="contract-1-joining-central.html">Contract 1</a> covers joining central.</p>
+
+    <h2 id="fleet">Central inside: your FleetRuntime design, and where its crates are</h2>
+    <p>The crate pictures are in <a href="#crates-fleet-branch">Components</a> above: the branch as built, and your target. Design set: <a href="../owner-designs-2026-11-17/2026-11-17-fleet-runtime/requirements.html">requirements</a>, <a href="../owner-designs-2026-11-17/2026-11-17-fleet-runtime/specification.html">specification</a>, <a href="../owner-designs-2026-11-17/2026-11-17-fleet-runtime/program-design.html">program design, revision 3</a>, <a href="../owner-designs-2026-11-17/2026-11-17-fleet-runtime/verification-design.html">verification design</a>, <a href="../owner-designs-2026-11-17/2026-11-17-fleet-runtime/owner-decisions.html">your decisions</a>, <a href="../owner-designs-2026-11-17/2026-11-17-fleet-runtime/lead-calls.html">the Lead's calls</a>. It was built on branch <code>feat/fleet-runtime</code> until I told its builders to hold on 19 November. The line counts are tracked Rust lines on that branch, tests included:</p>
+    <ex-markdown id="fleet-crates" label="FleetRuntime crates on the branch"><script type="text/markdown">
+| Crate | Its job | On the branch | On main |
+| --- | --- | --- | --- |
+| fleet-runtime-ports | The traits a host implements | Yes, 269 lines | No |
+| fleet-contracts | Shared types and cross-feature traits | Yes, 952 lines | No |
+| fleet-runtime | Turns, request log, due batch, alarm decision | Yes, 1,542 lines | No |
+| fleet-storage-schema | The registry of the schema and its migration files | Yes | No |
+| fleet-store-sqlx | The native batch executor, Tokio only | Yes | No |
+| fleet-runtime-test-support | Test fixtures only. Keeping it out of every shipping build is a proof still owed at slice 6 | Yes | No |
+| fleet-workspace-access, -requests, -directory | Who may act; applying writes; the workspace list | Yes, 2,305 lines together | No |
+| fleet-mail | Creates messages, creates and disables timers, drains and batches notices | Yes, 1,530 lines | No |
+| fleet-engine | Runs due work, applies each machine's effects, recovers failed attempts | Yes, 5,869 lines, with generated-sequence tests | No |
+| fleet-signin | The organization's sign-in authority | Yes, 6,131 lines | No |
+| fleet-machine-login | Registering machines | Designed, not extracted | No |
+| fleet-admin | Organization administration | Designed, not extracted | No |
+| fleet-application | Composition for one organization | Designed, not extracted | No |
+| The old single crate | To be emptied and deleted. On the branch it is still the wrapper that composes everything and owns machine login and admin | 9,774 lines | 31,473 lines |
+</script></ex-markdown>
+    <p><strong>Where the branch stands.</strong> Slices 1 to 4b are integrated on the branch, each with its own builder's receipt; those receipts are for that branch's head, not for main. Twelve new crates exist there, test support among them, and three more are designed. The branch was cut before the link's central half merged, so it lacks that work: 214 file paths were changed both by the split and by the link's merge. Two things from that merge have no home in the fleet crates yet and need one named: the two newer production machines with their host wiring, and the link's Ack and completion writers, which write message state directly.</p>
+    <p><strong>How it comes onto main.</strong> You decided on 20 November: now, beside the Mac deletions, no shortcuts, new message states built in the fleet crates. Your recorded packaging is one pull request per layer of the original central stack. My route is to re-apply the split on main in reviewable slices, using the branch as the reference; whether that is one pull request or several is item 2.8 on <a href="map.html">the map</a>, and it is yours.</p>
+    <p><strong>State machines and their tests.</strong> Main has four production machines in central's engine (wake timer, schedule timer, direct message, system-message expiry) and two used only by tests. The Tokio store has a stateful model test; Cloudflare has scenario tests. The branch still carries the older machines and needs the two newer ones brought over. Simulated-network (Turmoil) tests exist on two parked link branches: pull request 300 runs the Mac's link against a stand-in central, and pull request 307 runs it against a real Tokio central over a simulated network. The Mac Lead's sessions pull request uses the same scheduler for provider ordering races. The fleet branch has generated-sequence tests and no simulated-network suite; it still owes a stateful test on the Cloudflare worker runtime and a third-host proof. The separate state-machine core crate is on the Mac Lead's pull request.</p>
+
+  </ex-document>
+</body>
+</html>

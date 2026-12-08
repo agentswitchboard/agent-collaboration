@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Approvals: one answer for a waiting agent, a question, or an unproven call</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">Back to the project</a></p>
+<h1>Approvals: one answer for a waiting agent, a question, or an unproven call</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <ul>
+    <li>No requirements page yet; this project comes after the projects numbered 2.</li>
+    <li>No specification page yet; this project comes after the projects numbered 2.</li>
+    <li>No program design page yet; this project comes after the projects numbered 2.</li>
+    <li>No verification design page yet; this project comes after the projects numbered 2.</li>
+  </ul>
+  <p>What this project has is on this page.</p>
+</ex-callout>
+<p>One design, one accountable Lead (the central Lead), with the Mac's half owned by the Mac Lead and a person's sign-in owned by the Sign-in Lead. Written on 22 November 2026, after you put the approval system on the critical path and said to build the whole thing; revised the same day after its one independent review, which found 21 real defects and was right about all of them. It replaces <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/08c-approvals/approvals.html">the approvals page of 19 November</a>, keeping every decision you made there. On <code>main</code> (<code>58c1f45fe</code>), five approval crates (<code>approval-request-protocol</code>, <code>fleet-approvals</code>, <code>switchboard-approval-holder</code>, <code>switchboard-run-gate</code>, <code>switchboard-approval-ports</code>) and migrations 0010–0015 exist, <code>DEL-01</code> and <code>DEL-02</code> are accepted, <code>DEL-03</code> awaits full <code>V3</code> verification, and the Host/Mac returns <code>Unavailable</code> or <code>Cancelled</code> until <code>DEL-12</code>, <code>link-calls/DEL-13</code>, and <code>DEL-08</code> land.</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p>Something on a Mac stops and waits for a yes, a no or a value: an agent asking permission, an agent asking a question, or a call that shows no proof of who it is. The Router gives that wait an id, binds it to the exact thing that can use the answer, and tells central at once. Central keeps the one record, shows it only to those who should see it, and decides which answer was first. The answer is owed back to the Mac until the Mac says what happened to it. An unanswered request times out after one hour.</p>
+  <p><strong>Nothing is waiting on you.</strong> Seven of my calls are on lines that are normally yours (security and stored data); they are gathered under <a href="#your-lines">their own heading</a> so you can overturn any. Nothing that depends on approvals is served until the whole system is accepted.</p>
+</ex-callout>
+
+<h2 id="picture">How it works</h2>
+<ex-mermaid id="flow-picture" label="PROPOSED. One request from the wait to the ending. Your answer comes through sign-in; a parent session's comes with its own secret; everything from the Router is the machine link"><script type="text/plain">
+sequenceDiagram
+  participant H as Waiting thing
+  participant R as Its Router
+  participant C as Central
+  participant P as You, signed in
+  participant S as Parent session
+  R->>C: register this run
+  C->>R: registered
+  H->>R: asks, or calls with no proof
+  R->>C: Raise (id, kind, what is asked)
+  C->>C: store, destinations, deadline
+  C-->>S: notice
+  P->>C: list, read, decide (via sign-in)
+  C->>C: check the answer, first valid wins
+  C->>R: the ending (owed until reported)
+  R->>H: one handover, or none
+  R->>C: what happened to it
+  C->>R: recorded
+  C-->>S: notice of the ending
+</script></ex-mermaid>
+
+<h3 id="entities">The things this design deals in</h3>
+<p>What makes two of each the same one, and who decides it. The first deliverable is these as compiling types.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Thing</th><th scope="col">What it is</th><th scope="col">Two are the same when</th><th scope="col">Decided by</th></tr></thead>
+<tbody>
+<tr id="E1"><td>Request</td><td>One wait that needs one answer: a provider's approval, a provider's question, or an unproven call</td><td>Same request id (a UUIDv7 the Router mints) within the same organization, enrollment and Router run</td><td>Central holds the record; the Router names it</td></tr>
+<tr id="E2"><td>Holder</td><td>The Router run that holds the waiting thing. For a provider's request it also names the session; for an unproven call it names no session</td><td>Same organization, machine, enrollment and run</td><td>Central admits it from the link, not from what a frame says</td></tr>
+<tr id="E3"><td>Router run</td><td>One start of a Router process, registered with central and ordered against the machine's other runs</td><td>Same run id, a UUIDv7 minted at start; the same value the Mac's watch positions carry</td><td>The Router mints it; central orders and retires runs</td></tr>
+<tr id="E4"><td>Responder binding</td><td>The exact thing on the Mac that can use the answer: the provider binding and its incarnation, the Host session, the turn if any, the provider's method and callback id; or the parked call</td><td>Bound once to one request id; never looked up again from a session, turn or provider id</td><td>The Mac's wait owner. It is not in the shared types</td></tr>
+<tr id="E5"><td>Offer</td><td>What is asked, fixed for the life of the request: a title, a description, a subject, and choices (each with an effect, how long the provider really applies it, and where it is kept, or 'not verified') or fields; for a call, the operation's name, a summary and a digest of the exact call</td><td>One per request; it never changes</td><td>The Router, from what the provider or caller asked</td></tr>
+<tr id="E6"><td>Destination</td><td>Someone a request is shown to and who may answer: a parent session, a named agent session, or central's people</td><td>Same request and same principal, however it was added</td><td>Central, at the raise and at a pass-on</td></tr>
+<tr id="E7"><td>Answer</td><td>For an approval or a call, one offered option; for a question, filled fields or a decline</td><td>Not compared: the first valid one committed counts</td><td>Central, after checking it against the offer</td></tr>
+<tr id="E8"><td>Ending</td><td>Decided (the answer and who central admitted as giving it), Cancelled (the holder stopped the wait and says why: the turn stopped, the session closed, the agent program's connection was lost, or the call was withdrawn; or the requester is gone; or central ended the session or enrollment), or Timed out</td><td>A request has exactly one</td><td>Central's lifecycle machine</td></tr>
+<tr id="E9"><td>Delivery</td><td>What happened to the ending on its way to the waiting thing: no handover owed; awaiting report; gone before handover; reply written, effect not confirmed; delivery unknown; applied; receipt unknown</td><td>One per ending; a stored report is never replaced</td><td>The Mac reports; central records and acknowledges</td></tr>
+</tbody>
+</table>
+</div>
+<ex-mermaid id="lifecycle-picture" label="PROPOSED. A request in central, and the delivery of its ending. Passed on is still waiting"><script type="text/plain">
+stateDiagram-v2
+  state "Waiting, pending" as WP
+  state "Waiting, passed on" as WF
+  state "Timed out" as TO
+  [*] --> WP: raise stored
+  WP --> WF: parent passes on
+  WP --> Decided: first valid answer, before the deadline
+  WF --> Decided: first valid answer, before the deadline
+  WP --> Cancelled: stop, close, run retired
+  WF --> Cancelled: stop, close, run retired
+  WP --> TO: now at or past the deadline
+  WF --> TO: now at or past the deadline
+  Decided --> [*]
+  Cancelled --> [*]
+  TO --> [*]
+</script></ex-mermaid>
+<ex-mermaid id="delivery-picture" label="PROPOSED. The delivery of an ending, kept beside it"><script type="text/plain">
+stateDiagram-v2
+  state "No handover owed" as NH
+  state "Awaiting report" as AR
+  state "Gone before handover" as GB
+  state "Reply written, effect not confirmed" as RW
+  state "Delivery unknown" as DU
+  state "Receipt unknown" as RU
+  [*] --> NH: the Mac itself stopped the wait
+  [*] --> AR: ending and debt stored together
+  AR --> AR: offered again after reconnect
+  AR --> GB: holder reports
+  AR --> RW: holder reports
+  AR --> DU: holder reports
+  AR --> Applied: holder reports, with evidence
+  AR --> RU: run retired, debt unpaid
+</script></ex-mermaid>
+
+<h3 id="types">The types, as a proposal for the first deliverable</h3>
+<p>Shown so the Mac Lead and the Sign-in Lead can design against them. The real thing is the compiling crate; where the two differ, the crate wins and this block is corrected.</p>
+<ex-code title="approval-request-protocol (proposed)" lang="rust"><script type="text/plain">
+// Checked ids, declared once in workspace-ids.
+pub struct ApprovalRequestId(/* canonical UUIDv7, minted by the Router */);
+pub struct RouterRunId(/* canonical UUIDv7, minted when a Router starts */);
+
+// A raise is one of three closed cases. The stored kind is derived from the case.
+pub enum Raise {
+    ProviderApproval { request_id: ApprovalRequestId, holder: ProviderHolder, offer: ApprovalOffer },
+    ProviderQuestion { request_id: ApprovalRequestId, holder: ProviderHolder, offer: QuestionOffer },
+    UnprovenCall     { request_id: ApprovalRequestId, holder: ParkedCallHolder, offer: CallOffer },
+}
+pub struct ProviderHolder   { pub session: SessionRef, pub router_run: RouterRunId }
+pub struct ParkedCallHolder { pub router_run: RouterRunId }           // no session
+pub struct ApprovalOffer { pub title: Title, pub description: Option<Description>, pub subject: Option<Subject>, pub options: OfferedOptions }
+pub struct QuestionOffer { pub prompt: Description, pub fields: QuestionFields }
+pub struct CallOffer     { pub operation: CallOperationName, pub summary: Description, pub invocation: InvocationDigest, pub options: OfferedOptions }
+
+pub struct OfferedOption { pub id: OfferedOptionId, pub label: Label, pub effect: OptionEffect, pub lasts: OptionDuration, pub kept: KeptWhere }
+pub enum OptionEffect   { Allow, Decline, Abort }
+pub enum OptionDuration { ThisRequest, ThisTurn, ThisSession, KeptUntilChanged, NotVerified }   // as the adapter states it, never from a label
+pub enum KeptWhere      { Nowhere, AgentMemory, AgentSettingsFile, AgentRulesFile, NotVerified }
+
+pub enum Answer         { Approval(OfferedOptionId), Question(QuestionAnswer), Call(OfferedOptionId) }
+pub enum QuestionAnswer { Answered(QuestionAnswers), Declined }
+pub enum DecidedBy      { Person(PersonId), Session(SessionRef) }    // whom central admitted
+
+pub enum RequestState { Waiting { passed_on: bool }, Ended(Ending) }
+pub enum Ending       { Decided { answer: Answer, by: DecidedBy }, Cancelled(CancelReason), TimedOut }
+pub enum HolderStopCause { TurnStopped, SessionClosed, ProviderConnectionLost, AskReplaced, CallWithdrawn }   // the holder says why, in its Stop
+pub enum CancelReason { Stopped(HolderStopCause), RequesterGone, SessionEnded, EnrollmentEnded }
+
+pub enum HolderReport { GoneBeforeHandover, ReplyWrittenEffectNotConfirmed, DeliveryUnknown, Applied }
+pub enum Delivery     { NoHandoverOwed, AwaitingReport, Reported(HolderReport), ReceiptUnknown }
+
+// What a destination reads. Answer values appear only for their giver and the holder.
+pub struct RequestView { pub request_id: ApprovalRequestId, pub offer: OfferView, pub state: RequestStateView,
+                         pub raised_at: CentralTime, pub deadline: CentralTime, pub ended_at: Option<CentralTime> }
+
+// Every operation has a request and a reply of its own.
+//   Router, as the enrolled holder:  RegisterRun -> RunRegistered | RunRetired
+//                                    Raise -> RaiseReceipt | AlreadyStopped | AlreadyEnded | ContentsDiffer | TooManyOutstanding        Stop -> StopReceipt { the ending that stands } (also for an id central has not seen; settles any delivery debt as gone before handover)
+//                                    (central) OfferEnding   ReportDelivery -> DeliveryRecorded
+//   Person, through sign-in:         ListRequests  ReadRequest  Decide -> Decided | Refusal
+//   Session, with its secret:        ListRequests  ReadRequest  Decide  PassOn -> PassedOn | Refusal  WaitingListAt
+pub enum Refusal { NotVisible, RequesterCannotAnswer, Ended(EndingView), InvalidAnswer(InvalidAnswer), TooLate,
+                   SignInRequired, SecondFactorRequired, KeptChoiceNeedsAPerson, RunNotRegistered, RunRetired }
+</script></ex-code>
+<p>What changed from the first draft, from the review: an offer no longer has a revision (a different ask is a new request); the provider's callback is no longer in the shared types (it is the Mac's binding); an attached client is no longer something that can decide (the person using it is); the delivery states distinguish a reply still owed from one that can no longer be learned; every operation has its own request and reply. The reviewer's report is <code>tmp/2026-11-19-unravel/approvals-design-review.md</code> in my working folder, and what I did with each of its 21 findings is beside it in <code>approvals-review-dispositions.md</code>.</p>
+
+
+<h2 id="needs">What you asked for</h2>
+<h3>N1 · An approval can be answered from any client, so its one list lives in central</h3>
+<p data-design-record="N1"></p>
+
+<p>On 19 November 2026: "the reason approval list is purely central is becaues approval can be in any client"</p>
+<p>A request for permission raised on one Mac can be seen and answered from any of the owner's clients, because central holds the one record of it.</p>
+<h3>N2 · What needs the owner's say goes through the approval system</h3>
+<p data-design-record="N2"></p>
+
+<p>On 22 November 2026, choosing option B of sessions Q4 (your review, relayed by the Mac Lead): "either i approve things in the client.  it goes thorugh approval system aprpoval system is what i wanted i menteiond many times"</p>
+<p>A call that shows no proof of who it is does nothing on its own; it becomes a request the owner approves in a client, through the same approval system.</p>
+<h3>N3 · The whole system, not a reduced one</h3>
+<p data-design-record="N3"></p>
+
+<p>On 22 November 2026, after I listed the system's components: "No pre questions like the approval system making it half baked?  Build the whole thing"</p>
+<p>The approval system is built whole: requests and their lifecycle, central's store, the link, the owner's signed-in way to answer, the Mac's half, delegates and passing on, attached clients, and questions. Components set the order of building; no smaller system is the finish line.</p>
+<h3>N4 · A delegate's request goes to whoever started it, who can pass it on</h3>
+<p data-design-record="N4"></p>
+
+<p>On 19 November 2026 (as recorded on that day's page): "if something is a delegate their approvals are set to their parent" and "if they cant they should be able to forward to central"</p>
+<p>A delegate's request is shown to its parent session first; a parent that cannot decide passes it on to central's people.</p>
+
+<h2 id="decisions">Decisions</h2>
+<ex-section id="yours" title="Decided by you" tone="decision"></ex-section><ex-section-item section="yours">
+<ex-card id="D1" title="D1 · The approval list lives in central" tone="decision" tag="Owner selected · 2026-11-19" pick>
+<p>"the reason approval list is purely central is becaues approval can be in any client"</p>
+<footer>Central holds the one record of every request, because a request can be answered from any client.</footer>
+
+<p data-design-record="approvals/D1"></p>
+</ex-card>
+<ex-card title="D2 · Questions live in central with approvals" tone="decision" tag="Owner selected · 2026-11-19" pick>
+<p>On the decisions page of 19 November: You selected A, questions live in central with approvals.</p>
+<footer>An agent's question is the same record as an approval, with central committing its answer.</footer>
+
+<p data-design-record="D2"></p>
+</ex-card>
+<ex-card title="D3 · An unanswered request waits one hour" tone="decision" tag="Owner selected · 2026-11-19" pick>
+<p>On 19 November you selected "B. One hour". I had recommended twelve.</p>
+<footer>An unanswered approval or question ends as timed out after one hour.</footer>
+
+<p data-design-record="D3"></p>
+</ex-card>
+<ex-card id="D4" title="D4 · One request table with a kind column, plus a destinations table" tone="decision" tag="Owner selected · 2026-11-19" pick>
+<p>"We should have a kind column then. Remember my rule only enumerated in code not SQLite checks. Only Boolean is checks"</p>
+<footer>One request table for approvals and questions with a kind column, and a destinations table. Kinds are enumerated in code with no database check; only booleans are checked in the database.</footer>
+
+<p data-design-record="approvals/D4"></p>
+</ex-card>
+<ex-card id="D5" title="D5 · Where a request is shown" tone="decision" tag="Owner selected · 2026-11-19" pick>
+<p>"if something is a delegate their approvals are set to their parent ... if they cant they should be able to forward to central"; for any other session: "central, my ui, and cli". The UI comes later.</p>
+<footer>A delegate's request goes to its parent and to clients watching it, and the parent can pass it on to central. Any other session's request goes to central, the owner's CLI and later UI, and a client attached to it.</footer>
+
+<p data-design-record="approvals/D5"></p>
+</ex-card>
+<ex-card title="D6 · It shows everywhere at once and the first answer wins, decided by central" tone="decision" tag="Owner selected · 2026-11-15" pick>
+<p>The approved specification of 13 to 15 November, rule R9: "Exactly one decision counts, decided by central; later answers get alreadyDecided { by }".</p>
+<footer>Shown at every destination at once; exactly one decision counts and central decides which was first. The Mac keeps only the waiting turn in memory. If central cannot be reached the request stays waiting and the agent is told.</footer>
+
+<p data-design-record="D6"></p>
+</ex-card>
+<ex-card id="D7" title="D7 · Approvals are sent to central at once" tone="decision" tag="Owner selected · 2026-11-19" pick>
+<p>"ok all messages 1 minute for now. approvals immediate."</p>
+<footer>A request is sent over the link the moment the agent asks, not held for the minute.</footer>
+
+<p data-design-record="approvals/D7"></p>
+</ex-card>
+<ex-card title="D8 · Questions from Codex sessions are built with the approvals work" tone="decision" tag="Owner selected · 2026-11-19" pick>
+<p>On 19 November you selected "B. Build it as part of the approvals work".</p>
+<footer>Codex's request for user input is answered through the same system.</footer>
+
+<p data-design-record="D8"></p>
+</ex-card>
+<ex-card id="D9" title="D9 · An unproven call goes through the approval system" tone="decision" tag="Owner selected · 2026-11-22" pick>
+<p>"either i approve things in the client.  it goes thorugh approval system aprpoval system is what i wanted i menteiond many times"</p>
+<footer>On the owner's own Mac a call with no proof does nothing on its own and goes through the approval system, approved in a client. Selected as option B of sessions Q4, relayed by the Mac Lead.</footer>
+
+<p data-design-record="approvals/D9"></p>
+</ex-card>
+<ex-card id="D10" title="D10 · The approval system is built whole" tone="decision" tag="Owner selected · 2026-11-22" pick>
+<p>"No pre questions like the approval system making it half baked?  Build the whole thing"</p>
+<footer>No reduced approval system and no questions to the owner about doing less. Components set the order of building.</footer>
+
+<p data-design-record="approvals/D10"></p>
+</ex-card>
+<ex-card id="D31" title="D31 · The core first: what a central approval system needs" tone="decision" tag="Owner selected · 2026-11-22" pick>
+<p>"ok lets regroup and not waste time then.  focus on what we need to have a central based approval system"</p>
+<footer>The approval system is built from its core outwards: a request with one record, central deciding the one ending, a delegate's request answered by its parent or passed on to the owner, the owner answering through sign-in, the ending delivered to the Router and written to the provider once, a stopped wait reconciled, a restart cancelling, and nothing decided on the Mac while central is unreachable. The delivery report, the outage status, the queue at the bound, paced replay, the receipts memory, notices and the watch list, unproven calls, and erasure at 60 days are later components, each added in its turn; erasure lands before anything is deployed.</footer>
+
+<p data-design-record="approvals/D31"></p>
+</ex-card>
+<ex-card id="D32" title="D32 · A delegate&#x27;s request is answered by its parent, and raised to the owner when the parent cannot" tone="decision" tag="Owner selected · 2026-11-22" pick>
+<p>"a delegate's approval is answerd by parent.  the leaqd if lead cannto answer or has to raise, ot goes to owner/user"</p>
+<footer>A delegate's request goes to its parent session. The parent answers it or passes it on, and then it goes to the owner. This is part of the core, so central knowing sessions and their parents is built alongside.</footer>
+
+<p data-design-record="approvals/D32"></p>
+</ex-card>
+<ex-card id="D33" title="D33 · One Mac runs one Router" tone="decision" tag="Owner selected · 2026-11-22" pick>
+<p>"two routers ricign on enrollment sounds realy off the field"</p>
+<footer>Two Router processes on one enrollment is not a case the system handles. A restart is the only case: the new run registers and the old one is retired.</footer>
+
+<p data-design-record="approvals/D33"></p>
+</ex-card>
+</ex-section-item>
+<ex-section id="your-lines" title="My calls on lines that are normally yours" tone="risk"></ex-section><ex-section-item section="your-lines">
+<p>Security and stored data are yours to decide. You said not to bring you questions that would make this half-built, so I decided these and they are what gets built. Overturn any of them and I change the design before the part it touches is built.</p>
+<ex-card title="D11 · An unproven call is a third kind in the same tables, with the same hour" tone="decision" tag="Lead decided · 22 Nov · stored data">
+<p>An unproven call is stored as a third kind beside approval and question, in the same two tables, with the same one-hour limit. Central keeps its operation name, a bounded summary and a digest of what was asked; the arguments stay on the Mac.</p>
+<p><strong>Why:</strong> You routed unproven calls through the approval system on 22 November; your table decision of 19 November named two kinds. A second store for calls would be a second system. <strong>Cost:</strong> A third value in the kind column you approved for two.</p>
+
+<p data-design-record="D11"></p>
+</ex-card>
+<ex-card title="D16 · What a person must show to answer" tone="decision" tag="Lead decided · 22 Nov, amended to your decision of 23 Nov · security">
+<p>Approvals get their own admission, apart from organization administration. What a person must show is the owner's decision of 23 November (project decisions D16 and D17): a valid sign-in with the permission approval:decide and no second factor, for every answer; only the organization's owner holds the permission until workspace membership exists.</p>
+<p><strong>Why:</strong> Today every state-changing administration route needs a fresh factor. Asking for one on every approval would make the system unusable. I had kept a fresh factor for lasting answers; the owner removed it on 23 November. <strong>Cost:</strong> Every approval, a lasting one included, is accepted on a sign-in that may be hours old.</p>
+
+<p data-design-record="D16"></p>
+</ex-card>
+<ex-card title="D18 · An ended request is kept 60 days" tone="decision" tag="Lead decided · 22 Nov · stored data">
+<p>An ended request is readable by its destinations for 60 days from its ending, then erased.</p>
+<p><strong>Why:</strong> Your 60 days was for the message inbox; I applied the same here. <strong>Cost:</strong> Titles, choices and answers of ended requests are stored for 60 days.</p>
+
+<p data-design-record="D18"></p>
+</ex-card>
+<ex-card title="D21 · Being attached shows a request; only a signed-in person or an admitted session answers" tone="decision" tag="Lead decided · 22 Nov · security">
+<p>An attached client is a view, not a principal. An answer from it is the answer of the signed-in person using it, on the same Mac or another. A session answers only with its own secret, admitted by central; a Router cannot vouch for it.</p>
+<p><strong>Why:</strong> Your Q4 answer: nothing without proof, and you approve in the client. The approved rule of 13 to 15 November let a client attached from the same Mac decide; read with Q4, it decides when the person using it is signed in. The AGENTS.md rule against stand-ins rules out Router-vouched sessions. <strong>Cost:</strong> From an attached client you answer signed in, even on the Mac that asked. Parents answering their delegates waits for sessions in central.</p>
+
+<p data-design-record="D21"></p>
+</ex-card>
+<ex-card title="D22 · Only a person can grant something that lasts" tone="decision" tag="Lead decided · 22 Nov, amended to your decision of 23 Nov · security">
+<p>An option that is kept, or whose duration is not verified, allowing or denying, can be chosen only by a signed-in person. A parent session can choose for this request, this turn or this session.</p>
+<p><strong>Why:</strong> A parent agent granting itself or its delegate a standing permission is the escalation the system exists to stop. <strong>Cost:</strong> A parent must pass a lasting choice on to you.</p>
+
+<p data-design-record="D22"></p>
+</ex-card>
+<ex-card title="D23 · Answer values are stored and shown only to the giver and the holder" tone="decision" tag="Lead decided · 22 Nov · stored data">
+<p>What a person or session submitted as an answer to a question is stored so it can be delivered, and shown afterwards only to the one who gave it and to the holder. Other destinations see who answered.</p>
+<p><strong>Why:</strong> A question's answer can be a secret or a path; the other destinations do not need it. <strong>Cost:</strong> Answers to questions are stored in central for the 60 days.</p>
+
+<p data-design-record="D23"></p>
+</ex-card>
+<ex-card title="D25 · A third table for Router runs, and a small marker for an erased request" tone="decision" tag="Lead decided · 22 Nov · stored data">
+<p>Central keeps a table of Router runs (run id, organization, machine, enrollment, when registered, when retired) for as long as their enrollment lives, and erases an enrollment's runs when it ends. For a request erased at 60 days it keeps a marker (id, run, which ending) until that run is retired.</p>
+<p><strong>Why:</strong> Two Router runs can register and replace each other before either raises anything, so the fence cannot live in the request table; and without the marker a replay after erasure would create the request again. You approved two tables on 19 November; this is a third. <strong>Cost:</strong> One more table than you approved, and a few ids stored beyond the 60 days.</p>
+
+<p data-design-record="D25"></p>
+</ex-card>
+<ex-card title="D30 · Only the Router may answer what it manages" tone="decision" tag="Lead decided · 22 Nov · agreed behaviour">
+<p>The guarantee that a request is answered once by central's ending depends on a managed backend having no other way to be answered. ACP has one peer by construction. For Codex the Mac Lead starts the app server with the Router as its only peer (its D36); what remains is Remote Control, which is yours to decide on the Mac side (its D35).</p>
+<p><strong>Why:</strong> The model's control case shows a second client answering a managed request and breaking the guarantee. <strong>Cost:</strong> Managed Codex sessions cannot be answered through Remote Control.</p>
+
+<p data-design-record="D30"></p>
+</ex-card>
+</ex-section-item>
+<ex-section id="mine" title="My other calls" tone="note"></ex-section><ex-section-item section="mine">
+<ex-card title="D12 · The request is defined once, in a types-only crate both sides use" tone="decision" tag="Lead decided · 22 Nov">
+<p>A new crate, approval-request-protocol, owns the raise cases, offers, answers, endings, delivery reports, read views and the request and reply shapes of every operation. It holds types and their checks only, depends on nothing of ours except workspace-ids, has no async runtime, SQL or state-machine engine, and builds for wasm32. What the provider's callback looked like stays on the Mac and is not in it.</p>
+<p><strong>Why:</strong> Central must not depend on the Mac's session crates, and two definitions of a choice would drift. <strong>Cost:</strong> The Mac's event model stops defining its own approval and question types and uses these; the Mac Lead agreed.</p>
+
+<p data-design-record="D12"></p>
+</ex-card>
+<ex-card title="D13 · The lifecycle machine lives in central&#x27;s approvals crate" tone="decision" tag="Lead decided · 22 Nov">
+<p>The lifecycle machine is in a new central crate, fleet-approvals, beside its store and its only writer.</p>
+<p><strong>Why:</strong> Your rule: the state-machine library is shared and each machine lives in the crate that drives it. <strong>Cost:</strong> None.</p>
+
+<p data-design-record="D13"></p>
+</ex-card>
+<ex-card title="D14 · A Router registers its run on the link before anything else" tone="decision" tag="Lead decided · 22 Nov">
+<p>A Router mints a run id at start, the same value its watch positions carry, declared once in workspace-ids. It registers the run after each Welcome and central acknowledges before any approval frame is accepted.</p>
+<p><strong>Why:</strong> Main's link has no notion of a Router process restarting, and a different id alone cannot tell a new run from a late frame of an old one. <strong>Cost:</strong> One more exchange after every Welcome.</p>
+
+<p data-design-record="D14"></p>
+</ex-card>
+<ex-card title="D15 · Delivery to the waiting thing is its own fact" tone="decision" tag="Lead decided · 22 Nov">
+<p>Beside the ending central keeps the delivery: owed; received by the holder; or closed without a receipt. The ending and the debt to deliver it are stored together.</p>
+<p><strong>Why:</strong> Read from Codex and ACP source by the Schema Lead and the Mac Lead: no harness path proves an answer was applied. A record that said applied when it is not known would be false, so that value does not exist. <strong>Cost:</strong> The record says the Router received the ending, never that the provider acted on it.</p>
+
+<p data-design-record="D15"></p>
+</ex-card>
+<ex-card title="D17 · Central stores no standing permission" tone="decision" tag="Lead decided · 22 Nov">
+<p>A kept choice is recorded and passed back to the provider, which keeps it. Central keeps no list of standing grants and never treats an earlier answer as permission for a later request.</p>
+<p><strong>Why:</strong> What a kept choice covers is the provider's doing. <strong>Cost:</strong> Central cannot show you what standing grants exist on a Mac.</p>
+
+<p data-design-record="D17"></p>
+</ex-card>
+<ex-card title="D19 · The record is bounded and holds no output" tone="decision" tag="Lead decided · 22 Nov">
+<p>Title up to 200 characters, description up to 2,000, subject up to 500, at most 16 options and 32 fields, each label up to 200; no command output, file contents, raw provider request or call arguments.</p>
+<p><strong>Why:</strong> The record crosses the link and is stored in central. <strong>Cost:</strong> You approve from a title, a description and a subject, not from the full diff.</p>
+
+<p data-design-record="D19"></p>
+</ex-card>
+<ex-card title="D20 · The one-hour limit is written through the engine&#x27;s due table" tone="decision" tag="Lead decided · 22 Nov">
+<p>The expiry is an engine timed kind written through the engine-owned due table you chose in central's path D10, so that unit is built before central's approvals store.</p>
+<p><strong>Why:</strong> Adding approvals to the old computed view first would be built twice. <strong>Cost:</strong> Central's approvals store waits for the due table.</p>
+
+<p data-design-record="D20"></p>
+</ex-card>
+<ex-card title="D24 · The parent of a delegate is fixed when it is created" tone="decision" tag="Lead decided · 22 Nov">
+<p>Central reads a delegate's parent from the session's own record, where it never changes.</p>
+<p><strong>Why:</strong> Passing on is the parent's right alone, so the parent cannot be something a message can claim. <strong>Cost:</strong> None.</p>
+
+<p data-design-record="D24"></p>
+</ex-card>
+<ex-card title="D26 · Notices are stored once per request, destination and phase" tone="decision" tag="Lead decided · 22 Nov">
+<p>An approval notice has its own source: the request, the destination and whether it is the raise or the ending. Central's notice path is extended to carry it; it is not dressed up as a workspace change.</p>
+<p><strong>Why:</strong> The existing notice source is a workspace change, and reusing it would need an invented change. <strong>Cost:</strong> A change to the notice source type.</p>
+
+<p data-design-record="D26"></p>
+</ex-card>
+</ex-section-item>
+
+<h2 id="assumptions">What this relies on and has not been checked</h2>
+<ex-callout tone="changed" title="Changed on 26 November 2026 by the Mac Lead: two of these were restated, one was split, one was confirmed">
+<p>A1 and A3 were written on 22 November, before your decisions of 23 and 24 November and before the Mac's half had a design. Each had come to describe something that is no longer the plan, and A3 could not be settled at all: it was to be settled by reading the Mac's half as built, inside the acceptance of the shared types, while the Mac's half waits on the shared types being accepted. Four built deliverables stood behind that. What I changed, and nothing else: A1 now says what your later decisions need and is confirmed from the merged code; A3 now says what the Mac's approval core must show and belongs to that core's own rule (R44) and check (V11); its fourth part, the parked call, is A5, because unproven calls are a later component in your order of 22 November. The first wording of each is kept below it. No rule's text changed.</p>
+</ex-callout>
+<h3>A1 · A signed-in owner can hold what an answer needs, from the command line</h3>
+<p data-design-record="A1"></p>
+
+<p>A person answers on their own websocket to central, holding the permission approval:decide, with no second factor. Three things carry that and all three are merged: sign-in has the permission and gives it to the organization's owner only; central admits a person for approvals only with it; and the Router's command line has its own login, kept in the Keychain, and sends list, read and decide over the person's link.</p>
+<p><strong>Confirmed by the Mac Lead on 26 November 2026</strong> from the merged code of both repositories, read at the line (<a href="evidence/2026-11-26-a1-source-reading.md">what was read</a>): sign-in's owner role has the permission and its member role has none (sign-in's pull request 28, merged that morning); central refuses a person without it, except that a repeated answer may read its own saved result; the command-line login and its three approval commands are pull requests 432 and 446. <strong>Not shown by this:</strong> nobody has answered through a deployed sign-in and central. That journey is the check's to show (V7) and needs a signed-in person, which today is you.</p>
+<p><em>As first written, 22 November, by the Central Lead:</em> The Sign-in Lead's report, not read by me: the owner CLI already signs in through the browser and holds a person token bound to a key in the Keychain; the token carries the time of the last second factor; the CLI already handles a second-factor-required refusal by stepping up and retrying. The permission approval:decide and the approvals operations are sign-in's deliverable DEL-06 and are not built.</p>
+<h3>A2 · Central has sessions with secrets, and delegates with parents</h3>
+<p data-design-record="A2"></p>
+
+<p>From the sessions design, which is passed and not built. Until it is, no session can answer or pass on, and no delegate's request can be routed.</p>
+<h3>A3 · The Mac's approval core owns one waiting request end to end</h3>
+<p data-design-record="A3"></p>
+
+<p>For an agent's approval or question, the Mac's approval core owns one waiting request end to end: one guarded step where a wait that ended on the Mac and a reply to the agent cannot cross; a request bound to the exact thing that can use the answer, so a reused agent request number cannot receive it; and a Router run registered on the link, with its owed stops kept across a reconnect. None of these existed when the design was written. Two of the core's six pieces of work are built; the rest is not.</p>
+<p><strong>Open. Settled by check V11 passing on the candidate of <a href="#DEL-12">DEL-12</a>,</strong> and by nothing earlier. It is relied on by rule R44 only. Rules R7, R12 and R17 no longer name it: the shared types, central's lifecycle machine and the link family are each proven against their own checks with a scripted Mac, and do not wait for the real one.</p>
+<p><em>As first written, 22 November, by the Central Lead:</em> Read by the Mac Lead's helper at main 80a50ea3e and checked in part by my reviewer at cfbeaa5b4: there is no single guarded step today where a stopped turn and an applied answer cannot cross; the local interaction id can be reused; the link has no approval frames, run id or production driver; the stateless tool interface has nowhere to park a call. The Mac's half builds all of these.</p>
+<h3>A5 · An unproven call has somewhere to wait on the Mac</h3>
+<p data-design-record="A5"></p>
+
+<p>The Router's tool interface keeps no state between calls and has nowhere to park one. Unproven calls are a later component in the owner's order of 22 November (D31); that component builds the parked-call ledger, its ticket and its read. No deliverable for it exists yet.</p>
+<p><strong>Open.</strong> Relied on by rule R11 only. It holds the acceptance of the whole system (<a href="#DEL-08">DEL-08</a>), whose check V7 includes an unproven call, and nothing before that.</p>
+<h3>A4 · How long each provider really applies a choice</h3>
+<p data-design-record="A4"></p>
+
+<p>Read from source at main cfbeaa5b4 by the Mac Lead's helper, not re-checked by the Mac Lead or by me: a provider's label does not say how long a choice lasts. Codex's accept-for-session is translated as 'always' and is session-only; Codex's 'once' for a permissions request is a grant for the whole turn; Codex has a kept allow and a kept deny written to its own rules file, where the effect can succeed before the write fails; Claude's 'always' is session-only for file updates and really writes the agent's settings for some others; Cursor's 'always' is not established. So the option model carries the adapter's stated duration and place, with 'not verified' as an honest value, and nothing in central reads a label.</p>
+<p><strong>Confirmed by the Mac Lead on 26 November 2026</strong>, from an independent source review at main <code>30b864735</code> (<a href="evidence/2026-11-26-a4-source-review.md">the review</a>; no agent, Router or model was run). Of the five claims above, four hold: the three about Codex, from the Router's translator and Codex's open source, and the one about Cursor, as a statement that nothing establishes it. The claim about Claude cannot be established as written: the open Claude adapter asks for a session-only update for file reads and edits and a settings update for several other tools, but what Claude Code itself then enforces and writes is closed source. That is the case "not verified" exists for. I read for myself that the merged option type has that value and that a session may answer only choices lasting this request, this turn or this session, never a kept or an unverified one (<code>approval_offers.rs</code>), and two of the mapping lines the review cites. Twenty-four rows of the review are "not established", all for Claude and Cursor; what would establish each is in the review. One thing the review found that this page does not say: no product code builds an option of the shared type yet; the agents' choices are still carried in the older session-event type.</p>
+
+<h2 id="rules">Rules</h2>
+<h3>R1 · One record per request, and a replay never makes a second one</h3>
+<p data-design-record="R1"></p>
+
+<p>A request is named by a UUIDv7 the Router mints when the wait begins. Central first checks that the caller is the enrolled holder on its registered run, and for a provider's request that its session is still live, then looks the id up within that organization, enrollment and run. A raise whose checked contents and holder equal the stored ones is a replay: it returns the receipt saved at the first raise, with the same deadline, even when the run is at its bound, and has no other effect. Different contents under the same id are refused with no effect. A raise for a provider session central has already ended is answered 'session ended' and creates nothing. The raise, its first destinations, its deadline and its notice obligations commit together. From 60 days after its ending a request answers as its marker does, whether or not its bytes are erased yet: the id, the run and which ending it had, with no offer, answer or destinations; a raise of that id is answered 'already ended' and creates nothing. The marker stays until its Router run is retired. (<a href="#N1">N1</a>, <a href="#D1">D1</a>, <a href="#D11">D11</a>, <a href="#D25">D25</a>)</p>
+<h3>R2 · Every request gets exactly one ending, and central alone decides it</h3>
+<p data-design-record="R2"></p>
+
+<p>A request is Waiting, shown as pending or as passed on, until it is Decided, Cancelled or Timed out, and it never leaves an ending. The lifecycle is one explicit state machine in central's approvals crate and is the only writer of a request's state. Each answer is one operation with its own id, bound to its target, the actor central admitted and the value given. Central applies the deadline first, then checks the answer against the stored offer: the option was offered, required fields are present, values have the declared types and counts, and nothing extra or repeated is given. The first valid answer central commits wins. The same operation sent again returns its saved result; a different operation is told the ending that stands, in the form its audience may see: another destination learns who decided, the one who gave an answer can read its own value, and the full ending goes only to the holder. (<a href="#N1">N1</a>, <a href="#D6">D6</a>, <a href="#D13">D13</a>)</p>
+<h3>R3 · An unanswered request times out one hour after central first saved it</h3>
+<p data-design-record="R3"></p>
+
+<p>Central stores the time of the first save and a deadline exactly one hour later. Every change to a request reads central's clock inside the same guarded write as the state check: an answer, a cancel or a pass-on acts only while now is before the deadline; at or after the deadline, timing out wins. An ending committed before the deadline stands afterwards, however late it reaches the Mac. A read at or after the deadline shows Timed out even if the alarm has not run. The engine expires from no earlier than its batch's start time and the write re-checks the clock, so nothing expires early. (<a href="#N1">N1</a>, <a href="#D3">D3</a>, <a href="#D20">D20</a>)</p>
+<h3>R4 · Three kinds of request, each with only its own legal contents</h3>
+<p data-design-record="R4"></p>
+
+<p>A raise is one of three closed cases: a provider's approval, a provider's question, or an unproven call. Each case carries only the holder and the offer that are legal for it, and the stored kind is derived from the case; a row whose kind and contents disagree is rejected when read. An offer never changes: if the provider asks something different, that wait ends and a new one begins under a new id. A stored kind, state, ending or reason the code does not know is rejected, never guessed. (<a href="#N1">N1</a>, <a href="#N2">N2</a>, <a href="#D2">D2</a>, <a href="#D4">D4</a>, <a href="#D9">D9</a>, <a href="#D11">D11</a>)</p>
+<h3>R5 · Where a request is shown, and how it goes up the chain</h3>
+<p data-design-record="R5"></p>
+
+<p>When a request is raised, central works out its destinations from its own records. A delegate's request goes to its parent session, which central knows from the session's own record. Any other session's request goes to central's people, which today is the organization's owner signed in. A destination is counted once however it was added. A session that is a destination, admitted as itself, can pass a Waiting request on: the next destination is the passer's own parent, and central's people when the passer has no parent. Approvals read the chain from the session record and hold no depth limit of their own. A pass-on keeps every earlier destination, who can still read and answer, and keeps the one deadline; only the latest destination can pass on, and repeating one's own pass-on returns its first result. At or after the deadline a pass-on is told too late, and after an ending it changes nothing. A request whose parent session has ended stays with that parent and times out at the hour: nothing is stepped over, and a request is never passed on by itself.</p>
+<h3>R6 · Only a destination may answer, admitted as who it really is</h3>
+<p data-design-record="R6"></p>
+
+<p>An answer is accepted only from a destination of that request, and never from the session that raised it. A person is admitted through sign-in. A session is admitted by central with its own current secret, organization and enrollment, for listing, reading, answering and passing on alike; the Router it runs on cannot vouch for it. The decider recorded is the one central admitted, never a name written in the answer. The Router's own frames (raise, stop, report) are admitted separately, as the enrolled holder on its registered run, and can never supply a decider. Everyone else is refused, and a caller who is not a destination cannot learn that the request exists. (<a href="#N1">N1</a>, <a href="#D6">D6</a>, <a href="#D16">D16</a>, <a href="#D21">D21</a>, <a href="#A2">A2</a>)</p>
+<h3>R7 · The ending is owed to the holder until the holder says what happened</h3>
+<p data-design-record="R7"></p>
+
+<p>When an ending needs a reply to the waiting thing, central commits the ending and the debt to deliver it together, and can rebuild what it owes after a crash. It offers the ending to the holder's Router, and again after a reconnect or a lost offer. The Mac answers each offer with exactly one of: received, when its wait claimed that exact ending; stop owed, when the wait has stopped and its stop is not yet acknowledged; not held, only from a registered run that can say with authority it has no such wait; not ready, from a connection that cannot yet say; or ending differs. Received settles the delivery as received by the holder; not held settles it as closed without a receipt; the others leave it owed. The Mac's wait owner hands the reply over once: one capability per waiting thing, shared by central's ending and a refusal the Mac writes itself, and claimed, permitted, started and observed in that order, so that a stop, a close or a lost binding before the start prevents the write and nothing is written twice. Once the wait is finished the Mac keeps nothing of it, so a repeated offer is answered not held. Nothing says the provider applied a reply, because no harness can show it. A stop that stands, and a Router run being retired, close the delivery without a receipt. A report of what the Mac saw when it wrote the reply is a later component. (<a href="#N1">N1</a>, <a href="#D15">D15</a>, <a href="#D31">D31</a>, <a href="#A3">A3</a>)</p>
+<h3>R8 · A Router registers its run, and an older run can never act again</h3>
+<p data-design-record="R8"></p>
+
+<p>After each Welcome a Router registers its run on that connection, and central acknowledges it before any approval call is accepted; the Mac counts as connected only then. One Mac runs one Router, so nothing orders two connections against each other: a restart is the only case. Registering a new run retires the older one in the same guarded write, cancels that run's Waiting requests as requester gone, and closes its unpaid deliveries without a receipt; a run central has retired is told so, and that process stops for good. The same run reconnecting keeps its requests. When an enrollment is replaced on the same machine, the old one is ended before the new one is admitted, and only its own requests are settled. A call from a retired run or an ended enrollment is refused and changes nothing. A request that already had a winning answer keeps it. (<a href="#N1">N1</a>, <a href="#D14">D14</a>, <a href="#D25">D25</a>, <a href="#D33">D33</a>)</p>
+<h3>R9 · A session is told that a request waits for it, until it has read it</h3>
+<p data-design-record="R9"></p>
+
+<p>When a session becomes a destination of a request, at the raise or at a pass-on, central owes that session's Mac one notice naming the request and the session and nothing of the offer. Central keeps it owed until that session's read of the request commits or the request ends, and sends what is still owed again after each reconnect. The Mac stores nothing durable for it, so after a Router restart an unread request can be announced a second time. A notice never opens a closed session and never passes a request on. No notice is owed for an ending: a destination that did not answer sees the result when it reads, and a person sees the same in their list.</p>
+<h3>R10 · A person answers on their own websocket to central, signed in and holding the permission</h3>
+<p data-design-record="R10"></p>
+
+<p>A person lists, reads and answers requests on their own websocket to central, not through sign-in; the machine link keeps refusing a person, and a signed-out client sends nothing. Each answer is a decide call addressed to the organization, carrying the request id, the complete answer and the operation's own id; nothing is signed per answer, and who is answering comes from the admitted connection. Approvals have their own admission, separate from organization administration: every answer, lasting ones and held starts and endings included, needs a valid sign-in with the permission approval:decide and no second factor. Only the organization's owner holds that permission until workspace membership exists; from then a person lists, reads and answers only the requests of a workspace they belong to. The write that commits the answer re-checks the person, the permission, the proof window, reuse of the operation id and that the person is still a destination.</p>
+<h3>R11 · An unproven call waits as a request and runs exactly what was approved, at most once</h3>
+<p data-design-record="R11"></p>
+
+<p>On the owner's own Mac a call with no proof is parked by the Router under a request id, held by the enrolled Router run and attributed to no session. What it asked for is fixed when parked and bound to the request by a digest; central stores the operation's name, a bounded summary and that digest, and the arguments stay on the Mac. Its only destination is central's people. The caller is answered at once with 'waiting for approval' and a separate ticket of its own; the request id by itself reads nothing and runs nothing, and the ticket shows the caller only the state of its own call. An allow lets the Router claim that exact parked call once; dispatch, effect and result are recorded separately, and a crash in between is reported as not known, never as done. Declined, timed out, lost and full-access calls never run. Turning on full access always needs the owner's own sign-in. (<a href="#N2">N2</a>, <a href="#D9">D9</a>, <a href="#D11">D11</a>, <a href="#A3">A3</a>)</p>
+<h3>R12 · A wait that stops while the link is down is reconciled in order</h3>
+<p data-design-record="R12"></p>
+
+<p>The Mac records for each raise whether it was never sent, may have reached central, or was acknowledged; the first possible sending and that record change together. A wait that stops before its raise was sent is never raised. If the raise may have arrived, the Mac keeps one exact stop owed to central until central answers it with authority, across a reconnect. Central accepts a stop for an id it has not seen from the registered holder run: it stores a marker bound to that id and its contents, with no destinations and no notices, and a raise of that id arriving afterwards is answered 'already stopped' and creates nothing. So a request can never appear Waiting after central has accepted its stop. A stop for a Waiting request ends it before the deadline, and at or after it the request reads Timed out; a stop for an ended request is told the ending that stands and closes its delivery; a stop whose contents differ from the stored request changes nothing and discloses nothing. When central refuses for good a raise already sent, the Mac refuses the provider through the same one-time handover as any reply. A provider's ask on a session central has not yet bound is refused locally and never raised. While central cannot be reached nobody can answer and nothing is decided locally: the wait continues. When only the holder's link is down, destinations can still answer a saved request through central. Central ending a session ends all of that session's Waiting requests in one write, and ending the enrollment does the same for the enrollment. Showing an outage as a status is a later component. (<a href="#N1">N1</a>, <a href="#D6">D6</a>, <a href="#D31">D31</a>, <a href="#A3">A3</a>)</p>
+<h3>R13 · A request is read only by its destinations, and holds only what is asked</h3>
+<p data-design-record="R13"></p>
+
+<p>Every list, read, ending and readback is checked against that request's destinations inside its organization. Anyone else cannot learn the request, its winner, its report, or whether its id exists. The record, the link and every notice carry only a typed, bounded view: a title, a description, a subject, and the choices or fields, each choice and field named by a small number within its offer; the provider's own ids stay on the Mac, and a parked call's digest is never part of what a destination reads. Lists are read a page at a time. A provider's raw request, a call's arguments, command output, file contents and credentials never enter it. Submitted answer values are stored so they can be delivered, and are shown only to the one who gave them and to the holder; other destinations see who answered. (<a href="#N1">N1</a>, <a href="#D19">D19</a>, <a href="#D23">D23</a>)</p>
+<h3>R14 · Nothing that depends on approvals is served before the whole system is accepted</h3>
+<p data-design-record="R14"></p>
+
+<p>The assembled system is run through its real interfaces only in isolated acceptance staging, once every deliverable here, the Mac's half and sign-in's half are built. Outside that staging, no interface, tool or read that depends on an approval is served until the whole system is accepted, and the new system is deployed only at the owner's change-over. There is no interim rule, no fallback, and no temporary flag that opens an interface early. (<a href="#N3">N3</a>, <a href="#D10">D10</a>)</p>
+<h3>R15 · A session can list the requests waiting for it</h3>
+<p data-design-record="R15"></p>
+
+<p>For one session, central answers a page of the Waiting requests for which that session is a destination, each as the same thin summary a person's list uses, with a cursor that is null at the end. A parent that missed every notice still finds its requests there. When central cannot be reached the Mac says the pending list is unavailable, which is not the same as empty.</p>
+<h3>R16 · An ended request is readable for 60 days and then erased</h3>
+<p data-design-record="R16"></p>
+
+<p>From the recorded ending, a request stays readable by its destinations for 60 days. At that moment on central's clock, whether or not the cleanup has run, reads, answer replays and passing on stop, no new delivery evidence is stored, and a delivery still unreported is settled as receipt unknown and stops counting toward the run's bound. Central's own cleanup then erases the offer, answers, destinations, saved operation results and receipt evidence, and can be retried. What outlives it is only its marker (R1), until the Router run is retired. (<a href="#N1">N1</a>, <a href="#D18">D18</a>)</p>
+<h3>R17 · The Mac binds a request to the exact thing that can use the answer</h3>
+<p data-design-record="R17"></p>
+
+<p>When the Router mints a request id it binds it, once, to the exact live responder: the provider binding and its incarnation, the Host session, the turn when there is one, and the provider's own method and callback id. A provider request with no turn has its own scope. That binding stays in the Mac's wait owner and is never rebuilt from a session, a turn or a provider id, so a late answer cannot reach a later callback that reuses an id. An ACP reply the queue has accepted waits only for the other replies of its own batch. On a native connection, abandoning a write that may have reached the provider retires that connection for every reply not yet started on it. A managed backend must be the only thing able to answer the requests the Router manages: that holds by construction for ACP, and for Codex it needs the app server started with the Router as its only peer and Remote Control unable to answer managed requests. Central addresses the holder by organization, machine, enrollment, run and request id, with the bound session for provider work. (<a href="#N1">N1</a>, <a href="#D12">D12</a>, <a href="#D30">D30</a>, <a href="#A3">A3</a>)</p>
+<h3>R18 · A client attached to a session shows its requests; the person using it answers</h3>
+<p data-design-record="R18"></p>
+
+<p>A client attached to a session is shown, through the watch (R15), the requests for which that session is a destination. It is never shown the private offer of a request the session itself raised; what the session's own wait is doing is the Mac's to show, as a status only. Being attached grants no authority by itself: an answer given from an attached client, on the same Mac or another, is admitted as the signed-in person using it (R10), and recorded as that person. A session cannot gain a second way to answer its own request by attaching to itself. (<a href="#N1">N1</a>, <a href="#N2">N2</a>, <a href="#D21">D21</a>, <a href="#A1">A1</a>)</p>
+<h3>R19 · Every change has a named guard and writes everything or nothing</h3>
+<p data-design-record="R19"></p>
+
+<p>For each change to a request (open, answer, stop, time out, pass on, retire a run, record a report, erase) the design names the stored condition it requires, what it reports when the condition fails, and the set of rows that commit together, including the due time, notices and delivery debt. Both hosts execute the same compile-time-checked statements. Kinds, states and reasons are validated in Rust on every write and every read; the database checks only booleans. (<a href="#N1">N1</a>, <a href="#D4">D4</a>, <a href="#D13">D13</a>, <a href="#D20">D20</a>)</p>
+<h3>R20 · Only a person can grant something that lasts</h3>
+<p data-design-record="R20"></p>
+
+<p>Each offered option carries its effect (allow, decline or abort), how long it lasts as the provider will really apply it (this request, this turn, this session, or kept until changed), and where it is kept (nowhere, the agent's memory, the agent's settings or rules file), as the Mac's adapter states it for that provider and method; where the adapter cannot establish it, the option says not verified. A choice said to be kept in a settings or rules file and also to last only this request, turn or session contradicts itself and cannot be offered. Central never infers a lasting grant from a label and stores no standing permission of its own. An option that is kept or not verified, whether it allows or denies, can be chosen only by a signed-in person with a fresh second factor; a session destination choosing it is refused. (<a href="#N1">N1</a>, <a href="#D17">D17</a>, <a href="#D22">D22</a>, <a href="#A4">A4</a>)</p>
+<h3>R21 · Every write that ends many requests is bounded</h3>
+<p data-design-record="R21"></p>
+
+<p>A Router run holds at most 256 requests that retirement would have to settle: those Waiting plus those ended with their delivery still owed. A raise beyond that is refused with a typed reason and writes nothing, and the Mac refuses the provider through the ordinary one-time reply; there is no queue. So retiring a run, ending a session and ending an enrollment each change a bounded number of requests in their one write. A read that sees a Waiting request past its deadline applies the timeout through the same transition, for the rows it read and no others. Erasing at 60 days, its markers and their cleanup are a later component that lands before anything is deployed. (<a href="#N1">N1</a>, <a href="#D13">D13</a>, <a href="#D20">D20</a>, <a href="#D25">D25</a>, <a href="#D31">D31</a>)</p>
+
+<h2 id="checks">Planned checks</h2>
+<h3>V1 · The shared types carry exactly the contract and refuse what they must</h3>
+<p data-design-record="V1"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>each expected Rust and TypeScript wire root, listed independently of the exporter</td><td>present; removing a root from the exporter and the generated file together fails the check</td></tr><tr><td>a raise whose kind and contents disagree: a call with a provider approval's body, a question with options</td><td>cannot be constructed and is refused when decoded</td></tr><tr><td>a kind, state, ending, reason or report the code does not know</td><td>refused on both the Mac's and central's side</td></tr><tr><td>an approval with no options or duplicate option ids; a question with no fields; an answer naming an option or field that was not offered</td><td>cannot be constructed, or is refused by the offer's own check</td></tr><tr><td>a title, description, subject or collection over its bound; a view carrying raw provider text</td><td>cannot be constructed</td></tr><tr><td>the crate built for wasm32 with only workspace-ids from this repository</td><td>builds</td></tr><tr><td>the TypeScript regenerated</td><td>byte-identical to the committed file</td></tr><tr><td>every call and every reply case of the protocol tables, listed by hand</td><td>equal to the types by exhaustive match; adding or removing a case without changing the list fails</td></tr><tr><td>each wire root given as a positional JSON array, with an unknown tag, and with no tag</td><td>refused</td></tr></tbody></table></div>
+<h3>V2 · Generated lifecycles against a separately written description</h3>
+<p data-design-record="V2"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>generated histories of raise, valid and invalid answers from several destinations, pass-on, stop, the clock, a new Router run, offers and reports</td><td>state and effects equal the separately written description at every step</td></tr><tr><td>every pair of state and event</td><td>either a declared transition or a declared refusal; none is missing</td></tr><tr><td>an answer, a stop and a pass-on one tick before the deadline, at it, and one tick after</td><td>each acts before; timing out wins at and after</td></tr><tr><td>two answers in either order; an answer against a stop in either order</td><td>the first committed wins and the other is told the ending</td></tr><tr><td>pass-on twice by the parent; pass-on after an ending</td><td>one effect; then no change</td></tr><tr><td>a report before any ending, a different second report, a report from another run</td><td>refused</td></tr><tr><td>a run retired with a debt unpaid, and with a report already stored</td><td>receipt unknown; the stored report is not replaced</td></tr><tr><td>pass-on of a request that is not a delegate's, to another target, or by a caller that is not the current live parent</td><td>refused before any change, including at the deadline</td></tr><tr><td>a second destination's operation after another has won, and the winner's own later read</td><td>the second learns who decided and not the value; the giver reads its own value</td></tr><tr><td>a session ending while one of its raises is in flight, in both orders</td><td>the late raise is answered session ended; a saved one is ended with the rest, and a parked call is untouched</td></tr><tr><td>received and not held for one ending, in both orders</td><td>the debt is closed once and the receipt is kept in both</td></tr></tbody></table></div>
+<h3>V3 · Central's store, on both hosts</h3>
+<p data-design-record="V3"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>the same raise twice; the same id with different contents; the same id from a different holder</td><td>one record, one set of destinations, one deadline and one set of notices, and the first receipt again; then two typed refusals</td></tr><tr><td>two answers committed concurrently</td><td>exactly one Decided; the other told who decided</td></tr><tr><td>the alarm held back while central's clock passes the deadline</td><td>a read shows Timed out; an answer is refused as too late</td></tr><tr><td>a failure injected between the writes of each change</td><td>the store shows either all of that change or none of it after reopening</td></tr><tr><td>each named guard removed in turn</td><td>its named test fails with a specific counterexample</td></tr><tr><td>a stored row with an unknown kind, state, ending or report, or a kind that disagrees with its contents</td><td>rejected when read, not coerced</td></tr><tr><td>the rows read to find due requests with 20 and with 10,000 waiting</td><td>do not grow with the number waiting</td></tr><tr><td>an ended request one tick before 60 days, at it, and after; a lost cleanup tick; a replay after erasure</td><td>readable before; not readable at and after; erased by the next cleanup; the replay is refused and creates nothing</td></tr><tr><td>a run with 256 requests outstanding, Waiting or with delivery unreported, and one more raise; a report then frees one; that run then retired</td><td>the extra raise is refused and writes nothing; after the report a raise is accepted; retirement is one write that settles all outstanding, measured on both hosts</td></tr><tr><td>a page read over requests of which some are past their deadline</td><td>those rows read Timed out and are stored so; no other row changes</td></tr><tr><td>a fresh schema</td><td>applies on an empty store on both hosts</td></tr></tbody></table></div>
+<h3>V4 · The link family</h3>
+<p data-design-record="V4"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>an approval frame with an unknown variant or an extra field; an approval frame before registration is acknowledged</td><td>refused</td></tr><tr><td>two overlapping connections of one Router: a new run registers, then the old run's late registration, raise and report arrive</td><td>the old run's requests are cancelled as requester gone once; every late frame is refused; the new run is not cancelled</td></tr><tr><td>the same run reconnecting</td><td>keeps its requests and is offered its unpaid endings again</td></tr><tr><td>central stopped just before and just after an ending commits; the offer dropped; the report dropped; the acknowledgement dropped</td><td>one ending; the same offer again; the same report again; one stored report</td></tr><tr><td>a raise's acknowledgement lost before and after commit, then the raise replayed</td><td>one record and the first receipt</td></tr><tr><td>a wait that stops with its raise never sent, possibly sent, and acknowledged, while the link is down</td><td>never raised; the stop alone is accepted for the unseen id, with no destinations or notices, and a late raise of that id is answered already stopped; cancelled</td></tr><tr><td>central ends the session or the enrollment while the Router is offline</td><td>its Waiting requests are cancelled; a committed ending stands</td></tr><tr><td>a raise already sent for a provider's wait refused for good while the provider withdraws the callback</td><td>one negative through the one-time handover, or none; never two</td></tr><tr><td>a run at its bound of 256 and one more raise</td><td>refused as too many outstanding, nothing written, and the provider is refused once through the ordinary reply; no retry is queued</td></tr></tbody></table></div>
+<h3>V5 · A person's way in</h3>
+<p data-design-record="V5"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>a signed-in person with the permission listing and reading</td><td>exactly the requests where central's people are a destination; nothing of another organization</td></tr><tr><td>that person choosing a once or session option</td><td>Decided by that person</td></tr><tr><td>a kept option, an option whose duration is not verified, or any answer to an unproven call, with a second factor that is not fresh</td><td>refused as second factor required; with a fresh one, accepted</td></tr><tr><td>the factor rule removed from the applying write while a fresh sign-in exists</td><td>the test fails</td></tr><tr><td>a signed answer whose option, request id or organization is changed after signing</td><td>refused</td></tr><tr><td>the same signed operation sent again after its reply was lost</td><td>the same result, not a second decision</td></tr><tr><td>an authorized later attempt on a request already decided, cancelled or timed out</td><td>told that ending</td></tr><tr><td>a person without the permission, with the permission revoked between list and answer, signed out, or sending on the machine link</td><td>the signed-out CLI makes no network request; the others are refused and nothing changes</td></tr></tbody></table></div>
+<h3>V6 · Destinations, passing on, sessions answering, and being told</h3>
+<p data-design-record="V6"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>a delegate's request</td><td>its parent is the destination and has one notice; central's people cannot see it or learn its id</td></tr><tr><td>the parent, admitted with its secret, passes it on; then passes it on again</td><td>central's people are added, nobody is removed, the request reads passed on; the second time has no effect</td></tr><tr><td>pass-on by a named agent, by a person, by the requester, and by the parent after an ending</td><td>each refused; nothing becomes visible to anyone new</td></tr><tr><td>pass-on against an answer, in both orders</td><td>one consistent result in each order</td></tr><tr><td>a parent answering with a wrong, missing, revoked or other machine's secret; the Router answering in the parent's name</td><td>each refused without revealing the request</td></tr><tr><td>a request that ends</td><td>each agent-session destination has exactly one ending notice; a closed session is not opened; a lost wake-up hint loses nothing after reconnect</td></tr><tr><td>a session's waiting list read, then a raise, a pass-on and an ending for that session</td><td>the session's revision increases at each, and a read after the first revision says it changed</td></tr><tr><td>a configured named agent of another organization</td><td>refused when configured</td></tr></tbody></table></div>
+<h3>V7 · The whole system through its real interfaces, on each host</h3>
+<p data-design-record="V7"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>the dependent interfaces, outside acceptance staging and before acceptance</td><td>not served</td></tr><tr><td>an agent on the second Mac asks permission; the owner approves from the first Mac's CLI</td><td>the action runs; the record reads Decided by that person, with the holder's own report</td></tr><tr><td>a delegate asks; its parent and, after pass-on, the owner answer at the same moment</td><td>one winner; the other is told who decided; both see the ending</td></tr><tr><td>a client attached to the session on the same Mac and on the other Mac shows the request; the person answers from it; a second unproven process tries</td><td>accepted as that person; the unproven process is refused</td></tr><tr><td>an agent asks a question, including from a Codex session</td><td>the agent receives exactly the submitted answer</td></tr><tr><td>an unproven call on the owner's own Mac: approved; declined; left for an hour; its arguments changed after parking; its response lost and retried; a full-access call</td><td>exactly the parked operation runs once; none of the others runs; full access is refused</td></tr><tr><td>a request nobody answers</td><td>Timed out after one hour and the agent is refused with that reason</td></tr><tr><td>the Router holding a waiting request is restarted; a wait is stopped during a partition</td><td>Cancelled, requester gone; reconciled in order</td></tr><tr><td>signed out; an unauthorized actor</td><td>nothing is sent; nothing is shown</td></tr></tbody></table></div>
+
+<h2 id="delivery">Deliverables</h2>
+<p>The order of building. Each is complete in itself; the system is done only when the last is accepted.</p>
+<h3 id="DEL-01">DEL-01 · The shared request types</h3>
+<p>The types-only crate <code>approval-request-protocol</code>, the checked ids in <code>workspace-ids</code>, and TypeScript generated from it with Specta. Every call between the Mac and central is a typed request and reply, each reply a closed set of cases matched exhaustively, carried as RPC over the link's typed-call frames. Built on 22 November, reviewed twice (nine findings, then ten), and now cut to the core: register a run, raise, stop, deliver the ending, a session's decide and pass on; two kinds, a provider's approval and a provider's question.</p>
+<p>Accepted by the Lead at <code>6a9ca7b56</code> as built to its check; pull request 361. Its two assumptions about the Mac (A3, A4) are the Mac Lead's to confirm with its source reads.</p>
+<h3 id="DEL-02">DEL-02 · The lifecycle machine</h3>
+<p>A new central crate, <code>fleet-approvals</code>, holding the pure machine for a request and its delivery, and its model test. No storage. Rebuilt on 22 November to the core from the protocol model's central table; waiting for the core types to be read and observed.</p>
+<p>Accepted by the Lead at <code>213f69315</code> as built to its check; pull request 362. The route's origin is proven in DEL-03, not here.</p>
+<h3 id="DEL-03">DEL-03 · Central's store, its only writer and the one-hour limit</h3>
+<p>Your two tables, a written map of every change's guard and write set, the same checked statements on both hosts, the deadline through the engine's due table (<a href="../2026-11-central-foundation/index.html#DEL-15">central's path DEL-15</a>) with its own reference to compare against, and erasure. Destinations come from a planner behind an interface, so the store is complete before sessions exist; the real planner arrives with DEL-06.</p>
+<h3 id="DEL-04">DEL-04 · Approvals on the machine link</h3>
+<p>Approvals on the machine link: run registration and its acknowledgement; raise and stop with their receipts; the ending offered and answered. They ride the link's typed calls in both directions, which did not exist until 22 November and are being built on top of machine login. Both hosts dispatch them.</p>
+<h3 id="DEL-05">DEL-05 · A person's signed way to list, read and answer</h3>
+<p>Central's half: approvals' own admission, the signed list, read and decide operations, the applying write's own re-check of the person, the permission and the proof window, and generated types for sign-in. Built in pull request 389, on main as <code>1ede5c1b9</code>. Sign-in's half is <a href="../2026-11-people-without-relay/index.html#DEL-06">sign-in DEL-06</a>, which builds against these.</p>
+<p><strong>Since then, 24 November 2026:</strong> R10 now follows project D31: a person reaches approvals on their own websocket to central. Pull request 437, "Serve person approvals over the Central websocket", merged at 21:34 Eastern as <code>1e46aab2a</code>: the person socket admits list, read and decide with the permission approval:decide and no second factor (D16); hosted checks 11 passed, 2 skipped. The Reviewer's trace of the transaction, the retained-answer replay and the holder delivery was not opened by the Mac Lead. Not deployed to staging. The old signed route still exists until the later coordinated cut, so the verification above is of that route, not of the websocket.</p>
+<h3 id="DEL-06">DEL-06 · Destinations, sessions answering, passing on, and notices</h3>
+<p>The chain of destinations read from central's session records, sessions listing, reading, answering and passing on with their own secrets, and the notice a destination is owed until it has read the request. Built in pull request 393, on main as <code>271281e3c</code>, to the contract the Mac Lead signed on 23 November. Left out of it, and on the backlog: a revision number on a session's list for a watch, a named agent session added as a destination by a Router setting, and a notice of the result to destinations that did not answer (they see it when they read).</p>
+<p id="DEL-07"><strong>The Mac's half</strong> is the Mac Lead's own deliverable, <a href="#DEL-12">mac-side DEL-12</a>: one declared state machine per waiting request that owns stop against handover; the binding of each request to its exact responder; the parked-call ledger, its ticket and its read; the link driver with run registration and owed stops and reports kept across a reconnect; every managed callback of Claude, Cursor and Codex, one by one, with what the adapter sends on answer, decline, timeout and gone; and a Codex client attached to a managed session unable to answer around central. The review's findings on it are with the Mac Lead.</p>
+<h3 id="DEL-08">DEL-08 · The whole system accepted, on each host</h3>
+<p>The journey of check V7 on both staging pairs, through the real interfaces, and the assertion that those interfaces are served nowhere else before acceptance. It does not do the change-over.</p>
+<h3 id="DEL-14">DEL-14 · Workspace and machine provenance, governance-table separation, and <code>RecordOwnerDecision</code></h3>
+<p>Added on 28 November 2026 (<a href="../../work-logs/worklog-2026-11-28.html#approvals-D36">D36</a>–<a href="../../work-logs/worklog-2026-11-28.html#approvals-D38">D38</a>) and refined by <code>initiative/D112</code> while preserving <code>DEL-06</code>'s passed <code>V6</code> receipt: adds <code>workspace_id NOT NULL</code>, <code>origin_kind</code> (<code>machine_session | workspace_bot</code>; reserving <code>switchboard_bot</code> for future org-level unscoped mode), and <code>machine_id</code> provenance on runtime <code>approval_requests</code>, keeps governance approvals (<code>workspace_collaborations</code>, <code>external_bot_workspace_grants</code>) strictly in their own <code>state-machine-core</code> tables approved by <code>Caller::Person</code>, and adds <code>RecordOwnerDecision</code> one-tap approval for <code>decisionOwner</code> work logs.</p>
+<p data-design-record="R45"></p>
+<p data-design-record="R46"></p>
+<p data-design-record="R47"></p>
+<p data-design-record="V12"></p>
+<h2 id="from-mac-side">From mac-side</h2>
+<h3 id="DEL-12">DEL-12 · The approval core on the Mac</h3>
+<p data-design-record="R44"></p>
+<p data-design-record="V11"></p>
+
+    <p>You decided the approval system is built for real, by components, with central deciding, and on 22 November you set its core: an agent's approval and an agent's question, first for Claude and Cursor. This is what the Mac must do so that central's decision is the only one. When such an agent asks on a session the Router manages, the Mac raises one request to central under an id it makes, for the session id central gave, and keeps the agent's waiting request. There is <strong>one state machine per waiting request</strong>, and it owns the single step where "the wait ended on the Mac" and "a reply is handed to the agent" cannot cross; today no such step exists on any harness path. The Mac never picks an ending and never times a request out. With central unreachable an ask on a known session is held and the agent keeps waiting. At most one reply is started on the agent's request: central's ending, or the Mac's own refusal when the ask could not be raised or the wait ended on the Mac first while the request could still be answered; a request that is already gone gets nothing. Afterwards the Mac knows only whether the reply was handed to the agent's connection. A delegate's ask is answered by its parent or passed on to you; that path is part of the core and is not designed on the Mac yet. It is <strong>proved on the real harness paths</strong> (V11), with central deciding. <a href="../2026-11-mac-side/del-12-approval-core-on-the-mac.html">Its design page</a> is in its third revision, after one independent review and its one confirmation. The two state machines are built and coming onto main; the approval types are on main. It waits on the Mac's connection to central (<a href="../2026-11-link-calls/moved-records.html#DEL-13">DEL-13</a>) and on sessions created through central. Later parts (calls with no proof of who they are, the outage shown as a status, the delivery report, the waiting list on a watch) are not started.</p>
+<h3 id="DEL-16">DEL-16 · D119 Part 1 — <code>session_admission</code> and approval-gated YOLO (<code>session_full_access</code>)</h3>
+<p>Authorized by Owner Review <code>c7d70662</code> (<code>P1 / p1-a</code>, recorded in <code>initiative/D128</code>): extends <code>durable_action_approvals</code> (migration <code>0028</code>, zero table rebuild) with <code>session_admission</code> and <code>session_full_access</code>, retires unapproved <code>host.sock</code> auto-admit, enforces the dual <code>Mac owner ∩ active D92 workspace member (UseMachines)</code> + fresh 2FA + Sign-in revision pin gate, gates non-OwnerSocket full-access create/elevation on single-use <code>ConsumeSessionFullAccess</code>, and exports the updated Specta TypeScript workspace-governance contracts for Switchboard UI.</p>
+<h3 id="DEL-17">DEL-17 · Per-session Person approval listing</h3>
+<p>Planned M3 core deliverable: exposes <code>sessionId</code> on <code>RequestSummary</code> and adds an optional <code>session_id</code> filter on <code>ListPersonApprovals</code> so per-session approval views filter directly at Central.</p>
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+</ex-document>
+</body>
+</html>

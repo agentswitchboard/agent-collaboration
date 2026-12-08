@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: verification design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to the records</a></p>
+<h1>Verification design</h1>
+<p><strong>In one sentence:</strong> how each need will be shown to hold, by which kind of check, on what, and what a wrong build would do to fail it.</p>
+<p>This is a plan. Nothing on this page has been run or observed. It is the second revision, written on 21 November 2026, and is not yet reviewed. Rule numbers are those of the <a href="specification.html">Specification</a>; the seams named are those of the <a href="program-design.html">Program design</a>.</p>
+
+<section id="coverage">
+<h2>Each need, and what proves it</h2>
+<h3 id="cov-N1">N1 · After one install the programs run, and come back by themselves</h3>
+<p><strong>Proven by:</strong> installing once on a clean debug root, then ending a program from outside, stopping one by command, logging out and in, and each time asking which programs are running and on which version.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rules</th><th scope="col">Observation</th><th scope="col">Kind and target</th><th scope="col">Passes when</th><th scope="col">The wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>R1, R4</td><td>After install, list our processes and their parents; ask each program's health</td><td>V4, debug install on this Mac; a journey is <strong>needed</strong> (lasting): it drives the install command and reads the process list and the health sockets</td><td>Exactly two long-running programs of ours, each a child of launchd, each healthy; the command has exited</td><td>A Host that stays running as their parent</td></tr>
+<tr><td>R2, R5, R21</td><td>Generated crashes, stop commands, start commands, logins and "version put in place" for one program, against an oracle of E2's four states</td><td>V2, the activation and version machines with a recording <code>ServiceRegistration</code></td><td>Running after every crash; not running after a stop until a start, across any number of logins; the version never changes except by upgrade</td><td>A stop implemented as "end the process", which launchd then restarts</td></tr>
+<tr><td>R2</td><td>End the session program from outside; stop it by command; start it</td><td>V4, same journey</td><td>Healthy again after the kill with no command; not running after the stop; running after the start</td><td>The same</td></tr>
+<tr><td>R1, R2 at login</td><td>Log out and in, once with both running and once with one stopped on purpose</td><td>V4, on the second Mac. Needs you to say when: it logs a Mac out</td><td>Both running in the first case; the stopped one still stopped in the second</td><td>A registration that starts everything at login regardless</td></tr>
+<tr><td>R3, R8</td><td>Start each program by hand, alone, in either order; run the Host commands against a recording <code>ServiceRegistration</code></td><td>V4 for the first; V2 for the second</td><td>Each answers healthy and works alone; the recording shows the same calls in the same order as the launchd implementation receives</td><td>A program that reads a setting only its starter passes</td></tr>
+<tr><td>R6, R7</td><td>Every Host command without the agreed words on an install marked production; status in each of E2's states</td><td>V4, a debug root marked production for the test, never the real one</td><td>No process id or version changes; status names the state the processes show, and tells a deliberate stop from a crash</td><td>An upgrade that restarts as a side effect</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Unverified:</strong> Linux; a start before anyone logs in; a program that is alive but stuck. That launchd keeps a deliberate stop across a login is assumed until the second-Mac run.</p>
+
+<h3 id="cov-N2">N2 · Every caller on the Mac uses one interface</h3>
+<p><strong>Proven by:</strong> listing what our programs listen on, then driving one session with the same calls from the command-line tool and from an agent, and trying each thing the interface must refuse.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rules</th><th scope="col">Observation</th><th scope="col">Kind and target</th><th scope="col">Passes when</th><th scope="col">The wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>R9, R10, R12</td><td>List listening sockets and addresses of both programs; run the two bridge commands</td><td>V4, debug install; journey <strong>needed</strong> (lasting)</td><td>One owner-only socket and one loopback address for the interface, the proxy's own port, nothing else; both commands are "not a command"</td><td>An ACP socket left in place; a listener on a network address</td></tr>
+<tr><td>R9, R11</td><td>The same create, prompt, inspect and close from the CLI on the socket and from an agent on loopback; then each per-call refusal in turn (wrong shape, foreign target, reused id of another kind, stale generation, settings change by a non-creator)</td><td>V4, with a recorder at S3</td><td>The same answers from both callers; each refusal arrives and the recorder shows nothing sent to the agent program</td><td>An interface that skips the id check on loopback</td></tr>
+<tr><td>R9 without central</td><td>The same session calls with central unreachable</td><td>V4</td><td>Every session tool answers; board tools fail with that reason</td><td>A session tool that waits on central</td></tr>
+<tr><td>R13</td><td>Watch one session per harness kind; replace the controller while watching</td><td>V3 for the replacement; V4 for one real session per kind</td><td>Events in the order the agent program produced them; the replacement appears as a restart of the stream</td><td>Codex events delivered only through the old pass-through</td></tr>
+<tr><td>R34</td><td>On a real Claude session: list skills and commands; invoke a skill; answer folder trust; set an effort the model offers and one it does not</td><td>V4, Claude on Haiku; the existing skills journey in <code>verify-codex-router</code> is <strong>reused if</strong> its source shows it can drive the interface instead of the old face (not yet read)</td><td>Entries marked skill or command; the skill runs as a skill; the offered effort is confirmed and the other refused</td><td>The old interface removed with no list-skills tool on the new one</td></tr>
+<tr><td>R37</td><td>After the old interfaces are gone: the interface's session, view, question and model-list tools</td><td>V4</td><td>Each still answers as before</td><td>A removal that took a shared answer with it</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Unverified:</strong> the AgentStudio daemon itself as a caller; it is not connected in this work, so "the same for the daemon" is shown only by there being no caller-specific branch to take.</p>
+
+<h3 id="cov-N3">N3 · A session has one owner and is always in a known state</h3>
+<p><strong>Proven by:</strong> generated request orders against one session compared with an oracle; a controller failed at every point of a send; and each Codex case run against a scripted Codex and once against the real one.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rules</th><th scope="col">Observation</th><th scope="col">Kind and target</th><th scope="col">Passes when</th><th scope="col">The wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>R14, R19, R33</td><td>Two callers, generated orders of start, input, cancel, setting, close, repeats of an id, and ids the Router never had</td><td>V2, the controller with the real store on SQLite and a scripted provider</td><td>One outcome per request; saved records equal the oracle; an unknown outcome is never followed by a second send; an unknown session is refused with unchanged records</td><td>A second writer saving out of order; a retry after a lost reply</td></tr>
+<tr><td>R35</td><td>Fail the controller before the send left, after it left, and after its reply; fail it twice at once; deliver its late results afterwards</td><td>V2 for the registry and saving-lane machines; V3 with a provider that records what reached it</td><td>One replacement; "not sent" exactly when the recorder shows nothing, "possibly applied" otherwise; late results change nothing; the replacement's first read follows the old saves</td><td>Answering "not sent" for an input the recorder received</td></tr>
+<tr><td>R15</td><td>The agent program exits, goes silent, and sends a malformed frame, at each point of a turn</td><td>V3</td><td>A named state, an outcome for every held request, later requests served</td><td>A held request with no answer</td></tr>
+<tr><td>R16</td><td>Close with the save failing; with its result withheld; saved while Codex refuses release and then reports activity; a Claude session that refuses close</td><td>V3, scripted Codex and scripted ACP agent</td><td>Not closed; unknown; closed and staying closed; live</td><td>"Closed" reported when the save failed</td></tr>
+<tr><td>R17, R18</td><td>Each way of sending on each harness kind, with a queue-capable control</td><td>V2 for the decision; V3 with the recorder; V4 once per kind</td><td>What reached the agent program is what was asked; the unsupported queue is refused and the recorder shows no start, steer or queue call; "accepted" is never reported as "started"</td><td>Queue silently sent as steer</td></tr>
+<tr><td>R20, R25</td><td>The five kinds of Codex request, from the current turn, an old turn and a different thread, each sent twice; a paired-client resolution before and after the Router could reply; a standalone tool-server question followed by a new turn</td><td>V3 with a scripted Codex; the five replies once against real Codex on Luna (V4)</td><td>One reply per request in the form that grants nothing; only the asking turn interrupted; the two orders recorded as resolved elsewhere and as unattributable; the later turn untouched</td><td>A permissions reply that grants; an interrupt of the next turn</td></tr>
+<tr><td>R36</td><td>Reopen with the mode reply withheld, then prompt; lose a setting reply after a possible send, then prompt; refuse a setting unsent, then prompt</td><td>V2; once on a real Claude session (V4)</td><td>The first prompt reaches the provider; the second is held until accepted; the third runs</td><td>A reopened session that stays unusable</td></tr>
+<tr><td>R32</td><td>The existing journeys and tests for start, resume, prompt, steer, interrupt, restore and delegates, unchanged</td><td>The existing suites and <code>verify-codex-router</code> journeys, <strong>reused</strong>; each is counted only after its source shows it enters at S1 or T1 and not at an interface being removed</td><td>The same results as before the move</td><td>A restore that reports "lost" as a timeout</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Unverified:</strong> a controller whose own task panics (nothing recovers it, and nothing here checks that); a second real Codex client other than Remote Control; the paired-client orders against a real phone, which needs one action from you.</p>
+
+<h3 id="cov-N4">N4 · Every harness sits behind one interface</h3>
+<p><strong>Proven by:</strong> the build refusing the deciding code any sight of a provider, and the same request giving the same kinds of answer on Codex, Claude and Cursor.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rules</th><th scope="col">Observation</th><th scope="col">Kind and target</th><th scope="col">Passes when</th><th scope="col">The wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>R24, R23</td><td>A fixture in which the controller's unit names a provider type; the dependency graph; a field we use removed from the pinned Codex schema</td><td>V1</td><td>The fixture does not compile; only the providers' unit reaches a vendor format and nothing reaches a Codex crate; the build fails on the removed field</td><td>The controller importing the Codex provider "just for one type"</td></tr>
+<tr><td>R22, R26</td><td>Every request on every harness kind; a fourth, scripted provider added in a test build</td><td>V4 for the three real kinds; V1 for the fourth: it is added without touching any other unit</td><td>Outcomes have the same forms; a missing ability is a refusal naming it; the fourth compiles in with changes only in the providers' unit</td><td>A Codex-only tool at the interface</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Unverified:</strong> Claude through its SDK and Antigravity, which come later; that the one interface carries the per-message "written to the session" signal for every provider (<a href="../2026-11-harness-contract/moved-records.html#A6">A6</a>).</p>
+
+<h3 id="cov-N5">N5 · Each crate has one job and a boundary that cannot be crossed by accident</h3>
+<p><strong>Proven by:</strong> the build itself: for each "may not" in the seam table, a small fixture that tries it and must fail to compile.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rules</th><th scope="col">Observation</th><th scope="col">Kind and target</th><th scope="col">Passes when</th><th scope="col">The wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>R27, R28, R31</td><td>One fixture per "never crosses" row of the seam table; the allowed-edges list of the architecture check</td><td>V1</td><td>Every fixture fails to compile; the graph has only the listed edges</td><td>A session type added to the Host's unit</td></tr>
+<tr><td>R29, R30</td><td>The workspace's member list; the installed command names before and after</td><td>V1; V4 for the installed names</td><td><code>collaboration-runtime</code> absent; the three switchboard names present; installed names unchanged</td><td>The old unit renamed and kept whole</td></tr>
+<tr><td>R21</td><td>The list of declared machines before and after the move; each machine's generated test run against a deliberately wrong transition</td><td>V1 for the list; V2 for the tests</td><td>Nothing declared before is undeclared after; the two newly declared machines exist; each test fails on its wrong build</td><td>A declaration lost when its file moved</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Unverified:</strong> that a unit's name fits its job; that is the review's judgement, not a check.</p>
+</section>
+
+<section id="stand-ins">
+<h2>Stand-ins, and what each leaves unproven</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Stand-in</th><th scope="col">Replaces</th><th scope="col">Used in</th><th scope="col">Closed by</th></tr></thead>
+<tbody>
+<tr><td>A scripted provider</td><td>A real provider and agent program</td><td>V2</td><td>The V3 and V4 rows for the same rule</td></tr>
+<tr><td>A scripted Codex and a scripted ACP agent</td><td>The vendors' programs</td><td>V3</td><td>The V4 run on each real kind</td></tr>
+<tr><td>A recording <code>ServiceRegistration</code></td><td>launchd</td><td>V2</td><td>The V4 install rows and the second-Mac login run</td></tr>
+<tr><td>A debug root marked production</td><td>The production install</td><td>V4, R6</td><td>Nothing: the real production install is never used for a check</td></tr>
+</tbody>
+</table>
+</div>
+<p>A stand-in is never the proof of a rule a person meets. Every such rule has a V4 row.</p>
+</section>
+
+<section id="needs-you">
+<h2>What needs you</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What</th><th scope="col">Why it is yours</th></tr></thead>
+<tbody>
+<tr><td>A logout and login of the second Mac, twice</td><td>It interrupts a machine you use; only you can say when</td></tr>
+<tr><td>One permission answer from your paired Codex client</td><td>It is your phone or web session</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,8 @@
+# Predictions before the native Home probes
+
+- INFERRED. Stock Home calls an all-pages load and publishes the older range in one batch. It should leave the current viewport readable until the batch, which may hold substantial parsed data. I expect no automatic partial-progress display.
+- INFERRED. If history fetch waits outside local publication, live events can still reduce and paint on a tail-following view. A scrolled view may keep its place rather than display the tail; exact reducer text must still converge.
+- INFERRED. End and explicit message navigation should cancel the stock Home AbortController, but not every unrelated key necessarily clears that controller. In particular another Home may be ignored while a jump is pending, and prompt submission may not cancel it. Remote transfer can keep consuming bytes unless the shim actually propagates its cancellation.
+- INFERRED. A public plugin status slot can display progress from local shim counters, but exact denominator/coverage and scope must be defined. The progress UI is not itself a cancellation mechanism.
+- INFERRED. Showing the oldest page alone as an ordinary active transcript risks hiding the missing middle and replacing the held tail. A separate plugin read-only view can honestly display the oldest page plus a gap marker. A confirmation command can prevent an expensive jump without modifying vendor code.
+- INFERRED. Cancellation must be represented before or at the far read admission, with a generation and abort signal. Bytes already admitted may still arrive; the fixture can bound this with chunked simulated transfer.

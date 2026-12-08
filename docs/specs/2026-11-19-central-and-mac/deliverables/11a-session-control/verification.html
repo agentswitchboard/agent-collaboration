@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control and delegates: verification design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Verification Design</h1>
+<p><strong>In one sentence:</strong> the report is proven where it's cheap and exact (a pure function fed recorded harness replies), the restore behaviour is proven against a scripted ACP agent that can misbehave on purpose, and then the same cases are run live on the debug Router with real Claude, Cursor and Codex. Every check names the wrong build that fails it. Nothing here has been run yet; this is the plan.</p>
+<p>Rules: <a href="specification.html">Specification</a> R30–R41. Seams: <a href="program-design.html#trace">Program Design trace</a>.</p>
+
+<section id="how">
+<h2>Three levels, each proving what it can see</h2>
+<ex-mermaid id="levels" label="Where each proof looks" data-width="canvas"><script type="text/plain">
+flowchart LR
+  O1["O1 · pure diff<br/>recorded ACP / Codex replies → differences + summary"] --> O2["O2 · scripted ACP agent<br/>misbehaves on purpose, injected clock"]
+  O2 --> O3["O3 · live debug Router<br/>Claude (Haiku) · Cursor (Grok) · Codex (Luna)"]
+  O2 --> O4["O4 · MCP vs CLI parity<br/>same answer, same errors"]
+  O2 --> O5["O5 · delegates<br/>relation, last turn, restart"]
+</script></ex-mermaid>
+<p>O1 decides whether the report is right, given a reply. O2 decides whether restore behaves right when the harness refuses, stays silent or drops a session, which no real harness does on demand. O3 checks that the real harnesses actually send what O1 and O2 assume. Each level proves only what it can observe.</p>
+</section>
+
+<section id="rows">
+<h2>Per requirement</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th scope="col">Need · rules</th><th scope="col">Proven by</th><th scope="col">Passes when</th><th scope="col">The wrong build that fails it</th><th scope="col">Unverified</th></tr></thead>
+<tbody>
+<tr id="v-u14"><td><a href="requirements.html#U14">U14</a> · R30, R31, R32, R35</td><td>O2 for the five mode cases (offered, not offered, refused, no answer, a different reply) and the three load failures (lost, refused, never answers, the last on the injected clock). O3 runs the same for Claude and Cursor.</td><td>
+<ul>
+<li>After each mode case the next prompt is dispatched exactly once.</li>
+<li>The saved record is byte-identical.</li>
+<li>Each load failure ends with its own sentence, while a second session completes a prompt.</li>
+</ul></td><td>A build that holds prompts on a mismatch; one that writes the saved setup on restore; one whose load waits only on shutdown.</td><td>Harness behaviour not reproducible live (a refused set, a silent harness) rests on O2 alone.</td></tr>
+<tr id="v-u15"><td><a href="requirements.html#U15">U15</a> · R31, R33, R34</td><td>
+<ul>
+<li>O1: recorded replies, for each harness, into <code>diff_settings</code>.</li>
+<li>O2 and O3: the <code>summary</code> and <code>differences</code> on every session-control answer. That's create, create-and-prompt, prompt that caused a load, load, resume, close, cancel, settings set, and inspect/status.</li>
+<li>Inspect across an unload, a restart and a refusal.</li>
+</ul></td><td>
+<ul>
+<li>A clean case has no <code>differences</code> and a one-line <code>summary</code>.</li>
+<li>Each setting that came out differently has exactly one difference, with the vendor's own setting id in <code>setting</code>, plus <code>asked</code> and <code>reason</code>. <code>actual</code> is absent only when unconfirmed.</li>
+<li>Status never shows an unconfirmed value as current.</li>
+</ul></td><td>A build that rebuilds the answer from the catalog (today's stale actual); one that drops the refusal reason; one that renames vendor ids.</td><td>Codex values are proven only for the permission fields its app-server returns.</td></tr>
+<tr id="v-u16"><td><a href="requirements.html#U16">U16</a> · R40</td><td>The hold-asserting tests are replaced by tests asserting "runs and reports" (the inventory §6 list). The kept fixes keep their tests: stale restore, cancel before turn, late callbacks, mode order.</td><td>No mismatch state, rank or refusal remains (the build compiles without them). Every kept-fix test still passes and still fails on its seeded wrong build.</td><td>A build that keeps a hold path; one that deletes a kept fix along with the hold.</td><td>none</td></tr>
+<tr id="v-u5"><td>U5 · R37, R38, R39</td><td>O5: start a delegate, restart the Router, inspect; a delegate trying to start a session; one live turn of each outcome, then a history replay, then status.</td><td>
+<ul>
+<li>The relation survives the restart.</li>
+<li>A delegate's own create is refused with a next step.</li>
+<li><code>lastTurn</code> shows the last live outcome, and a replay doesn't change it.</li>
+<li>Accepted sends to a delegate carry the nudge; sends to plain sessions don't.</li>
+</ul></td><td>A build that loses the relation on restart; one that counts a replayed turn; one that puts the nudge on plain sessions.</td><td>The record lives in central (D8). Until central's record exists, this is proven against the in-memory stand-in, and listed as unverified.</td></tr>
+<tr id="v-u12"><td>U12 · R41</td><td>O4: every R30–R39 case through both the MCP tool and the CLI JSON.</td><td>The same typed answer and the same error, byte for byte, apart from transport framing.</td><td>A CLI that formats its own answer; an MCP result missing <code>differences</code>.</td><td>none</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="v-owner">
+<h2>Session owner boundaries</h2>
+<p>Each case is observed at the seam that can see it (<a href="session-owner.html#invariants">session-owner invariants</a>), not only in the pure property test. Each must fail on the <code>b3cbfd931</code> code, or on a seeded wrong build where the old code can't express the case.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Case</th><th scope="col">Seam and observation</th><th scope="col">Passes when</th></tr></thead>
+<tbody>
+<tr id="v-owner-writer"><td>Held writer (T2, I2)</td><td>Transport with its ordered writer held. Run P's authorization delayed against same-turn Q, and against close and then replacement.</td><td>P is never applied on Q's entry or on the replacement. A steer authorized for turn A fails to take after A ends and B starts on the same run. A dispatch mark held past L and then committed ends as known unsent, both before and after a store reopen. A revoke that wins is known unsent and the mark is unmarked. A take that won stays potentially applied.</td></tr>
+<tr id="v-owner-lane"><td>Held store write across replacement (T5)</td><td>Real store. A confirmed setup write is queued, the owner fails, and the new owner admits a restore.</td><td>The old write settles before the restore reads, or the read fails honestly within L. A later offer from the old incarnation is rejected.</td></tr>
+<tr id="v-owner-rebase"><td>Refused terminal batch, no later command (T6, I4)</td><td>Hub inbox full when <code>Closed{A}</code> is offered. Then attach again.</td><td>The rebase fires within L. The attached view shows the current lifecycle and history, not a stale Live or Idle. Status shows Degraded, then Current.</td></tr>
+<tr id="v-owner-close"><td>Close outcomes and reopen (T7, I5)</td><td>Each T7 row, then a store reopen.</td><td>The answer matches T7. A deliberate restore is admitted only where T7 allows, and uncertain prompt rows still block.</td></tr>
+<tr id="v-owner-progress"><td>Second session progresses (R32, T8)</td><td>Session A stalled at its own wire, its own lane work, or its hub inbox. Separately, the shared store made unavailable.</td><td>In the first set, B completes a prompt within its own budgets. With the store unavailable, B gets a bounded, truthful failure within L.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="machines">
+<h2 id="state-machines">State machines and their automated tests</h2>
+<p>Your rules, 19 and 20 November: every lifecycle is a state machine written with our state machine crate, "implicit state machines are state machines", and each design plans its "automated tests and verification scripts" with Hegel or Turmoil. This section is that plan for session control (deliverable 11a, pull request 291). Every row is <strong>planned</strong> unless it says it exists. Nothing in it has run.</p>
+<ul>
+<li><strong>State machine crate:</strong> <code>state-machine-core</code>. It gives each machine a declared transition table and a check that the code takes exactly those transitions. It is on pull request 291 only, not on main.</li>
+<li><strong>Hegel</strong> invents long sequences of events and checks that a rule always holds.</li>
+<li><strong>Turmoil</strong> controls order, delay, loss and restart between tasks, the same way every run.</li>
+<li><strong>A verification script</strong> is an automated run in the project's <code>verify-codex-router</code> skill against the real debug Router and a real harness.</li>
+</ul>
+
+<ex-mermaid id="machines-pic" label="Which parts are explicit machines today, and which are hidden" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph core[Explicit machines: exist, with Hegel tests]
+    c1[Session run:<br/>load, live, close]
+    c2[Waiting line<br/>and its entries]
+    c3[Turn: idle,<br/>running, cancelling]
+    c4[Settings and<br/>tool ownership]
+  end
+  subgraph shell[Hidden machines: to write]
+    s1[Owner mailbox<br/>and timers]
+    s2[Callback claim]
+    s3[Host owner registry]
+    s4[Store queue]
+    s5[Event stream,<br/>receiving side]
+  end
+  s1 --> c1
+  s3 --> s1
+  s1 --> s4
+  s1 --> s5
+  s2 --> c4
+  class c1,c2,c3,c4 slot2
+  class s1,s2,s3,s4,s5 slot3
+</script></ex-mermaid>
+
+<h3 id="machines-exist">What exists on pull request 291</h3>
+<p>Read from the code at <code>9c6fb389c</code> by an independent reviewer who ran no tests. I checked the file lists myself.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Lifecycle</th><th scope="col">Machine</th><th scope="col">Tests today</th></tr></thead>
+<tbody>
+<tr><td>Session run, waiting line, queued entry, turn, session cell, setting, cache warming, operation record</td><td>Eight machines on <code>state-machine-core</code>, in <code>provider-session-machines</code></td><td>One Hegel generated-sequence test each</td></tr>
+<tr><td>The session owner's core (T1–T8)</td><td>A pure reducer. It doesn't declare its transitions through <code>state-machine-core</code> yet</td><td>One Hegel property test, plus named cases</td></tr>
+<tr><td>Tool ownership, unknown-outcome hold</td><td>Pure reducers, also not on <code>state-machine-core</code> yet</td><td>Hegel tests</td></tr>
+<tr><td>Order between tasks</td><td>None</td><td>Three Turmoil suites: a session actor exiting during a hand-over; one held session not blocking another; a restore that a newer one replaces</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="machines-planned">Planned: the hidden machines, and the gaps in the tests</h3>
+<p>Each row is a check that can fail: it names the wrong build that has to be rejected. All are Planned unless the row says it is built or in progress. The last three rows were added on 21 November: the first version of this plan had no row for the Host's own handling of an operation, because the design treated it as plumbing (see T9 on the session-owner page).</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Lifecycle</th><th scope="col">Machine to write</th><th scope="col">Hegel: passes when</th><th scope="col">Turmoil: forces</th><th scope="col">Wrong build that must fail</th></tr></thead>
+<tbody>
+<tr id="m-mailbox"><td>Owner mailbox, completions and timers</td><td>The task's choice of what to handle next, as a pure function</td><td>A due timer is never starved; a reserved completion is handled before new commands; each armed deadline fires once or is cancelled</td><td>A full mailbox at each deadline</td><td>One that takes commands before a due timer</td></tr>
+<tr id="m-cancel"><td>Cancel confirmation (T8)</td><td>Exists</td><td>The deadline property also covers the cancel-confirmation state and whose cancel it is</td><td>None</td><td>One that returns to idle when the 30 seconds pass</td></tr>
+<tr id="m-claim"><td>Callback claim (T3, ruling 10)</td><td>Three states: unclaimed, in flight, released</td><td>For any stream of requests, duplicates, batches and replies: one dispatch per request in flight, one reply per original, and a reused id after its reply is dispatched as new</td><td>Two turns: a reused id reaches the second turn exactly once</td><td>One that never releases the claim; one that routes to the first turn</td></tr>
+<tr id="m-registry"><td>Host owner registry (T1)</td><td>Provisional key, adoption, failure, replacement</td><td>Never two owners for one session; a replaced owner's writes never apply</td><td>Two first uses at once; the task dies holding an operation it took and never admitted</td><td>One that lets the old owner's mark land after replacement</td></tr>
+<tr id="m-plan"><td>Queue plan, admit, re-plan (T2, ruling 9)</td><td>A proposal's fate</td><td>A stale proposal is re-planned at most once; admitted input is never re-planned</td><td>Exists: the first restore is refused before the second proposal arrives</td><td>Exists: one with no re-plan answers "not submitted"</td></tr>
+<tr id="m-lane"><td>Store queue (T5)</td><td>The queue and its hand-over barrier</td><td>One session's writes apply in order; an unknown outcome's hold survives a failed write; a hand-over never overtakes a setup write</td><td>The owner is replaced during a write</td><td>One that drops the hold when the final write fails</td></tr>
+<tr id="m-hub"><td>Event stream, receiving side (T6)</td><td>Apply, gap, rebase</td><td>Only the next number or a newer rebase applies; a reset changes the replay position; a reader can't take a restart for continuity</td><td>A lost batch, then a rebase, with a reader attached</td><td>One that applies a batch out of order</td></tr>
+<tr id="m-clock"><td>Timing in existing tests</td><td>None</td><td>None</td><td>Real sleeps replaced by a hand-shake at the held point and the injected clock</td><td>Not a new rule: the same cases, now held at the intended point</td></tr>
+<tr id="m-host-custody"><td>The Host's handling of one operation: custody (T9, I10, I13 to I16). <strong>Built on 21 November</strong>, round 6 of the review</td><td>Custody as its own state beside the record and the answer; one question read by reconcile, admission, shutdown and clean-up</td><td>For random orders of reserve, admit, mark (matching or not, before or at the deadline), answer, write landing or failing from either writer, reconcile, eviction and shutdown: reconcile never writes while custody is held; an answer never changes; shutdown is ready only when every write has reported and its task has joined</td><td>None. Forced orders on the real supervisor instead: a held write overtaken by reconcile, from the Host and from the owner's lane</td><td>The code before round 6, which asked "has it answered?". The same generated orders run against that old question fail</td></tr>
+<tr id="m-host-admission"><td>The Host's admission of the next request (T9, I11). <strong>Built on 21 November</strong>, round 6</td><td>The conflict rule as one pure function; check and reservation in one step</td><td>Every cell of the rule, including the exemptions for cancel, close and a session's own line; for random pairs of requests, the first to reserve wins and a reused id never replaces its writer</td><td>Forced order: a second request paused between its check and its reservation</td><td>The code before round 6, which checked and reserved in two steps: both of two "new session" requests get through</td></tr>
+<tr id="m-host-seam"><td>The seam between the Host and the owner's store lane (T9, I17 to I19, and the waiting head in T2). <strong>In progress</strong>, round 7; the model was checked by the reviewer before the build</td><td>A mark's kind and attempt; registration of a mark or undo with admission before its write; a custodian installed with the reservation; the late repair's proof of identity; the line's blocked head</td><td>A queue placement accepted, then blocked, then retried keeps its place and its one "queued" answer; two marks around an undo of the same id: the late receipt of the first can't mark the second; an unknown outcome left by a failed clean-up still blocks after custody ends; a prompt to an idle session is refused behind a "new session" request, a steer on a running turn is not</td><td>Forced orders on the real supervisor and lane: between a mark's commit and its report; a caller's request really dropped after the owner took its command; a lane stopped where that can be reached; the late repair against reconcile in both orders</td><td>The round-6 head <code>70c38fff8</code>: each forced order fails there at the assertion it names (an idle prompt passes a "new session" request; a load is admitted beside a marked queued input; a dropped caller leaves custody held; a repair rewrites a reconciled record)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="machines-scripts">Verification scripts on the debug Router</h3>
+<p>These run on the signed debug Router with Claude on Haiku and Cursor on Grok. Each records what the harness actually sent. That also settles three things the code can't: whether Claude and Cursor echo a prompt in a way that can be matched, and whether they offer steering.</p>
+<p id="live-run-1"><strong>First run, 20 November 2026,</strong> on pull request 291 at commit <code>cfb421047</code>, against real Claude (Haiku 5.5, through <code>claude-agent-acp</code> 0.81.0). A Verifier ran it; I read its report in full and didn't open the raw message files. The report is <code>tmp/d1/verifier-live/observation.md</code> in the <code>feat/sessions</code> worktree. Each run below says what was observed.</p>
+<p><strong>Three more runs the same day,</strong> at the pushed commits <code>f93beab71</code> and <code>b26198bd1</code>: the journeys on real Cursor (Grok 4.7, Cursor CLI <code>2026.11.13</code>, through the debug Router with the Cursor account already signed in on this Mac), the after-restart half of the cancel journey on Claude, and one Claude journey again. The same report has all four runs. I opened the raw messages for both Cursor failures.</p>
+<p>What Cursor offers, as it told the Router: load, yes; resume, no; a close the harness is told about, no; steering, no.</p>
+<p>What these runs don't show:</p>
+<ul>
+<li>They used the automation debug host, with the shared debug folder for the lock, the token and the proxy. The ordinary <code>codex-router host</code> start-up wasn't exercised.</li>
+<li>No resume and no steer was sent to a real harness.</li>
+<li>The harness's silence was injected: a gate between the Router and the harness held the reply back.</li>
+</ul>
+<ex-callout title="Found by the Cursor runs" tone="changed">
+<ul>
+<li><strong>A lost session on Cursor read as "invalid parameters".</strong> Cursor reports a session it no longer has with a different error code than the protocol's (<code>-32602</code> with the words "Session … not found", not <code>-32002</code>). The caller was told to check its parameters. Fixed at <code>b26198bd1</code>: on a reopen, that exact reply for the exact session asked for is treated as a lost session. Logged as upstream workaround UW-17. The next run confirmed the caller now gets "the provider no longer knows this session, so start a new session with the same setup".</li>
+<li><strong>Cursor went silent once after a reopen.</strong> In one run Cursor took the prompt on a reopened session and sent nothing for 67 seconds; the Router's messages were well formed. The same journey run again answered in 3.1 seconds. It's recorded as seen once in two runs, at Cursor's end. While it lasted the Router showed the prompt as pending and it could be cancelled.</li>
+</ul>
+</ex-callout>
+<p>Two facts the run settled for Claude: it sent no echo of the user's text that could be matched, across seven completed prompts; and it advertises steering in its reply to <code>initialize</code>, not when a session is created.</p>
+<ex-callout title="Found while preparing the review: a session can lose its event history with no fault" tone="risk">
+<p>Two tests in this pull request failed now and then under load. I asked for the cause, and read the code it pointed to at <code>cfb421047</code>.</p>
+<ul>
+<li>When two batches of a session's events are published close together, the second can be refused only because the first is still being applied. The session's owner treats that as a gap, drops the kept history and rebuilds it.</li>
+<li>A caller waiting on a prompt through the Router's ACP endpoint then gets "Session event stream unavailable", although its turn ran. That waiter behaves the same way on main; what's new here is how easily the rebuild happens.</li>
+</ul>
+<p>This broke the design's own rule (T8: a publication has a time budget, and a moment's contention isn't a gap). Fixed at <code>fc5b35638</code> and <code>1b5eb4a92</code>, with tests that fail on the earlier build: the second batch now waits its turn, and a waiting caller follows a rebuilt history. If the turn's end can no longer be read after a rebuild, the caller is told so and told to check the session.</p>
+</ex-callout>
+<ex-trace title="Session control: runs against a real harness">
+  <details open icon="test-tube" tone="note" tag="Claude: passed · Cursor: passed on the second run">
+    <summary>A session reopens with its saved mode</summary>
+    <p>Start a session in a named mode. Restart the Router. Send it a message. Pass when the mode the harness reports is the saved one, or the answer lists the difference with its reason. A build that reopens in the harness's default mode and says nothing must fail.</p>
+    <p><strong>Observed on Claude,</strong> at two commits: after a real restart the mode "plan" came back, the saved setup was unchanged, and one prompt completed.</p>
+    <p><strong>Observed on Cursor, two runs at <code>f93beab71</code>.</strong> Both times the reopen worked and "plan" came back with the saved setup unchanged. In the first, Cursor never answered the prompt that followed (the one-off silence above). In the second, the prompt completed in 3.1 seconds.</p>
+  </details>
+  <details icon="test-tube" tone="note" tag="Claude: passed · Cursor: passed">
+    <summary>A harness that never answers a reopen</summary>
+    <p>Hold the harness so it doesn't reply to the reopen. Pass when the caller gets an answer with a next step after 30 seconds, and a second session completes a prompt in that time. A build that waits forever, or blocks the second session, must fail.</p>
+    <p><strong>Observed on Claude:</strong> a second session finished its prompt 27 seconds before the first one's time ran out. The first got a timeout answer that says to try again, and a deliberate second try loaded the session.</p>
+    <p><strong>Observed on Cursor:</strong> the same. The second session finished 27 seconds before the timeout, the caller got "the provider did not answer the restore in time, so retry this session", and the retry loaded. An earlier attempt at this run didn't reach the held reopen, because the test driver expected Cursor to have a close the harness is told about.</p>
+  </details>
+  <details icon="test-tube" tone="note" tag="Claude: passed on the second run · Cursor: not offered">
+    <summary>A harness that never answers a close</summary>
+    <p>Hold the harness on close. Pass when the session is released locally after 30 seconds, and a reopen then gets one of two honest answers: the session loads, or the harness says it no longer has it and the caller is told to start a new one. A build that leaves it "closing" must fail.</p>
+    <p>An earlier version of this page said the session "can be reopened". That was too strong: the Router always lets the caller try, and whether the session comes back is the harness's answer.</p>
+    <p><strong>Observed on Claude, two runs:</strong></p>
+    <ul>
+      <li><strong>A session that had never been given a prompt.</strong> The Router released it and reported the close's effect as unknown. Claude had in fact closed it, and answered the reopen with "resource not found". The caller got: "the provider no longer knows this session, so start a new session with the same setup". I opened the messages for this run: no prompt was ever sent on it.</li>
+      <li><strong>A session that had completed one prompt.</strong> The same close, then the reopen loaded the same session, the mode "plan" came back, and a follow-up prompt completed.</li>
+    </ul>
+    <p>So on Claude, a session that has never had a prompt can't be loaded again once it's closed. That's Claude's behaviour, and the Router's answer to it is the plain one above.</p>
+    <p><strong>Cursor:</strong> it has no close that the harness is told about, so this journey doesn't apply. The Router closes a Cursor session on its own side only, and that close ran inside the other Cursor journeys.</p>
+    <p><strong>Also seen in the second run:</strong> the reopened session came back on Claude's default model, not the one chosen before. The saved setup holds the mode, the work folders and the scratch folder; it doesn't hold the model. Reporting that belongs to summary and differences (11c).</p>
+  </details>
+  <details icon="test-tube" tone="note" tag="Claude: both parts passed · Cursor: first part passed after the fix">
+    <summary>A cancel the harness never confirms</summary>
+    <p>Cancel a running turn and hold the harness so the turn never ends. Two parts, because the hold lasts only as long as the Router is running.</p>
+    <p><strong>While the Router keeps running:</strong> close the session, then try to reopen it and to send. Pass when both the reopen and the send are refused with the sentence naming the operation to reconcile, and after the reconcile a reopen and a send are admitted. A build that admits the first reopen or send must fail.</p>
+    <p>An earlier version of this page put a successful reopen before the refused send. That was wrong: while the hold is on, the Router refuses the reopen too.</p>
+    <p><strong>Observed on Claude:</strong> the cancelled prompt ended with its outcome unknown, and the close released the session. The reopen and the new send were both refused, naming the first operation. The refused send wrote no record and sent nothing to Claude. After the reconcile, the record still read "outcome unknown", and a reopen and one new prompt completed on the same session.</p>
+    <p><strong>After a real Router restart:</strong> send. Pass when the answer is the ordinary one for a session that isn't loaded (load it or resume it), exactly one prompt reaches the harness after the load, and the earlier operation still reads as outcome unknown. A build that carries the hold across the restart must fail. A test for this exists at commit <code>8bc4dd296</code>.</p>
+    <p><strong>Observed on Claude at <code>f93beab71</code>:</strong> after a real restart, a send got "session is not loaded; load it or resume it" and nothing reached Claude. After the load, exactly one new prompt reached Claude and completed. The earlier operation still read as outcome unknown.</p>
+    <p><strong>Observed on Cursor, the first part, at <code>b26198bd1</code>, two runs.</strong> In both, the reopen and the send were refused naming the first operation, and the reconcile kept it as outcome unknown.</p>
+    <ul>
+      <li>When the cancelled prompt was the session's first: the reopen after the reconcile came back as a lost session, and the caller got the plain sentence to start a new one. Before the fix above, this is where the caller got "invalid parameters".</li>
+      <li>When one prompt had completed first: the reopen loaded the same session and a new prompt completed.</li>
+    </ul>
+    <p>The after-restart part wasn't run on Cursor. The rule it checks is the Router's own and doesn't depend on the harness.</p>
+  </details>
+  <details icon="file" tone="note" tag="Evidence to collect">
+    <summary>What each run keeps</summary>
+    <p>The commit, the command, the harness and model, the raw messages in both directions, and what the caller saw. A check stays Planned until those exist.</p>
+  </details>
+</ex-trace>
+
+<h3 id="machines-later">Hidden machines this deliverable doesn't cover</h3>
+<p>They are state machines too, and each is owed an explicit machine and a Hegel test. They are listed here so they aren't lost, with the deliverable I propose for each:</p>
+<ul>
+<li>Harness process start, sign-in, reconnect and stop; and the transport's route and ordered writer, which has Turmoil tests and no machine. Proposed: a follow-up to this deliverable.</li>
+<li>The Codex adapter's connection, and Codex's own app-server lifetime. Proposed: the two Codex conditions before the switch (11b).</li>
+<li>The Host's own startup, admission and shutdown. Proposed: the Mac core, part one, which changes startup.</li>
+</ul>
+<p>The plan for the other deliverables is in a working file until each has its own verification page: <code>docs/wip/2026-11-20-mac-test-plan.md</code>.</p>
+</section>
+
+<section id="targets">
+<h2>Targets and limits</h2>
+<ul>
+<li><strong>Live runs (O3):</strong> only the signed debug Router on <code>~/.codex-router-debug</code>, with Claude on Haiku, Cursor on Grok and Codex on Luna. Never production or main accounts.</li>
+<li><strong>The scripted agent (O2):</strong> extends the existing <code>verification/fixtures/permission-mode-agent.ts</code> and the <code>simulated_races</code> fixtures, with one injected clock and no wall-clock waits.</li>
+<li><strong>The observed side of the diff</strong> uses the schema Lead's types once they land (program design A6). Until then O1 runs against a stand-in with the same shape, and that's listed as unverified.</li>
+<li><strong>Out of scope:</strong> approvals, automation (wake delivery), the board MCP and the TUI/Gateway.</li>
+</ul>
+</section>
+</ex-document>
+</body>
+</html>

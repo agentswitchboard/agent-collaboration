@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central and the Mac: the initiative</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="sequencing.html"><strong>Sequencing</strong></a> · <a href="recut-2026-11-25.html">Every deliverable, row by row</a> · <a href="../work-logs/worklog-2026-11-25.html">Work log, 25 November</a> · <a href="../index.html">Your decisions</a></p>
+<h1>Central and the Mac: the initiative and its eight projects</h1>
+<p>Written by the Lead, Wednesday 25 November 2026. Every statement about the code was read on main at <code>97b37e636</code> this morning, by me or by a reader whose finding I then opened.</p>
+<p><strong>Start here on the train:</strong> <a href="../projects/2026-11-harness-contract/index.html">the harness project</a>, then <a href="../projects/2026-11-link-calls/index.html">the link project</a>, then <a href="sequencing.html">sequencing</a>.</p>
+<p><strong>How to use this page:</strong> click a project in the picture and its summary opens beside it, with a link to its full page. The four numbered 1 have a full design. The four numbered 2 and 3 have a short page with the questions to settle before we reach them.</p>
+<ex-callout title="One choice is open" tone="decision"><p><a href="../projects/2026-11-harness-contract/index.html#initiative%2FD40">D40 · How the Router talks to the program that runs Claude through its SDK</a>, in the harness project. I recommend its own small typed protocol. It is on the decisions page so that your answer is recorded once.</p></ex-callout>
+
+<h2 id="projects">The projects</h2>
+<ex-mermaid id="initiative-pic" data-width="canvas" label="The eight projects by number. Click a project to open its summary beside the picture"><script type="text/plain">
+flowchart LR
+  subgraph N1["Number 1 · side by side"]
+    harness["One contract<br/>for every harness"]
+    link["The Mac and central<br/>can call each other"]
+    people["People reach central<br/>without the relay"]
+    staging["Staging proves itself"]
+  end
+  subgraph N2["Number 2"]
+    sessions["Central knows<br/>every session"]
+    messages["A message reaches any session,<br/>and the sender is told"]
+    interface["One interface,<br/>the old Mac retired"]
+  end
+  subgraph N3["Number 3"]
+    approvals["Approvals, whole"]
+  end
+  harness --> sessions
+  link --> sessions
+  harness --> messages
+  harness --> interface
+  link --> approvals
+  sessions --> approvals
+  people --> approvals
+</script></ex-mermaid>
+<p><strong>The first thing you will be able to check end to end</strong> is a Claude session registered with central on staging. It needs a little of three projects (the link, central's sessions, the Mac's sessions), which is why the order of pieces inside each project matters more than finishing any one project first.</p>
+<ex-card id="harness" title="1 · One contract for every harness" tone="note">
+<p><strong>What it achieves:</strong> One session controller, outside the Host, talks to every harness through one contract: Claude through its SDK, Codex through its app-server, Cursor and Antigravity through ACP.</p>
+<ex-mermaid id="card-harness-pic" label="When done: one controller, one contract, three implementations"><script type="text/plain">
+flowchart TB
+  hc["Session controller<br/>outside the Host"] --> hk(["One contract<br/>the trait and its types"])
+  hs["Claude<br/>through its SDK"] --> hk
+  hx["Codex<br/>app-server"] --> hk
+  ha["ACP<br/>Cursor · Antigravity"] --> hk
+  class hk slot1
+</script></ex-mermaid>
+<p><strong>What you check:</strong> One real send crosses the contract on each of the four, and a steer on Claude is added after the next tool call.</p>
+<p><strong>Where it stands:</strong> Its first piece is reviewed and ready: the independent reviewer said "ready to decide" on its fourth pass. It is not started: it waits on two open pull requests on the same files, and one of them is held for you. One choice is open for you, D40.</p>
+<p><a href="../projects/2026-11-harness-contract/index.html"><strong>Open the full project page</strong></a></p>
+</ex-card>
+<ex-card id="link" title="1 · The Mac and central can call each other" tone="note">
+<p><strong>What it achieves:</strong> The Mac's run is registered with central on every connection, the Mac makes a typed call to central, and it answers one from central.</p>
+<ex-mermaid id="card-link-pic" label="The link: what works today, and what this project adds"><script type="text/plain">
+sequenceDiagram
+  participant M as Router on the Mac
+  participant C as Central
+  M->>C: dial, welcome (works today)
+  M->>C: register this run (new)
+  M->>C: a typed call (new)
+  C->>M: a typed call (new)
+</script></ex-mermaid>
+<p><strong>What you check:</strong> On staging, one call each way including a lost answer, and a refused call when the run is not registered.</p>
+<p><strong>Where it stands:</strong> Its first piece is reviewed and ready: the independent reviewer said "ready to decide" on its sixth pass, after five that said "not ready". I am starting that piece under your instruction from the train; say stop and it stops. Most of what it needs is already written and not connected: a state machine for registering a run, a "registered" signal, and a call lane on an unmerged branch. Nothing is open for you.</p>
+<p><a href="../projects/2026-11-link-calls/index.html"><strong>Open the full project page</strong></a></p>
+</ex-card>
+<ex-card id="people" title="1 · People reach central without the relay" tone="note">
+<p><strong>What it achieves:</strong> Everything a person does goes to central on their own websocket, and the signed relay through sign-in is deleted.</p>
+<ex-mermaid id="card-people-pic" label="When done: sign-in only proves who you are; everything else goes to central"><script type="text/plain">
+flowchart TB
+  pb["Browser page"] --> pw["websocket"]
+  pc["Command line"] --> pw
+  pw --> pz["Central"]
+  pb -.->|"who you are"| ps["Sign-in"]
+  pr["Signed relay<br/>removed"]
+  class pr slot3
+</script></ex-mermaid>
+<p><strong>What you check:</strong> On staging, each action from the browser and the command line; then the relay is gone from main.</p>
+<p><strong>Where it stands:</strong> The command line and most calls are merged. The browser still uses the relay, and the relay is still there.</p>
+<p><a href="project-people-without-relay.html"><strong>Open the full project page</strong></a></p>
+</ex-card>
+<ex-card id="staging" title="1 · Staging proves itself" tone="note">
+<p><strong>What it achieves:</strong> Both staging pairs are up, and agents can run the checks without you.</p>
+<ex-mermaid id="card-staging-pic" label="When done: agents run the checks on both pairs without you"><script type="text/plain">
+flowchart TB
+  sa["Agents<br/>with a staging person"] --> sr["One command<br/>runs the journey"]
+  sr --> s1["Cloudflare pair"]
+  sr --> s2["Second Mac's pair"]
+  so["Your sign-in<br/>not needed"]
+  class so slot2
+</script></ex-mermaid>
+<p><strong>What you check:</strong> A full run on each pair that you did not have to sign in for.</p>
+<p><strong>Where it stands:</strong> The Cloudflare pair is up. Every person step still needs you.</p>
+<p><a href="project-staging.html"><strong>Open the full project page</strong></a></p>
+</ex-card>
+<ex-card id="sessions" title="2 · Central knows every session" tone="note">
+<p><strong>What it achieves:</strong> Every session the Router runs is registered with central once, and central checks the session, not only the Mac, when something is sent to it.</p>
+<ex-mermaid id="card-sessions-pic" label="When done: every session is registered once, and central checks it"><script type="text/plain">
+flowchart TB
+  ss["Router starts<br/>a session"] --> sg["Registers it with central<br/>once"]
+  sg --> sw["Central's id and secret<br/>on the session's row"]
+  sx["Something is sent<br/>to a session"] --> sk["Central checks<br/>the session exists"]
+</script></ex-mermaid>
+<p><strong>What you check:</strong> On staging, start a session on each harness and see it in central; end it and see it end; send to a session that does not exist and be refused.</p>
+<p><strong>Where it stands:</strong> Central's side is built. Nothing on the Mac registers. Two questions to settle first.</p>
+<p><a href="project-sessions.html"><strong>Open the full project page</strong></a></p>
+</ex-card>
+<ex-card id="messages" title="2 · A message reaches any session, and the sender is told" tone="note">
+<p><strong>What it achieves:</strong> Your table of 19 November holds for every harness, and the sender reads what happened, including "not seen".</p>
+<ex-mermaid id="card-messages-pic" label="When done: the same path for every harness, and the sender is told"><script type="text/plain">
+flowchart TB
+  ma["Sender"] --> mb["Central"] --> mc["The Mac's inbox"] --> md["The session"]
+  md -->|"idle"| me["begins a turn"]
+  md -->|"running"| mf["steered, after<br/>the next tool call"]
+  md -.->|"delivered · seen · not seen · refused"| ma
+</script></ex-mermaid>
+<p><strong>What you check:</strong> The journey of your First message design on staging, for Claude, Cursor and Codex, idle and running, with the sender's reading in each case.</p>
+<p><strong>Where it stands:</strong> Claude works on staging. Codex does not. Three questions to settle first.</p>
+<p><a href="project-messages.html"><strong>Open the full project page</strong></a></p>
+</ex-card>
+<ex-card id="interface" title="2 · One interface, the old Mac retired" tone="note">
+<p><strong>What it achieves:</strong> One interface does everything the old interfaces did, and the old interfaces, the old identities and the Tailscale exposure are gone.</p>
+<ex-mermaid id="card-door-pic" label="When done: one interface in front of the controller, and the old ones gone"><script type="text/plain">
+flowchart TB
+  da["Command line · tools · terminal client"] --> db["One interface"]
+  db --> dc["Session controller"]
+  dd["Old interfaces · old identities<br/>Tailscale exposure<br/>removed"]
+  class dd slot3
+</script></ex-mermaid>
+<p><strong>What you check:</strong> Every call through the one interface on a fresh install; then a list of what is deleted from main, and the four database files and nothing else on disk.</p>
+<p><strong>Where it stands:</strong> Types on main, nothing serves them. Two questions to settle first.</p>
+<p><a href="project-mac-cutover.html"><strong>Open the full project page</strong></a></p>
+</ex-card>
+<ex-card id="approvals" title="3 · Approvals, whole" tone="note">
+<p><strong>What it achieves:</strong> A harness asks, central holds the request, a person or a parent session answers, and the Mac applies the answer once.</p>
+<ex-mermaid id="card-approvals-pic" label="When done: one request, held by central, answered once"><script type="text/plain">
+flowchart TB
+  aa["A harness asks"] --> ab["The Mac's approval core"]
+  ab --> ac["Central holds<br/>the request"]
+  ad["A person, or a parent session"] --> ac
+  ac --> ae["The Mac applies<br/>the answer once"]
+</script></ex-mermaid>
+<p><strong>What you check:</strong> On each staging pair, one approval asked on a real session and answered from the browser, and one answered by a parent session.</p>
+<p><strong>Where it stands:</strong> Central's side passes 26 of 55 cases. The Mac's core is used by nothing. Two questions to settle first.</p>
+<p><a href="project-approvals.html"><strong>Open the full project page</strong></a></p>
+</ex-card>
+
+<h2 id="initiative">How the initiative is organized</h2>
+<p>"Central and the Mac" is one initiative. It holds projects, and each project holds deliverables. You settled this morning how they are ordered, and it is deliberately small:</p>
+<ex-markdown id="levels" label="The three levels, and the two things that order them"><script type="text/markdown">
+| Level | What it is | What it carries |
+| --- | --- | --- |
+| **Initiative** | The whole effort, with an end | Its projects, each with an **order number**; the decisions they share |
+| **Project** | Something that achieves one thing and finishes | One sentence on what it achieves, one on what you check, its design, its deliverables |
+| **Deliverable** | One piece of a project | The rules it covers, the checks that prove it, its tasks and evidence, and what it **waits on** |
+
+- **The order number** is your intent: what we want first. The same number means side by side.
+- **"Waits on"** is the only kind of dependency: one deliverable waits on another, in any project. It says what cannot go first.
+- The tool warns when the two disagree, and works out three lists from them: what can start now, what blocks the most, what is built and not accepted.
+</script></ex-markdown>
+
+
+<h2 id="verified">What was verified, and what was not</h2>
+<ex-markdown id="verified-list" label="How far to trust this page"><script type="text/markdown">
+- **Checked against main this morning by three checkers:** 145 planned cases. 33 passed on real parts joined together, 1 failed, 83 were tested on one part only, 22 have no test or need a piece that is not built, 6 need staging. I read their reports and did not re-run their commands.
+- **The one failure:** the identifier crate does not build on its own with type export on. I confirmed the cause in the build files. It has a row in the plan.
+- **Opened by me:** every code fact on this page that carries a file name.
+- **Not read by me:** the dispatch code for send, line by line; the closed branch for the Mac's calls; the harness lead's evidence on the Claude SDK; sign-in's repository beyond one deliverable; the Antigravity design.
+- **Not run:** anything on staging today.
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

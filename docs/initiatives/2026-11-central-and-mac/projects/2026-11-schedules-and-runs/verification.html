@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Schedules and runs · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>Schedules and runs · Verification design</h1>
+    <p><strong>Milestone:</strong> M2 · Autonomous Agents (<code>DEL-01</code>, <code>DEL-02</code>) · <strong>5-Tier Verification Design (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> agents create, update, disable, re-enable, and inspect recurring automation schedules and <code>U16</code> run logs across Macs through Central behind <code>switchboard-coordination-ports</code> (keeping <code>agent-automation</code> isolated), collapsing downtime marks into a single evaluation, recording missed runs when a prior run is still live, honoring inclusive end boundaries (<code>CO3</code>) without fabricating late runs, and mounting schedule tools strictly on <code>/mcp/coordination</code>.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Honest current reality (recorded <code>DEL-01</code> <code>V1</code> <code>3/3</code> receipt + <code>D100</code> Option A closure authority vs <code>0 / 2</code> typed <code>acceptances</code>):</strong> <code>DEL-01</code> closed both storage/engine tasks at candidate <code>cd0659f22</code> with recorded <code>V1</code> <code>3/3</code> passing on Tokio + Workerd (<code>del-01-central-schedule-storage-engine.ts</code>, <code>2026-11-30-prod-cutover-and-m2-kickoff.html</code>), and owner decision <strong><code>initiative/D100</code> Option A</strong> (30 Nov, <code>decisions-2026-11-30-m2-unblock.html</code>) explicitly assigned <code>U16</code> run-log persistence, <code>/mcp/coordination</code> wiring, and remaining <code>crates/fleet-schedules</code> port-isolation work to <code>DEL-02</code> while authorizing <code>DEL-01</code> closure — however, <code>schedules-and-runs/design.ts</code> still lacks a typed <code>acceptances</code> entry (reconciliation item tracked below). Additional <code>DEL-02</code> slices have shipped on <code>codex-router</code> <code>origin/main</code>: <code>45f43fc07</code> (PR #489: re-verification hardening), <code>17e3897c2</code> (PR #499: <code>DEL-02</code> Slice 1 pure S4b schedule &amp; run machines, exclusive own-thread rules, <code>CO3</code> &amp; Hegel proofs), and <code>41af0cb41b</code> (<strong>PR #502</strong>: <code>DEL-02</code> Slice 2 S4b schedule &amp; <code>U16</code> run-log wire types, correlated link RPC definitions, and <code>/mcp/coordination</code> &amp; CLI tool ports — shipped source only, supplying zero joined runtime, persisted run-log, or staging receipt). <code>DEL-02</code> remains <strong>open</strong>.</p>
+      <p><strong>5-Tier Verification Plan (Aligned with Shipped S4b &amp; <code>D100</code> Split):</strong> Covers all 1 Need (<code>N1</code>), 2 Rules (<code>R1</code>, <code>R2</code>), 2 Realizations (<code>M1</code>, <code>M2</code>), and 2 Checks (<code>V1</code>, <code>V2</code>; 2 exact local check-to-rule pairs): (1) Tier 1 core Rust unit tests + crate-boundary checks isolating <code>agent-automation</code> behind <code>switchboard-coordination-ports</code> (<code>DEL-02</code> port-isolation uplift per <code>D100</code>), (2) Tier 2 pure Rust <code>Hegel</code> PBT (building on PR #499 <code>17e3897c2</code>) aligned strictly to <code>s4b_schedule_machine.rs</code> (downtime collapse into single evaluation, missed run when prior run is live, inclusive <code>&lt;= ends_at</code> cutoff finishing without a run after end, re-enabling a disabled schedule while keeping prior runs), (3) Tier 3 <code>Hegel</code> + <code>Turmoil</code> restart/timer simulation (independent simulator vs real-host per-cell floors) plus dual-host (<code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code>) exact pre-/post-image <code>SIGKILL</code> reopen parity (<code>V1</code> scoped strictly to <code>DEL-01</code> timer/storage writes; <code>U16</code> run-log insertion/cursor &amp; <code>/mcp/coordination</code> mount isolation scoped to <code>V2</code>), (4) Tier 4 real <code>/mcp/coordination</code> &amp; CLI E2E + two-Mac (<code>Mac A ↔ Mac B</code>) staging readback, and (5) Tier 5 a planned cold-start <code>verify-codex-router</code> M2 <code>schedules-and-runs</code> journey.</p>
+      <p><strong>Explicit N/A boundaries:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>schedules-and-runs</code> is a pure Rust Central automation engine and <code>/mcp/coordination</code> + CLI backend subsystem with no browser UI.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>schedules-and-runs</code> owns Central recurring schedule storage and atomic timer advancement (<code>R1</code>, <code>M1</code>, <code>V1</code>; with remaining <code>crates/fleet-schedules</code> port isolation moved into <code>DEL-02</code> per <code>initiative/D100</code> Option A) and Mac <code>/mcp/coordination</code> + unified CLI schedule and <code>U16</code> run-log tools enforcing S4b &amp; <code>CO3</code> semantics (<code>R2</code>, <code>M2</code>, <code>V2</code>). Every tier is declared explicitly below.</p>
+
+    <ex-mermaid id="sr-tiers-diagram" data-width="canvas" label="Five-tier verification map for Schedules and runs"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust Unit &amp; Crate Boundary<br/>Inclusive CO3 end, PR #502 wire/ports, DEL-02<br/>coordination-ports isolation (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel · builds on PR #499)<br/>S4b downtime collapse, Missed live-run, inclusive<br/>end, re-enable vs independent pure spec oracle"]
+  t3["Tier 3: Hegel + Turmoil &amp; Dual-Host PBT<br/>Per-cell floors: restart/CO3 Turmoil + exact<br/>pre/post-image SIGKILL (V1 timer; V2 U16/MCP)"]
+  t4["Tier 4: /mcp/coordination &amp; Two-Mac E2E<br/>Schedule create/fire/U16 run-log read &amp;<br/>Mac A to Mac B staging readback (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>Planned cold-start M2 schedules-and-runs<br/>journey over /mcp/coordination &amp; CLI"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Crate-Boundary Checks</td>
+            <td>Rust <code>cargo test</code> + <code>cargo metadata</code> / workspace dependency checks.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — pure Rust Central automation and <code>/mcp/coordination</code> + CLI backend with no browser UI.</em></td>
+            <td>Exact cadence math, S4b inclusive end boundary (<code>occurrence &lt;= ends_at</code> &amp; <code>now &lt;= ends_at</code>), re-enablement of <code>Disabled</code> schedules keeping prior recorded runs, exclusive own-thread validation, <code>U16</code> run-log &amp; correlated link RPC wire serialization (PR #502), and compile-time dependency assertions verifying <code>DEL-02</code> moves <code>crates/fleet-schedules</code> off direct <code>agent-automation</code> dependency onto <code>switchboard-coordination-ports</code> (per <code>initiative/D100</code>).</td>
+            <td><strong>Shipped slices:</strong> <code>DEL-01</code> recorded <code>V1</code> <code>3/3</code> at <code>cd0659f22</code> (authorized for closure by <code>D100</code> Option A; typed <code>acceptances</code> reconciliation open); PR #489 (<code>45f43fc07</code>), PR #499 (<code>17e3897c2</code>), and PR #502 (<code>41af0cb41b</code>: S4b wire types, correlated link RPCs, tool ports — zero joined runtime/run-log/staging receipt) shipped on <code>origin/main</code>.</td>
+            <td><ex-badge tone="note">DEL-01 V1 3/3 + PR #499/#502 source; DEL-02 runtime open</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> pure S4b schedule &amp; run-log state machine (building on PR #499 <code>17e3897c2</code>)</td>
+            <td>Aligned strictly to <code>17e3897c2:crates/fleet-schedules/src/s4b_schedule_machine.rs</code>: generates compound sequences covering legacy <code>V1</code> base firing vs S4b downtime collapse (multiple missed marks collapse into one evaluation, advancing <code>next_due_at</code> strictly past <code>occurrence.max(now)</code>), one-run-at-a-time <code>Missed { reason: PreviousRunStillRunning }</code> when prior run is live, inclusive <code>CO3</code> end instant (just-before, exactly-at, and just-after end, finishing without producing a run after end), disable + re-enable preserving prior runs and own-thread ownership, and <code>U16</code> query semantics against an <strong>independently written pure spec oracle</strong> (zero production helper imports), recording seeds and independently tabulated expected responses, exact effects, and state at every step.</td>
+            <td><strong>Partially Shipped:</strong> PR #499 (<code>17e3897c2</code>) landed S4b pure schedule/run machines, exclusive own-thread rules, <code>CO3</code> &amp; Hegel proofs; independent-oracle audit and full compound-race floors remain part of <code>DEL-02</code> acceptance.</td>
+            <td><ex-badge tone="note">Partial (PR #499 shipped; full oracle audit planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br><code>Hegel</code> + <code>Turmoil</code> &amp; Dual-Host Storage PBT</td>
+            <td>Rust <code>hegeltest</code> + <strong><code>Turmoil</code></strong> deterministic timer/restart/link simulator (driving the production schedule timer engine &amp; Central-to-Mac delivery path) + real <strong><code>Tokio+SQLite</code></strong> &amp; persistent local <strong><code>Workerd DO/SQLite</code></strong> (independent simulator vs real-host per-cell floors)</td>
+            <td>(1) <strong><code>V1</code> (DEL-01 storage/timer base):</strong> exact pre-/post-image crash oracle scoped strictly to <code>DEL-01</code> automation schedule &amp; timer-plan writes (<code>SetAutomation</code>, <code>DisableAutomation</code>, due timer advancement) per actual owning writer process and host across separate mid-write fault, pre-commit barrier placed explicitly <strong>after a dependent write and before commit</strong> + unclean <code>SIGKILL</code> of the <strong>actual owning writer process</strong> (independent OS exit evidence, proving no supervisor-only kill while writer survives) + <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact <strong>pre-image</strong>, and post-commit reply-withheld durable commit barrier + unclean <code>SIGKILL</code> of the <strong>actual owning writer process</strong> (independent OS exit evidence) + <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong>, followed by single-effect idempotent retry convergence on both Tokio+SQLite and persistent local Workerd DO/SQLite;<br>(2) <strong><code>V2</code> (DEL-02 S4b, <code>U16</code> run logs &amp; <code>/mcp/coordination</code>):</strong> <code>Turmoil</code> downtime-collapse, late-evaluation-after-end, and two-order disable-vs-due races; dual-host exact pre-/post-image <code>SIGKILL</code> reopen using the same actual-owning-writer OS exit and pre-recovery read-only reopen discipline for <code>U16</code> run-log insertion &amp; cursor advancement (recording which local <code>workerd</code> process owns the persistent DO store and reporting hosted-eviction limits separately); strict <code>/mcp/coordination</code> mount isolation refusing schedule/run-log tools on <code>/mcp/workspace</code> and <code>/mcp/session</code>.</td>
+            <td><strong>Unbuilt (Planned):</strong> No <code>Turmoil</code> downtime/<code>CO3</code> race suite and no dual-host exact pre-/post-image <code>SIGKILL</code> per-cell matrix exist yet.</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real <code>/mcp/coordination</code>, CLI &amp; Two-Mac E2E</td>
+            <td>Real compiled Router serving <code>/mcp/coordination</code> + unified CLI + two-Mac (<code>Mac A ↔ Mac B</code>) staging readback.<br><em><code>Bombadil</code> browser UI E2E PBT: <strong>N/A</strong> — backend MCP/CLI schedule subsystem with no browser UI.</em></td>
+            <td>End-to-end schedule creation via <code>/mcp/coordination</code>, parity inspection via unified CLI, real due firing across Central to target Mac session, <code>U16</code> run-log outcome and timestamp readback, negative checks on <code>/mcp/session</code> &amp; <code>/mcp/workspace</code>, and two-Mac (<code>Mac A ↔ Mac B</code>) staging readback.</td>
+            <td><strong>Unrun / Open:</strong> End-to-end <code>/mcp/coordination</code> + CLI + two-Mac staging schedule and run-log proof remains open (PR #502 shipped wire/port source only).</td>
+            <td><ex-badge tone="risk">Open (E2E &amp; staging unrun)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>A planned lasting cold-start M2 <code>schedules-and-runs</code> journey exercising <code>/mcp/coordination</code> and unified CLI cold against real Central with readiness probes, exact schedule/run-log assertions, and owned cleanup.</td>
+            <td><strong>Needed / Planned:</strong> Zero cold-start M2 <code>schedules-and-runs</code> journeys exist in <code>verify-codex-router/SKILL.md</code> today.</td>
+            <td><ex-badge>Needed · Planned</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Shipped S4b/CO3 Alignment, Per-Cell Floors &amp; Exact Pre-/Post-Image Crash Separation)</summary>
+      <ul>
+        <li><strong>Legacy <code>V1</code> base vs S4b/<code>CO3</code> contract clarity:</strong> Base <code>V1</code> (<code>DEL-01</code>) verifies single-firing per eligible cadence mark across restart and suppression of firings while disabled. Shipped S4b (<code>17e3897c2:crates/fleet-schedules/src/s4b_schedule_machine.rs</code>) defines exact recurring semantics: (a) multiple cadence marks passed during Central downtime <strong>collapse into a single evaluation</strong> advancing <code>next_due_at</code> strictly past <code>occurrence.max(now)</code> (never fabricating catch-up bursts), (b) when the previous run has not ended (<code>PreviousRun::NotEnded</code>), records <code>ScheduleEffect::RecordMissedRun</code> (<code>ScheduleRunState::Missed { reason: PreviousRunStillRunning }</code>) and advances, (c) <code>CO3</code> end instant is <strong>inclusive</strong> (<code>occurrence &lt;= ends_at</code> AND <code>now &lt;= ends_at</code>): an occurrence exactly at <code>ends_at</code> fires cleanly, while past <code>ends_at</code> (including a pre-end occurrence evaluated after <code>ends_at</code> due to downtime) transitions the schedule to <code>Finished</code> with <code>ScheduleEffect::ClearSchedule</code> and <strong>produces NO run</strong>, and (d) <code>Disabled</code> clears the alarm while keeping previously recorded runs and own-thread ownership intact and <strong>permits re-enabling</strong> (not terminal). <em>Open/blocked contract reconciliation item (<code>V2</code> Case 4 / <code>U16</code>):</em> while the confirmed S4b boundary and order cases above are ready for planning, the specific deciding clause for published <code>schedules-and-runs/design.ts</code> <code>V2</code> Case 4 ("the run log records the terminal status cleanly" for a disabled/paused/expired non-firing occurrence) stays <strong>explicitly open / blocked pending contract reconciliation</strong> between <code>schedules-and-runs/design.ts</code> <code>V2</code> and <code>s4b_schedule_machine.rs</code> specifying exactly where the caller reads terminal status and what existing run history it may see without fabricating a synthetic run row.</li>
+        <li><strong>Pure Tier 2 generators &amp; structural compound rules (strictly in-memory, zero <code>assume()</code> starvation):</strong> Generates compound races against an <strong>independently written pure spec oracle (zero production helper imports)</strong> recording seeds and independently tabulated expected response, exact effects, and state at every step: (a) <strong>just-before, exactly-at, and just-after <code>ends_at</code></strong> (plus pre-end occurrence evaluated late after downtime past <code>ends_at</code>), (b) <strong>both orders of disable vs due</strong> (disable commits before due → stale alarm fires nothing; due commits before disable → run recorded and stays intact when disabled, then schedule re-enabled cleanly), (c) multi-interval downtime collapse + live previous run recording <code>Missed { PreviousRunStillRunning }</code>, (d) two schedules claiming the same exclusive own-thread. Minimum <code>&gt;= 300</code> sequences with nonzero per-cell assertion floors across every compound race. Zero SQLite/DO/network faults are placed in Tier 2.</li>
+        <li><strong>Tier 3 independent per-cell floors &amp; exact pre-/post-image crash discipline (strictly separated from Tier 2):</strong> Simulator and real-host denominators stay strictly independent, counting a scenario <strong>only after its planned barrier and deciding assertion have run</strong>: (a) <strong><code>Turmoil</code> simulator cells</strong> (driving the production schedule timer &amp; Central-to-Mac delivery path): <code>&gt;= 5</code> assertion-bearing hits per cell across <code>{downtime_collapse_single_eval, previous_run_live_missed, end_before_at_after_inclusive, late_eval_after_end_no_run, disable_before_due, due_before_disable_then_reenable}</code>; (b) <strong>Real-host storage/crash cells</strong> across <strong>BOTH</strong> <code>Tokio+SQLite</code> and persistent local <code>Workerd DO/SQLite</code> (recording which local <code>workerd</code> process owns the persistent DO store and explicitly reporting hosted-eviction limits separately): <code>&gt;= 3</code> assertion-bearing hits per valid <code>(check, operation_family, host, owning_writer, fault_cut ∈ {mid_write_fault, pre_commit_SIGKILL, post_commit_reply_withheld_SIGKILL})</code> cell — with <code>V1</code> scoped strictly to <code>DEL-01</code> schedule/timer writes (<code>SetAutomation</code>, <code>DisableAutomation</code>, timer advancement) and <code>V2</code> owning <code>U16</code> run-log insertion/cursor persistence + <code>/mcp/coordination</code> mount isolation. At the <strong>pre-commit cut</strong>, the barrier stops explicitly <strong>after a dependent write and before commit</strong>, records independent OS exit evidence of the <strong>actual owning writer process</strong> (no orderly shutdown, no supervisor-only kill while writer survives), and runs the <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact <strong>pre-image</strong>; at the <strong>post-commit cut</strong>, the barrier stops at a durable commit barrier with reply withheld, records independent OS exit evidence of the <strong>actual owning writer process</strong>, and runs the <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong>, followed by single-effect idempotent retry convergence.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate in isolated scratch: (1) allow a disabled schedule to fire while disabled or drop prior recorded runs on disable/re-enable (<code>V1</code>, <code>V2</code>), (2) <strong>refuse the valid inclusive <code>ends_at</code> instant</strong> OR <strong>fabricate a late run after <code>ends_at</code> / on downtime past end</strong> (<code>V2</code>), (3) fire multiple catch-up runs across downtime instead of collapsing into one evaluation, or skip <code>Missed</code> when prior run is live (<code>V2</code>), (4) expose a schedule tool on <code>/mcp/workspace</code> or retain a direct <code>agent-automation</code> edge in <code>crates/fleet-schedules</code> bypassing <code>switchboard-coordination-ports</code> (<code>V2</code>), (5) break pre-/post-image <code>SIGKILL</code> cuts on <code>V1</code> timer writes or <code>V2</code> <code>U16</code> run-log/cursor writes; verify each named check turns red and restores green on revert.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N1</code>), rule (<code>R1</code>, <code>R2</code>), realization (<code>M1</code>, <code>M2</code>), and planned check (<code>V1</code>, <code>V2</code>) from <code>schedules-and-runs/design.ts</code> (<strong>2 exact local check-to-rule pairs, 0 extras</strong>) is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule, Need &amp; Realization</th>
+            <th scope="col">Planned Check &amp; Deliverable</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>N1</strong>; realized by <strong>M1</strong>; governed by <code>D1</code>, <code>initiative/D87</code>)<br>Central stores automation schedules behind a thin port (<code>switchboard-coordination-ports</code>, remaining isolation completed in <code>DEL-02</code> per <code>D100</code>) and runs timer plans atomically</td>
+            <td><strong>V1</strong> (<code>DEL-01</code>)</td>
+            <td>T1, T2, T3, T5</td>
+            <td>Legacy <code>V1</code> base schedule/timer oracle (<code>SetAutomation</code>, <code>DisableAutomation</code>, single due-mark firing across restart) + dual-host exact pre-/post-image crash oracle strictly for <code>DEL-01</code> timer/storage writes (<code>U16</code> run-log &amp; remaining <code>crates/fleet-schedules</code> port isolation assigned to <code>DEL-02</code> per <code>initiative/D100</code> Option A).</td>
+            <td><code>SetAutomation</code> persists exact cadence and computes next due firing from injected clock on both Tokio+SQLite and Workerd DO/SQLite; <code>DisableAutomation</code> clears alarm and prevents further firings while disabled; advancing injected clock across cadence intervals (including restarts) fires each eligible base occurrence once with zero duplicates; Tier 3 per-cell mid-write fault, pre-commit <code>SIGKILL</code> (exact pre-image on first read-only reopen before retry), and post-commit reply-withheld <code>SIGKILL</code> (exact complete post-image on first read-only reopen before retry, then single-effect retry) pass for <code>DEL-01</code> schedule/timer writes on both hosts.</td>
+            <td>Double-fire an occurrence after restart, fire while disabled after <code>DisableAutomation</code> commits, leave partial schedule/timer state on pre-commit <code>SIGKILL</code>, or lose committed schedule/timer advance on post-commit <code>SIGKILL</code>: <code>V1</code> fails red on both hosts and restores green on revert.</td>
+            <td><ex-badge tone="note">V1 3/3 receipt at cd0659f22 + D100 Option A · design.ts acceptance entry open</ex-badge> <code>DEL-01</code> closed both storage/engine tasks with recorded Tokio+Workerd <code>V1</code> <code>3/3</code> at <code>cd0659f22</code> and owner <code>D100</code> Option A closure authority; adding the typed <code>acceptances</code> entry to <code>schedules-and-runs/design.ts</code> and running the Tier 3 exact pre-/post-image crash suite remain open.</td>
+          </tr>
+          <tr>
+            <td><strong>R2</strong> (serves <strong>N1</strong>; realized by <strong>M2</strong>; governed by <code>D1</code>, <code>mac-cutover/D35</code>, <code>initiative/D86</code>, <code>initiative/D87</code>)<br>Mac schedule and run-log tools mount strictly on <code>/mcp/coordination</code> via <code>switchboard-coordination-ports</code> (with <code>U16</code> run-log inspection, <code>DEL-02</code> port-isolation completion per <code>D100</code>, and shipped S4b/<code>CO3</code> rules)</td>
+            <td><strong>V2</strong> (<code>DEL-02</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td><code>/mcp/coordination</code> endpoint isolation contract + <code>switchboard-coordination-ports</code> dependency rule (incl. <code>crates/fleet-schedules</code> port isolation per <code>D100</code>) + <code>U16</code> run-log schema + shipped S4b/<code>CO3</code> oracle (<code>17e3897c2:s4b_schedule_machine.rs</code>).</td>
+            <td>Agent creates a recurring schedule via <code>/mcp/coordination</code> and reads identical schedule ID, state, cadence, and next run time via unified CLI while <code>/mcp/session</code> and <code>/mcp/workspace</code> refuse schedule tools; dependency checks confirm <code>crates/fleet-schedules</code> and tool handlers depend strictly on <code>switchboard-coordination-ports</code>; confirmed S4b/<code>CO3</code> boundary &amp; order cases (ready for planning) pin just-before, exactly-at (inclusive fires cleanly), and just-after <code>ends_at</code> (finishes with <code>ClearSchedule</code> and no run), late evaluation after downtime past end (finishes with no run), multi-mark downtime collapsing to one evaluation, live prior run recording <code>Missed { PreviousRunStillRunning }</code>, and both orders of disable vs due plus re-enablement keeping prior runs; recurring firing records exact <code>U16</code> run-log rows surviving Tier 3 exact pre-/post-image <code>SIGKILL</code> cuts on both hosts and Tier 4 two-Mac (<code>Mac A ↔ Mac B</code>) readback. <strong>Open / blocked deciding clause (<code>V2</code> Case 4 / <code>U16</code>):</strong> the specific deciding clause stating exactly <em>where</em> the caller reads terminal status and <em>what</em> existing run history it may see for a disabled/paused/expired non-firing occurrence remains <strong>open / blocked pending explicit contract reconciliation</strong> between <code>schedules-and-runs/design.ts</code> <code>V2</code> Case 4 and <code>17e3897c2:s4b_schedule_machine.rs</code> (do not treat <code>V2</code> Case 4 as closed or fabricate a synthetic run row before that ruling lands).</td>
+            <td>Refuse the valid inclusive <code>ends_at</code> instant, fabricate a late run after <code>ends_at</code> or across downtime past end, fire multiple catch-up runs across downtime, drop prior runs on disable/re-enable, mount any schedule tool on <code>/mcp/session</code> or <code>/mcp/workspace</code>, depend directly on <code>agent-automation</code>, or fail <code>U16</code> pre-/post-image <code>SIGKILL</code> cuts: <code>V2</code> fails red and restores green on revert.</td>
+            <td><ex-badge tone="note">PR #499 (17e3897c2) &amp; PR #502 (41af0cb41b) shipped source; DEL-02 runtime &amp; ACC open</ex-badge> PR #502 ships S4b/<code>U16</code> wire types, correlated link RPC definitions, and tool ports only (zero joined runtime, persisted run-log, or staging receipt); full <code>/mcp/coordination</code> runtime wiring, port isolation, Tier 3 <code>Turmoil</code>/<code>SIGKILL</code>, two-Mac E2E, and Tier 5 journey remain open.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped against <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>. No M2 <code>schedules-and-runs</code> cold-start journey exists yet; the planned journey is declared explicitly below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>M2 <code>schedules-and-runs</code> cold-start journey</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing cold-start script with <code>--help</code>; readiness via Router <code>/mcp/coordination</code> ServiceManifest v4 health + Central Tokio/Workerd health check</td>
+            <td>Drives compiled <code>/mcp/coordination</code> and unified CLI cold to create a recurring schedule, confirm <code>/mcp/session</code> &amp; <code>/mcp/workspace</code> refusal, observe due firing across Central to target Mac session (<code>Mac A ↔ Mac B</code>), read exact <code>U16</code> run-log entries, verify disable + re-enable preserving prior runs, and verify inclusive <code>CO3</code> end boundary with zero late runs after end.</td>
+            <td>Stops owned Router &amp; Central processes, removes temp SQLite/DO roots, verifies pre-existing production Router untouched (recording qualified executable path, <code>--router-root</code>, <strong>PID + process start time</strong> — never PID alone — paired with a <strong>same-PID / different-birth-time negative control</strong> where a mutated PID-only checker falsely reports unchanged identity and is failed by the negative-control harness while the healthy PID + start-time checker detects replacement), and retains evidence outside Git.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Wire joined <code>/mcp/coordination</code> + unified CLI runtime &amp; persisted <code>U16</code> run-log storage atop PR #502 (<code>41af0cb41b</code>), move <code>crates/fleet-schedules</code> off direct <code>agent-automation</code> onto <code>switchboard-coordination-ports</code> (per <code>D100</code>), and reconcile <code>schedules-and-runs/design.ts</code> typed <code>DEL-01</code> acceptance + <code>V2</code> case 4 wording</td>
+            <td>Tier 1</td>
+            <td><code>R1</code>, <code>R2</code> · <code>V1</code>, <code>V2</code></td>
+            <td>Lasting</td>
+            <td>M2 / Central &amp; Mac Leads / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Audit &amp; expand PR #499 (<code>17e3897c2</code>) pure <code>hegeltest</code> S4b suite against an independently written pure oracle (zero production imports) covering downtime collapse, live-run <code>Missed</code>, inclusive <code>CO3</code> end boundaries, disable/re-enable, exclusive own-thread, and <code>U16</code> queries</td>
+            <td>Tier 2</td>
+            <td><code>R1</code>, <code>R2</code> · <code>V1</code>, <code>V2</code></td>
+            <td>Lasting</td>
+            <td>M2 / Central Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build Tier 3 per-cell <code>Hegel</code> + <code>Turmoil</code> downtime/<code>CO3</code>/disable-vs-due simulation + dual-host (<code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code>) exact pre-/post-image <code>SIGKILL</code> reopen tests (<code>V1</code> timer/storage writes; <code>V2</code> <code>U16</code> run-log &amp; cursor writes)</td>
+            <td>Tier 3</td>
+            <td><code>R1</code>, <code>R2</code> · <code>V1</code>, <code>V2</code></td>
+            <td>Lasting</td>
+            <td>M2 / Central Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Execute real <code>/mcp/coordination</code> + CLI + two-Mac (<code>Mac A ↔ Mac B</code>) staging E2E and add lasting cold-start M2 <code>schedules-and-runs</code> script to <code>verify-codex-router/SKILL.md</code></td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>N1</code>, <code>R1</code>, <code>R2</code> · <code>V1</code>, <code>V2</code></td>
+            <td>Lasting</td>
+            <td>Cross-Family Verifier + M2 Lead / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Typed <code>acceptances</code> reconciliation for <code>DEL-01</code> (<code>cd0659f22</code>, <code>V1</code> <code>3/3</code>, <code>D100</code> Option A) &amp; open <code>DEL-02</code> joined runtime</td>
+            <td><code>DEL-01</code> closed both tasks with recorded Tokio+Workerd <code>V1</code> <code>3/3</code> at <code>cd0659f22</code> and owner <code>D100</code> Option A closure authority, but <code>schedules-and-runs/design.ts</code> still has no typed <code>acceptances</code> entry; PR #499 (<code>17e3897c2</code>) and PR #502 (<code>41af0cb41b</code>) shipped S4b pure machines and wire/port source only, leaving joined runtime, persisted <code>U16</code> run logs, and <code>DEL-02</code> port isolation open.</td>
+            <td>M2 Lead + Cross-Family Verifier</td>
+          </tr>
+          <tr>
+            <td>Open / blocked contract reconciliation on published <code>V2</code> Case 4 / <code>U16</code> terminal-status wording vs shipped S4b <code>CO3</code> machine</td>
+            <td><code>17e3897c2:s4b_schedule_machine.rs</code> finishes a schedule past inclusive <code>ends_at</code> with <code>ClearSchedule</code> and no run row (and permits re-enabling <code>Disabled</code> schedules), whereas published <code>V2</code> Case 4 wording refers to a terminal run-log status; confirmed S4b boundary/order cases remain ready for planning, while the specific <code>V2</code> Case 4 / <code>U16</code> deciding clause (exactly where the caller reads terminal status and what existing run history it may see for a disabled/paused/expired non-firing occurrence) stays explicitly blocked until spec reconciliation settles it.</td>
+            <td>Central Lead + Owner</td>
+          </tr>
+          <tr>
+            <td>No Tier 3 per-cell <code>Turmoil</code> / dual-host exact pre-/post-image <code>SIGKILL</code> reopen suite, hosted DO eviction proof, or cold-start Tier 5 script</td>
+            <td>Blocked behind <code>wakes/DEL-02</code> and joined <code>DEL-02</code> runtime/run-log wiring; local Workerd process kill remains distinct from hosted Cloudflare DO eviction limits.</td>
+            <td>Central Lead + Verifier</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

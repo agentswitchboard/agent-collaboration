@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Track 2 — Timed Approval Leases: Program &amp; Verification Design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="track-2-overview.html">Track 2 Overview</a> &middot; <a href="track-2-requirements-and-spec.html">Requirements &amp; Spec</a> &middot; <a href="program-design.html">Track 1 Program Design</a> &middot; <a href="verification.html">Track 1 Verification Design</a></p>
+
+    <h1>Track 2 &mdash; Program Design &amp; Verification Design</h1>
+    <p><ex-badge tone="planned">Post-M2 Standalone Design &middot; Revised After Sol Review Round 1 (F1&ndash;F11)</ex-badge></p>
+    <p><strong>Fixed specification:</strong> <a href="track-2-requirements-and-spec.html">Track 2 Requirements &amp; Specification</a> (<code>T2-N1</code>&ndash;<code>T2-N4</code>, <code>T2-E1</code>&ndash;<code>T2-E7</code>, <code>T2-R1</code>&ndash;<code>T2-R10</code>), governed by settled owner ruling <a href="releases-and-milestones-review.html#D43-answer"><code>approvals/D43</code></a>.</p>
+
+    <h2 id="bindings">1. Entity-to-Code Bindings &amp; Ownership (Real Crate Seams on <code>293bba907</code>)</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Entity</th>
+            <th scope="col">Authoritative Owner</th>
+            <th scope="col">Real Crate / Package Seam</th>
+            <th scope="col">Boundary &amp; Cutover Rule</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>T2-E1</code> Timed Approval Grant Lease</td>
+            <td>Switchboard Central SQLite (Tokio &amp; Cloudflare DO)</td>
+            <td><code>collaboration-central-core</code> + <code>collaboration-central-cloudflare</code> (shared SQLx queries)</td>
+            <td>Single writer inside Central guarded transaction; pinned to issuer revisions &amp; workspace membership generation.</td>
+          </tr>
+          <tr>
+            <td><code>T2-E2</code> Target, <code>T2-E3</code> Scope &amp; <code>DecidedBy::ApprovalLease</code></td>
+            <td>Shared approval protocol types</td>
+            <td><strong><code>approval-request-protocol</code></strong> (existing Track 1 crate: <code>approval_holder_endings.rs</code>, <code>approval_request_views.rs</code>, <code>parent_session_calls.rs</code>; Rust + TS + <code>wasm32</code>)</td>
+            <td>Two-phase cutover: deploy updated holder, storage, CLI, and browser decoders for <code>DecidedBy::ApprovalLease</code> BEFORE enabling Track 2 lease issuance so strict Track 1 receivers never strand an owed <code>DeliverEnding</code>.</td>
+          </tr>
+          <tr>
+            <td><code>T2-E4</code> Per-Run Lease Activation &amp; Router Countdown</td>
+            <td>Central <code>approval_lease_activations</code> + Mac/VM Router</td>
+            <td><code>codex-router-host</code> (injected <code>RuntimeClock</code>) + <code>central-link-protocol</code> + <code>switchboard-central-link</code></td>
+            <td>Lease cannot match until Router sends <code>ActivateApprovalLeaseAck</code>; monotonic countdown only (zero wall-clock sleeps); exact <code>(org, machine, enrollment, run, version)</code> fences.</td>
+          </tr>
+          <tr>
+            <td><code>T2-E5</code> Lease Auto-Approval Decision &amp; <code>T2-E7</code> Human-Gate Entrant</td>
+            <td>Pure lifecycle engine + Central store</td>
+            <td><code>fleet-approvals</code> (<code>approval_store_holder_commands.rs</code>, <code>approval_store_parent_forward.rs</code>, <code>approval_lifecycle.rs</code>)</td>
+            <td>Runs ONLY after Track 1 admission/replay/cap succeeds on a brand-new <code>People</code> edge; derives entrant separately from holder; delivers to original holder (<code>record.scope</code>).</td>
+          </tr>
+          <tr>
+            <td><code>T2-E6</code> Connected System Policy Boundary</td>
+            <td>Tool Portal ingress &amp; Agent VM link</td>
+            <td>Upstream Portal policy gate + <code>switchboard-central-link</code></td>
+            <td>Portal <code>blocked</code> refuses before Central Raise. Unverified Portal <code>requires_approval</code> stays ineligible for Track 2 until a signed Portal invocation bridge is specified.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="schema">2. Central Storage Schema (<code>approval_grant_leases</code> &amp; <code>approval_lease_activations</code>)</h2>
+    <p>Aligned strictly with <code>AGENTS.md</code> and Track 1 migrations (<code>0010</code>, <code>0026</code>): explicit <code>TEXT NOT NULL PRIMARY KEY</code> (UUIDv7), canonical UTC RFC 3339 <code>TEXT NOT NULL</code> audit timestamps (<code>created_at</code>, <code>updated_at</code>), explicitly typed numeric <code>INTEGER NOT NULL</code> millisecond bounds/durations, relational foreign keys and unique indexes, and <strong>zero SQL enum/range <code>CHECK</code> constraints</strong> (all enums, duration caps, and cross-field invariants validated in Rust on every write and every read, failing loudly via <code>corrupt(...)</code>).</p>
+    <details>
+      <summary>Exact DDL for Track 2 Central Migration (<code>approval_grant_leases</code> + <code>approval_lease_activations</code>)</summary>
+      <pre><code class="language-sql">-- Logical Timed Approval Grant Lease (owned by Central; enums &amp; bounds validated in Rust).
+CREATE TABLE approval_grant_leases (
+    lease_id TEXT NOT NULL PRIMARY KEY,           -- UUIDv7
+    organization_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL REFERENCES directory_workspaces(workspace_id),
+    issuer_person_id TEXT NOT NULL,
+    issuer_org_revision INTEGER NOT NULL,         -- Pinned durable standing (prevents loss-&gt;regain revival)
+    issuer_person_revision INTEGER NOT NULL,
+    issuer_membership_generation INTEGER NOT NULL,
+    target_kind TEXT NOT NULL,                    -- Rust: 'top_session' | 'workspace_root'
+    target_session_id TEXT,                       -- Rust invariant: non-NULL iff 'top_session'
+    action_scope TEXT NOT NULL,                   -- Rust validated closed scope enum (T2-1)
+    duration_ms INTEGER NOT NULL,                 -- Rust validated: 0 &lt; duration_ms &lt;= max_cap_ms
+    granted_at_ms INTEGER NOT NULL,               -- Central injected clock at grant commit
+    hard_expires_at_ms INTEGER NOT NULL,          -- Immutable ceiling: granted_at_ms + duration_ms
+    lease_version INTEGER NOT NULL,               -- Starts at 1
+    state TEXT NOT NULL,                          -- Rust: 'pending_activation' | 'active' | 'expired' | 'revoked' | 'target_ended'
+    ended_at_ms INTEGER,                          -- Rust invariant: NULL iff non-terminal
+    ended_reason TEXT,                            -- Rust invariant: NULL iff non-terminal
+    created_at TEXT NOT NULL,                     -- UTC RFC 3339 (matches 0010 / 0026)
+    updated_at TEXT NOT NULL                      -- UTC RFC 3339
+);
+
+-- At most one non-terminal lease per exact target (rejects ambiguous same-rank overlap).
+CREATE UNIQUE INDEX approval_grant_leases_one_live_top_session
+    ON approval_grant_leases (organization_id, workspace_id, target_session_id)
+    WHERE target_kind = 'top_session' AND state IN ('pending_activation', 'active');
+CREATE UNIQUE INDEX approval_grant_leases_one_live_workspace_root
+    ON approval_grant_leases (organization_id, workspace_id)
+    WHERE target_kind = 'workspace_root' AND state IN ('pending_activation', 'active');
+CREATE INDEX approval_grant_leases_by_workspace
+    ON approval_grant_leases (organization_id, workspace_id, state, hard_expires_at_ms);
+
+-- Per-Router-run activation &amp; countdown ownership (eliminates null-as-wildcard for multi-machine WorkspaceRoot).
+CREATE TABLE approval_lease_activations (
+    activation_id TEXT NOT NULL PRIMARY KEY,      -- UUIDv7
+    lease_id TEXT NOT NULL REFERENCES approval_grant_leases(lease_id),
+    organization_id TEXT NOT NULL,
+    machine_id TEXT NOT NULL,
+    enrollment_id TEXT NOT NULL,
+    router_run_id TEXT NOT NULL,
+    lease_version INTEGER NOT NULL,
+    activation_state TEXT NOT NULL,               -- Rust: 'pending_arm' | 'armed' | 'expired' | 'cleared' | 'retired'
+    armed_at_ms INTEGER,
+    ended_at_ms INTEGER,
+    created_at TEXT NOT NULL,                     -- UTC RFC 3339
+    updated_at TEXT NOT NULL                      -- UTC RFC 3339
+);
+
+CREATE UNIQUE INDEX approval_lease_activations_run_pair
+    ON approval_lease_activations (lease_id, router_run_id, lease_version);
+CREATE INDEX approval_lease_activations_by_run
+    ON approval_lease_activations (organization_id, router_run_id, activation_state);</code></pre>
+    </details>
+    <p><strong>Denormalized Audit Attribution on Track 1 Endings:</strong> Track 1&rsquo;s <code>DecidedBy</code> enum in <code>approval-request-protocol</code> adds <code>DecidedBy::ApprovalLease { lease_id, issuer_person_id, target_kind, action_scope }</code>. Storing those four fields directly on the committed approval ending guarantees 60-day <code>R16</code> audit readability even after lease rows are later cleaned up, and obeys the 60-day compact-marker erasure cutoff without leaking lease details past day 60.</p>
+
+    <h2 id="protocol">3. Separate Parent &amp; Holder Routers: Control Flow &amp; Exact Guards</h2>
+    <ex-mermaid id="track2-sequence" data-width="canvas" label="Track 2 two-router sequence: armed activation, Child on Holder Router B routing to Parent on Router A, Parent PassOn hitting Human gate, Central atomic auto-approve, and DeliverEnding back to Holder Router B"><script type="text/plain">
+sequenceDiagram
+  participant Human as Human (/ws/web or /ws/cli)
+  participant Central as Switchboard Central (DO / Tokio)
+  participant RouterA as Parent Router A (Mac A · RuntimeClock)
+  participant Parent as Parent Session (on Mac A)
+  participant RouterB as Holder Router B (Mac B · Child Wait)
+
+  Human->>Central: GrantApprovalLease (target=TopSession(Parent), duration, op_id)
+  Note over Central: Verify Person approval:decide + active workspace member<br/>Pin issuer org/person/membership revisions<br/>Commit approval_grant_leases (PendingActivation) + activation (PendingArm)<br/>Record 24h runtime_request_log receipt
+  Central-->>Human: LeaseReceipt (lease_id, state=PendingActivation, hard_expires_at_ms)
+  Central->>RouterA: ActivateApprovalLease (lease_id, run_A, version=1, remaining_ms)
+  Note over RouterA: Arm monotonic RuntimeClock timer (capped at remaining_ms)
+  RouterA->>Central: ActivateApprovalLeaseAck (lease_id, machine_A, enrollment_A, run_A, version=1)
+  Note over Central: Guarded write: activation -&gt; Armed, lease -&gt; Active<br/>(Never extends hard_expires_at_ms; before Ack, lease CANNOT match!)
+
+  RouterB->>Central: ApprovalRaise (Child Delegate ask, holder=run_B)
+  Note over Central: Track 1 admission, replay &amp; 256 cap first<br/>T2-R2: Child ALWAYS routes to Parent on Mac A (Track 2 NOT called)
+  Central->>Parent: ApprovalNotice (Track 1 Release 2)
+
+  Parent->>Central: ApprovalPassOn (escalate to Human gate, op_id)
+  Note over Central: Track 1 visibility, replay &amp; 1h deadline checks first<br/>New People edge! Entrant = (Parent, W, run_A), Holder = run_B<br/>Guarded atomic write checks:<br/>1. Exactly 1 eligible Allow+ThisRequest option (no Question/UnprovenCall)<br/>2. Armed TopSession &gt; WorkspaceRoot activation for run_A (link live)<br/>3. applying_time &lt; hard_expires_at_ms + pinned issuer standing unchanged<br/>4. Commit destination history + DecidedBy::ApprovalLease + DeliverEnding(holder=run_B)
+  Central-->>Parent: PassOnReply (already Decided by ApprovalLease)
+  Central->>RouterB: DeliverEnding (plain single-use Allow to ORIGINAL Holder run_B!)
+  RouterB-->>Central: DeliveryReport (Received)
+
+  Note over RouterA: Monotonic countdown expires
+  RouterA->>Central: ExpireApprovalLeaseRpc (lease_id, machine_A, enrollment_A, run_A, version=1)
+  Note over Central: Exact run+version guard: activation -&gt; Expired (and TopSession lease -&gt; Expired)<br/>Even if RPC drops, offline link or Central hard_expires_at_ms fails closed!
+    </script></ex-mermaid>
+
+    <h3>Named Atomic Guards, 24h Replay &amp; Bounded Failure Semantics</h3>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Operation</th>
+            <th scope="col">Required Stored Guard &amp; Replay Contract</th>
+            <th scope="col">Atomic Write Set</th>
+            <th scope="col">Fail-Closed Behavior</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>GrantApprovalLease</code></td>
+            <td>Admitted Person holds <code>approval:decide</code> + active <code>workspace_members</code> row (capturing <code>workspace_members.membership_generation</code> from mig <code>0028</code> + live org/person floor revisions); 24h <code>runtime_request_log</code> check on <code>(caller, Grant, canonical_intent_digest)</code> (post-24h reused ID refused <code>OperationIdExpired</code>, never silently minting a second window); lazily expire any overdue row on target first; concrete non-terminal activations below caps (<code>16/lease</code>, <code>32/run</code>, <code>64/workspace</code>); no existing live lease on exact target; <code>TopSession</code> is live non-delegate belonging to the SAME <code>workspace_id</code>; <code>0 &lt; duration_ms &lt;= max_cap</code>.</td>
+            <td>Insert <code>approval_grant_leases</code> (<code>PendingActivation</code>) + initial <code>approval_lease_activations</code> (<code>PendingArm</code>) + 24h replay receipt.</td>
+            <td>Lost reply within &lt;24h returns original receipt (never extends deadline); changed intent returns <code>OperationConflict</code>; invalid target/cap writes zero rows.</td>
+          </tr>
+          <tr>
+            <td><code>ActivateApprovalLeaseAck</code></td>
+            <td>Caller is enrolled Router matching exact <code>(org, machine, enrollment, router_run_id, lease_version)</code>; lease is non-terminal; <code>now &lt; hard_expires_at_ms</code>.</td>
+            <td>Update activation <code>PendingArm &rarr; Armed</code> (idempotent if already <code>Armed</code>); update lease <code>PendingActivation &rarr; Active</code>.</td>
+            <td>Duplicate/late ack never extends <code>hard_expires_at_ms</code>; wrong run/version refused with zero writes.</td>
+          </tr>
+          <tr>
+            <td><code>AutoApproveOnNewPeopleEdge</code> (inside <code>Raise</code> / <code>PassOn</code>)</td>
+            <td>Runs ONLY after Track 1 admission, replay/conflict/marker, 256 cap, and 1h deadline succeed on a brand-new <code>People</code> edge. Requires: <code>ProviderApproval</code> with <strong>exact 1</strong> eligible <code>Allow+ThisRequest</code> option; matching <code>Active</code> lease (<code>TopSession &gt; WorkspaceRoot</code>); entrant&rsquo;s <code>router_run_id</code> has <code>Armed</code> activation &amp; live link; <code>now &lt; hard_expires_at_ms</code>; issuer&rsquo;s live floors &amp; workspace membership still match pinned revisions/generation.</td>
+            <td>Same guarded transaction as <code>Raise</code>/<code>PassOn</code>: commit request/destination history + <code>Ending::Decided(ApprovalLease)</code> + replay receipt + <code>DeliverEnding</code> debt addressed to <strong>original holder run</strong> (zero Human inbox debt).</td>
+            <td>Any failed Track 2 guard leaves request in ordinary Track 1 <code>Waiting</code> (Human inbox), and transitions expired or standing-changed lease to terminal state.</td>
+          </tr>
+          <tr>
+            <td><code>ExpireApprovalLeaseRpc</code></td>
+            <td>Caller is enrolled Router matching exact <code>(org, machine, enrollment, router_run_id, lease_version)</code>.</td>
+            <td>Transition that run&rsquo;s activation to <code>Expired</code>; for <code>TopSession</code> (or single-custodian Root), transition lease to terminal <code>Expired</code>.</td>
+            <td>Wrong run/version refused; idempotent on already-terminal rows; lost RPC bounded fail-closed by link status &amp; Central <code>hard_expires_at_ms</code>.</td>
+          </tr>
+          <tr>
+            <td><code>RevokeApprovalLease</code></td>
+            <td>Admitted Person holds <code>approval:decide</code> + active <code>workspace_members</code> row in the lease&rsquo;s <code>workspace_id</code> + (is <code>issuer_person_id</code> OR active Workspace Manager / Org Owner); 24h <code>runtime_request_log</code> check on <code>(caller, Revoke, lease_id)</code>; fresh revoke on already-terminal lease returns typed <code>AlreadyTerminal { state }</code>, unknown/hidden returns <code>NotFound</code>.</td>
+            <td>Transition lease &rarr; terminal <code>Revoked</code> + mark all bounded non-terminal activations (&le;16) <code>Cleared</code> + queue <code>ClearApprovalLease</code> + 24h replay receipt (plus optional session <code>RootFallbackSuppressed</code> fence per settled <code>T2-5</code>).</td>
+            <td>Immediate server-side stop for revoked grant; lost reply within &lt;24h replays exact revoked receipt; pre-revoke committed endings continue normal Track 1 delivery.</td>
+          </tr>
+          <tr>
+            <td><code>RetireRouterRun</code> / <code>EndSession</code></td>
+            <td>Existing Track 1 run retirement or session termination transaction (bounded by <code>32/run</code> &amp; <code>64/workspace</code> caps).</td>
+            <td>In same bounded write, retire bound activations (and bound <code>TopSession</code> leases &rarr; <code>TargetEnded</code> / <code>Expired</code> per settled <code>T2-3</code>/<code>T2-4</code>).</td>
+            <td>Bounded single write (<code>R21</code>); restarted run starts clean with zero stale armed activations.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Four-Case Compound Reply &amp; Replay Contract (Raise &amp; PassOn)</h3>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Call &amp; Outcome</th>
+            <th scope="col">First Committed Reply</th>
+            <th scope="col">Same-Operation Replay Reply</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Ordinary <code>Raise</code> &rarr; Human Wait (no match)</strong></td>
+            <td>Unchanged Track 1 <code>RaiseReceipt { request_id, deadline }</code>.</td>
+            <td>Exact saved <code>RaiseReceipt</code> (never re-runs Track 2 matcher!).</td>
+          </tr>
+          <tr>
+            <td><strong>Ordinary <code>Raise</code> &rarr; Auto-Approved by Lease</strong></td>
+            <td>Unchanged Track 1 <code>RaiseReceipt { request_id, deadline }</code> + separate owed <code>DeliverEnding(DecidedBy::ApprovalLease)</code> queued to original holder run after commit.</td>
+            <td>Exact saved <code>RaiseReceipt</code> (zero duplicate ending or second delivery debt).</td>
+          </tr>
+          <tr>
+            <td><strong>Parent <code>PassOn</code> &rarr; Human Wait (no match)</strong></td>
+            <td>Unchanged Track 1 <code>PassedOn { to: People }</code>.</td>
+            <td>Exact saved <code>PassedOn { to: People }</code> (never re-runs Track 2 matcher!).</td>
+          </tr>
+          <tr>
+            <td><strong>Parent <code>PassOn</code> &rarr; Auto-Approved by Lease</strong></td>
+            <td>Closed variant <code>PassedOnAndDecided { to: People, by: DecidedBy::ApprovalLease, at }</code> (distinct from prior-ending <code>AlreadyDecided</code>) + owed <code>DeliverEnding</code> queued to original holder run after commit.</td>
+            <td>Exact saved <code>PassedOnAndDecided { to, by, at }</code> validated against saved destination history and committed ending (never re-matches or re-queues debt).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="verification">4. Verification Design (<code>T2-V1</code>&ndash;<code>T2-V5</code> &mdash; Planned, Falsifying Oracles)</h2>
+    <p>All checks below are <strong>planned</strong> (unbuilt). Zero wall-clock sleeps: tests advance one injected <code>RuntimeClock</code> with distinct modeled Router vs Central clock views where testing skew/ceiling. Every check names its real observation seam, intended red (wrong implementation it rejects), and explicit unverified boundary.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Check</th>
+            <th scope="col">Rules Proven</th>
+            <th scope="col">Observation Seam, Falsifying Cases &amp; Unverified Boundary</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr id="T2-V1">
+            <td><code>T2-V1</code><br>Protocol, Wire Cutover &amp; Decoder Parity</td>
+            <td><code>T2-R1</code>, <code>T2-R3</code>, <code>T2-R5</code>, <code>T2-R8</code></td>
+            <td><strong>Seam:</strong> Hand-listed Rust + TS wire roots in <code>approval-request-protocol</code> + <code>wasm32</code> build + real holder/CLI/store decoders. <strong>Rejects:</strong> unknown tags, <code>DecidedBy::ApprovalLease</code> misdecoded as <code>Person</code>, old-vs-new storage/holder incompatibility, <code>TopSession</code> with null session ID, <code>WorkspaceRoot</code> with non-null session ID, zero/over-cap durations, non-UUIDv7 IDs, SQLite NULL PK acceptance. <strong>Unverified:</strong> live browser rendering.</td>
+          </tr>
+          <tr id="T2-V2">
+            <td><code>T2-V2</code><br>Hegel Pure Lifecycle &amp; Overlap Oracle</td>
+            <td><code>T2-R2</code>, <code>T2-R3</code>, <code>T2-R4</code>, <code>T2-R5</code>, <code>T2-R6</code>, <code>T2-R7</code>, <code>T2-R8</code>, <code>T2-R9</code></td>
+            <td><strong>Seam:</strong> Independent reference model vs <code>fleet-approvals</code> reducer over generated histories. <strong>Rejects:</strong> Child bypass via Root; matching before <code>Armed</code>; retroactive sweep of already-Waiting asks; replay re-evaluation; 257th raise bypass; deadline-equality auto-approve; ambiguous multi-Allow auto-approve; <code>ThisTurn</code>/<code>ThisSession</code>/<code>KeptUntilChanged</code>/<code>NotVerified</code>/<code>Question</code>/<code>UnprovenCall</code> match; issuer authority loss&rarr;regain revival; wrong precedence/fallback between TopSession and WorkspaceRoot; 60-day audit leak past compact marker.</td>
+          </tr>
+          <tr id="T2-V3">
+            <td><code>T2-V3</code><br>Dual-Host Store, Replay, Guards &amp; <code>SIGKILL</code></td>
+            <td><code>T2-R1</code>, <code>T2-R5</code>, <code>T2-R6</code>, <code>T2-R7</code>, <code>T2-R9</code>, <code>T2-R10</code></td>
+            <td><strong>Seam:</strong> Identical Tokio SQLite &amp; local persistent Cloudflare Workerd DO suites with real writer process <code>SIGKILL</code> + exact same-root reopen BEFORE retry/recovery. <strong>Rejects:</strong> lost-reply grant extending deadline or duplicating rows; lost-reply revoke ambiguity; changed-intent reuse missing <code>OperationConflict</code>; partial commits across grant/auto-approve/revoke/expire/retire; named guard removal failing to trigger red counterexample; unbounded retirement past cap; corrupt enum/timestamp rows silently coerced. <strong>Unverified:</strong> hosted Cloudflare eviction.</td>
+          </tr>
+          <tr id="T2-V4">
+            <td><code>T2-V4</code><br>Two-Router Countdown &amp; Turmoil Partitions</td>
+            <td><code>T2-R2</code>, <code>T2-R6</code>, <code>T2-R7</code></td>
+            <td><strong>Seam:</strong> <code>codex-router-host</code> injected <code>RuntimeClock</code> + Turmoil simulated link across separate Parent Router A, Holder Router B, and VM Router C. <strong>Rejects:</strong> wrong-run <code>ExpireApprovalLeaseRpc</code> mutating another run; delayed/duplicate <code>Activate</code> extending <code>hard_expires_at_ms</code>; unobserved VM pause/partition approving past link-loss/hard ceiling; retiring Mac A killing VM C&rsquo;s independent Root activation (under <code>T2-4</code> Option A); two-router <code>PassOn</code> delivering ending to Parent A instead of original Holder B; revoke racing in-flight raise.</td>
+          </tr>
+          <tr id="T2-V5">
+            <td><code>T2-V5</code><br>Connected Systems &amp; Staging Handover Journey</td>
+            <td><code>T2-R2</code>, <code>T2-R4</code>, <code>T2-R5</code>, <code>T2-R8</code></td>
+            <td><strong>Seam:</strong> Isolated dual-host staging across Mac A (Parent), Mac B (Child Holder), and Central + CLI/UI readback. <strong>Rejects:</strong> Child Delegate bypassing Parent; holder failing to receive &amp; acknowledge <code>DeliverEnding</code> (<code>Received</code>) with exact single-use <code>OfferedOptionId</code>; UI/CLI hiding <em>Auto-approved by Lease</em> attribution; Tool Portal <code>blocked</code> raising an approval; governance tables (<code>workspace_collaborations</code>, <code>workspace_members</code>, <code>workspace_join_requests</code>) ever matching a lease. <strong>Unverified:</strong> harness internal execution beyond holder <code>Received</code> handover (Track 1 <code>R7</code> boundary) and Portal <code>requires_approval</code> until its signed bridge ships.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

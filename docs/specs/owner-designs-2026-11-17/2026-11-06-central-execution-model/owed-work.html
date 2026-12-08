@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Owed work</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Owed work: four kinds, answers, retries, flow control and order</h1>
+
+<p><strong>Work central must finish across crashes, disconnects and naps is a stored owed row, never a job or a wait in memory.</strong> How a row is sent, answered and retried depends on who finishes it: a Router answering a request, a Router that never answers (notices), another object, or central itself. Only Router requests count against the flow-control window. An answer finds its row by the frame id stored on it, because that is all the wire carries.</p>
+
+<h2 id="kinds">The four kinds of owed work</h2>
+<table>
+<thead><tr><th>Kind</th><th>Who finishes it</th><th>Sent when</th><th>Closed by</th><th>Retried when</th><th>In the window?</th></tr></thead>
+<tbody>
+<tr><td><strong>Socket request</strong></td><td>A Router, with an answer frame</td><td>At once if its machine is connected and the window has room; on Welcome; when an answer frees a slot</td><td>The answer echoing the row's <code>send_id</code> on the current connection</td><td><code>next_attempt_at</code> while still on the current connection; after a reconnect, on Welcome</td><td>Yes</td></tr>
+<tr><td><strong>Notice</strong></td><td>A Router, which acknowledges what it applied (decided)</td><td>Pushed live after commit; caught up on every Welcome</td><td>The Router's "applied through N" (released Routers: retention, 7 days)</td><td>Resent on the 30 s backoff while N is behind</td><td>No</td></tr>
+<tr><td><strong>Object call</strong></td><td>Another central object</td><td>At once, inside the event that created it</td><td>The call's answer</td><td><code>next_attempt_at</code>, whatever the sockets</td><td>No</td></tr>
+<tr><td><strong>Local action</strong></td><td>Central itself</td><td>At once</td><td>The action's evidence (e.g. the connection is gone)</td><td><code>next_attempt_at</code>, whatever the sockets</td><td>No</td></tr>
+</tbody></table>
+
+<h2 id="owners">Central's owed owners and where their rows live</h2>
+<table>
+<thead><tr><th>Owed record</th><th>Kind</th><th>Object, table</th><th>Done when</th></tr></thead>
+<tbody>
+<tr><td>Mail push</td><td>Socket request</td><td>Fleet, <code>_fleet_sync_outbox_items</code></td><td>The recipient's <code>Pushed(Accepted)</code>; or retention (60 days)</td></tr>
+<tr><td>Status publication, Project</td><td>Socket request</td><td>Fleet, <code>_fleet_sync_status_owed</code> + <code>_fleet_sync_status_events</code></td><td>The holder's <code>Published</code> for that revision</td></tr>
+<tr><td>Status publication, Machine</td><td>Socket request</td><td>Same tables</td><td>The Router's <code>Published(Applied)</code> answer to that push (today central doesn't wait for it). A <code>StatusAck</code> request from the fetch path that acks a position at or past the row's also closes it: both are evidence of application</td></tr>
+<tr><td>Control notice</td><td>Notice</td><td>Fleet, <code>machine_control_project_notices</code> / <code>_progress</code></td><td>Retention, or "applied through N" with decision 4</td></tr>
+<tr><td>Directory summary</td><td>Object call</td><td>Copy, <code>_copy_summary</code> → Fleet <code>central.directory-summary</code></td><td>Fleet's directory has that Copy position</td></tr>
+<tr><td>Claim settlement</td><td>Local action</td><td>Fleet, <code>lease_claim_reservations</code> / <code>lease_claim_settlement_receipts</code></td><td>The settlement receipt</td></tr>
+<tr><td>Session end (physical close)</td><td>Local action</td><td>Fleet, <code>_fleet_sync_sessions</code> (ending row)</td><td>The connection is gone</td></tr>
+</tbody></table>
+<p><strong>The delivery report is not central's.</strong> It runs from the recipient Router to central: the Router's report task resolves it from its inbox and calls the relay (<code>report_task.rs:60–85</code>); central answers it in that event and drops <code>_fleet_sync_reports</code> on relay hosts (<code>relay_schema.rs:27</code>). The sender learns the outcome through central's status publication. Router-side rows are design 3's.</p>
+
+<h2 id="answers">How an answer finds its row: every request and answer carries a UUIDv7 send id</h2>
+<p>Your rule (2026-11-07): "for responses all must have uuid". Every request and every answer is identified by a fresh UUIDv7 <code>send_id</code>, in both directions. <strong>A single request needs no new field:</strong> its frame id is already a UUIDv7 minted per send (<code>peer_request.rs:42</code>) and its answer echoes it (<code>ClientFrame::Answer{frame, body}</code>), so the frame id is the <code>send_id</code>. Only items inside a batch carry their own <code>send_id</code>. That keeps single frames byte-for-byte unchanged, which matters because every frame rejects unknown fields (<code>session_frame.rs:263, 287</code>): adding a field to single frames would break every released Router. The attempt row stores the <code>send_id</code> of its latest send.</p>
+<ol>
+<li><strong>Send:</strong> in one transaction, mint a new <code>send_id</code>, write it on the subject's <code>central_work_attempts</code> row with <code>connection_id</code>, <code>session_id</code>, <code>state = in_flight</code> and <code>next_attempt_at</code>, and lower the alarm to that time; commit; then send.</li>
+<li><strong>Answer arrives</strong> on connection C carrying <code>send_id</code> S. Routed in this order: (1) a long operation's holder reply for S: the answer handler records the reply in storage and calls <code>drive_one</code>, and the resumed step reads the stored reply (agreed with the workflow Lead 2026-11-07; nothing waits in memory); (2) a stored forwarded-post row for S (today's <code>stage_forward_answer</code>, <code>session_scope.rs:257–268</code>); (3) the attempt row whose <code>send_id</code> is S. Only if none holds it:
+  <ul>
+  <li><code>Matched</code>: hand the answer to its owner's existing result rule (<code>push_task.rs:117–142</code>, <code>outbox_relay.rs:227–299</code>, <code>publication_task.rs:69–76</code>). <strong>Done:</strong> <code>Pushed(Accepted)</code> or <code>Pushed(Replayed)</code> hands custody off. <strong>Ended for good:</strong> <code>Pushed(Conflict)</code> and any <code>Pushed(Refused)</code> other than mailbox-full record a terminal refusal and free the slot; <code>Published(Refused)</code> ends that publication as refused. <strong>Retry:</strong> <code>Pushed(Refused{MailboxFull})</code> and <code>Pushed(BindingUnavailable)</code> stay in flight on the 30 s backoff.</li>
+  <li><code>Stale</code>: no row holds S (an answer to an older send, since resent with a new <code>send_id</code>, or to a finished row). Dropped and logged.</li>
+  <li><code>Refused</code>: C isn't the machine's current connection. Dropped and logged.</li>
+  </ul></li>
+</ol>
+<p><strong>Capability, both ways:</strong> an upgraded Router advertises batches and the notice acknowledgment in its <code>Hello</code> (central deploys first, so it always understands the field). Central answers with its own capability field in <code>Welcome</code> <strong>only when the Router advertised</strong>; a released Router, which sent no capability, gets a byte-identical <code>Welcome</code>, because released Routers reject unknown fields (<code>session_frame.rs:287</code>, <code>delivery_wire_contracts.rs:146–151</code>). A side uses batches or <code>NoticesApplied</code> only when the other side advertised them.</p>
+
+<h3 id="versions">Status publications change while in flight</h3>
+<p>A status row is one per destination, overwritten with each newer version (<code>write_publication.sql</code>), and <code>Published(Applied)</code> carries no version. So each send stores <code>sent_version</code> with its <code>send_id</code>; writing a newer version clears <code>send_id</code> and puts the attempt back to waiting. A late answer to the old send finds nothing (<code>Stale</code>) and can't retire the newer version. Retirement uses the stored <code>sent_version</code>, as today's <code>retire_publication.sql</code> does.</p>
+
+<h2 id="batch">Batches: an ordered array of one request type</h2>
+<p>Your decision (2026-11-07): "I allow batches for all request types, which is an ordered array of same request type". Any request, in either direction, may be sent as a batch:</p>
+<ex-mermaid id="batch-flow" label="One batch: ordered items in, ordered results out"><script type="text/plain">
+sequenceDiagram
+  participant O as Fleet object
+  participant R as Router
+  O->>R: RequestBatch [ {send_id 1, Push A}, {send_id 2, Push B}, {send_id 3, Push C} ]
+  Note over R: handles items in array order; each item its own unit
+  R-->>O: AnswerBatch [ {send_id 1, Accepted}, {send_id 2, Accepted}, {send_id 3, Refused MailboxFull} ]
+  Note over O: each result closes or keeps its attempt row, matched by send_id
+</script></ex-mermaid>
+<ul>
+<li><strong>Shape:</strong> a new <code>RequestBatch</code> frame (ordered items of one request type, each with its <code>send_id</code>) and its <code>AnswerBatch</code> (one result per item, each echoing its <code>send_id</code>). The receiver rejects a batch that mixes types.</li>
+<li><strong>Processing:</strong> items in array order, each as its own unit, so one failing item doesn't fail the rest.</li>
+<li><strong>Limits:</strong> at most 32 items or 1 MiB per batch, whichever comes first (Cloudflare accepts up to 32 MiB per received websocket message; an object has 128 MB of memory). An item bigger than 1 MiB goes alone.</li>
+<li><strong>Window:</strong> counts items, so 32 in flight per connection is at most one full batch.</li>
+<li><strong>Who gets batches:</strong> only a peer that advertised them (above). Released Routers keep getting single requests, unchanged.</li>
+</ul>
+
+<h2 id="order">Order: decided</h2>
+<p>Mail from one sender to one recipient goes out oldest first, and the next batch for that pair is sent only after the previous batch for that pair is answered. Within a batch, order is the array order. <strong>On the Router</strong>, order to the agent needs its own owner: today each pushed item starts an independent local delivery task (<code>LocalMailTask</code>), and <code>pending_poll_mail.sql</code> sorts only poll rows, so two accepted items can reach the agent in either order. The Router gets one delivery lane per (sender, recipient session), owned by agent-fleet-sync, replacing its per-item <code>DeliverLocally</code> operations (<code>mail_delivery_runtime.rs:69–75, 310</code>; <code>pushed_mail.rs:77</code>). Items are delivered in item-id order. The lane stays on its head item until that item is delivered or ends for good (a terminal outcome, including expiry at its <code>valid_until</code>); a <em>held</em> item (its recipient session isn't running yet, <code>inbox_delivery.rs:205–235</code>) is not finished, so the lane waits on it and later items for that pair wait behind it. They are held for the same reason anyway, because a lane is one recipient session. A head that is held with a retry time (<code>Pending{not_before}</code>, <code>inbox_delivery.rs:215–229</code>) or an expiry needs a timed wake: the lane runs its own wake loop through PR L's shared helper in collaboration-runtime: it gives the helper the store's commit signal and a due source, <code>next_due()</code> = the earliest held retry time (<code>Pending{not_before}</code>) or expiry (<code>valid_until</code>) across lane heads, read from <code>_fleet_sync_inbox_items</code> when it wakes. One timer, none when nothing is due, nothing kept in memory. (Plan check: those two times must be readable from the rows; if they live only inside agent-fleet-sync's serialized state, expose them as a read.) <strong>The lane stores nothing new:</strong> its position is derived from the existing <code>_fleet_sync_inbox_items</code> rows: the oldest undelivered item for that sender and recipient session, ordered by item id, from the table's typed columns: <code>consumer_sender</code> (the agent-level sender), <code>recipient_address</code> (the recipient session), and <code>delivered_at IS NULL</code> with <code>progress</code> (<code>0008_custody_row_metadata.sql:46–85</code>). One query, so it survives a restart; an index for it is a plan detail. <strong>The lane is the only route to the agent:</strong> all six places that start local delivery today go through it: an accepted push, local same-machine mail, local project mail, release of a held item, the poll handover, and cancellation. <strong>Seam with the design-3 Lead's PR L</strong> (Router-local polling): the lane offers <code>enqueue(item)</code> and <code>release(held_ids)</code>, and wakes through PR L's shared wake helper (commit signal plus <code>next_due</code>). PR L owns the triggers that call them (held-mail presence and the "session started" release, the remote-wake wait, the subscription reader retries) and the store commit signal the lane can wake on instead of polling. Other pairs and status use the rest of the window in parallel. Order can only invert when an item is refused as retryable and resent: both retryable refusals (mailbox full, binding unavailable) cover the whole mailbox or sender, so the items after it are refused too and resent in order; a mailbox that frees between two items could still swap them, which is rare and accepted.</p>
+
+<h2 id="notice-ack">Notice acknowledgment: decided</h2>
+<ul>
+<li><strong>Wire:</strong> a new Router request, <code>NoticesApplied{through: position}</code>, with a <code>send_id</code>. Central answers it in the event (R1).</li>
+<li><strong>Storage:</strong> central stores the position on the machine's progress row, a new <code>applied_through</code> column on <code>machine_control_project_progress</code> (approved 2026-11-07). That is domain state (how far that Router has applied), not attempt state.</li>
+<li><strong>Delivery:</strong> for a Router that advertised the acknowledgment, the machine's notice stream has one <code>central_work_attempts</code> row (kind <code>notice_delivery</code>, subject that machine's progress row) while <code>applied_through</code> is behind the head. Each backoff step resends up to 32 notices from <code>applied_through</code>; the row closes when the Router catches up. <code>applied_through</code> only ever increases (a lower value is ignored). If the machine later connects as a released Router, its <code>notice_delivery</code> row is deleted.</li>
+<li><strong>Released Routers:</strong> no attempt row and no resends; notices are sent on change and on Welcome, and the Router keeps its 60 s poll until it upgrades. No resend loop.</li>
+<li><strong>Router polls:</strong> an upgraded Router removes its 60 s refresh and 10 min mail-status poll.</li>
+</ul>
+
+<h2 id="lifecycle">A socket request's life</h2>
+<ex-mermaid id="owed-states" label="Socket request states"><script type="text/plain">
+stateDiagram-v2
+  [*] --> waiting: accepted (same transaction as the request's answer)
+  waiting --> in_flight: machine connected and a window slot free → new send_id, connection, next_attempt_at; commit; send
+  in_flight --> done: answer echoes the row's send_id
+  in_flight --> in_flight: next_attempt_at passed, still the current connection → new send_id, resend, backoff
+  in_flight --> waiting: machine's current connection changed (re-owned at Welcome)
+  waiting --> expired: retention ends
+  in_flight --> expired: retention ends
+  done --> [*]
+  expired --> [*]
+</script></ex-mermaid>
+<p><code>waiting</code> is a <code>central_work_attempts</code> row in state <code>waiting</code>, or an <code>in_flight</code> row whose connection isn't the current one. A waiting row is <strong>never</strong> a due item: it is sent only by an accepting handler, a Welcome, or an answer that frees a slot. So a full window doesn't wake the object every 30 s.</p>
+
+<h2 id="fields">Where attempt state lives</h2>
+<p>Owed rows keep only their own data, and their key is a UUIDv7 (the effect id: mail item, status row, reservation…), which the receiver uses to drop duplicates. Everything about <em>attempting</em> them (in flight or not, the frame and connection of the latest send, <code>sent_version</code> for status, next try, attempts, last error, <code>given_up</code>) lives in one row of <code>central_work_attempts</code> per (subject, kind). <a href="program-design.html#failures">The table</a>. No existing table gains attempt columns (the one approved column is <code>applied_through</code>, for the notice acknowledgment).</p>
+
+<h2 id="flow">Flow control</h2>
+<ex-mermaid id="drain" label="Reconnect drain, paced by answers"><script type="text/plain">
+sequenceDiagram
+  participant M as Router (reconnecting)
+  participant O as Fleet object
+  participant DB as Owed rows (SQLite)
+  M->>O: Hello
+  O->>DB: attach connection C (current); rows on older connections become waiting
+  O-->>M: Welcome
+  O->>M: notices since the Router's cursor (not counted in the window)
+  O->>DB: pick waiting socket requests: status first, then mail, oldest first, up to 32 − in flight on C
+  O->>DB: each: new send_id, in_flight on C, next_attempt_at
+  O->>M: one batch [up to 32 items, send ids] per sender pair
+  Note over O: event ends; nothing held in memory; may hibernate
+  M-->>O: AnswerBatch [per-item results, send ids]  (a new event)
+  O->>DB: match each send id → done; slots freed
+  O->>M: next batch for that pair
+</script></ex-mermaid>
+<ul>
+<li><strong>Window:</strong> 32 unanswered socket requests per connection (proposed), counted from rows each time a send is considered.</li>
+<li><strong>Notices never block mail:</strong> they're outside the window, so a released Router with hundreds of retained notices still gets its mail.</li>
+<li><strong>Status before mail</strong> within the window; then mail oldest first.</li>
+<li><strong>Short events:</strong> each event sends at most the free slots; other machines' frames run in between.</li>
+<li><strong>Silent but open socket:</strong> in-flight rows resend on their backoff (one alarm per backoff step, not per cadence); nothing new is sent while the window is full.</li>
+</ul>
+
+<h2 id="retry">Backoff</h2>
+<p>Socket requests, object calls and local actions: first retry 30 s after the attempt, doubling, capped at 10 min, until retention ends. Failing cleanup uses the same <code>central_work_attempts</code> backoff. After 24 h of real failures an attempt is retired (<a href="program-design.html#retire">retirement</a>). Health reports an owed row <em>stuck</em> after 3 failed attempts on a connected machine, using the row's age, not its next retry time.</p>
+
+
+<h2 id="polls">Router polls: removed</h2>
+<ul>
+<li><strong>Mail status (10 min poll):</strong> redundant once status publications are owed and answered; the Router stops polling.</li>
+<li><strong>Fleet and peer-directory refresh (60 s):</strong> replaced by the notice acknowledgment you decided; the Router stops polling.</li>
+<li>Released Routers keep both polls until they upgrade; central answers them as today.</li>
+<li>The Router's local timers that poll its own database (250 ms and 50 ms workers) are a separate PR owned by the design-3 Lead.</li>
+</ul>
+</ex-document>
+</body>
+</html>

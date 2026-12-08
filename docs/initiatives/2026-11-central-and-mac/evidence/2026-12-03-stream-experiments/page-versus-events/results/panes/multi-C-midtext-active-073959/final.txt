@@ -1,0 +1,45 @@
+   agreement                     +
+
+  ┃                                                                                                 agreement
+  ┃  prompt p0000001z p0000002z
+  ┃                                                                                                 Context
+                                                                                                    242 tokens
+     + 1 thought                                                                                    2% used
+
+     a0000001z
+
+     a0000002z
+
+     a0000003z
+
+     a0000004z
+
+     + 1 read
+
+     s0000004z s0000005z
+
+     + 1 read
+
+     s0000006z s0000007z
+
+     Fixture · Fixture model · 33.0s
+
+     ◈ synthetic notice
+
+  ┃
+  ┃  $ printf filler
+  ┃
+  ┃  filler                                                                                           ⬖ Getting started                ✕
+  ┃
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+
+                                                                                                        Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/multi-C-midtext-active-0739…/tmp/agentswitchboard-tui-xl8FGT/cwd  242 (2%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-xl8FGT/cwd
+

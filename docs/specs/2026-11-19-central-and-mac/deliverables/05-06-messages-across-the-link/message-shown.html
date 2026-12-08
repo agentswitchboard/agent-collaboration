@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>How central learns a message was shown</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>How central learns a message was shown</h1>
+    <p>Written 20 November 2026 by the Lead. Revised the same morning after your review.</p>
+
+    <ex-callout title="You decided on 20 November" tone="decision">
+      <p>You selected "A. Central's message gets one more step", and wrote: "wokuldnt the router B tell central as a receipt?  it can be sent at the 1min sweep?" and "lets be expclit on teh statemchine here and make srue its all event batch driven in central does event bach make sense?"</p>
+      <p>Yes to both. Router B tells central with a receipt, sent on its one-minute flush. Central is driven only by batches of events. The state machine is written out below. Two details in it are my proposals and are marked; say if either is wrong.</p>
+    </ex-callout>
+
+    <h2 id="why">Why this was needed</h2>
+    <p>Central, as merged, marks a message Delivered when the receiving Router has saved it, and stops its 15-minute clock there. You decided on 19 November that the limit is 15 minutes from sending to the receiving session being shown the notice, and that the sender is told otherwise. Central had no way to hear "shown".</p>
+
+    <h2 id="events">Event batches: the only two things that move a message</h2>
+    <p>Does an event batch make sense? Yes, and central already works this way. Nothing in central polls a message or holds a timer for one. A message changes state only when an event for it arrives, and events arrive in two kinds of batch.</p>
+    <ex-mermaid id="batch-flow" label="A receipt, from Mac B to the sender"><script type="text/plain">
+flowchart TB
+  b1[1 Router B saves<br/>or shows a message] --> b2[2 Receipt written<br/>in B's outbox]
+  b2 --> b3[3 Minute flush:<br/>one batch of receipts]
+  b3 --> c1[4 Central: one event<br/>per receipt]
+  c1 --> c2[5 That message's<br/>state machine moves]
+  c2 --> c3[6 Sender told,<br/>if the move says so]
+  class b1,b2,b3 slot2
+  class c1,c2,c3 slot1
+</script></ex-mermaid>
+    <ex-markdown id="batch-table" label="The two batches"><script type="text/markdown">
+| Batch | Who sends it, when | What is in it | How central takes it |
+| --- | --- | --- | --- |
+| Receipts | Each Router, on its one-minute flush | Up to 64 writes: new messages it is sending, and receipts for messages it received (saved, shown, refused, expired) | Each member is its own event and its own small transaction, answered separately. One bad member does not stop the others. This is how the merged link already takes a batch of writes |
+| Due events | Central's own pass, at each five-minute mark | Every message whose time limit falls at that mark | Each is one event to that message's state machine. A due event for a message already finished is ignored |
+</script></ex-markdown>
+    <p>A receipt is at most one minute late, because it waits for the flush. Central's own time limit already allows for that: it fires at the first five-minute mark at least two minutes after the 15 minutes end. So a session shown the notice in the last seconds is still reported before central expires the message.</p>
+
+    <h2 id="machine">The state machine in central</h2>
+    <ex-mermaid id="machine-diagram" label="Central's message"><script type="text/plain">
+flowchart TB
+  q[Queued] --> s[Saved]
+  q --> x1[Not saved: END]
+  s --> sh[Shown: END]
+  s --> x2[Not shown: END]
+  class q,s slot1
+  class sh slot6
+  class x1,x2 slot3
+</script></ex-mermaid>
+    <p>"Not saved" and "Not shown" in the picture each stand for two final states, Refused and Expired.</p>
+    <p>Five states. Queued: central has it. Saved: Router B has it in its inbox. Shown: the receiving session was shown the notice. Refused: it can never be shown. Expired: the 15 minutes ran out. The last three are final.</p>
+    <ex-markdown id="machine-table" label="Every state and every event"><script type="text/markdown">
+| State | Event | Next state | Sender told |
+| --- | --- | --- | --- |
+| Queued | Receipt: saved (with why it is waiting: session not open, stopped on an approval, needs a sign-in, or nothing) | Saved | No. The sender's status read shows "waiting" and why |
+| Queued | Receipt: shown (saved and shown inside the same minute) | Shown | No. Status shows "shown" |
+| Queued | Receipt: refused (no such session, or the session is closed) | Refused | Yes, with the reason |
+| Queued | Due | Expired: its Mac could not be reached | Yes |
+| Saved | Receipt: shown | Shown | No. Status shows "shown" |
+| Saved | Receipt: refused (the session closed while it waited) | Refused | Yes, with the reason |
+| Saved | Receipt: expired (Router B's own clock reached the limit; carries why it was still waiting) | Expired, with that reason | Yes |
+| Saved | Due (Router B went quiet after saving) | Expired, with the last reason heard | Yes |
+| Expired | Receipt: shown (it was shown in time, and the receipt arrived late) | Shown | Yes, a correction |
+| Expired | Any other receipt | Expired | No |
+| Shown or Refused | Any receipt, or due | Unchanged | No |
+</script></ex-markdown>
+    <p>Rules that hold in every row: the same receipt arriving twice changes nothing the second time; a due event for the wrong mark is ignored; no event can move a message out of Shown or Refused. These are the properties the generated-sequence tests will check, on the state machine in our state machine crate.</p>
+
+    <h2 id="mac">What Router B does</h2>
+    <ul>
+      <li><strong>The offer carries the deadline.</strong> Central sends the time the 15 minutes end with the message. Router B never shows a message after it.</li>
+      <li><strong>Saved.</strong> When the message is in its inbox, Router B writes a "saved" receipt, with the session's state if the session cannot be shown it yet.</li>
+      <li><strong>Shown.</strong> When the session has been shown the notice, it writes a "shown" receipt. If both happen inside one minute, only "shown" is sent.</li>
+      <li><strong>Refused or expired.</strong> If the session is closed, or the deadline passes with the message still waiting, it writes that receipt with the reason.</li>
+      <li><strong>All receipts leave on the minute flush</strong>, in the same batch as the Router's other writes, and are sent again after a reconnect until central has answered each one.</li>
+    </ul>
+
+    <h2 id="proposals">Two proposals inside your decision</h2>
+    <ex-markdown id="proposal-table" label="Lead's proposals"><script type="text/markdown">
+| Proposal | Why | What it changes in merged code |
+| --- | --- | --- |
+| A receipt is an ordinary member of the write batch, with its own request id and its own answer from central | Central then says "got it" for each receipt, so Router B knows when to stop resending, and a repeated receipt is recognised by its id. Today's single "saved" answer has no reply at all, so the Router can only guess | The reply-less acknowledgement frame on the link is replaced by a receipt request in the batch |
+| Router B sends its own "expired" receipt, and central's due event is only the backstop | Router B knows the real reason the session was never shown the message. Central alone can only say what it last heard | One more receipt kind; central's due event keeps working when the Mac is unreachable |
+</script></ex-markdown>
+
+    <h2 id="work">What this becomes</h2>
+    <p>One small deliverable on central, before the Mac's new side: the deadline on the offer, the receipt request, the five-state machine with its tests on both hosts, and the sender's status read showing the new states. It is built and checked like the rest: Sol builds from a full brief, a second Sol verifies on the Tokio host and on a real Cloudflare worker runtime, a third reviews. The design pages for the Mac's new side are now unblocked and are written against this table.</p>
+  </ex-document>
+</body>
+</html>

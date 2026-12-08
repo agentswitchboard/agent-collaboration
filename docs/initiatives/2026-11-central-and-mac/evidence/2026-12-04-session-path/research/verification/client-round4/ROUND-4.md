@@ -1,0 +1,21 @@
+# A fourth assignment: how much history must the device hold before the client may scroll?
+
+First, the rule that cut off five Sol turns tonight: **call no MCP tool** (no deepwiki, no mcp__ anything); a tool call that asks for approval ends your turn. Use the shell, the cargo registry and the vendored source. The owner is asleep and asked for work to run through the night: decide reversible things yourself, record them, and do not end your turn at a milestone.
+
+Round 3 is accepted: I reran run-data.ts (72 of 72 crossings; my worst text delay 52 / 502 / 3,002 ms with the wait inside the fence against 11 / 19 / 11 ms fetching first). It is on the report: the fence drawing now has the fetch before the fence, and the page says the device's store answers every read the client makes. Your finding that the unchanged client has no way to show "not loaded yet" is on the page too.
+
+That finding opens the last of the six open choices, how history loads, in a sharper form. If a read can only be answered from the device's store, then the store's reach decides what scrolling feels like on a phone link.
+
+## Your starting bet
+**A bounded window on the device, filled ahead of the scroll, is enough: the person can scroll back through a long session on a phone link without a stall they would notice, and "jump to first message" can be made honest, without the device ever holding the whole session.** Make the best honest case, then try to break it. If the honest answer is "the device must hold everything it advertises", say so with the numbers.
+
+## Do
+1. predictions.md first (/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-client/round4/).
+2. Read the client source for what triggers an older-page read and how far ahead of the viewport it asks (page size, the distance from the top that triggers, what PageUp, the wheel, and "jump to first" each do, and whether anything throttles repeats). File and line.
+3. In your harness, model the far side as a link that delivers history at a rate (take 256 KiB/s with 300 ms round trip, and 1 MiB/s with 50 ms), with history pages of realistic made-up sizes (give your basis; the record Sol measured a ten-hour session at about 3.8 MB and a newest window at about 37 KB: /Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/record/FINDINGS.md). Drive the real client with scroll scripts: a slow read-back, held PageUp, a fling to the top, jump to first message, and a return to the bottom in the middle of each.
+4. Arrangements: (a) fetch on demand, fence only the local answer (round 3's B); (b) a, plus fetch-ahead of N pages beyond what the client has asked for, N in 1, 3, 10; (c) the store holds everything before the client is told more exists; (d) a horizon: the client is told history ends at what the store holds, and the horizon moves back as the store fills (does the unchanged client notice a moved horizon, given what you found about "no next"?); (e) a retryable error at the edge of the store, with our plugin saying why. For each: how long the person waits at the edge (typical and worst), what they see while waiting, bytes fetched that were never viewed, and whether live text at the bottom stayed smooth throughout.
+5. Jump to first message: with (b), (c) and (e), what happens, how long, and can it be made honest (the person gets either the first message or a clear, recoverable "still loading") with the unchanged client?
+6. Lateral: the fill competes with live text for the link. Tonight's other results say bulk must be held back by us (a cap at about two thirds of the link kept live text within 0.5 to 0.9 s on the phone link in a first batch). What does that cap do to your waits at the edge? Is there a point where holding everything is cheaper than being clever?
+
+## Return
+/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-client/round4/FINDINGS.md: verdict on the bet first, then what it changes in the design (what the device holds, the fill rule, what the person sees at the edge), then tables. Label statements OBSERVED, SOURCE, INFERRED or UNRESOLVED. A short message to the Lead when written.

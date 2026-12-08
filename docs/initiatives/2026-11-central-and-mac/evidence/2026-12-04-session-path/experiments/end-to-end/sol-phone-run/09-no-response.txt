@@ -1,0 +1,39 @@
+ ⠴ QUIC session A                +
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0098  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+  ┃
+  ┃  ROW-A-0099  Synthetic history row.
+  ┃  A second line for scroll geometry.
+  ┃  A third line.
+  ┃
+
+     LIVE-A-BASE LX0001 LX0002 LX0003 LX0004 LX0005 LX0006 LX0007 LX0008 LX0009 LX0010 LX0011 LX0012 LX0013
+     LX0014 LX0015 LX0016 LX0017 LX0018 LX0019 LX0020 LX0021 LX0022 LX0023 LX0024 LX0025 LX0026 LX0027 LX0028
+     LX0029 LX0030 LX0031 LX0032 LX0033 LX0034 LX0035 LX0036 LX0037 LX0038 LX0039 LX0040 LX0041 LX0042 LX0043
+     LX0044 LX0045 LX0046 LX0047 LX0048 LX0049 LX0050 LX0051 LX0052 LX0053 LX0054 LX0055 LX0056 LX0057 LX0058
+     LX0059 LX0060 LX0061 LX0062 LX0063 LX0064 LX0065 LX0066 LX0067 LX0068 LX0069 LX0070 LX0071 LX0072 LX0073
+     LX0074 LX0075 LX0076 LX0077 LX0078 LX0079 LX0080 LX0081 LX0082 LX0083 LX0084 LX0085 LX0086 LX0087 LX0088
+     LX0089 LX0090 LX0091
+
+  ┃
+  ┃  QUIC-PROMPT-FIXTURE
+  ┃
+
+     LX0092
+
+  NO RESPONSE | STALE VIEW | Read-only
+
+  ┃
+  ┃
+  ┃
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝■■■■■ esc interrupt                                                      shift+tab agents  ctrl+p commands
+

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S8-d2 · Inventory</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="ex-design-collection" content="1:9b8a0496a7ae0dba9bab4c9e2af453f3a5c41e7df85032379990f07590b83387"></head>
+<body>
+<ex-nav for="doc">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Home</a>
+    <a href="audit.html">1 · Audit</a>
+    <a href="requirements.html">2 · Requirements</a>
+    <a href="specification.html">3 · Specification</a>
+    <a href="program-design.html">4 · Program Design</a>
+    <a href="verification.html">5 · Verification Design</a>
+    <a href="plan.html">6 · Plan</a>
+    <a href="decisions.html">7 · Decisions</a>
+    <a href="inventory.html">8 · Inventory</a>
+  </nav>
+</ex-nav>
+<ex-document id="doc">
+<h1>S8-d2 · The one failure list: Inventory</h1>
+<p><strong>Code this deliverable starts from:</strong> none (your R5 design, 2026-11-07). <strong>It replaces:</strong> see the S4a inventory. The full history of what was built and what went wrong is on the <a href="../2026-11-15-central-s4a-wakes/inventory.html">S4a Inventory page</a>.</p>
+</ex-document>
+<script type="application/json" data-ex-design-collection>
+{"version":1,"identity":"9b8a0496a7ae0dba9bab4c9e2af453f3a5c41e7df85032379990f07590b83387","records":[{"record":{"kind":"need","id":"U2","title":"One failure list; repeated failures retire","capability":"core","bodyRef":"u2-body","summaryRef":"u2-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u2\">U2 · One failure list; repeated failures retire\u003c/h3>\u003cp id=\"u2-summary\">Every attempt and failure of central work lives in one table. Something that keeps failing is retired, so nothing stays stuck.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>R5\u003c/td>\u003ctd>\"then we only have to maintain one table and its failures or repeated failures to retire and stop them from making things stuck\"\u003c/td>\u003ctd>2026-11-06-central-execution-model decisions.html:41 (2026-11-07)\u003c/td>\u003c/tr>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"we retry basede on machien is connected. if machine is not avaialbe, we skip after 1 retry. we retry in the enxt 5 min mark\"\u003c/td>\u003ctd>owner, 2026-11-15\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Every attempt and failure of central work lives in one table. Something that keeps failing is retired, so nothing stays stuck."},{"record":{"kind":"need","id":"U4","title":"Event-driven, never stuck","capability":"core","bodyRef":"u4-body","summaryRef":"u4-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u4\">U4 · Event-driven, never stuck\u003c/h3>\u003cp id=\"u4-summary\">Central does work only when an event arrives. All work catches its errors and logs them, so one failure never stops the rest.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"its a fucking event loop\"\u003c/td>\u003ctd>2026-11-06-central-execution-model requirements\u003c/td>\u003c/tr>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"all work is in try catch or that doesnt fail and logs\"\u003c/td>\u003ctd>2026-11-06-central-execution-model requirements\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Central does work only when an event arrives. All work catches its errors and logs them, so one failure never stops the rest."},{"record":{"kind":"specification","id":"R2","title":"One failure list","needs":["U2","U4"],"bodyRef":"r2-body","summaryRef":"r2-summary"},"page":"specification.html","bodyHtml":"\u003ch3 id=\"r2\">R2 · One failure list\u003c/h3>\u003cp id=\"r2-summary\" data-ex-part=\"rule\">All attempt and failure state MUST live in central_work_attempts and nowhere else. A completion for an older attempt MUST change nothing. A failed item MUST be retired after its retry rule (for wake deliveries, one retry at the next 5-minute mark), and retired items MUST never be due again until an admin retries them.\u003c/p>\u003cp>\u003cstrong>Reference:\u003c/strong> owner R5 (2026-11-07); D5/D6 (2026-11-15). \u003cstrong>Serves:\u003c/strong> U2, U4.\u003c/p>","summary":"All attempt and failure state MUST live in central_work_attempts and nowhere else. A completion for an older attempt MUST change nothing. A failed item MUST be retired after its retry rule (for wake deliveries, one retry at the next 5-minute mark), and retired items MUST never be due again until an admin retries them."},{"record":{"kind":"program-design","id":"P2","title":"central-work-attempts crate","specifications":["R2"],"bodyRef":"p2-body","summaryRef":"p2-summary"},"page":"program-design.html","bodyHtml":"\u003ch3 id=\"p2\">P2 · central-work-attempts crate\u003c/h3>\u003cp id=\"p2-summary\">central-work-attempts crate.\u003c/p>\u003cp>Pure plans over \u003ccode>central_work_attempts\u003c/code>: begin, complete (refuses a stale attempt), record failure, retire, retry, discard, and a due query that skips retired items.\u003c/p>","summary":"central-work-attempts crate."},{"record":{"kind":"scenario","id":"V2","title":"Failure list","specifications":["R2"],"bodyRef":"v2-body","summaryRef":"v2-summary"},"page":"verification.html","bodyHtml":"\u003ch3 id=\"v2\">V2 · Failure list\u003c/h3>\u003cp id=\"v2-summary\">Proven by \u003ccode>cargo nextest run -p central-work-attempts\u003c/code>.\u003c/p>\u003cp>\u003cstrong>Passes when:\u003c/strong> A stale completion changes nothing, an item retires after its retry rule, and a retired item isn't due.\u003c/p>","summary":"Proven by cargo nextest run -p central-work-attempts."}]}
+</script></body>
+</html>

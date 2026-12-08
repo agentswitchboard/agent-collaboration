@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sessions and workspaces: what you decided</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../index.html">Back to the project</a> · <a href="for-you-2026-11-23.html">Your answers of 23 November</a></p>
+<h1>Sessions and workspaces: what you decided, on one page</h1>
+
+<ex-callout id="answer" title="You had already designed this, twice. I had not read it" tone="risk">
+  <p>You were right: it is written down and approved by you, in two design sets in sign-in's repository, a place I never looked. First your <strong>agent identity requirements of 24 October 2026</strong>, then your <strong>Fleet access design of 2 to 7 November</strong>, which builds on them. The Sign-in Lead and a research helper pointed me to them and I have now read the rules myself. Everything I asked you this morning (Choice 1b, my assumptions, and the three questions I first put on this page) you had decided there.</p>
+  <p>The model, in your terms: an identity is a <strong>person</strong>, a <strong>bot</strong> or a <strong>fleet harness session</strong>. It relates to a workspace as a <strong>member</strong> or a <strong>collaborator</strong>. <strong>Members</strong> do the workspace's work and get its tools. A <strong>collaborator</strong> may only send messages and tasks to its members. A session is a member of exactly one workspace, the workspace of the project it was started for. Talking across workspaces is allowed <strong>per workspace pair</strong>, by you.</p>
+</ex-callout>
+
+<h2 id="picture">The picture, from your design</h2>
+<p><strong>1. A session.</strong> It is always a member, of exactly one workspace, and it gets there through its project. Its machine vouches for it and must be allowed to serve that workspace.</p>
+<ex-mermaid id="model-session" label="A session is a member of the workspace of the project it was started for"><script type="text/plain">
+flowchart LR
+  machine["Machine<br/>logs in, not an identity"] -- "vouches for" --> sess["Fleet harness session"]
+  sess -- "started for one" --> proj["Project"]
+  proj -- "lives in" --> ws["Workspace A<br/>the session is a MEMBER here,<br/>and nowhere else"]
+  machine -. "must be allowed to serve it<br/>(only you grant)" .-> ws
+  class sess,proj slot3
+</script></ex-mermaid>
+<p><strong>2. A person or a bot.</strong> Added to the organization first. Then a member of a workspace, or a collaborator of one. A bot is one agent running in a gateway, yours or not.</p>
+<ex-mermaid id="model-person-bot" label="A person or a bot is a member or a collaborator, per workspace"><script type="text/plain">
+flowchart LR
+  pb["Person or bot"] -- "added to" --> org["Organization"]
+  org -- "MEMBER<br/>a bot: of at most one, and only when you pick it" --> a["Workspace A<br/>uses its tools, starts work"]
+  org -. "COLLABORATOR<br/>only where the admin allows, per workspace" .-> b["Workspace B<br/>may send messages and tasks<br/>to its members, nothing else"]
+  class pb slot1
+</script></ex-mermaid>
+<p><strong>3. Between two workspaces.</strong> Sessions never get approved one by one. You allow a pair of workspaces.</p>
+<ex-mermaid id="model-pair" label="Messages between workspaces follow the pair you allowed"><script type="text/plain">
+flowchart LR
+  a["Members of Workspace A"] -- "may message, only if<br/>you allowed this pair" --> b["Members of Workspace B"]
+</script></ex-mermaid>
+
+<h2 id="rules">Your rules, with your words, and what main does</h2>
+<p>From your two design sets, read by me today. Rows marked 24 Oct are the agent identity requirements; the others are the Fleet access design. The quotes are yours as those sets record them.</p>
+<ex-markdown id="rules-table" label="The rules you approved on 2 to 7 November, and whether each is on main"><script type="text/markdown">
+| | Your rule | Your words | On main today |
+| --- | --- | --- | --- |
+| 24 Oct U4 | An identity relates to a workspace as a **member** or a **collaborator** | "we have agents that are part of workspace and communicate to workspace"; "collaborator or member" | **Not built.** No such relation is recorded |
+| 24 Oct U7 | A collaborator may only send messages and tasks to a workspace's members. It never uses that workspace's tools and never starts work in it | "Collaboration only" for agents not on your machines; "rest collaborator" | **Not built** |
+| 24 Oct U5 | A bot is a member of at most one workspace, and only when you pick it. It is a collaborator of any others | "bot can be a member, but me admin should pick. a bot should only be member in one workspace. rest collaborator." | Bots do not exist yet |
+| 24 Oct U8 | Messaging between sessions of two workspaces is allowed per workspace pair, by you. No per-session approvals | You chose "Per workspace pair" | **Not built.** Any session can message any session in the organization |
+| 24 Oct U9 | The system can say which workspace each identity belongs to and which others it collaborates with | "know which workspace each identity registered with the system belongs to" | **Not built** |
+| 24 Oct U10 | Only members get a workspace's tools, with a token for that workspace only | existing decision | Not checked by me |
+| U6, R7 | A session is a member of exactly one workspace: the workspace of the project it was started for. Recorded at start, never changes. Its repository or working folder must not decide it | "yes" to session, then project, then workspace, with the machine allowed to serve workspaces | **Not built.** A session at central has no project and no workspace |
+| R8 | Starting a session for a project in a workspace is refused unless its machine is allowed to serve that workspace. The start must name its project | same | **Not built.** The create-session call names no project |
+| E15 | Machine allowance: one machine and one workspace. Only the owner grants or withdraws it. One machine may serve several | "You choose which workspaces each machine may serve" | **Built.** A workspace request is refused unless the caller's machine is allowed into that workspace |
+| U32 | Anyone who can operate a logged-in machine can start sessions for the workspaces it serves | "if a Router is logged in anyone can start, we have no way of controlling this" | As designed |
+| U39, R46 | A session may start a helper only for a project in its own workspace, on its own machine or another machine that serves that workspace | "Router should allow you to create a new session" | **Not built.** Central does not know the session's workspace |
+| U1 | Every actor is a person, a bot, or a fleet harness session. A machine is not an actor | "let's define different things" | Sessions and people exist as actors. Bots do not |
+| U26 | Organization first: a person or bot is added to the organization, then joins workspaces | "you add people, bot to organization. then join workspaces" | Organization membership is built (sign-in). Joining a workspace is not |
+| U46 | Roles: owner and member now, managers later. Being in the organization is not being in a workspace; workspaces get their own roles later | "members belong to the system, can't enroll machines … owners can do everything" | Owner and member exist. No workspace roles |
+| U30 | People never hold tool tokens; people ask bots | "members cannot log in anything into a Router, they use existing channels or bots" | As designed |
+| U47 | Three deciders: sign-in decides what people may do; central decides what agents, bots and machines may do; the Switchboard decides tool calls. The sign-in service decides who may give an approval | "got it" thread, as recorded | Matches what is being built for approvals |
+| Step 4 | Collaboration calls are checked per workspace | Listed by you as a later step: "collaboration checks per workspace"; the set says calls are "attributed to their real session, but not yet checked per workspace" | **Not built.** Today the only check is the machine's allowance |
+| Step 5 | Bots, with a membership workspace; workspace roles for people and bots; workspace pairs | Listed as later steps | Not built |
+</script></ex-markdown>
+
+<ex-callout id="your-sentence" title="Your sentence of today, and where you first said it" tone="note">
+  <p>"I absolutely said sessions can only talk to the workspaces they are allowed to." You did, on 24 October: "we have agents that are part of workspace and communicate to workspace", "collaborator or member", and your choice of "Per workspace pair" for messaging across workspaces. The Fleet access design then put the check itself in a later step, "collaboration checks per workspace" (step 4), saying calls are "attributed to their real session, but not yet checked per workspace". That step was never built, which is why a session today can post in any workspace its machine serves and message any session in the organization.</p>
+</ex-callout>
+
+<h2 id="today">What main does instead</h2>
+<ex-mermaid id="today-pic" label="Today: only the machine's allowance is checked; a session has no project and no workspace" data-width="canvas"><script type="text/plain">
+flowchart LR
+  s["Session"] --> m["Its machine"]
+  m -- "allowed to serve" --> a["Workspace A"]
+  m -- "allowed to serve" --> b["Workspace B"]
+  s -. "can post and read in A and in B,<br/>naming the workspace on each action" .-> a
+  s -.-> b
+  ap["Its approvals"] -. "belong to no workspace" .-> none["Only the organization's owner answers"]
+  class s,ap slot2
+</script></ex-mermaid>
+
+<h2 id="today-decisions">What you added today, on top of that design</h2>
+<ex-card id="d-isolation" title="Nobody answers an approval for a workspace they do not belong to" tone="decision" tag="You decided · 23 November" pick>
+  <p>"Workspace member isolation is absolutely required. If you do not belong to the workspace you cannot answer anything." With your R7 this has a plain meaning: an approval belongs to its session's workspace, and a person must have joined that workspace to list, read or answer it.</p>
+</ex-card>
+<ex-card id="d-external" title="A session, agent or bot can belong or communicate; an external bot can only communicate" tone="decision" tag="You decided · 24 October, said again 23 November" pick>
+  <p>"A session or agent or bot can communicate or belong. An external bot can only communicate." This is your member and collaborator of 24 October: a bot that is not a member is a collaborator, and a collaborator only sends messages and tasks. Your D12 says the same of a session outside the Router: allowed for messaging, never acting as you. And on 21 November: "later we will have external bots too that might register to a workspace, fyi, like grobot".</p>
+</ex-card>
+<ex-card id="d-roles" title="Roles at two levels" tone="decision" tag="You decided · 23 November" pick>
+  <p>"Org will have owner / manager / members. Workspace will have manager / members." This restates your 1 and 2 November decisions (owner and member now, managers later, per workspace).</p>
+</ex-card>
+
+<h2 id="wrong">What I had wrong this morning</h2>
+<ul>
+<li><strong>Choice 1b was not a choice.</strong> "A session works in exactly one workspace" is your R7. I offered it as my recommendation beside two options your design rules out.</li>
+<li><strong>"Whoever creates the session names its workspace" was wrong.</strong> Your rule: the start names a <em>project</em>, and the project decides the workspace. The working folder must not.</li>
+<li><strong>"The Mac has no such fact, so something new must supply it" missed your answer.</strong> The project is what supplies it. What is true is that neither the Mac's start path nor central's create-session call carries a project today.</li>
+<li><strong>I drew "can communicate with" as my own invention.</strong> You had named it on 24 October: a collaborator, who only sends messages and tasks, with cross-workspace messaging allowed per workspace pair.</li>
+<li><strong>I treated "allowed" as possibly per session.</strong> Your design is clear: the allowance is per machine (E15); the session's own tie is membership of one workspace through its project.</li>
+</ul>
+
+<h2 id="open">What was shown as open</h2>
+<p>My three questions are withdrawn: your 24 October rules answer them. A session reaches another workspace only as a collaborator, where you allowed the pair (U7, U8). Messages across workspaces follow the pair rule (U8). An external bot is your bot (U2), a collaborator wherever it is not the one member workspace you picked.</p>
+<p>Three things remained: one decision your own design marks open, and two confirmations. You told the Leads to decide and show their work; below: one you had already decided in October, one I decided and then withdrew, and one decided by me that is yours to change.</p>
+<ex-card id="decided-od3-bot" title="OD3 · You decided this on 26 October: a bot is a collaborator only where the admin allows, per workspace" tone="decision" tag="You decided · 26 October" pick>
+  <p>Your identity design closes it: "Decided (owner's pick, 2026-10-26, U7): the admin, per workspace. Closed." You wrote on 24 October: "bot can be a member, but me admin should pick. A bot should only be member in one workspace. Rest collaborator", and on 26 October picked "The admin, per workspace" with the comment "maybe this is a good use for managers".</p>
+  <p>I showed this as open, then as my own decision. Both were wrong; the Sign-in Lead checked the design and corrected me. It is recorded as yours (project decision <a href="../decisions.html#D26-source">D26</a>).</p>
+</ex-card>
+<ex-callout id="withdrawn-d12-collaborator" title="Withdrawn: I had decided that a session from outside the Router is a collaborator" tone="risk">
+  <p>That contradicts your identity design. U4: "A person or a bot may be either; a session is always a member." U1 has exactly three kinds: person, bot, fleet harness session. An agent that is not on your machines is a bot, and a bot is the one that can be a collaborator.</p>
+  <p>What your designs do not yet cover is the session on your own Mac that the Router did not start (your decision of 22 and 23 November: allowed for messaging, with no authority). It is a session, so by U4 it is a member; but your rule that a session's workspace comes from the project it was started for cannot apply, because it was started for none. Nothing is built on this and adopting such sessions is not built. I am not deciding it by guess: it is designed, with the Sign-in Lead and from your words, when adoption is designed, and shown to you then.</p>
+</ex-callout>
+
+<ex-card id="decided-owner-every-workspace" title="Decided: the organization's owner counts as a member of every workspace, for answering approvals" tone="decision" tag="Central Lead decided · 23 November · yours to change" pick>
+  <p>You said on 23 November that the Leads should make the decisions and show their work. Decided (project decision <a href="../decisions.html#D28-source">D28</a>): The organization's owner lists, reads and answers approvals for any workspace of the organization without joining it.</p>
+  <p><strong>Why:</strong> Workspace isolation (D17) says a non-member answers nothing, and joining a workspace is not built; without this rule nobody could answer any approval. It is what main does today. Cost: the owner is the one exception to isolation.</p>
+  <p><strong>The other option was:</strong> the owner must also join a workspace to answer for it; then nobody could answer any approval until joining is built.</p>
+</ex-card>
+<p>A full search of your notes is finished: 49 dated statements, in a report beside this work. It found the rules above and did not find your exact sentence from before today; the report treats that as wording, not as a missing rule. It also lists what no statement of yours covers yet: which workspace a held session start belongs to when there is no session yet; what happens to a session's workspace if its project moves; how joining and removing a member works; and what happens to queued messages when you withdraw a workspace pair. None of these is being decided by a Lead.</p>
+
+<h2 id="means">What this means for the work in hand</h2>
+<ul>
+<li><strong>Approvals today:</strong> only the organization's owner answers, which is what is built. That stays until a person can join a workspace.</li>
+<li><strong>Messages today ignore workspaces.</strong> Any session can message any session in the organization. Your rule is per workspace pair. That is a difference from your design that nobody had listed; it belongs with your step 4.</li>
+<li><strong>Before a member can answer:</strong> your R7 and R8 have to exist at central (the create-session call names a project; central records the session's workspace and refuses a machine that does not serve it), and people have to be able to join a workspace. That is your Fleet access steps, not something to invent.</li>
+<li><strong>I am not designing any of this afresh.</strong> The next design work starts from your Fleet access set, with the Sign-in Lead, and says only what is needed to carry R7 and R8 through the Mac and central.</li>
+</ul>
+
+<h2 id="source">Where your design is</h2>
+<p>Both are in sign-in's repository: the agent identity requirements of 24 October 2026 under <code>docs/specs/2026-10-24-agent-identity/</code> (rules U1 to U11, your open decision OD3), and the Fleet access design set, last edited 7 November 2026, under <code>docs/specs/2026-11-02-fleet-access/</code> (U6, R7, R8, E15, U32, U39, R46, U1, U26, U46, U30, U47). I have added it to the list of places I read before telling you anything differs from your rules.</p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivery 2 · An agent sends</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="map.html">The map</a> · <a href="delivery-1-a-mac-joins.html">Delivery 1</a> · <a href="mac-as-it-is.html">The Mac side as it is</a></p>
+<h1>Delivery 2 · An agent sends</h1>
+<p>Written by the Lead, Monday 23 November 2026, 23:22 Eastern. The full detail for agents is in <code>respec/for-agents/deliverables/02-an-agent-sends/</code>: the outbox as the code behaved, transition by transition with file and line, and the design.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p><strong>An outbox row is now one state machine on your library, and no stored data changed.</strong> It has the same eight stored states as before and one table of 27 transitions. Reading the old code closely enough to write that table found a real fault: in one case a message that had started leaving the Mac was put back in the outbox as if it never left. That is being fixed in the link, with a test.</p>
+</ex-callout>
+
+<h2 id="watch">What you watch</h2>
+<ol>
+<li>A session on this Mac calls the send tool. It answers "In outbox. Leaves at 23:41." with a request id.</li>
+<li>The session calls the status tool with that id. Within a minute it says "Accepted by central" with a message id.</li>
+<li>Under that line it says what central knows about delivery.</li>
+</ol>
+
+<h2 id="row">One outbox row, as a state machine</h2>
+<p>These are the eight states stored in the outbox table today. Nothing was added. After 15 minutes a row that never left ends "not sent"; one that may have left ends "unconfirmed". An ended row is removed after 60 days.</p>
+<ex-mermaid id="row-pic" label="The life of one message this Mac is sending: eight stored states"><script type="text/plain">
+stateDiagram-v2
+  [*] --> InOutbox: the send tool stored it
+  InOutbox --> Sent: claimed for this minute
+  Sent --> InOutbox: proven it never left
+  Sent --> Answered: central accepted
+  Sent --> Refused: central refused
+  Sent --> SentAnswerLost: left, no answer yet
+  SentAnswerLost --> Resent: claimed again, same id
+  Resent --> SentAnswerLost: no answer again
+  Resent --> Answered: central accepted
+  Resent --> Refused: central refused
+  InOutbox --> NotSent: 15 minutes
+  SentAnswerLost --> Unconfirmed: 15 minutes
+  Sent --> Unconfirmed: 15 minutes
+  Resent --> Unconfirmed: 15 minutes
+  Unconfirmed --> Answered: recipient's notice
+  Answered --> [*]: 60 days
+  Refused --> [*]: 60 days
+  NotSent --> [*]: 60 days
+  Unconfirmed --> [*]: 60 days
+</script></ex-mermaid>
+
+<ex-markdown id="events-table" label="The eight things that can happen to a row"><script type="text/markdown">
+| Event | What it means |
+| --- | --- |
+| claim | this row goes out in the batch for this minute |
+| return, not transmitted | the link proves no byte of it left |
+| return, unanswered | it may have left; central did not answer |
+| end due | its 15 minutes are up |
+| record outcome | central accepted it or refused it |
+| record late outcome | central's answer arrived after the 15 minutes |
+| sender delivery | a notice from the recipient's side proves central had it |
+| prune | 60 days after it ended |
+</script></ex-markdown>
+
+<h2 id="where">Where it lives, and why there</h2>
+<p>The row's next state is decided inside the transaction that writes the row, in the storage crate. Your rule of 21 November is that a state machine lives in the crate that drives it, so the machine is in the storage crate. The outbox-and-inbox crate above it drives batches, clocks and the link, and no longer decides what a row becomes.</p>
+
+<h2 id="fault">The fault the reading found</h2>
+<ex-markdown id="fault-table" label="A message that had started leaving was treated as never sent"><script type="text/markdown">
+| | Before | After |
+| --- | --- | --- |
+| The socket task is cut off while a frame is being written | the link reported the frame "untouched", although bytes had already gone out; the row went back to "in outbox" as if it never left | the link checks what it already recorded about the write and reports "may have left"; the row keeps that uncertainty |
+| The send window passes before any byte is written | a first attempt could end "not confirmed: it may have been delivered", for a message that never left | it ends "not sent" |
+| A second attempt that never left | "not confirmed" | "not confirmed", unchanged: the first attempt may have arrived |
+</script></ex-markdown>
+<p>The first row is the fault. The second is my ruling: your outbox receipt tells the sender the truth about what left this Mac, so "not sent" must mean it never left and "not confirmed" must mean it might have. The checker asked for the same condition I set the builder: "untouched never follows a first byte" has to be a test that fails, not a sentence someone read.</p>
+
+<h2 id="words">The words a caller sees</h2>
+<p>These are new words. Change any of them.</p>
+<ex-markdown id="words-table" label="Send and status: the exact text, and what each line means"><script type="text/markdown">
+| Text | Means |
+| --- | --- |
+| In outbox. Leaves at 23:41. | stored on this Mac; it goes out at that minute |
+| Being sent to central. No answer yet. | this Mac has claimed it for sending; it may not have left yet |
+| Accepted by central. Message id … | central stored it |
+| Delivery not known yet. | central was not asked, or could not answer |
+| Central has no delivery confirmation from the recipient's Mac. | central has it; the other Mac may or may not have kept it yet |
+| Delivered to the recipient's Mac. | the other Mac kept it in its inbox and told central |
+| Seen: the recipient session was told. | the session got its one-line notice |
+| Refused by the recipient's Mac. | the other Mac would not keep it |
+| Refused: … | central would not take it, with central's reason |
+| Not sent: it did not leave this Mac within 15 minutes. | it never left |
+| Not confirmed: it left this Mac but central did not confirm it within 15 minutes. It may have been delivered. | it might have arrived |
+| Write outcome uncertain. Check request id … before sending again. | this Mac could not tell whether it stored the send |
+| This Router has no message link. | this Router was started without its state folders |
+</script></ex-markdown>
+<p>"Accepted by central" is never shown as "seen". The status tool follows the message to the recipient's receipt and says "seen" only from that.</p>
+
+<h2 id="stands">Where it stands</h2>
+<ex-markdown id="stands-table" label="State at 23:22 on 23 November"><script type="text/markdown">
+| Piece | State |
+| --- | --- |
+| The outbox row as a state machine | **merged** (414). The builder's run 259 passed, mine 260 passed, seven deliberately wrong builds each failed, and the checker read it against the design: it holds |
+| The link fix and the "not sent" ruling | built; pull request 416. My run 237 passed; the checker read it and it holds |
+| Send and status tools on the real link | built; pull request 417. The builder's run 650 passed; my run before it moved onto the new main 621 passed; the checker read it and it holds, with one wording change being made |
+| The outbox's batching, clocks and recovery gathered under one driver | waits until the tools have landed, because it reorganises the same files |
+</script></ex-markdown>
+
+<h2 id="open">Kept as they are, for a later decision</h2>
+<ul>
+<li>An unclear answer on a live batch returns the row for another try; an unclear answer during recovery leaves it claimed. Both are safe; they are not the same.</li>
+<li>The same proof that central accepted a message can leave the row "answered" or "not confirmed with a late answer", depending on which of two messages arrived first. It only changes when the 60 days start.</li>
+</ul>
+
+<h2 id="unverified">Not proven until you watch it</h2>
+<ul>
+<li>The tools against central on staging. The tests use a local test central.</li>
+<li><strong>Who is calling, the named limit of this first version:</strong> the caller reports its own session id and the Router only checks that it is exactly one session on this Mac. So any caller on this Mac can send as any session on this Mac. It cannot send as a session on another Mac, because central admits by machine. This is what you allowed on 23 November ("the first message need not enforce session proof; the place for it exists"), and delivery 8 closes it.</li>
+</ul>
+</ex-document>
+</body>
+</html>

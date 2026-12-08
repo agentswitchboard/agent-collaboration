@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Work log, 28 November: recovery handoff and Milestone 0</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+<ex-document id="content">
+    <p><strong>Historical record.</strong> <a href="../archive/index.html">Archive index</a> · <a href="../work-log-directory.html">Current reader</a></p>
+<p><a href="../index.html">The initiative</a> · <a href="../work-logs.html">Work logs</a> · <a href="worklog-2026-11-27.html">Yesterday, 27 November</a></p>
+<h1>Work log, 28 November: recovery handoff and Milestone 0</h1>
+<p>Written at the start of Milestone 0 on 28 November 2026. It records the recovery handoff from the prior Mac Lead session to the Initiative Lead, the owner harvest of 27–28 November rulings and Recovery Review <code>b667d961-d96c-4ce9-a11a-ffcb7301905b</code>, and the restoration of the five missing typed project folders.</p>
+
+<ex-callout title="In short" tone="tldr">
+<p><strong>Milestone 0 gates all new implementation and merges.</strong> Before any further feature work lands, the typed <code>.ts</code> initiative map is restored to match ground truth on <code>main</code> (<code>58c1f45fe</code>, v0.1.169), all 19 November core deliverables are back in real projects, every 27–28 November owner ruling is recorded with verbatim anchors below, and an independent multi-model reviewer gates each batch.</p>
+</ex-callout>
+
+<h2 id="handoff">Recovery handoff and Batch M0.1 scope</h2>
+<ul>
+  <li><strong>Initiative Lead registered:</strong> alias <code>initiative-lead</code> added to <code>agents-identity.ts</code>.</li>
+  <li><strong>Five missing typed projects restored:</strong> <code>central-board</code> (number 0), <code>board-tools</code> (19 Nov <code>9a</code>), <code>wakes</code> (19 Nov <code>8a</code>), <code>schedules-and-runs</code> (19 Nov <code>8b</code>), and <code>notices</code> (19 Nov <code>8d</code>).</li>
+  <li><strong>Stale and disputed initiative rulings updated:</strong> <code>D38</code> (eight-project recut) is superseded by <code>D87</code>, <code>D37</code> (project-only order) is superseded by <code>D90</code>, and <code>D56</code> records the owner's Review 28 challenge so it stays unapproved pending analysis.</li>
+  <li><strong>Ground truth recorded honestly:</strong> <code>board-tools/DEL-01</code> (<code>thread_show</code>, PR #477, <code>58c1f45fe</code>, v0.1.169 — verified at <code>f7b3a5ecc</code> with byte-identical handlers carried forward to <code>58c1f45fe</code>, summarized at <a href="#DEL-01-evidence">#DEL-01-evidence</a>) is accepted; <code>central-board/DEL-01</code> keeps its 508 Tokio / 505 Cloudflare test-run issue open pending an observed run receipt; <code>board-tools/DEL-02</code> (parked branch <code>feat/mac-board-tools</code> at <code>d5a0e4e44</code>), <code>wakes/DEL-01</code>, and <code>schedules-and-runs/DEL-01</code> remain awaiting verification without invented acceptances.</li>
+</ul>
+
+<h2 id="DEL-01-evidence">Public-safe acceptance receipt · <code>board-tools/DEL-01</code> (<code>thread_show</code>)</h2>
+<p>Independent verification by Sol exercised commit <code>f7b3a5ecc</code> on served MCP, compiled CLI, Hegel properties, readiness precedence, removed-input refusals, and CLI help. Ordinary architecture checks and the unblessed module-cycle ratchet passed; the literal blanket <code>switchboard-*</code> check reported two pre-existing edges; the six-package test run reported 668 passes and two Host prerequisite failures; and seven negative controls failed at their intended assertions. Scoped carry-forward to merged commit <code>58c1f45fee32411a87afb204c1edc10ac9154001</code> (PR #477, workspace version <code>0.1.169</code>) covers only the unchanged served MCP/CLI handler path: the four direct request and result handler files are byte-identical across <code>f7b3a5ecc</code> and <code>58c1f45fe</code>, while the full tree diff also includes PR #476 wrong-machine link behavior and message-system status mapping, so joined-link behavior remains outside this carry-forward claim. Recorded limits: pre-existing <code>switchboard-session-*</code> optional/dev edges in <code>collaboration-mcp</code>, <code>R9</code> pending fields deferred to <code>DEL-03</code>, and joined live Host-to-Central journey deferred to staging.</p>
+
+<h2 id="rulings">Owner rulings and review challenges (27–28 November 2026)</h2>
+<p>Each block below preserves the exact verbatim words from the 27–28 November owner harvest and Recovery Review <code>b667d961-d96c-4ce9-a11a-ffcb7301905b</code> that back <code>initiative-decisions.ts</code>.</p>
+
+<h3 id="D56-challenge">D56 challenge · Review 28 (26 November 2026)</h3>
+<p>On 26 November 2026 (Review 28 of <code>projects/2026-11-harness-contract/index.html</code>, Review ID <code>17caa9fd-306f-4375-8cee-1e19df07d3bb</code>), the owner challenged the agent-decided ruling <code>initiative/D56</code> (connection lost versus harness gone) verbatim: "expain mroe lets analyzxe this this seems not well thoguh tout of" (Explain more, let's analyze this; this seems not well thought out). The ruling remains unapproved and disputed pending owner analysis before Milestone 5.</p>
+
+<h3 id="D87-source">D87 · Restore the 19 November core deliverables (supersedes D38)</h3>
+<p>On 28 November 2026, after discovering that the 25 November eight-project recut (<code>D38</code>) dropped core 19 November deliverables including board tools, wakes, schedules and runs, and notices, the owner rejected the recut verbatim: "no i want my core shit to mvoe forwrad intive lvel 1 is ocnsnee hwo tht ehell is ctenral gonan work" (No, I want my core work to move forward; initiative level 1 is nonsense, how is central going to work) and "then state teh proejcts we mapep dout arleayd or the low rish one liekt eh clents fo central and workpsace logs and wakes etc." (Then state the projects we mapped out already, or the low-risk ones like the clients for central and workspace logs and wakes, etc.). The initiative map reflects full reality and restores the missing 19 November deliverables as real typed projects.</p>
+
+<h3 id="D88-source">D88 · Milestone 0 truthful typed map gates all builds and merges</h3>
+<p>On 28 November 2026, stopping builds that had raced ahead of the typed map, the owner ruled verbatim: "if im not back due to sleep/fam i want you to make srue the itnative and palns are specc te dout adn clearn vetted." (Make sure the initiative and plans are specified and cleanly vetted), "ok you were suppsoe dto do this asap yesterday ngiht you dont have the righ tpriroitties or seqencieng we gonan do slop.  the whoel poitn of agyhelpign was this" (You were supposed to do this first; without the right priorities and sequencing we produce slop; that was the whole point of independent review), and "its gonna beslop again with no plans" (It will be slop again with no plans). No new implementation or merge starts before Milestone 0's typed deliverables and owner harvest pass independent review.</p>
+
+<h3 id="D89-source">D89 · Cleanup of our own mistakes is core work when it blocks progress</h3>
+<p>On 28 November 2026, on deleting the signed relay through sign-in and removing prior cruft, the owner ruled verbatim: "clean up of thigns that you messed up is a core part if its blcokign the work. ok lets rest im extremly frkustured" (Cleanup of things that you messed up is a core part if it is blocking the work) and "all cruft removal in aprprorate palces in the r igh tproejcts." (All cruft removal in appropriate places in the right projects).</p>
+
+<h3 id="D90-source">D90 · Outcome milestones M0–M6 and delegated Demistify schema alignment (supersedes D37)</h3>
+<p>On 27 November 2026 the owner noted verbatim: "both of them allow sequencing of deliverables, not sequencing of projects, right?" and "what you ahd with emrmaid and progrssi8ve disculare wa great woerk with him adn fix. but dont let this block any core devleopment work." (What you had with Mermaid and progressive disclosure was great; work with the Demistify lead to fix it, without blocking core development). On 28 November 2026 in Recovery Review <code>b667d961-d96c-4ce9-a11a-ffcb7301905b</code>, the owner approved outcome-based milestones M0–M6 (with M0 itself recorded in the initiative) ordering usable deliveries over structural projects, and approved delegating Demistify P0/P1/P2 schema alignment (<code>delegate-demistify-now</code>) while keeping Central SQL untouched today.</p>
+
+<h3 id="D91-source">D91 · Initiative Lead and short-lived Milestone Leads operating model</h3>
+<p>Following the 28 November 2026 retrospective ("thse are great points i appraicte it.  so i ahve lead -> is reviwer acutally indepned and working?") and Recovery Review <code>b667d961-d96c-4ce9-a11a-ffcb7301905b</code>, the owner adopted the Initiative Lead plus short-lived Milestone Leads operating model: the Initiative Lead owns the typed map, cross-milestone seam contracts, and receipt-verified acceptances from lead boards and chats; the owner talks directly to each short-lived Milestone Lead for its interface; and an independent Reviewer gates both.</p>
+
+<h3 id="D92-source">D92 · Workspace and person access-intersection model</h3>
+<p>On 27 November 2026, the owner defined the organizational access boundary verbatim: "ok i want workspaces and people the unti of organizaiton that allows access ot machiens nto the other way around" (I want workspaces and people as the unit of organization that grants access to machines, not the other way around) and "yeah if a sesiosn belongs to a person, and a owrkspace but person is now nologne rpar to fth eworskapce they cannot talk to it" (Yes, if a session belongs to a person and a workspace, and the person is no longer part of the workspace, they cannot talk to it).</p>
+
+<h3 id="D93-source">D93 · Standing debug test-model permission</h3>
+<p>On 27 November 2026, the owner granted standing permission for low-cost debug test traffic verbatim: "you can always run any luna, haiku, grok 4.6 low or agy gemini hydrogen.  use debu loging sif psosilbe or giv eme commadns to login." (You can always run Codex Luna, Claude Haiku, Cursor Grok 4.6 low, or Antigravity Gemini Hydrogen; use debug logins where possible or give me the login commands) and "its fine, just use hydrogen for testing" (It is fine, just use Hydrogen for testing). Test traffic uses Codex Luna, <code>claude-haiku-5-5</code>, Cursor Grok 4.6 low, and Antigravity Gemini Hydrogen on debug setups only; never Neon for test traffic, and never <code>--dangerously-skip-permissions</code>.</p>
+
+<h3 id="D94-source">D94 · Ground-truth inspection, independent multi-model review, and seat discipline</h3>
+<p>On 28 November 2026, the owner set three standing execution rules verbatim: "you didnt even fuckign read teh code before yo uanswed me?  use subagens enxt tiem or do fuckign reserach" (Read the actual code or use research subagents before answering state questions) and "he will hel you bes the chan he is the advisor.  you can delegate to impemeation to opus/neon.  verifiers sol, reviwer neon/sol." (Delegate implementation, verification, and independent multi-model review across dedicated seats). Every batch and pull request passes independent multi-model review, and mechanical work is delegated off the Lead seat.</p>
+
+<h2 id="batch-2-updates">Batch M0.2 staging rulings and link-calls follow-up (28 November 2026)</h2>
+
+<h3 id="staging-D11">staging/D11 · Dedicated agent-owned staging account (Recovery Review <code>b667d961</code>)</h3>
+<p>In Recovery Review <code>b667d961-d96c-4ce9-a11a-ffcb7301905b</code> on 28 November 2026, the owner chose <code>agents-own-person</code> for <code>staging/D11</code>: staging's configured owner is a dedicated agent-owned staging account whose login, authenticator secret, and passkey live in the agents' vault, testing Turnstile compatibility first before any sign-in code change.</p>
+
+<h3 id="staging-D12">staging/D12 · Dedicated empty Cloudflare staging account with scoped API token and <code>workers.dev</code> issuer</h3>
+<p>On 28 November 2026, the owner approved using a dedicated empty Cloudflare staging account with a scoped account API token and a <code>workers.dev</code> issuer for the Cloudflare staging pair, amending <code>staging/D9</code> for that staging pair only. Per <code>staging/D6</code>, all real account identifiers, Worker names, and subdomain names live exclusively in the private operations repository and never in the public repository.</p>
+
+<h3 id="staging-D13">staging/D13 · Finish empty-account Cloudflare Account C (<code>a03</code>) first, then Tokio pair (<code>a02</code>) right after</h3>
+<p>In Recovery Review <code>b667d961-d96c-4ce9-a11a-ffcb7301905b</code> on 28 November 2026, the owner set the staging bring-up order: finish empty-account Cloudflare Account C (<code>a03</code>) first to prove Milestone 1, and bring up the second Mac Tokio staging pair (<code>a02</code>) right after (same milestone or M1b), preserving both-hosts release proof (<code>R14</code>).</p>
+
+<h3 id="link-calls-PR476">link-calls/DEL-04 · Merged follow-up PR #476 (<code>bb3fae831</code>, v0.1.168)</h3>
+<p>Merged follow-up PR #476 (commit <code>bb3fae831</code>, workspace version <code>0.1.168</code>) resolved the wrong-machine redial finding recorded during <code>link-calls/DEL-04</code> verification at <code>80a012e8d</code>: a wrong-machine <code>Welcome</code> now stops the link driver with no redial, and the fault persists across a discovery flap. Verified by Sol on commits 1–2 and independently reviewed by Neon across all 3 commits; <code>DEL-04</code>'s original acceptance at <code>80a012e8d</code> remains intact.</p>
+
+<h2 id="batch-3-updates">Batch M0.3 truth, contradiction, and dependency updates (28 November 2026)</h2>
+
+<h3 id="sessions-D79">sessions/D79 · Drop fake idempotency and <code>provider_operations</code>; design Mac session tables from first principles</h3>
+<p>On 27 November 2026, the owner ruled to drop fake idempotency and the <code>provider_operations</code> logbook and design the Mac session tables from first principles instead of preserving legacy operation-tracking scaffolding.</p>
+
+<h3 id="sessions-D80">sessions/D80 · Delegate schema (Review 8 <code>choose-d8</code>, 19 November 2026)</h3>
+<p>In Review 8 (<code>choose-d8</code>, 19 November 2026), the owner explicitly selected Option A (one common <code>delegate_relations</code> table for every harness) and asked an open follow-up question on whether extra delegate metadata warrants a dedicated delegates table plus a 1-to-many mapping table. Later Central-only session and delegate rulings (<code>sessions/D5</code>, <code>sessions/D76</code>) supersede Mac-side delegate placement while keeping the Central delegate schema refinement open.</p>
+
+<h3 id="sessions-D81">sessions/D81 · Working folders and scratch folders cardinality (27 November 2026)</h3>
+<p>Open owner choice from 27 November 2026: whether each session supports one or more working folders and scratch folders, and how that cardinality is modeled in the session tables.</p>
+
+<h3 id="sessions-D82">sessions/D82 · Non-strict global Claude loading and per-session credential limit with mandatory hole research (24 November 2026)</h3>
+<p>In Review 20 (24 November 2026), the owner made two distinct rulings: (a) for <code>D2</code>, selected non-strict loading while removing the production Router from global Claude settings, noting Router-started sessions are already known from ACP, Codex app-server, or Claude Code SDK; (b) for <code>D3</code>, accepted the stated per-session tool credential limit for now while mandating research into its security holes (citing t3-code and Orca patterns).</p>
+
+<h3 id="harness-D86">harness-contract/D86 · Structure before expedience (27 November 2026)</h3>
+<p>On 27 November 2026, the owner ruled for structure over expedience: do not add an extra crate merely to keep a test fixture compiling. PR #471 stays closed and the session controller moves cleanly out of the Host.</p>
+
+<h3 id="harness-D87">harness-contract/D87 · Antigravity on ACP with Neon and working steer, distinct from 1.5.18 probe findings (27 November 2026)</h3>
+<p>On 27 November 2026, extending <code>harness-contract/D83</code>, the owner required that Antigravity work on ACP with its Neon model and working steer. That requirement stays distinct from earlier 1.5.18 Hydrogen Low probe observations, where the Router-specific steer RPC returned <code>-32601</code> method-not-found, HTTP MCP transport capability was unadvertised in that hello (triggering the pinned Router's HTTP injection gate) while stdio MCP injection was observed, and session load reset the model.</p>
+
+<h3 id="harness-D88">harness-contract/D88 · Structured busy-steer refusal and <code>11c</code> summary follow-up (20 November 2026)</h3>
+<p>On 20 November 2026 (Review 9, <code>11a-session-control</code>), the owner ruled that a busy-steer refusal returns structured session state and valid transitions, and that summary and differences (<code>11c</code>) is tracked as a follow-up deliverable.</p>
+
+<h2 id="nov-28-architectural-updates">28 November architectural rulings (MCP split, sessions, approvals, multi-workspace, board tools, schedules, staging)</h2>
+
+<h3 id="mac-cutover-D35">mac-cutover/D35 · Three isolated stateless MCP endpoints and thin domain port crates (Review <code>84ee4b49</code>, Option 3B)</h3>
+<p>On 28 November 2026 (Review <code>84ee4b49</code>, Option 3B), the owner pulled the three-endpoint MCP split and thin domain port extraction into Milestone 1 (<code>mac-cutover/DEL-14</code>): one Router process serves three isolated stateless MCP endpoints (<code>/mcp/session</code>, <code>/mcp/coordination</code>, and <code>/mcp/workspace</code> per 13 Nov <code>R17</code>, <code>ServiceManifest</code> v4; legacy <code>/mcp</code> returns 404), while <code>agent-collaboration</code> stays one unified CLI routing each command group to its owning endpoint. Extracts <code>central-tool-port</code> (with shared refusal/status leaf enums for an acyclic crate graph), <code>switchboard-coordination-ports</code>, and <code>switchboard-workspace-ports</code>, detaches <code>switchboard-message-system</code> and <code>REAL_TEST_DEV</code> from the <code>collaboration-protocol</code> umbrella, tightens <code>request_status</code> on <code>/mcp/workspace</code> to require <code>workspaceId</code>, and updates all 8 host, client, provider, and inventory seams.</p>
+
+<h3 id="sessions-D83">sessions/D83 · Unified <code>actor_identities</code> table and <code>actor_machine_sessions</code> with required <code>workspace_id</code></h3>
+<p>On 28 November 2026, the owner approved consolidating onto one unified <code>actor_identities</code> table: retire duplicate legacy <code>access_actor_identities</code> (<code>0001</code>) via forward migration <code>0016</code> (never editing <code>0011</code> in place) and rename <code>actor_sessions</code> to <code>actor_machine_sessions</code> carrying <code>workspace_id TEXT NOT NULL REFERENCES directory_workspaces(workspace_id)</code>.</p>
+
+<h3 id="sessions-D84">sessions/D84 · Multi-workspace machines, explicit <code>workspace_id</code> on register, and client <code>default_workspace_id</code> helper</h3>
+<p>On 28 November 2026, the owner locked the machine-workspace binding model: machines keep 1+ workspace allowances (<code>login_machine_allowances</code>), and Central's session registration RPC always requires an explicit <code>workspace_id</code> validated against active <code>login_machine_allowances</code> and active <code>directory_workspaces</code>. <code>login_machines.default_workspace_id</code> (nullable) is stored in Central as a client/UI helper preference (surfaced on bind/Welcome: client/UI auto-selects when a machine has 1 active workspace, uses saved <code>default_workspace_id</code> when a machine has 2+ active workspaces or prompts to choose and save a default), and is atomically cleared to <code>NULL</code> on single-workspace withdrawal (<code>AllowanceEvent::WorkspaceWithdrawn</code>), <code>EnrollmentEnded</code>, or <code>DirectoryChange::Archive</code>. On missing or disallowed workspace, Central returns a typed actionable refusal (<code>WorkspaceRequired</code>, <code>WorkspaceNotAllowed</code>, or <code>WorkspaceCollaborationRequired</code>) so the agent or UI can prompt the user to pick or approve/set a default.</p>
+
+<h3 id="sessions-D85">sessions/D85 · Allowance withdrawal behavior for active sessions</h3>
+<p>On 28 November 2026, the owner approved live allowance-withdrawal enforcement: if a machine's allowance for Workspace W is withdrawn while a session bound to W is active, the session keeps functioning locally, but Central immediately refuses all workspace access and all communication with anything in W and blocks spawning new delegates into W.</p>
+
+<h3 id="sessions-D86">sessions/D86 · Delegate workspace inheritance and bilateral override guard</h3>
+<p>On 28 November 2026, the owner approved the delegate workspace rule: harness subagents always inherit their parent's <code>workspace_id</code>, while Router-managed delegates (<code>actor_delegates</code>) inherit <code>parent.workspace_id</code> by default and allow a parent override to <code>W2</code> only if the target machine holds an active allowance for <code>W2</code> and <code>parent.workspace_id &harr; W2</code> has an active bilateral <code>workspace_collaborations</code> approval.</p>
+
+<h3 id="approvals-D36">approvals/D36 · Runtime <code>approval_requests</code> workspace and machine provenance</h3>
+<p>On 28 November 2026, the owner approved full workspace and machine provenance on runtime action approvals: <code>approval_requests</code> carries <code>workspace_id TEXT NOT NULL</code>, <code>origin_kind</code> (<code>machine_session | switchboard_bot</code>), and <code>machine_id</code> (required for <code>machine_session</code> and nullable for <code>switchboard_bot</code>).</p>
+
+<h3 id="approvals-D37">approvals/D37 · Separation of runtime approvals from governance approvals</h3>
+<p>On 28 November 2026, the owner ruled that runtime <code>approval_requests</code> stay cleanly separate from governance approvals (<code>workspace_collaborations</code> and <code>external_bot_workspace_grants</code>), which use their own <code>state-machine-core</code> governance tables approved by <code>Caller::Person</code>.</p>
+
+<h3 id="approvals-D38">approvals/D38 · <code>RecordOwnerDecision</code> one-tap approval for <code>decisionOwner</code> work logs</h3>
+<p>On 28 November 2026, the owner approved adding <code>RecordOwnerDecision</code> one-tap approval support so an agent session can propose a <code>decisionOwner</code> work-log entry that Central commits atomically upon <code>Caller::Person</code> approval.</p>
+
+<h3 id="workspace-collaboration-D1">workspace-collaboration/D1 · Bilateral workspace collaboration and three-checkpoint live enforcement</h3>
+<p>On 28 November 2026, the owner approved bilateral workspace collaboration (<code>workspace_collaborations</code> using <code>state-machine-core</code>: <code>Proposed &rarr; Active &rarr; Revoked</code>): both workspaces must approve; scoped default covers cross-workspace DMs and shared/invited threads while keeping internal projects and work logs private unless invited; <code>CentralObject</code> maintains an O(1) <code>workspace_shared_threads</code> discovery index and enforces live allowance plus live bilateral collaboration at all three checkpoints (<code>direct_send_requests</code> enqueue, <code>workspace_drain</code> notice fanout, and <code>mail_delivery_authority</code> delivery).</p>
+
+<h3 id="workspace-collaboration-D2">workspace-collaboration/D2 · Separated four-subtype <code>actor_identities</code> model</h3>
+<p>On 28 November 2026, the owner approved the separated four-subtype <code>actor_identities</code> model: <code>actor_persons</code> (<code>person_id</code>), <code>actor_machine_sessions</code> (<code>machine_id</code>, <code>workspace_id NOT NULL</code>), <code>actor_switchboard_bots</code> (Pi durable harness / OSS harness, <code>bot_id</code>, <code>workspace_id NOT NULL</code> — strictly one home workspace, internal bot sessions, obeying the same workspace boundary and bilateral <code>W &harr; W2</code> rule as <code>actor_machine_sessions</code>), and <code>actor_external_bots</code> (separate webhook/connector adapter system such as <code>grokbot</code>, <code>external_bot_id</code>, no home workspace, explicit <code>external_bot_workspace_grants</code>, webhook plumbing kept strictly outside Central's pure <code>workspace-rules</code>).</p>
+
+<h3 id="board-tools-D2">board-tools/D2 · Option 2A inbox scopes on <code>/mcp/workspace</code> and M2 remaining board write tools</h3>
+<p>On 28 November 2026, the owner approved Option 2A for <code>board-tools/DEL-04</code> (<code>inbox_fetch</code> and <code>inbox_acknowledge</code> on Central's tested <code>Workspace + Thread</code> scopes mounted on <code>/mcp/workspace</code>) and added M2 deliverable <code>board-tools/DEL-05</code> wiring the remaining Central board write operations (<code>area_*</code>, <code>project_*</code>, <code>deliverable_*</code>, <code>issue_*</code>, <code>role_*</code>, <code>dependency_*</code>, <code>backlog_*</code>, <code>reference_*</code>) over <code>/mcp/workspace</code> and <code>switchboard-workspace-ports</code>.</p>
+
+<h3 id="schedules-and-runs-D1">schedules-and-runs/D1 · Schedules mount strictly on <code>/mcp/coordination</code> behind <code>switchboard-coordination-ports</code></h3>
+<p>On 28 November 2026, the owner approved that <code>schedules-and-runs/DEL-01</code> and <code>DEL-02</code> mount strictly on <code>/mcp/coordination</code> and depend only on <code>switchboard-coordination-ports</code>, keeping <code>agent-automation</code> isolated behind a thin port.</p>
+
+<h3 id="staging-D14">staging/D14 · Reconciled C8 and <code>a03</code> Cloudflare staging ruling</h3>
+<p>On 28 November 2026, the owner reconciled C8 and <code>a03</code> staging: Central stays <code>workers_dev: false</code> behind <code>CENTRAL_LINK</code> and private <code>SignInJwks</code> (keeping <code>staging/D7</code> intact); on <code>a03</code> (<code>zones: 0</code>), Sign-in ONLY uses <code>*.workers.dev</code> while its one existing D1 database stays untouched.</p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,2402 @@
+[
+{
+"dir": "../out/alone/reconnect/cap/ALONE-DG-bbr/run0",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+9.2470703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 674132,
+"bytes_after": 560152,
+"bytes_10s": 276953,
+"relay_late_p99_ms": 0.067,
+"relay_late_max_ms": 4.07,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-DG-bbr/run1",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+9.2470703125,
+8.9345703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 679304,
+"bytes_after": 564861,
+"bytes_10s": 279416,
+"relay_late_p99_ms": 0.085,
+"relay_late_max_ms": 5.455,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-DG-bbr/run2",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.9345703125,
+9.3779296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 676618,
+"bytes_after": 562532,
+"bytes_10s": 278184,
+"relay_late_p99_ms": 0.079,
+"relay_late_max_ms": 4.647,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-DG-bbr/run3",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+9.3779296875,
+8.18798828125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 678484,
+"bytes_after": 564355,
+"bytes_10s": 279127,
+"relay_late_p99_ms": 0.103,
+"relay_late_max_ms": 4.863,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-DG-bbr/run4",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.0126953125,
+9.08154296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 675569,
+"bytes_after": 561692,
+"bytes_10s": 277535,
+"relay_late_p99_ms": 0.119,
+"relay_late_max_ms": 20.084,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-S-bbr/run0",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+9.2470703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 473680,
+"bytes_after": 392615,
+"bytes_10s": 193264,
+"relay_late_p99_ms": 0.068,
+"relay_late_max_ms": 6.009,
+"drops": [
+0,
+0,
+13
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 13
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-S-bbr/run1",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+9.2470703125,
+8.9345703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 481605,
+"bytes_after": 399351,
+"bytes_10s": 196978,
+"relay_late_p99_ms": 0.091,
+"relay_late_max_ms": 4.923,
+"drops": [
+0,
+0,
+14
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 14
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-S-bbr/run2",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.9345703125,
+9.3779296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 479417,
+"bytes_after": 397121,
+"bytes_10s": 195469,
+"relay_late_p99_ms": 0.076,
+"relay_late_max_ms": 4.026,
+"drops": [
+0,
+0,
+14
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 14
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-S-bbr/run3",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+9.3779296875,
+8.18798828125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 475168,
+"bytes_after": 393892,
+"bytes_10s": 193648,
+"relay_late_p99_ms": 0.106,
+"relay_late_max_ms": 4.627,
+"drops": [
+0,
+0,
+13
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 13
+},
+{
+"dir": "../out/alone/reconnect/cap/ALONE-S-bbr/run4",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.18798828125,
+8.3056640625
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 478316,
+"bytes_after": 396371,
+"bytes_10s": 195190,
+"relay_late_p99_ms": 0.104,
+"relay_late_max_ms": 12.988,
+"drops": [
+0,
+0,
+12
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 12
+},
+{
+"dir": "../out/alone/reconnect/cap/SCHED+DG-bbr/run0",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+9.2470703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 138.74,
+"1": 241.514,
+"2": 340.795,
+"3": 441.182,
+"4": 542.547,
+"5": 644.9
+},
+"current_ms": {
+"0": 138.74,
+"1": 241.514,
+"2": 340.795,
+"3": 441.182,
+"4": 542.547,
+"5": 644.9
+},
+"f_hist_ms": 2544.87,
+"all_hist_ms": 3688.145,
+"bytes_total": 4402532,
+"bytes_after": 4288526,
+"bytes_10s": 4003544,
+"relay_late_p99_ms": 0.068,
+"relay_late_max_ms": 3.448,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/SCHED+DG-bbr/run1",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+9.2470703125,
+8.9345703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 131.428,
+"1": 234.01,
+"2": 333.438,
+"3": 434.911,
+"4": 534.92,
+"5": 637.122
+},
+"current_ms": {
+"0": 131.428,
+"1": 234.01,
+"2": 333.438,
+"3": 434.911,
+"4": 534.92,
+"5": 637.122
+},
+"f_hist_ms": 2540.042,
+"all_hist_ms": 3672.862,
+"bytes_total": 4395277,
+"bytes_after": 4280815,
+"bytes_10s": 3995325,
+"relay_late_p99_ms": 0.117,
+"relay_late_max_ms": 3.592,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/SCHED+DG-bbr/run2",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.9345703125,
+9.3779296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 127.677,
+"1": 230.837,
+"2": 330.091,
+"3": 430.289,
+"4": 531.967,
+"5": 631.583
+},
+"current_ms": {
+"0": 127.677,
+"1": 230.837,
+"2": 330.091,
+"3": 430.289,
+"4": 531.967,
+"5": 631.583
+},
+"f_hist_ms": 2544.067,
+"all_hist_ms": 3670.429,
+"bytes_total": 4392596,
+"bytes_after": 4278210,
+"bytes_10s": 3993990,
+"relay_late_p99_ms": 0.082,
+"relay_late_max_ms": 4.135,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/SCHED+DG-bbr/run3",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+8.8671875,
+8.18798828125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 128.691,
+"1": 231.841,
+"2": 331.306,
+"3": 431.245,
+"4": 533.078,
+"5": 635.485
+},
+"current_ms": {
+"0": 128.691,
+"1": 231.841,
+"2": 331.306,
+"3": 431.245,
+"4": 533.078,
+"5": 635.485
+},
+"f_hist_ms": 2536.531,
+"all_hist_ms": 3670.62,
+"bytes_total": 4393759,
+"bytes_after": 4279671,
+"bytes_10s": 3995351,
+"relay_late_p99_ms": 0.109,
+"relay_late_max_ms": 8.216,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/cap/SCHED+DG-bbr/run4",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "cap",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.0126953125,
+9.08154296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 128.058,
+"1": 230.881,
+"2": 330.288,
+"3": 430.555,
+"4": 531.933,
+"5": 634.416
+},
+"current_ms": {
+"0": 128.058,
+"1": 230.881,
+"2": 330.288,
+"3": 430.555,
+"4": 531.933,
+"5": 634.416
+},
+"f_hist_ms": 2534.155,
+"all_hist_ms": 3670.096,
+"bytes_total": 4391899,
+"bytes_after": 4278551,
+"bytes_10s": 3994380,
+"relay_late_p99_ms": 0.108,
+"relay_late_max_ms": 19.935,
+"drops": [
+0,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 15
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-DG-bbr/run0",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+9.2470703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 683441,
+"bytes_after": 567825,
+"bytes_10s": 280620,
+"relay_late_p99_ms": 0.046,
+"relay_late_max_ms": 4.118,
+"drops": [
+111,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 126
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-DG-bbr/run1",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+9.2470703125,
+8.9345703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 685175,
+"bytes_after": 569684,
+"bytes_10s": 281813,
+"relay_late_p99_ms": 0.082,
+"relay_late_max_ms": 5.214,
+"drops": [
+121,
+0,
+16
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 137
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-DG-bbr/run2",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.9345703125,
+9.3779296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 680849,
+"bytes_after": 565663,
+"bytes_10s": 279892,
+"relay_late_p99_ms": 0.065,
+"relay_late_max_ms": 6.786,
+"drops": [
+117,
+0,
+16
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 133
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-DG-bbr/run3",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+9.3779296875,
+8.18798828125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 684297,
+"bytes_after": 568830,
+"bytes_10s": 280893,
+"relay_late_p99_ms": 0.101,
+"relay_late_max_ms": 3.875,
+"drops": [
+122,
+0,
+16
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 138
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-DG-bbr/run4",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.18798828125,
+8.3056640625
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 684025,
+"bytes_after": 568534,
+"bytes_10s": 280202,
+"relay_late_p99_ms": 0.174,
+"relay_late_max_ms": 21.66,
+"drops": [
+127,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 142
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-S-bbr/run0",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+9.2470703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 483239,
+"bytes_after": 400680,
+"bytes_10s": 197742,
+"relay_late_p99_ms": 0.046,
+"relay_late_max_ms": 5.615,
+"drops": [
+98,
+0,
+14
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 112
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-S-bbr/run1",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+9.2470703125,
+8.9345703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 484458,
+"bytes_after": 401724,
+"bytes_10s": 197918,
+"relay_late_p99_ms": 0.077,
+"relay_late_max_ms": 5.04,
+"drops": [
+113,
+0,
+14
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 127
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-S-bbr/run2",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.9345703125,
+9.3779296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 485640,
+"bytes_after": 402369,
+"bytes_10s": 198100,
+"relay_late_p99_ms": 0.072,
+"relay_late_max_ms": 2.993,
+"drops": [
+111,
+0,
+14
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 125
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-S-bbr/run3",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+9.3779296875,
+8.18798828125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 485248,
+"bytes_after": 402255,
+"bytes_10s": 197547,
+"relay_late_p99_ms": 0.137,
+"relay_late_max_ms": 4.293,
+"drops": [
+107,
+0,
+14
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 121
+},
+{
+"dir": "../out/alone/reconnect/good/ALONE-S-bbr/run4",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.18798828125,
+8.3056640625
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 478814,
+"bytes_after": 396918,
+"bytes_10s": 195196,
+"relay_late_p99_ms": 0.154,
+"relay_late_max_ms": 22.972,
+"drops": [
+109,
+0,
+13
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 121
+},
+{
+"dir": "../out/alone/reconnect/good/SCHED+DG-bbr/run0",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+9.2470703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 174.057,
+"1": 301.749,
+"2": 438.687,
+"3": 479.126,
+"4": 523.398,
+"5": 558.79
+},
+"current_ms": {
+"0": 174.057,
+"1": 301.749,
+"2": 438.687,
+"3": 479.126,
+"4": 523.398,
+"5": 558.79
+},
+"f_hist_ms": 1359.51,
+"all_hist_ms": 1359.51,
+"bytes_total": 4403859,
+"bytes_after": 4289452,
+"bytes_10s": 4004911,
+"relay_late_p99_ms": 0.161,
+"relay_late_max_ms": 5.325,
+"drops": [
+129,
+0,
+16
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 145
+},
+{
+"dir": "../out/alone/reconnect/good/SCHED+DG-bbr/run1",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+9.2470703125,
+8.9345703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 90.551,
+"1": 250.919,
+"2": 300.245,
+"3": 350.826,
+"4": 362.73,
+"5": 462.116
+},
+"current_ms": {
+"0": 90.551,
+"1": 250.919,
+"2": 300.245,
+"3": 350.826,
+"4": 362.73,
+"5": 462.116
+},
+"f_hist_ms": 1260.802,
+"all_hist_ms": 1260.802,
+"bytes_total": 4419593,
+"bytes_after": 4304251,
+"bytes_10s": 4016804,
+"relay_late_p99_ms": 0.716,
+"relay_late_max_ms": 3.75,
+"drops": [
+137,
+0,
+16
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 153
+},
+{
+"dir": "../out/alone/reconnect/good/SCHED+DG-bbr/run2",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.9345703125,
+9.3779296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 241.506,
+"1": 399.313,
+"2": 423.728,
+"3": 503.974,
+"4": 561.184,
+"5": 610.898
+},
+"current_ms": {
+"0": 241.506,
+"1": 399.313,
+"2": 423.728,
+"3": 503.974,
+"4": 561.184,
+"5": 610.898
+},
+"f_hist_ms": 1475.466,
+"all_hist_ms": 1475.466,
+"bytes_total": 4413788,
+"bytes_after": 4297974,
+"bytes_10s": 4010669,
+"relay_late_p99_ms": 0.306,
+"relay_late_max_ms": 4.993,
+"drops": [
+147,
+0,
+18
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 164
+},
+{
+"dir": "../out/alone/reconnect/good/SCHED+DG-bbr/run3",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+9.3779296875,
+8.18798828125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 147.581,
+"1": 200.802,
+"2": 258.038,
+"3": 305.222,
+"4": 354.879,
+"5": 365.598
+},
+"current_ms": {
+"0": 147.581,
+"1": 200.802,
+"2": 258.038,
+"3": 305.222,
+"4": 354.879,
+"5": 365.598
+},
+"f_hist_ms": 1055.004,
+"all_hist_ms": 1055.004,
+"bytes_total": 4405575,
+"bytes_after": 4290531,
+"bytes_10s": 4003523,
+"relay_late_p99_ms": 1.054,
+"relay_late_max_ms": 3.718,
+"drops": [
+144,
+0,
+16
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 160
+},
+{
+"dir": "../out/alone/reconnect/good/SCHED+DG-bbr/run4",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "good",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.18798828125,
+8.3056640625
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": 166.986,
+"1": 286.484,
+"2": 389.643,
+"3": 464.28,
+"4": 523.475,
+"5": 600.073
+},
+"current_ms": {
+"0": 166.986,
+"1": 286.484,
+"2": 389.643,
+"3": 464.28,
+"4": 523.475,
+"5": 600.073
+},
+"f_hist_ms": 1392.501,
+"all_hist_ms": 1392.501,
+"bytes_total": 4396025,
+"bytes_after": 4281547,
+"bytes_10s": 3995567,
+"relay_late_p99_ms": 0.298,
+"relay_late_max_ms": 21.607,
+"drops": [
+141,
+0,
+15
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 156
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-DG-bbr/run0",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+9.2470703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 683743,
+"bytes_after": 576653,
+"bytes_10s": 284276,
+"relay_late_p99_ms": 52.068,
+"relay_late_max_ms": 57.999,
+"drops": [
+538,
+0,
+12
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 550
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-DG-bbr/run1",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+9.2470703125,
+8.9345703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 683213,
+"bytes_after": 577359,
+"bytes_10s": 286208,
+"relay_late_p99_ms": 51.186,
+"relay_late_max_ms": 58.143,
+"drops": [
+487,
+0,
+11
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 498
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-DG-bbr/run2",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.859375,
+8.8671875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 687023,
+"bytes_after": 580753,
+"bytes_10s": 287397,
+"relay_late_p99_ms": 51.76,
+"relay_late_max_ms": 57.811,
+"drops": [
+569,
+0,
+12
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 581
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-DG-bbr/run3",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+8.4384765625,
+7.46875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 0.0,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 688664,
+"bytes_after": 582325,
+"bytes_10s": 287188,
+"relay_late_p99_ms": 51.502,
+"relay_late_max_ms": 58.445,
+"drops": [
+600,
+0,
+13
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 613
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-DG-bbr/run4",
+"treat": "ALONE-DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.3056640625,
+11.287109375
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 262.409,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 689207,
+"bytes_after": 581156,
+"bytes_10s": 288139,
+"relay_late_p99_ms": 51.289,
+"relay_late_max_ms": 59.489,
+"drops": [
+603,
+0,
+12
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 614
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-S-bbr/run0",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+9.2470703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 12201.396,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 489769,
+"bytes_after": 411081,
+"bytes_10s": 201311,
+"relay_late_p99_ms": 51.507,
+"relay_late_max_ms": 59.288,
+"drops": [
+475,
+0,
+10
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 484
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-S-bbr/run1",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+9.2470703125,
+8.859375
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 12002.944,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 493241,
+"bytes_after": 414755,
+"bytes_10s": 204463,
+"relay_late_p99_ms": 50.834,
+"relay_late_max_ms": 59.248,
+"drops": [
+461,
+0,
+9
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 469
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-S-bbr/run2",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.9345703125,
+8.8671875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 12433.746,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 490226,
+"bytes_after": 412924,
+"bytes_10s": 203805,
+"relay_late_p99_ms": 50.965,
+"relay_late_max_ms": 58.285,
+"drops": [
+512,
+0,
+9
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 521
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-S-bbr/run3",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+8.8671875,
+8.0126953125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 13945.812,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 496555,
+"bytes_after": 419665,
+"bytes_10s": 205534,
+"relay_late_p99_ms": 51.188,
+"relay_late_max_ms": 57.145,
+"drops": [
+579,
+0,
+12
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 591
+},
+{
+"dir": "../out/alone/reconnect/phone/ALONE-S-bbr/run4",
+"treat": "ALONE-S",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+7.46875,
+13.2353515625
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": false,
+"resets": [],
+"f_stall_ms": 13427.257,
+"f_never": 0,
+"catch_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"current_ms": {
+"0": null,
+"1": null,
+"2": null,
+"3": null,
+"4": null,
+"5": null
+},
+"f_hist_ms": null,
+"all_hist_ms": null,
+"bytes_total": 493869,
+"bytes_after": 415116,
+"bytes_10s": 204405,
+"relay_late_p99_ms": 51.088,
+"relay_late_max_ms": 58.514,
+"drops": [
+545,
+0,
+11
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 555
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-bbr/run0",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+8.82666015625
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 3965.686,
+"f_never": 0,
+"catch_ms": {
+"0": 959.447,
+"1": 1288.416,
+"2": 1899.76,
+"3": 2423.322,
+"4": 3143.8,
+"5": 3768.026
+},
+"current_ms": {
+"0": 959.447,
+"1": 1288.416,
+"2": 2197.549,
+"3": 2455.751,
+"4": 3143.8,
+"5": 3768.026
+},
+"f_hist_ms": 17807.236,
+"all_hist_ms": 23088.655,
+"bytes_total": 4584078,
+"bytes_after": 4477437,
+"bytes_10s": 2110732,
+"relay_late_p99_ms": 54.822,
+"relay_late_max_ms": 59.334,
+"drops": [
+700,
+23,
+14
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 737
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-bbr/run1",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+8.82666015625,
+8.47021484375
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 4127.007,
+"f_never": 0,
+"catch_ms": {
+"0": 869.442,
+"1": 1457.442,
+"2": 1846.479,
+"3": 2513.477,
+"4": 3068.846,
+"5": 3781.601
+},
+"current_ms": {
+"0": 869.442,
+"1": 1517.327,
+"2": 1846.479,
+"3": 2987.051,
+"4": 3068.846,
+"5": 3781.601
+},
+"f_hist_ms": 21102.305,
+"all_hist_ms": 24012.315,
+"bytes_total": 4649810,
+"bytes_after": 4543305,
+"bytes_10s": 1976195,
+"relay_late_p99_ms": 54.178,
+"relay_late_max_ms": 58.863,
+"drops": [
+657,
+33,
+12
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 702
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-bbr/run2",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+8.47021484375,
+8.4384765625
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 4048.239,
+"f_never": 0,
+"catch_ms": {
+"0": 740.855,
+"1": 1466.875,
+"2": 2047.939,
+"3": 2876.647,
+"4": 3554.381,
+"5": 4724.935
+},
+"current_ms": {
+"0": 740.855,
+"1": 1466.875,
+"2": 2087.552,
+"3": 3017.399,
+"4": 3554.381,
+"5": 4724.935
+},
+"f_hist_ms": 19374.705,
+"all_hist_ms": 23742.629,
+"bytes_total": 4673186,
+"bytes_after": 4566159,
+"bytes_10s": 1985709,
+"relay_late_p99_ms": 54.668,
+"relay_late_max_ms": 59.337,
+"drops": [
+688,
+34,
+14
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 736
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-bbr/run3",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+8.18798828125,
+9.08154296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 3890.028,
+"f_never": 0,
+"catch_ms": {
+"0": 886.085,
+"1": 1524.825,
+"2": 2222.572,
+"3": 2617.57,
+"4": 3310.193,
+"5": 3938.194
+},
+"current_ms": {
+"0": 886.085,
+"1": 2040.855,
+"2": 2613.599,
+"3": 2617.57,
+"4": 3310.193,
+"5": 3938.194
+},
+"f_hist_ms": 20136.237,
+"all_hist_ms": 25034.44,
+"bytes_total": 4570816,
+"bytes_after": 4464394,
+"bytes_10s": 1750205,
+"relay_late_p99_ms": 54.43,
+"relay_late_max_ms": 59.367,
+"drops": [
+724,
+14,
+13
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 751
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-bbr/run4",
+"treat": "SCHED+DG",
+"cc": "bbr",
+"link": "phone",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.3056640625,
+10.783203125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 3924.401,
+"f_never": 0,
+"catch_ms": {
+"0": 1195.043,
+"1": 1778.165,
+"2": 2192.431,
+"3": 3649.86,
+"4": 4233.3,
+"5": 5349.319
+},
+"current_ms": {
+"0": 1195.043,
+"1": 1778.165,
+"2": 2963.799,
+"3": 3649.86,
+"4": 4233.3,
+"5": 5349.319
+},
+"f_hist_ms": 20548.917,
+"all_hist_ms": 24773.002,
+"bytes_total": 4712165,
+"bytes_after": 4604136,
+"bytes_10s": 1896611,
+"relay_late_p99_ms": 54.414,
+"relay_late_max_ms": 59.645,
+"drops": [
+769,
+63,
+10
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 840
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-cubic/run0",
+"treat": "SCHED+DG",
+"cc": "cubic",
+"link": "phone",
+"scen": "reconnect",
+"rep": 0,
+"load": [
+10.990234375,
+8.9345703125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 7560.408,
+"f_never": 0,
+"catch_ms": {
+"0": 6984.591,
+"1": 8434.797,
+"2": 9610.566,
+"3": 10622.569,
+"4": 12372.495,
+"5": 15688.832
+},
+"current_ms": {
+"0": 6984.591,
+"1": 8434.797,
+"2": 9610.566,
+"3": 10622.569,
+"4": 12372.495,
+"5": 15688.832
+},
+"f_hist_ms": 33615.442,
+"all_hist_ms": 50476.35,
+"bytes_total": 4182407,
+"bytes_after": 4114116,
+"bytes_10s": 567008,
+"relay_late_p99_ms": 48.225,
+"relay_late_max_ms": 54.824,
+"drops": [
+160,
+0,
+9
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 169
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-cubic/run1",
+"treat": "SCHED+DG",
+"cc": "cubic",
+"link": "phone",
+"scen": "reconnect",
+"rep": 1,
+"load": [
+8.9345703125,
+8.0126953125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 7550.184,
+"f_never": 0,
+"catch_ms": {
+"0": 9413.026,
+"1": 12385.206,
+"2": 14438.819,
+"3": 15168.929,
+"4": 15674.617,
+"5": 16225.823
+},
+"current_ms": {
+"0": 9413.026,
+"1": 12385.211,
+"2": 14438.819,
+"3": 15168.929,
+"4": 15674.617,
+"5": 16225.823
+},
+"f_hist_ms": 36490.669,
+"all_hist_ms": 52847.554,
+"bytes_total": 4184483,
+"bytes_after": 4106426,
+"bytes_10s": 324269,
+"relay_late_p99_ms": 49.805,
+"relay_late_max_ms": 58.952,
+"drops": [
+163,
+0,
+13
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 176
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-cubic/run2",
+"treat": "SCHED+DG",
+"cc": "cubic",
+"link": "phone",
+"scen": "reconnect",
+"rep": 2,
+"load": [
+9.3779296875,
+9.08154296875
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 7976.036,
+"f_never": 0,
+"catch_ms": {
+"0": 2009.014,
+"1": 2797.007,
+"2": 4167.815,
+"3": 7080.798,
+"4": 8950.142,
+"5": 13992.059
+},
+"current_ms": {
+"0": 2009.014,
+"1": 2797.007,
+"2": 4167.815,
+"3": 7148.908,
+"4": 8950.142,
+"5": 13992.059
+},
+"f_hist_ms": 38064.515,
+"all_hist_ms": 56339.096,
+"bytes_total": 4175262,
+"bytes_after": 4108088,
+"bytes_10s": 764167,
+"relay_late_p99_ms": 46.407,
+"relay_late_max_ms": 53.703,
+"drops": [
+169,
+0,
+6
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 175
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-cubic/run3",
+"treat": "SCHED+DG",
+"cc": "cubic",
+"link": "phone",
+"scen": "reconnect",
+"rep": 3,
+"load": [
+8.18798828125,
+9.251953125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 7632.407,
+"f_never": 0,
+"catch_ms": {
+"0": 6991.982,
+"1": 8495.27,
+"2": 11518.665,
+"3": 19133.115,
+"4": 21989.585,
+"5": 24939.102
+},
+"current_ms": {
+"0": 6991.982,
+"1": 8495.284,
+"2": 11518.667,
+"3": 19180.261,
+"4": 21989.585,
+"5": 24939.102
+},
+"f_hist_ms": 50351.471,
+"all_hist_ms": 76904.826,
+"bytes_total": 4214780,
+"bytes_after": 4131947,
+"bytes_10s": 468900,
+"relay_late_p99_ms": 48.106,
+"relay_late_max_ms": 56.642,
+"drops": [
+165,
+0,
+10
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 175
+},
+{
+"dir": "../out/alone/reconnect/phone/SCHED+DG-cubic/run4",
+"treat": "SCHED+DG",
+"cc": "cubic",
+"link": "phone",
+"scen": "reconnect",
+"rep": 4,
+"load": [
+8.3056640625,
+8.2578125
+],
+"all_ok": true,
+"timed_out": false,
+"exactly_once": true,
+"resets": [],
+"f_stall_ms": 7569.486,
+"f_never": 0,
+"catch_ms": {
+"0": 12160.179,
+"1": 14233.078,
+"2": 16196.787,
+"3": 17366.978,
+"4": 18896.608,
+"5": 21556.378
+},
+"current_ms": {
+"0": 12160.179,
+"1": 14233.078,
+"2": 16196.787,
+"3": 17366.978,
+"4": 18896.608,
+"5": 21556.378
+},
+"f_hist_ms": 42339.955,
+"all_hist_ms": 70212.314,
+"bytes_total": 4200476,
+"bytes_after": 4128854,
+"bytes_10s": 263969,
+"relay_late_p99_ms": 47.033,
+"relay_late_max_ms": 56.538,
+"drops": [
+181,
+0,
+10
+],
+"tr_minus_first_s": 9.0,
+"sender_lost_pkts": 190
+}
+]

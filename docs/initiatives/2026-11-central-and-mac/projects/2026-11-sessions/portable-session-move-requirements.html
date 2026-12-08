@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Requirements · Portable Session Move (DEL-21 · D111 + D114)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Sessions in central</a> &rsaquo; <strong>Requirements (DEL-21)</strong></p>
+    <h1>Requirements — Portable Session Move (<code>DEL-21</code> · <code>D111</code> + <code>D114</code> Option B)</h1>
+    <p class="lead">Keep an agent session&rsquo;s Central identity, wakes, schedules, threads, and approval chain alive when moving it from one machine to another &mdash; both for dead-VM/wiped-Keychain recovery (<strong>Option A</strong>) and via live-session <strong>move primitives</strong> between two healthy machines (<strong>Option B</strong>).</p>
+
+    <ex-callout tone="note" title="Four-document set for DEL-21">
+      <p><strong>Requirements</strong> (this page) &middot; <a href="portable-session-move-spec.html">Specification (<code>R51</code>&ndash;<code>R56</code>)</a> &middot; <a href="portable-session-move-program.html">Program design (<code>M2</code>&ndash;<code>M6</code>, <code>D87</code>&ndash;<code>D89</code>)</a> &middot; <a href="portable-session-move-verification.html#del-21">Verification design (<code>V17</code>&ndash;<code>V20</code>)</a> &middot; <a href="overview.html">Sessions overview</a>.</p>
+    </ex-callout>
+
+    <h2 id="need">1. Owner Need</h2>
+    <p data-design-record="U16"></p>
+
+    <h2 id="scenarios">2. Two Real-World Move Scenarios</h2>
+    <ex-mermaid id="del21-scenarios" data-width="canvas" label="Option A (dead machine recovery) vs Option B (healthy machine live handoff)"><script type="text/plain">
+flowchart LR
+  subgraph OptA["Option A · Owner Recovery (Dead VM / Wiped Keychain)"]
+    DeadA["Mac A offline / wiped<br/>(session Active or Detached)"]
+    Owner["Owner signs in + fresh 900s 2FA<br/>codex-router central session authorize-reattach"]
+    ClaimA["Mac B claims authorization_id<br/>via ReattachSessionRpc"]
+    DeadA -.-> Owner --> ClaimA
+  end
+
+  subgraph OptB["Option B · Live Move Primitives (Healthy Mac A &rarr; Mac B)"]
+    LiveA["Healthy Mac A proves live SessionSecret<br/>via AuthorizeLiveSessionMoveRpc"]
+    ClaimB["Healthy Mac B claims authorization_id<br/>via ReattachSessionRpc + SignalSessionReadyRpc"]
+    RetireA["Mac A verifies Central retirement<br/>then cleans up locally (never EndFleetSession)"]
+    LiveA --> ClaimB --> RetireA
+  end
+</script></ex-mermaid>
+
+    <h2 id="invariants">3. Non-Negotiable Owner Invariants (<code>D111</code> &amp; <code>D114</code>)</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Invariant</th>
+            <th scope="col">What it guarantees</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Same workspace</strong></td>
+            <td><code>workspace_id</code> never changes on move; the target machine MUST hold an active workspace allowance for that exact workspace.</td>
+          </tr>
+          <tr>
+            <td><strong>Same user / owner</strong></td>
+            <td><code>owner_person_id</code> never changes on move and stays strictly distinct from Option A&rsquo;s recovery authorizer; destination machine ownership must match the session&rsquo;s owner on BOTH Option A and Option B (exact mapping from device enrollment to owner is open for owner choice in <a href="portable-session-move-program.html#D87"><code>D87</code></a>).</td>
+          </tr>
+          <tr>
+            <td><strong>Preserved Central identity</strong></td>
+            <td><code>central_session_id</code>, board roles, queued DMs, active S4a wakes, S4b own-thread schedules, and parent approval destinations move seamlessly with zero re-registration.</td>
+          </tr>
+          <tr>
+            <td><strong>Immediate cryptographic fence</strong></td>
+            <td>Central rotates <code>secret_hash</code> and increments <code>attachment_generation</code> atomically on claim; Mac A&rsquo;s old secret is useless immediately even if Mac A crashes or skips local cleanup.</td>
+          </tr>
+          <tr>
+            <td><strong>Zero secrets outside <code>credentials.sqlite</code></strong></td>
+            <td>Fresh <code>SessionSecret</code> is sealed via <code>SessionSecretSealer</code> strictly into <code>chmod 0600 credentials.sqlite</code> &mdash; never written to <code>provider-operations.sqlite</code>, CLI stdout, or operator socket logs.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="boundaries">4. What Is Already Built vs Scope of <code>DEL-21</code></h2>
+    <ul>
+      <li><strong>Already merged on <code>main</code> (<code>6766fecb1</code>, PR <code>#521</code>):</strong> Central migration <code>0027</code> (<code>current_machine_id</code>, <code>current_enrollment_id</code>, <code>current_agent_session_id</code>, <code>attachment_generation</code>, <code>actor_session_address_claims</code>, <code>actor_session_reattachment_authorizations</code>), Central Option A <code>AuthorizeSessionReattachmentRpc</code> + <code>ReattachSessionRpc</code> + <code>MovedSessionBacklog</code>, and <code>CredentialsStore::upsert_authorized_session_credential</code>.</li>
+      <li><strong>In scope for <code>DEL-21</code> (M2 follow-up, separate from <code>D113</code> cutover gates <code>DEL-01/16/03</code>):</strong> Immutable <code>owner_person_id</code> enforcement (pending owner confirmation on <code>D87</code>), Central Option B <code>AuthorizeLiveSessionMoveRpc</code> + <code>actor_session_live_move_authorizations</code>, Mac B generation-scoped adoption (<code>credentials.sqlite</code> + <code>provider-operations.sqlite</code> + active Hop 1 MCP custody), Mac A live move &amp; generation-pinned local retirement, Owner <code>authorize-reattach</code> CLI, and closed Host Unix operator socket move primitives.</li>
+      <li><strong>Brief handoff interval (plain language):</strong> Once Mac B claims <code>ReattachSessionRpc</code>, Central immediately fences Mac A while Mac B saves the replacement credential, confirms via <code>VerifyAttachmentCurrentRpc</code> that its new generation is still current, activates its local Hop 1 MCP token, and <em>then</em> emits <code>SignalSessionReadyRpc</code> on the same connection. Queued mail, S4a wakes, and parent approval notices stay durable and are immediately redriven once B signals ready; S4b schedule runs preserve settled <code>s4b_run_machine</code> retry/miss policy (firing on the next scheduled <code>RetryDue</code> mark if retries remain, or recording <code>Missed</code> if on the last allowed attempt, with future fires targeting Mac B cleanly).</li>
+      <li><strong>Out of scope:</strong> Transferring a session between different users or different workspaces (explicitly prohibited by <code>D114</code>), copying harness transcript files across machines (orthogonal to Central identity custody; harness resume uses local transcript/checkpoint state), and browser UI orchestration (separate Switchboard UI work).</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

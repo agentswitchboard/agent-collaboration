@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Link and Mac core: audit and overview</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content">
+    <nav slot="pages" aria-label="Pages">
+      <a href="index.html">Audit and overview</a>
+      <a href="requirements.html">Requirements</a>
+      <a href="specification.html">Specification</a>
+      <a href="program-design.html">Program Design</a>
+      <a href="verification-design.html">Verification Design</a>
+    </nav>
+  </ex-nav>
+  <ex-document id="content">
+    <h1>Link and Mac core: audit and overview</h1>
+    <p>Design set for the link between a Mac and central, and the small core database a Mac keeps. Started 19 November 2026. This page says what exists today, what has to be fixed, and which of the four documents are written.</p>
+
+    <ex-callout title="Where this set stands" tone="risk">
+      <p><a href="requirements.html">Requirements</a> and <a href="specification.html">Specification</a> are drafted and are with Sol for review. The Program Design and the Verification Design are not written: they wait on a source-backed model of the code on the two link branches, which a Sol researcher is building. Nothing in this set is accepted yet.</p>
+    </ex-callout>
+
+    <h2 id="why">Why this set exists</h2>
+    <p>The link was built from a seam note with no requirements, specification or program design. The result was a ninth Mac database added beside eight old ones, tables without prefixes, and an inbox that saves a message and never hands it to the agent. You made the link one deliverable on 17 November ("pr3 is both 4a and 4b"); this set is its missing design.</p>
+
+    <h2 id="exists">What exists today</h2>
+    <ex-mermaid id="today-flow" label="A message today, on the two link branches"><script type="text/plain">
+flowchart LR
+  a[Agent on Mac A sends] --> ob[Outbox on Mac A: WORKS on the Mac branch, tests pass]
+  ob --> c[Central stores and pushes: WORKS on the central branch, tests pass]
+  c --> ib[Inbox on Mac B: saves and acks, WORKS on the Mac branch]
+  ib --> gap[Hand-over to the agent: MISSING on both branches]
+  gap --> b[Agent on Mac B]
+  class ob,c,ib slot6
+  class gap slot5
+</script></ex-mermaid>
+    <ex-markdown id="exists-table" label="What exists and how well it is proven"><script type="text/markdown">
+| Piece | Where | State | Proof today |
+| --- | --- | --- | --- |
+| Central side of the link: admission, renewal, batch, push, ack, reconnect replay | Central link branch (#300) | Built | Behaviour tests on both hosts exist; not run for this page |
+| Message 15-minute cancel, sender outcome, status read, notice expiry | #300 | Built | Same |
+| Mac outbox with minute flush and 15-minute end | Mac link branch (#307) | Built | Builder reports 1,191 passed, 0 failed at `a6b20f44b` |
+| Mac inbox: save, ack, drop repeats, replay acks on reconnect | #307 | Built | Same run |
+| One machine id in the Router database | #307 | Built for new code | Same run |
+| Hand-over from inbox to the agent | neither | Missing | none |
+| Old ids (`serviceId`, peer id, three JSON files) removed | neither | Not done; 926 files still mention the old id | none |
+| Table prefixes on the Mac core database | #307 | Missing: `outbox_items`, `inbox_messages`, `machine_identity` | none |
+| The two branches agreeing with each other | both | They conflict: a merge conflict in the link state, and central's newer delivery frame is not persisted by the Mac side | Builder's report |
+</script></ex-markdown>
+
+    <h2 id="fix">What needs fixing, and what "fully fixed" means</h2>
+    <ex-markdown id="fix-table" label="Fix list"><script type="text/markdown">
+| Problem | Fully fixed means |
+| --- | --- |
+| A delivered message never reaches the agent | A session on Mac B sees each message exactly once, in per-minute batches, across a Router restart |
+| Two branches built apart | One line of history: central half on top of the rip-out, the Mac half on top of that |
+| The Mac core database was added beside old storage | It is added after the old storage is deleted; the Mac holds four database files |
+| Tables have no prefix | Every core table name starts with its concern |
+| Three ids and three identity files for one Mac | One machine id, in the database; no identity file read or written |
+| The inbox note says another store "owns history" | The core database is the only home of a delivered message until hand-over; that other store is deleted in stage 4 |
+| No end-to-end proof | A message crosses two real Macs through staging central, with the failure cases in Requirements shown |
+</script></ex-markdown>
+
+    <h2 id="decisions">Decisions that shape this set</h2>
+    <ex-markdown id="decision-table" label="Decisions"><script type="text/markdown">
+| Decision | Whose | Source |
+| --- | --- | --- |
+| The link is one deliverable, both directions | Owner | Record 342 |
+| One machine id; machine plus session addresses a session | Owner | Record 378, 384, 385 |
+| Outbox for messages and posts on the minute mark; everything else at once | Owner | Record 197, 203 |
+| 15 minutes ends a send, and the sender is told | Owner | Record 358, 364, 376 |
+| Every valid message goes to the recipient Router's inbox | Owner | Record 297 |
+| Core database separate from the provider database | Owner | Record 210 |
+| Delete the old Mac storage first | Owner | 19 Nov chat |
+| Build order: rip-out, central half, crate split, then the Mac half after stage 4's deletions | Lead | Plan page |
+| Reuse the Mac branch's outbox, inbox and identity code where the design keeps their behaviour | Lead | This page; the Program Design will say which parts |
+</script></ex-markdown>
+
+    <h2 id="open">Open</h2>
+    <ul>
+      <li>Contract 1 with the Sign-in Lead: the admission and renewal shapes (Requirements U13).</li>
+      <li>How long a message waits for a session that is not running (Specification, design items). The Lead assumes "until it next runs", as today.</li>
+      <li>Sender identity inside a request stays the Router's claim until session tokens exist; you parked those.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

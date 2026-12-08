@@ -1,0 +1,3443 @@
+[
+ {
+  "run": "control-120s-083308",
+  "mode": "control",
+  "outageMs": 120000,
+  "load": "start { 4.04 4.75 7.58 } 08:33:08 | end { 10.22 7.20 8.12 } 08:35:41",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+124012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 497
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 2668,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 6100,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 54,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "control-120s-083815",
+  "mode": "control",
+  "outageMs": 120000,
+  "load": "start { 22.43 14.39 10.93 } 08:38:15 | end { 32.23 22.35 14.81 } 08:40:49",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+124014 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 505
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 2683,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 6100,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 54,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-120s-083541",
+  "mode": "shown",
+  "outageMs": 120000,
+  "load": "start { 10.22 7.20 8.12 } 08:35:41 | end { 22.43 14.39 10.93 } 08:38:15",
+  "dropActualMs": 8004,
+  "returnActualMs": 128005,
+  "returnMark": {
+   "t": 130912,
+   "at": 1796391473286.7,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 128005.02783203125,
+   "buffered": 0,
+   "droppedWhileShown": 5957,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+1002 GET /api/event [refused-link-down]",
+   "D+2003 GET /api/event [refused-link-down]",
+   "D+3004 GET /api/event [refused-link-down]",
+   "D+4004 GET /api/event [refused-link-down]",
+   "D+5005 GET /api/event [refused-link-down]",
+   "D+6006 GET /api/event [refused-link-down]",
+   "D+7006 GET /api/event [refused-link-down]",
+   "D+8007 GET /api/event [refused-link-down]",
+   "D+9005 GET /api/event [refused-link-down]",
+   "D+10003 GET /api/event [refused-link-down]",
+   "D+11001 GET /api/event [refused-link-down]",
+   "D+11999 GET /api/event [refused-link-down]",
+   "D+12997 GET /api/event [refused-link-down]",
+   "D+13996 GET /api/event [refused-link-down]",
+   "D+14994 GET /api/event [refused-link-down]",
+   "D+15993 GET /api/event [refused-link-down]",
+   "D+16991 GET /api/event [refused-link-down]",
+   "D+17990 GET /api/event [refused-link-down]",
+   "D+18989 GET /api/event [refused-link-down]",
+   "D+19989 GET /api/event [refused-link-down]",
+   "D+20989 GET /api/event [refused-link-down]",
+   "D+21988 GET /api/event [refused-link-down]",
+   "D+22988 GET /api/event [refused-link-down]",
+   "D+23987 GET /api/event [refused-link-down]",
+   "D+24986 GET /api/event [refused-link-down]",
+   "D+25986 GET /api/event [refused-link-down]",
+   "D+26986 GET /api/event [refused-link-down]",
+   "D+27986 GET /api/event [refused-link-down]",
+   "D+28986 GET /api/event [refused-link-down]",
+   "D+29985 GET /api/event [refused-link-down]",
+   "D+30985 GET /api/event [refused-link-down]",
+   "D+31985 GET /api/event [refused-link-down]",
+   "D+32986 GET /api/event [refused-link-down]",
+   "D+33986 GET /api/event [refused-link-down]",
+   "D+34986 GET /api/event [refused-link-down]",
+   "D+35986 GET /api/event [refused-link-down]",
+   "D+36986 GET /api/event [refused-link-down]",
+   "D+37986 GET /api/event [refused-link-down]",
+   "D+38987 GET /api/event [refused-link-down]",
+   "D+39987 GET /api/event [refused-link-down]",
+   "D+40988 GET /api/event [refused-link-down]",
+   "D+41987 GET /api/event [refused-link-down]",
+   "D+42988 GET /api/event [refused-link-down]",
+   "D+43987 GET /api/event [refused-link-down]",
+   "D+44988 GET /api/event [refused-link-down]",
+   "D+45988 GET /api/event [refused-link-down]",
+   "D+46988 GET /api/event [refused-link-down]",
+   "D+47988 GET /api/event [refused-link-down]",
+   "D+48988 GET /api/event [refused-link-down]",
+   "D+49989 GET /api/event [refused-link-down]",
+   "D+50989 GET /api/event [refused-link-down]",
+   "D+51989 GET /api/event [refused-link-down]",
+   "D+52990 GET /api/event [refused-link-down]",
+   "D+53990 GET /api/event [refused-link-down]",
+   "D+54991 GET /api/event [refused-link-down]",
+   "D+55991 GET /api/event [refused-link-down]",
+   "D+56991 GET /api/event [refused-link-down]",
+   "D+57992 GET /api/event [refused-link-down]",
+   "D+58995 GET /api/event [refused-link-down]",
+   "D+59995 GET /api/event [refused-link-down]",
+   "D+60996 GET /api/event [refused-link-down]",
+   "D+61996 GET /api/event [refused-link-down]",
+   "D+62996 GET /api/event [refused-link-down]",
+   "D+63997 GET /api/event [refused-link-down]",
+   "D+64997 GET /api/event [refused-link-down]",
+   "D+65998 GET /api/event [refused-link-down]",
+   "D+66999 GET /api/event [refused-link-down]",
+   "D+67999 GET /api/event [refused-link-down]",
+   "D+69000 GET /api/event [refused-link-down]",
+   "D+70000 GET /api/event [refused-link-down]",
+   "D+71000 GET /api/event [refused-link-down]",
+   "D+72001 GET /api/event [refused-link-down]",
+   "D+73003 GET /api/event [refused-link-down]",
+   "D+74003 GET /api/event [refused-link-down]",
+   "D+75005 GET /api/event [refused-link-down]",
+   "D+76005 GET /api/event [refused-link-down]",
+   "D+77006 GET /api/event [refused-link-down]",
+   "D+78007 GET /api/event [refused-link-down]",
+   "D+79008 GET /api/event [refused-link-down]",
+   "D+80009 GET /api/event [refused-link-down]",
+   "D+81009 GET /api/event [refused-link-down]",
+   "D+82010 GET /api/event [refused-link-down]",
+   "D+83010 GET /api/event [refused-link-down]",
+   "D+84011 GET /api/event [refused-link-down]",
+   "D+85012 GET /api/event [refused-link-down]",
+   "D+86012 GET /api/event [refused-link-down]",
+   "D+87013 GET /api/event [refused-link-down]",
+   "D+88014 GET /api/event [refused-link-down]",
+   "D+89014 GET /api/event [refused-link-down]",
+   "D+90015 GET /api/event [refused-link-down]",
+   "D+91015 GET /api/event [refused-link-down]",
+   "D+92016 GET /api/event [refused-link-down]",
+   "D+93016 GET /api/event [refused-link-down]",
+   "D+94016 GET /api/event [refused-link-down]",
+   "D+95018 GET /api/event [refused-link-down]",
+   "D+96019 GET /api/event [refused-link-down]",
+   "D+97020 GET /api/event [refused-link-down]",
+   "D+98020 GET /api/event [refused-link-down]",
+   "D+99021 GET /api/event [refused-link-down]",
+   "D+100022 GET /api/event [refused-link-down]",
+   "D+101022 GET /api/event [refused-link-down]",
+   "D+102023 GET /api/event [refused-link-down]",
+   "D+103023 GET /api/event [refused-link-down]",
+   "D+104024 GET /api/event [refused-link-down]",
+   "D+105024 GET /api/event [refused-link-down]",
+   "D+106025 GET /api/event [refused-link-down]",
+   "D+107025 GET /api/event [refused-link-down]",
+   "D+108026 GET /api/event [refused-link-down]",
+   "D+109027 GET /api/event [refused-link-down]",
+   "D+110027 GET /api/event [refused-link-down]",
+   "D+111028 GET /api/event [refused-link-down]",
+   "D+112028 GET /api/event [refused-link-down]",
+   "D+113029 GET /api/event [refused-link-down]",
+   "D+114029 GET /api/event [refused-link-down]",
+   "D+115031 GET /api/event [refused-link-down]",
+   "D+116031 GET /api/event [refused-link-down]",
+   "D+117032 GET /api/event [refused-link-down]",
+   "D+118032 GET /api/event [refused-link-down]",
+   "D+119034 GET /api/event [refused-link-down]",
+   "D+120034 GET /api/event",
+   "D+120035 GET /api/location",
+   "D+120035 GET /api/session/ses_exp0001",
+   "D+120035 GET /api/session?limit=200",
+   "D+120035 GET /api/session/ses_exp0001/permission",
+   "D+120035 GET /api/session/ses_exp0001/form",
+   "D+120036 GET /api/session/ses_exp0001/inbox",
+   "D+120036 GET /api/session/ses_exp0001/message?limit=20",
+   "D+120037 GET /api/plugin",
+   "D+120039 GET /api/config",
+   "D+120046 GET /api/vcs",
+   "D+120046 GET /api/agent",
+   "D+120046 GET /api/command",
+   "D+120046 GET /api/integration",
+   "D+120046 GET /api/mcp",
+   "D+120046 GET /api/mcp/resource",
+   "D+120046 GET /api/model",
+   "D+120046 GET /api/provider",
+   "D+120046 GET /api/reference",
+   "D+120046 GET /api/skill",
+   "D+120046 GET /api/shell",
+   "D+120046 GET /api/form",
+   "D+120071 GET /api/session/active",
+   "D+120071 GET /api/location",
+   "D+120071 GET /api/project",
+   "D+120071 GET /api/info",
+   "D+120071 GET /api/plugin",
+   "D+120072 POST /api/rpc/opencode.goal/get",
+   "D+124012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 29,
+  "overlay": {
+   "polls": 2220,
+   "firstSeenAfterDropMs": 1008,
+   "lastSeenAfterReturnMs": 23,
+   "clearedAfterReturnMs": 89,
+   "framesWithConnectionWords": 405,
+   "framesSaved": 495
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 2235,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "officia. Eiusmod aute officia pariatur aute minim dolor fugiat sed consectetur nostrud",
+   "same": false,
+   "rowAfterTurnEnd": "officia. Eiusmod aute officia pariatur aute minim dolor fugiat sed consectetur nostrud",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+120036 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 6100,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 54,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-120s-084049",
+  "mode": "shown",
+  "outageMs": 120000,
+  "load": "start { 32.23 22.35 14.81 } 08:40:49 | end { 26.69 23.90 16.69 } 08:43:23",
+  "dropActualMs": 8002,
+  "returnActualMs": 128004,
+  "returnMark": {
+   "t": 131096,
+   "at": 1796391781454.2,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 128004.0986328125,
+   "buffered": 0,
+   "droppedWhileShown": 5957,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+1002 GET /api/event [refused-link-down]",
+   "D+2002 GET /api/event [refused-link-down]",
+   "D+3003 GET /api/event [refused-link-down]",
+   "D+4003 GET /api/event [refused-link-down]",
+   "D+5004 GET /api/event [refused-link-down]",
+   "D+6005 GET /api/event [refused-link-down]",
+   "D+7005 GET /api/event [refused-link-down]",
+   "D+8006 GET /api/event [refused-link-down]",
+   "D+9006 GET /api/event [refused-link-down]",
+   "D+10007 GET /api/event [refused-link-down]",
+   "D+11007 GET /api/event [refused-link-down]",
+   "D+12007 GET /api/event [refused-link-down]",
+   "D+13008 GET /api/event [refused-link-down]",
+   "D+14009 GET /api/event [refused-link-down]",
+   "D+15010 GET /api/event [refused-link-down]",
+   "D+16010 GET /api/event [refused-link-down]",
+   "D+17011 GET /api/event [refused-link-down]",
+   "D+18012 GET /api/event [refused-link-down]",
+   "D+19012 GET /api/event [refused-link-down]",
+   "D+20013 GET /api/event [refused-link-down]",
+   "D+21013 GET /api/event [refused-link-down]",
+   "D+22014 GET /api/event [refused-link-down]",
+   "D+23014 GET /api/event [refused-link-down]",
+   "D+24014 GET /api/event [refused-link-down]",
+   "D+25015 GET /api/event [refused-link-down]",
+   "D+26015 GET /api/event [refused-link-down]",
+   "D+27016 GET /api/event [refused-link-down]",
+   "D+28016 GET /api/event [refused-link-down]",
+   "D+29017 GET /api/event [refused-link-down]",
+   "D+30018 GET /api/event [refused-link-down]",
+   "D+31018 GET /api/event [refused-link-down]",
+   "D+32019 GET /api/event [refused-link-down]",
+   "D+33020 GET /api/event [refused-link-down]",
+   "D+34021 GET /api/event [refused-link-down]",
+   "D+35022 GET /api/event [refused-link-down]",
+   "D+36023 GET /api/event [refused-link-down]",
+   "D+37023 GET /api/event [refused-link-down]",
+   "D+38024 GET /api/event [refused-link-down]",
+   "D+39024 GET /api/event [refused-link-down]",
+   "D+40024 GET /api/event [refused-link-down]",
+   "D+41025 GET /api/event [refused-link-down]",
+   "D+42026 GET /api/event [refused-link-down]",
+   "D+43026 GET /api/event [refused-link-down]",
+   "D+44026 GET /api/event [refused-link-down]",
+   "D+45027 GET /api/event [refused-link-down]",
+   "D+46028 GET /api/event [refused-link-down]",
+   "D+47028 GET /api/event [refused-link-down]",
+   "D+48029 GET /api/event [refused-link-down]",
+   "D+49029 GET /api/event [refused-link-down]",
+   "D+50030 GET /api/event [refused-link-down]",
+   "D+51030 GET /api/event [refused-link-down]",
+   "D+52031 GET /api/event [refused-link-down]",
+   "D+53031 GET /api/event [refused-link-down]",
+   "D+54031 GET /api/event [refused-link-down]",
+   "D+55031 GET /api/event [refused-link-down]",
+   "D+56032 GET /api/event [refused-link-down]",
+   "D+57032 GET /api/event [refused-link-down]",
+   "D+58032 GET /api/event [refused-link-down]",
+   "D+59033 GET /api/event [refused-link-down]",
+   "D+60033 GET /api/event [refused-link-down]",
+   "D+61034 GET /api/event [refused-link-down]",
+   "D+62034 GET /api/event [refused-link-down]",
+   "D+63034 GET /api/event [refused-link-down]",
+   "D+64035 GET /api/event [refused-link-down]",
+   "D+65036 GET /api/event [refused-link-down]",
+   "D+66036 GET /api/event [refused-link-down]",
+   "D+67037 GET /api/event [refused-link-down]",
+   "D+68037 GET /api/event [refused-link-down]",
+   "D+69038 GET /api/event [refused-link-down]",
+   "D+70038 GET /api/event [refused-link-down]",
+   "D+71039 GET /api/event [refused-link-down]",
+   "D+72040 GET /api/event [refused-link-down]",
+   "D+73040 GET /api/event [refused-link-down]",
+   "D+74041 GET /api/event [refused-link-down]",
+   "D+75041 GET /api/event [refused-link-down]",
+   "D+76042 GET /api/event [refused-link-down]",
+   "D+77042 GET /api/event [refused-link-down]",
+   "D+78042 GET /api/event [refused-link-down]",
+   "D+79043 GET /api/event [refused-link-down]",
+   "D+80044 GET /api/event [refused-link-down]",
+   "D+81044 GET /api/event [refused-link-down]",
+   "D+82045 GET /api/event [refused-link-down]",
+   "D+83045 GET /api/event [refused-link-down]",
+   "D+84046 GET /api/event [refused-link-down]",
+   "D+85046 GET /api/event [refused-link-down]",
+   "D+86046 GET /api/event [refused-link-down]",
+   "D+87047 GET /api/event [refused-link-down]",
+   "D+88047 GET /api/event [refused-link-down]",
+   "D+89048 GET /api/event [refused-link-down]",
+   "D+90048 GET /api/event [refused-link-down]",
+   "D+91048 GET /api/event [refused-link-down]",
+   "D+92050 GET /api/event [refused-link-down]",
+   "D+93051 GET /api/event [refused-link-down]",
+   "D+94051 GET /api/event [refused-link-down]",
+   "D+95052 GET /api/event [refused-link-down]",
+   "D+96052 GET /api/event [refused-link-down]",
+   "D+97052 GET /api/event [refused-link-down]",
+   "D+98053 GET /api/event [refused-link-down]",
+   "D+99053 GET /api/event [refused-link-down]",
+   "D+100054 GET /api/event [refused-link-down]",
+   "D+101054 GET /api/event [refused-link-down]",
+   "D+102055 GET /api/event [refused-link-down]",
+   "D+103055 GET /api/event [refused-link-down]",
+   "D+104056 GET /api/event [refused-link-down]",
+   "D+105056 GET /api/event [refused-link-down]",
+   "D+106056 GET /api/event [refused-link-down]",
+   "D+107057 GET /api/event [refused-link-down]",
+   "D+108057 GET /api/event [refused-link-down]",
+   "D+109058 GET /api/event [refused-link-down]",
+   "D+110058 GET /api/event [refused-link-down]",
+   "D+111059 GET /api/event [refused-link-down]",
+   "D+112060 GET /api/event [refused-link-down]",
+   "D+113060 GET /api/event [refused-link-down]",
+   "D+114060 GET /api/event [refused-link-down]",
+   "D+115061 GET /api/event [refused-link-down]",
+   "D+116061 GET /api/event [refused-link-down]",
+   "D+117062 GET /api/event [refused-link-down]",
+   "D+118062 GET /api/event [refused-link-down]",
+   "D+119062 GET /api/event [refused-link-down]",
+   "D+120063 GET /api/event",
+   "D+120063 GET /api/location",
+   "D+120063 GET /api/session/ses_exp0001",
+   "D+120063 GET /api/session?limit=200",
+   "D+120063 GET /api/session/ses_exp0001/permission",
+   "D+120063 GET /api/session/ses_exp0001/form",
+   "D+120065 GET /api/session/ses_exp0001/inbox",
+   "D+120065 GET /api/session/ses_exp0001/message?limit=20",
+   "D+120066 GET /api/plugin",
+   "D+120068 GET /api/config",
+   "D+120077 GET /api/vcs",
+   "D+120077 GET /api/agent",
+   "D+120077 GET /api/command",
+   "D+120077 GET /api/integration",
+   "D+120077 GET /api/mcp",
+   "D+120077 GET /api/mcp/resource",
+   "D+120077 GET /api/model",
+   "D+120077 GET /api/provider",
+   "D+120077 GET /api/reference",
+   "D+120077 GET /api/skill",
+   "D+120077 GET /api/shell",
+   "D+120077 GET /api/form",
+   "D+120107 GET /api/session/active",
+   "D+120107 GET /api/location",
+   "D+120107 GET /api/project",
+   "D+120107 GET /api/info",
+   "D+120107 GET /api/plugin",
+   "D+120108 POST /api/rpc/opencode.goal/get",
+   "D+124014 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 29,
+  "overlay": {
+   "polls": 2224,
+   "firstSeenAfterDropMs": 1040,
+   "lastSeenAfterReturnMs": 37,
+   "clearedAfterReturnMs": 140,
+   "framesWithConnectionWords": 410,
+   "framesSaved": 503
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 2239,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "Quis mollit deserunt incididunt sint id est magna aute consectetur consectetur consectetur.",
+   "same": false,
+   "rowAfterTurnEnd": "Quis mollit deserunt incididunt sint id est magna aute consectetur consectetur consectetur.",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+120065 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 6100,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 54,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-120s-083308",
+  "mode": "hidden-burst",
+  "outageMs": 120000,
+  "load": "start { 4.04 4.75 7.58 } 08:33:08 | end { 10.22 7.20 8.12 } 08:35:41",
+  "dropActualMs": 8000,
+  "returnActualMs": 128004,
+  "hiddenFlush": {
+   "t": 131099,
+   "at": 1796391319867.1,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 5957,
+   "types": {
+    "session.text.delta": 5950,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 131098,
+   "at": 1796391319866.7,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 128003.98852539062,
+   "buffered": 5957,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+124013 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 481
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 2241,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "same": true,
+   "rowAfterTurnEnd": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 6100,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 54,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-120s-083815",
+  "mode": "hidden-burst",
+  "outageMs": 120000,
+  "load": "start { 22.43 14.39 10.93 } 08:38:15 | end { 33.38 22.41 14.79 } 08:40:49",
+  "dropActualMs": 8005,
+  "returnActualMs": 128004,
+  "hiddenFlush": {
+   "t": 131121,
+   "at": 1796391627046.4,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 5957,
+   "types": {
+    "session.text.delta": 5950,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 131120,
+   "at": 1796391627046,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 128004.41821289062,
+   "buffered": 5957,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+124018 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 496
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 2205,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 6100,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 54,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-whole-120s-083541",
+  "mode": "hidden-whole",
+  "outageMs": 120000,
+  "load": "start { 10.22 7.20 8.12 } 08:35:41 | end { 22.43 14.39 10.93 } 08:38:15",
+  "dropActualMs": 8004,
+  "returnActualMs": 128001,
+  "hiddenFlush": {
+   "t": 130906,
+   "at": 1796391472928.5,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 8,
+   "types": {
+    "session.text.ended": 2,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 130905,
+   "at": 1796391472926.8,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 128000.5390625,
+   "buffered": 5957,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+124011 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 492
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 2234,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 6100,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 54,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-whole-120s-084049",
+  "mode": "hidden-whole",
+  "outageMs": 120000,
+  "load": "start { 33.38 22.41 14.79 } 08:40:49 | end { 26.69 23.90 16.69 } 08:43:22",
+  "dropActualMs": 8006,
+  "returnActualMs": 128001,
+  "hiddenFlush": {
+   "t": 130974,
+   "at": 1796391780645.4,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 8,
+   "types": {
+    "session.text.ended": 2,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 130972,
+   "at": 1796391780643.7,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 128000.845703125,
+   "buffered": 5957,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+124008 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 495
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 2229,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 6100,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 54,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "control-30s-083459",
+  "mode": "control",
+  "outageMs": 30000,
+  "load": "start { 9.53 6.72 8.01 } 08:34:59 | end { 11.86 7.73 8.29 } 08:35:55",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+34014 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 162
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 742,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "control-30s-084036",
+  "mode": "control",
+  "outageMs": 30000,
+  "load": "start { 30.10 21.42 14.35 } 08:40:37 | end { 32.92 23.97 15.76 } 08:41:33",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+34013 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 163
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 718,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "control-3s-083308",
+  "mode": "control",
+  "outageMs": 3000,
+  "load": "start { 4.04 4.75 7.58 } 08:33:08 | end { 5.71 5.09 7.61 } 08:33:36",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+7015 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 59
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 61,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "same": true,
+   "rowAfterTurnEnd": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 250,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 6,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 0
+  }
+ },
+ {
+  "run": "control-3s-083846",
+  "mode": "control",
+  "outageMs": 3000,
+  "load": "start { 25.33 15.80 11.56 } 08:38:46 | end { 36.67 19.20 12.90 } 08:39:14",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+7018 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 60
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 57,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 250,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 6,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-083652",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "load": "start { 20.24 10.45 9.25 } 08:36:52 | end { 25.76 14.24 10.78 } 08:37:49",
+  "dropActualMs": 8001,
+  "returnActualMs": 38003,
+  "hiddenFlush": {
+   "t": 41064,
+   "at": 1796391454393.4,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 41063,
+   "at": 1796391454392.9,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38003.46533203125,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34011 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 161
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 557,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-084230",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "load": "start { 21.52 22.49 15.77 } 08:42:30 | end { 26.24 23.85 16.71 } 08:43:26",
+  "dropActualMs": 8003,
+  "returnActualMs": 38001,
+  "hiddenFlush": {
+   "t": 40911,
+   "at": 1796391791497.4,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40911,
+   "at": 1796391791497.2,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38001.500732421875,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34010 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 165
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 553,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-3s-083404",
+  "mode": "hidden-burst",
+  "outageMs": 3000,
+  "load": "start { 9.40 6.21 7.94 } 08:34:04 | end { 8.11 6.15 7.86 } 08:34:31",
+  "dropActualMs": 8004,
+  "returnActualMs": 11002,
+  "hiddenFlush": {
+   "t": 13896,
+   "at": 1796391258527.7,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 107,
+   "types": {
+    "session.text.delta": 100,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 13896,
+   "at": 1796391258527.7,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 11002.458740234375,
+   "buffered": 107,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+7011 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 61
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 55,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 250,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 6,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-3s-083941",
+  "mode": "hidden-burst",
+  "outageMs": 3000,
+  "load": "start { 32.82 19.97 13.40 } 08:39:41 | end { 30.52 20.70 13.90 } 08:40:09",
+  "dropActualMs": 8005,
+  "returnActualMs": 11004,
+  "hiddenFlush": {
+   "t": 14034,
+   "at": 1796391596489.2,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 107,
+   "types": {
+    "session.text.delta": 100,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 14034,
+   "at": 1796391596489,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 11003.986572265625,
+   "buffered": 107,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+7012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 60
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 53,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "same": true,
+   "rowAfterTurnEnd": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 250,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 6,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-whole-30s-083749",
+  "mode": "hidden-whole",
+  "outageMs": 30000,
+  "load": "start { 25.76 14.24 10.78 } 08:37:49 | end { 25.33 15.80 11.56 } 08:38:46",
+  "dropActualMs": 8001,
+  "returnActualMs": 38003,
+  "hiddenFlush": {
+   "t": 40939,
+   "at": 1796391511137.3,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 8,
+   "types": {
+    "session.text.ended": 2,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40938,
+   "at": 1796391511136.7,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38002.556396484375,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34011 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 161
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 565,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "same": true,
+   "rowAfterTurnEnd": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-whole-30s-084326",
+  "mode": "hidden-whole",
+  "outageMs": 30000,
+  "load": "start { 26.24 23.85 16.71 } 08:43:26 | end { 18.96 22.14 16.52 } 08:44:23",
+  "dropActualMs": 8003,
+  "returnActualMs": 38003,
+  "hiddenFlush": {
+   "t": 41025,
+   "at": 1796391848074.3,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 8,
+   "types": {
+    "session.text.ended": 2,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 41024,
+   "at": 1796391848073.7,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38002.542236328125,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+34012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 160
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 571,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-whole-3s-083431",
+  "mode": "hidden-whole",
+  "outageMs": 3000,
+  "load": "start { 8.11 6.15 7.86 } 08:34:31 | end { 9.53 6.72 8.01 } 08:34:59",
+  "dropActualMs": 8006,
+  "returnActualMs": 11002,
+  "hiddenFlush": {
+   "t": 14381,
+   "at": 1796391286544.5,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 8,
+   "types": {
+    "session.text.ended": 2,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 14381,
+   "at": 1796391286544.2,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 11002.282470703125,
+   "buffered": 107,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+7010 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 59
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 53,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 250,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 6,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 0
+  }
+ },
+ {
+  "run": "hidden-whole-3s-084009",
+  "mode": "hidden-whole",
+  "outageMs": 3000,
+  "load": "start { 30.52 20.70 13.90 } 08:40:09 | end { 30.10 21.42 14.35 } 08:40:36",
+  "dropActualMs": 8000,
+  "returnActualMs": 11001,
+  "hiddenFlush": {
+   "t": 13971,
+   "at": 1796391624097,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 8,
+   "types": {
+    "session.text.ended": 2,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 13971,
+   "at": 1796391624096.8,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 11000.55908203125,
+   "buffered": 107,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+7014 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 60
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 52,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "same": true,
+   "rowAfterTurnEnd": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "sameAtTurnEnd": true
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 250,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 6,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-30s-083556",
+  "mode": "shown",
+  "outageMs": 30000,
+  "load": "start { 11.86 7.73 8.29 } 08:35:56 | end { 20.24 10.45 9.25 } 08:36:52",
+  "dropActualMs": 8005,
+  "returnActualMs": 38002,
+  "returnMark": {
+   "t": 40925,
+   "at": 1796391397435,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38002.36572265625,
+   "buffered": 0,
+   "droppedWhileShown": 1457,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+1000 GET /api/event [refused-link-down]",
+   "D+1999 GET /api/event [refused-link-down]",
+   "D+2998 GET /api/event [refused-link-down]",
+   "D+3996 GET /api/event [refused-link-down]",
+   "D+4996 GET /api/event [refused-link-down]",
+   "D+5995 GET /api/event [refused-link-down]",
+   "D+6994 GET /api/event [refused-link-down]",
+   "D+7994 GET /api/event [refused-link-down]",
+   "D+8993 GET /api/event [refused-link-down]",
+   "D+9993 GET /api/event [refused-link-down]",
+   "D+10993 GET /api/event [refused-link-down]",
+   "D+11992 GET /api/event [refused-link-down]",
+   "D+12992 GET /api/event [refused-link-down]",
+   "D+13991 GET /api/event [refused-link-down]",
+   "D+14991 GET /api/event [refused-link-down]",
+   "D+15991 GET /api/event [refused-link-down]",
+   "D+16990 GET /api/event [refused-link-down]",
+   "D+17990 GET /api/event [refused-link-down]",
+   "D+18990 GET /api/event [refused-link-down]",
+   "D+19991 GET /api/event [refused-link-down]",
+   "D+20991 GET /api/event [refused-link-down]",
+   "D+21991 GET /api/event [refused-link-down]",
+   "D+22991 GET /api/event [refused-link-down]",
+   "D+23991 GET /api/event [refused-link-down]",
+   "D+24991 GET /api/event [refused-link-down]",
+   "D+25991 GET /api/event [refused-link-down]",
+   "D+26992 GET /api/event [refused-link-down]",
+   "D+27992 GET /api/event [refused-link-down]",
+   "D+28992 GET /api/event [refused-link-down]",
+   "D+29992 GET /api/event [refused-link-down]",
+   "D+30992 GET /api/event",
+   "D+30993 GET /api/location",
+   "D+30993 GET /api/session/ses_exp0001",
+   "D+30993 GET /api/session?limit=200",
+   "D+30993 GET /api/session/ses_exp0001/permission",
+   "D+30993 GET /api/session/ses_exp0001/form",
+   "D+30994 GET /api/session/ses_exp0001/inbox",
+   "D+30994 GET /api/session/ses_exp0001/message?limit=20",
+   "D+30994 GET /api/plugin",
+   "D+30996 GET /api/config",
+   "D+31001 GET /api/vcs",
+   "D+31001 GET /api/agent",
+   "D+31001 GET /api/command",
+   "D+31001 GET /api/integration",
+   "D+31001 GET /api/mcp",
+   "D+31001 GET /api/mcp/resource",
+   "D+31001 GET /api/model",
+   "D+31001 GET /api/provider",
+   "D+31001 GET /api/reference",
+   "D+31001 GET /api/skill",
+   "D+31001 GET /api/shell",
+   "D+31001 GET /api/form",
+   "D+31015 GET /api/session/active",
+   "D+31015 GET /api/location",
+   "D+31015 GET /api/project",
+   "D+31015 GET /api/info",
+   "D+31015 GET /api/plugin",
+   "D+31019 POST /api/rpc/opencode.goal/get",
+   "D+34008 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 29,
+  "overlay": {
+   "polls": 565,
+   "firstSeenAfterDropMs": 1006,
+   "lastSeenAfterReturnMs": 965,
+   "clearedAfterReturnMs": 1029,
+   "framesWithConnectionWords": 103,
+   "framesSaved": 160
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 568,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "officia. Eiusmod aute officia pariatur aute minim dolor fugiat sed consectetur nostrud",
+   "same": false,
+   "rowAfterTurnEnd": "officia. Eiusmod aute officia pariatur aute minim dolor fugiat sed consectetur nostrud",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+30994 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-30s-084133",
+  "mode": "shown",
+  "outageMs": 30000,
+  "load": "start { 32.92 23.97 15.76 } 08:41:33 | end { 21.52 22.49 15.77 } 08:42:30",
+  "dropActualMs": 8001,
+  "returnActualMs": 38001,
+  "returnMark": {
+   "t": 40917,
+   "at": 1796391734999.5,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38000.653076171875,
+   "buffered": 0,
+   "droppedWhileShown": 1457,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+1002 GET /api/event [refused-link-down]",
+   "D+2003 GET /api/event [refused-link-down]",
+   "D+3004 GET /api/event [refused-link-down]",
+   "D+4004 GET /api/event [refused-link-down]",
+   "D+5005 GET /api/event [refused-link-down]",
+   "D+6006 GET /api/event [refused-link-down]",
+   "D+7006 GET /api/event [refused-link-down]",
+   "D+8007 GET /api/event [refused-link-down]",
+   "D+9007 GET /api/event [refused-link-down]",
+   "D+10007 GET /api/event [refused-link-down]",
+   "D+11008 GET /api/event [refused-link-down]",
+   "D+12008 GET /api/event [refused-link-down]",
+   "D+13009 GET /api/event [refused-link-down]",
+   "D+14010 GET /api/event [refused-link-down]",
+   "D+15010 GET /api/event [refused-link-down]",
+   "D+16011 GET /api/event [refused-link-down]",
+   "D+17011 GET /api/event [refused-link-down]",
+   "D+18011 GET /api/event [refused-link-down]",
+   "D+19012 GET /api/event [refused-link-down]",
+   "D+20013 GET /api/event [refused-link-down]",
+   "D+21013 GET /api/event [refused-link-down]",
+   "D+22013 GET /api/event [refused-link-down]",
+   "D+23014 GET /api/event [refused-link-down]",
+   "D+24014 GET /api/event [refused-link-down]",
+   "D+25015 GET /api/event [refused-link-down]",
+   "D+26016 GET /api/event [refused-link-down]",
+   "D+27016 GET /api/event [refused-link-down]",
+   "D+28017 GET /api/event [refused-link-down]",
+   "D+29018 GET /api/event [refused-link-down]",
+   "D+30019 GET /api/event",
+   "D+30019 GET /api/location",
+   "D+30019 GET /api/session/ses_exp0001",
+   "D+30019 GET /api/session?limit=200",
+   "D+30020 GET /api/session/ses_exp0001/permission",
+   "D+30020 GET /api/session/ses_exp0001/form",
+   "D+30021 GET /api/session/ses_exp0001/inbox",
+   "D+30021 GET /api/session/ses_exp0001/message?limit=20",
+   "D+30021 GET /api/plugin",
+   "D+30024 GET /api/config",
+   "D+30029 GET /api/vcs",
+   "D+30029 GET /api/agent",
+   "D+30029 GET /api/command",
+   "D+30029 GET /api/integration",
+   "D+30029 GET /api/mcp",
+   "D+30029 GET /api/mcp/resource",
+   "D+30029 GET /api/model",
+   "D+30029 GET /api/provider",
+   "D+30029 GET /api/reference",
+   "D+30029 GET /api/skill",
+   "D+30029 GET /api/shell",
+   "D+30029 GET /api/form",
+   "D+30043 GET /api/session/active",
+   "D+30043 GET /api/location",
+   "D+30043 GET /api/project",
+   "D+30043 GET /api/info",
+   "D+30043 GET /api/plugin",
+   "D+30043 POST /api/rpc/opencode.goal/get",
+   "D+34012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 29,
+  "overlay": {
+   "polls": 551,
+   "firstSeenAfterDropMs": 1020,
+   "lastSeenAfterReturnMs": -36,
+   "clearedAfterReturnMs": 50,
+   "framesWithConnectionWords": 99,
+   "framesSaved": 161
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 568,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "Quis mollit deserunt incididunt sint id est magna aute consectetur consectetur consectetur.",
+   "same": false,
+   "rowAfterTurnEnd": "Quis mollit deserunt incididunt sint id est magna aute consectetur consectetur consectetur.",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+30021 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 17,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-3s-083336",
+  "mode": "shown",
+  "outageMs": 3000,
+  "load": "start { 5.71 5.09 7.61 } 08:33:36 | end { 9.40 6.21 7.94 } 08:34:04",
+  "dropActualMs": 8002,
+  "returnActualMs": 11004,
+  "returnMark": {
+   "t": 13977,
+   "at": 1796391230945,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 11003.86376953125,
+   "buffered": 0,
+   "droppedWhileShown": 107,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+1002 GET /api/event [refused-link-down]",
+   "D+2002 GET /api/event [refused-link-down]",
+   "D+3002 GET /api/event",
+   "D+3002 GET /api/location",
+   "D+3002 GET /api/session/ses_exp0001",
+   "D+3002 GET /api/session?limit=200",
+   "D+3002 GET /api/session/ses_exp0001/permission",
+   "D+3002 GET /api/session/ses_exp0001/form",
+   "D+3003 GET /api/session/ses_exp0001/inbox",
+   "D+3003 GET /api/session/ses_exp0001/message?limit=20",
+   "D+3004 GET /api/plugin",
+   "D+3005 GET /api/config",
+   "D+3009 GET /api/vcs",
+   "D+3009 GET /api/agent",
+   "D+3009 GET /api/command",
+   "D+3009 GET /api/integration",
+   "D+3009 GET /api/mcp",
+   "D+3009 GET /api/mcp/resource",
+   "D+3009 GET /api/model",
+   "D+3009 GET /api/provider",
+   "D+3009 GET /api/reference",
+   "D+3009 GET /api/skill",
+   "D+3009 GET /api/shell",
+   "D+3009 GET /api/form",
+   "D+3021 GET /api/session/active",
+   "D+3021 GET /api/location",
+   "D+3021 GET /api/project",
+   "D+3021 GET /api/info",
+   "D+3021 GET /api/plugin",
+   "D+3021 POST /api/rpc/opencode.goal/get",
+   "D+7012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 29,
+  "overlay": {
+   "polls": 36,
+   "firstSeenAfterDropMs": 1015,
+   "lastSeenAfterReturnMs": -7,
+   "clearedAfterReturnMs": 23,
+   "framesWithConnectionWords": 6,
+   "framesSaved": 59
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 52,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "Quis mollit deserunt incididunt sint id est magna aute consectetur consectetur consectetur.",
+   "same": false,
+   "rowAfterTurnEnd": "Quis mollit deserunt incididunt sint id est magna aute consectetur consectetur consectetur.",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+3003 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 250,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 6,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 0
+  }
+ },
+ {
+  "run": "shown-3s-083914",
+  "mode": "shown",
+  "outageMs": 3000,
+  "load": "start { 36.67 19.20 12.90 } 08:39:14 | end { 32.82 19.97 13.40 } 08:39:41",
+  "dropActualMs": 8001,
+  "returnActualMs": 11003,
+  "returnMark": {
+   "t": 13977,
+   "at": 1796391568566.8,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 11002.631103515625,
+   "buffered": 0,
+   "droppedWhileShown": 107,
+   "held": 0,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+1003 GET /api/event [refused-link-down]",
+   "D+2005 GET /api/event [refused-link-down]",
+   "D+3005 GET /api/event",
+   "D+3005 GET /api/location",
+   "D+3006 GET /api/session/ses_exp0001",
+   "D+3006 GET /api/session?limit=200",
+   "D+3006 GET /api/session/ses_exp0001/permission",
+   "D+3006 GET /api/session/ses_exp0001/form",
+   "D+3006 GET /api/session/ses_exp0001/inbox",
+   "D+3006 GET /api/session/ses_exp0001/message?limit=20",
+   "D+3007 GET /api/plugin",
+   "D+3008 GET /api/config",
+   "D+3012 GET /api/vcs",
+   "D+3012 GET /api/agent",
+   "D+3012 GET /api/command",
+   "D+3012 GET /api/integration",
+   "D+3012 GET /api/mcp",
+   "D+3012 GET /api/mcp/resource",
+   "D+3012 GET /api/model",
+   "D+3012 GET /api/provider",
+   "D+3012 GET /api/reference",
+   "D+3012 GET /api/skill",
+   "D+3012 GET /api/shell",
+   "D+3012 GET /api/form",
+   "D+3023 GET /api/session/active",
+   "D+3023 GET /api/location",
+   "D+3023 GET /api/project",
+   "D+3023 GET /api/info",
+   "D+3023 GET /api/plugin",
+   "D+3023 POST /api/rpc/opencode.goal/get",
+   "D+7015 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 29,
+  "overlay": {
+   "polls": 38,
+   "firstSeenAfterDropMs": 1019,
+   "lastSeenAfterReturnMs": 28,
+   "clearedAfterReturnMs": 39,
+   "framesWithConnectionWords": 7,
+   "framesSaved": 59
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 53,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "officia. Eiusmod aute officia pariatur aute minim dolor fugiat sed consectetur nostrud",
+   "same": false,
+   "rowAfterTurnEnd": "officia. Eiusmod aute officia pariatur aute minim dolor fugiat sed consectetur nostrud",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+3006 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 250,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 6,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 0
+  }
+ },
+ {
+  "run": "control-30s-P1-083308",
+  "mode": "control",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2009",
+    "prompt-2-typed D+7008"
+   ],
+   "promptCalls": [
+    "D+-9513 served GET model",
+    "D+2054 answered POST model",
+    "D+2054 answered POST prompt",
+    "D+7034 answered POST model",
+    "D+7034 answered POST prompt"
+   ],
+   "forwarded": [
+    "D+2054 prompt one p0000001z",
+    "D+7034 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2042",
+    "2": "D+7044"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 4.04 4.75 7.58 } 08:33:08 | end { 9.40 6.21 7.94 } 08:34:05",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+2054 POST /api/session/ses_exp0001/model [answered]",
+   "D+2054 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+7034 POST /api/session/ses_exp0001/model [answered]",
+   "D+7034 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+34012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 180
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 1485,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "control-30s-P1-083849",
+  "mode": "control",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2019",
+    "prompt-2-typed D+7019"
+   ],
+   "promptCalls": [
+    "D+-9531 served GET model",
+    "D+2094 answered POST model",
+    "D+2094 answered POST prompt",
+    "D+7049 answered POST model",
+    "D+7049 answered POST prompt"
+   ],
+   "forwarded": [
+    "D+2095 prompt one p0000001z",
+    "D+7049 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2059",
+    "2": "D+7045"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 25.33 15.80 11.56 } 08:38:49 | end { 32.76 20.17 13.51 } 08:39:47",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+2094 POST /api/session/ses_exp0001/model [answered]",
+   "D+2094 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+7049 POST /api/session/ses_exp0001/model [answered]",
+   "D+7049 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+34013 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 240
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 1466,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "control-30s-P2-083558",
+  "mode": "control",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2007",
+    "prompt-2-typed D+7003"
+   ],
+   "promptCalls": [
+    "D+-9510 served GET model",
+    "D+2051 answered POST model",
+    "D+2051 answered POST prompt",
+    "D+7029 answered POST model",
+    "D+7029 answered POST prompt"
+   ],
+   "forwarded": [
+    "D+2051 prompt one p0000001z",
+    "D+7029 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2042",
+    "2": "D+7026"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 11.86 7.73 8.29 } 08:35:58 | end { 26.47 11.90 9.77 } 08:36:55",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+2051 POST /api/session/ses_exp0001/model [answered]",
+   "D+2051 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+7029 POST /api/session/ses_exp0001/model [answered]",
+   "D+7029 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+34017 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 217
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 1565,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "control-30s-P2-084140",
+  "mode": "control",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2013",
+    "prompt-2-typed D+7009"
+   ],
+   "promptCalls": [
+    "D+-9513 served GET model",
+    "D+2059 answered POST model",
+    "D+2059 answered POST prompt",
+    "D+7038 answered POST model",
+    "D+7038 answered POST prompt"
+   ],
+   "forwarded": [
+    "D+2059 prompt one p0000001z",
+    "D+7038 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2114",
+    "2": "D+7045"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 29.79 23.59 15.72 } 08:41:40 | end { 22.68 22.71 15.89 } 08:42:37",
+  "dropActualMs": null,
+  "returnActualMs": null,
+  "calls": [
+   "D+2059 POST /api/session/ses_exp0001/model [answered]",
+   "D+2059 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+7038 POST /api/session/ses_exp0001/model [answered]",
+   "D+7038 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+34014 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 190
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 1588,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-P1-083501",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2006",
+    "prompt-2-typed D+7018"
+   ],
+   "promptCalls": [
+    "D+-9514 served GET model",
+    "D+2057 answered-at-once-held POST model",
+    "D+2057 answered-at-once-held POST prompt",
+    "D+7044 answered-at-once-held POST model",
+    "D+7044 answered-at-once-held POST prompt"
+   ],
+   "forwarded": [
+    "D+29998 prompt one p0000001z",
+    "D+29998 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2041",
+    "2": "D+7036"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 9.53 6.72 8.01 } 08:35:01 | end { 11.86 7.73 8.29 } 08:35:58",
+  "dropActualMs": 8003,
+  "returnActualMs": 38001,
+  "hiddenFlush": {
+   "t": 40900,
+   "at": 1796391342992.2,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40899,
+   "at": 1796391342992,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38000.9501953125,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 2
+  },
+  "calls": [
+   "D+2057 POST /api/session/ses_exp0001/model [answered-at-once-held]",
+   "D+2057 POST /api/session/ses_exp0001/prompt [answered-at-once-held]",
+   "D+7044 POST /api/session/ses_exp0001/model [answered-at-once-held]",
+   "D+7044 POST /api/session/ses_exp0001/prompt [answered-at-once-held]",
+   "D+34009 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 158
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 565,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-P1-084043",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2012",
+    "prompt-2-typed D+7033"
+   ],
+   "promptCalls": [
+    "D+-9544 served GET model",
+    "D+2069 answered-at-once-held POST model",
+    "D+2069 answered-at-once-held POST prompt",
+    "D+7062 answered-at-once-held POST model",
+    "D+7062 answered-at-once-held POST prompt"
+   ],
+   "forwarded": [
+    "D+30003 prompt one p0000001z",
+    "D+30003 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2056",
+    "2": "D+7058"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 31.94 21.94 14.58 } 08:40:43 | end { 29.79 23.59 15.72 } 08:41:40",
+  "dropActualMs": 8000,
+  "returnActualMs": 38003,
+  "hiddenFlush": {
+   "t": 41018,
+   "at": 1796391685520,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 41018,
+   "at": 1796391685519.7,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38002.963623046875,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 0,
+   "heldPrompts": 2
+  },
+  "calls": [
+   "D+2069 POST /api/session/ses_exp0001/model [answered-at-once-held]",
+   "D+2069 POST /api/session/ses_exp0001/prompt [answered-at-once-held]",
+   "D+7062 POST /api/session/ses_exp0001/model [answered-at-once-held]",
+   "D+7062 POST /api/session/ses_exp0001/prompt [answered-at-once-held]",
+   "D+34016 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 1,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 163
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 562,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-P2-083752",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2006",
+    "prompt-2-typed D+7017"
+   ],
+   "promptCalls": [
+    "D+-9516 served GET model",
+    "D+2060 unanswered-until-return POST model",
+    "D+30001 RELEASED POST model",
+    "D+30002 answered POST prompt",
+    "D+30002 answered POST model",
+    "D+30003 answered POST prompt"
+   ],
+   "forwarded": [
+    "D+30002 prompt one p0000001z",
+    "D+30003 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2045",
+    "2": "D+7056"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 25.76 14.24 10.78 } 08:37:52 | end { 25.33 15.80 11.56 } 08:38:49",
+  "dropActualMs": 8004,
+  "returnActualMs": 38005,
+  "hiddenFlush": {
+   "t": 40932,
+   "at": 1796391513524.3,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40931,
+   "at": 1796391513523.9,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38005.085205078125,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 1,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+2060 POST /api/session/ses_exp0001/model [unanswered-until-return]",
+   "D+30001 RELEASED POST /api/session/ses_exp0001/model",
+   "D+30002 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+30002 POST /api/session/ses_exp0001/model [answered]",
+   "D+30003 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+34013 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 4,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 178
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 566,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "hidden-burst-30s-P2-084333",
+  "mode": "hidden-burst",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2008",
+    "prompt-2-typed D+7009"
+   ],
+   "promptCalls": [
+    "D+-9513 served GET model",
+    "D+2052 unanswered-until-return POST model",
+    "D+30001 RELEASED POST model",
+    "D+30002 answered POST prompt",
+    "D+30002 answered POST model",
+    "D+30002 answered POST prompt"
+   ],
+   "forwarded": [
+    "D+30002 prompt one p0000001z",
+    "D+30002 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2035",
+    "2": "D+7030"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 25.66 23.77 16.73 } 08:43:33 | end { 17.94 21.82 16.47 } 08:44:30",
+  "dropActualMs": 8001,
+  "returnActualMs": 38001,
+  "hiddenFlush": {
+   "t": 40972,
+   "at": 1796391855364.3,
+   "kind": "mark",
+   "name": "hidden-flush",
+   "events": 1457,
+   "types": {
+    "session.text.delta": 1450,
+    "session.text.ended": 1,
+    "session.tool.input.started": 1,
+    "session.tool.called": 1,
+    "session.tool.success": 1,
+    "session.step.ended": 1,
+    "session.step.started": 1,
+    "session.text.started": 1
+   }
+  },
+  "returnMark": {
+   "t": 40971,
+   "at": 1796391855364,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38001.045654296875,
+   "buffered": 1457,
+   "droppedWhileShown": 0,
+   "held": 1,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+2052 POST /api/session/ses_exp0001/model [unanswered-until-return]",
+   "D+30001 RELEASED POST /api/session/ses_exp0001/model",
+   "D+30002 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+30002 POST /api/session/ses_exp0001/model [answered]",
+   "D+30002 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+34012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 4,
+  "overlay": {
+   "polls": 0,
+   "firstSeenAfterDropMs": null,
+   "lastSeenAfterReturnMs": null,
+   "clearedAfterReturnMs": null,
+   "framesWithConnectionWords": 0,
+   "framesSaved": 166
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 565,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": []
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-30s-P1-083405",
+  "mode": "shown",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2008",
+    "prompt-2-typed D+7010"
+   ],
+   "promptCalls": [
+    "D+-9514 served GET model",
+    "D+2055 answered-at-once-held POST model",
+    "D+2055 answered-at-once-held POST prompt",
+    "D+7035 answered-at-once-held POST model",
+    "D+7035 answered-at-once-held POST prompt",
+    "D+30056 served GET model"
+   ],
+   "forwarded": [
+    "D+30000 prompt one p0000001z",
+    "D+30000 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2056",
+    "2": "D+7033"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 9.40 6.21 7.94 } 08:34:05 | end { 9.53 6.72 8.01 } 08:35:01",
+  "dropActualMs": 8000,
+  "returnActualMs": 38001,
+  "returnMark": {
+   "t": 40927,
+   "at": 1796391286578.3,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38000.674072265625,
+   "buffered": 0,
+   "droppedWhileShown": 1457,
+   "held": 0,
+   "heldPrompts": 2
+  },
+  "calls": [
+   "D+1002 GET /api/event [refused-link-down]",
+   "D+2032 GET /api/event [refused-link-down]",
+   "D+2055 POST /api/session/ses_exp0001/model [answered-at-once-held]",
+   "D+2055 POST /api/session/ses_exp0001/prompt [answered-at-once-held]",
+   "D+3032 GET /api/event [refused-link-down]",
+   "D+4033 GET /api/event [refused-link-down]",
+   "D+5033 GET /api/event [refused-link-down]",
+   "D+6034 GET /api/event [refused-link-down]",
+   "D+7035 POST /api/session/ses_exp0001/model [answered-at-once-held]",
+   "D+7035 POST /api/session/ses_exp0001/prompt [answered-at-once-held]",
+   "D+7036 GET /api/event [refused-link-down]",
+   "D+8036 GET /api/event [refused-link-down]",
+   "D+9037 GET /api/event [refused-link-down]",
+   "D+10038 GET /api/event [refused-link-down]",
+   "D+11038 GET /api/event [refused-link-down]",
+   "D+12039 GET /api/event [refused-link-down]",
+   "D+13039 GET /api/event [refused-link-down]",
+   "D+14040 GET /api/event [refused-link-down]",
+   "D+15041 GET /api/event [refused-link-down]",
+   "D+16042 GET /api/event [refused-link-down]",
+   "D+17042 GET /api/event [refused-link-down]",
+   "D+18042 GET /api/event [refused-link-down]",
+   "D+19043 GET /api/event [refused-link-down]",
+   "D+20043 GET /api/event [refused-link-down]",
+   "D+21043 GET /api/event [refused-link-down]",
+   "D+22044 GET /api/event [refused-link-down]",
+   "D+23044 GET /api/event [refused-link-down]",
+   "D+24045 GET /api/event [refused-link-down]",
+   "D+25045 GET /api/event [refused-link-down]",
+   "D+26045 GET /api/event [refused-link-down]",
+   "D+27046 GET /api/event [refused-link-down]",
+   "D+28047 GET /api/event [refused-link-down]",
+   "D+29047 GET /api/event [refused-link-down]",
+   "D+30048 GET /api/event",
+   "D+30048 GET /api/location",
+   "D+30048 GET /api/session/ses_exp0001",
+   "D+30048 GET /api/session?limit=200",
+   "D+30048 GET /api/session/ses_exp0001/permission",
+   "D+30048 GET /api/session/ses_exp0001/form",
+   "D+30049 GET /api/session/ses_exp0001/inbox",
+   "D+30049 GET /api/session/ses_exp0001/message?limit=20",
+   "D+30050 GET /api/plugin",
+   "D+30052 GET /api/config",
+   "D+30056 GET /api/vcs",
+   "D+30056 GET /api/agent",
+   "D+30056 GET /api/command",
+   "D+30056 GET /api/integration",
+   "D+30056 GET /api/mcp",
+   "D+30056 GET /api/mcp/resource",
+   "D+30056 GET /api/model",
+   "D+30056 GET /api/provider",
+   "D+30056 GET /api/reference",
+   "D+30056 GET /api/skill",
+   "D+30056 GET /api/shell",
+   "D+30056 GET /api/form",
+   "D+30066 GET /api/session/active",
+   "D+30066 GET /api/location",
+   "D+30066 GET /api/project",
+   "D+30066 GET /api/info",
+   "D+30066 GET /api/plugin",
+   "D+30067 POST /api/rpc/opencode.goal/get",
+   "D+34012 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 29,
+  "overlay": {
+   "polls": 556,
+   "firstSeenAfterDropMs": 1005,
+   "lastSeenAfterReturnMs": 8,
+   "clearedAfterReturnMs": 77,
+   "framesWithConnectionWords": 198,
+   "framesSaved": 256
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 571,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+30049 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-30s-P1-083947",
+  "mode": "shown",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2021",
+    "prompt-2-typed D+7017"
+   ],
+   "promptCalls": [
+    "D+-9517 served GET model",
+    "D+2071 answered-at-once-held POST model",
+    "D+2071 answered-at-once-held POST prompt",
+    "D+7052 answered-at-once-held POST model",
+    "D+7052 answered-at-once-held POST prompt",
+    "D+30076 served GET model"
+   ],
+   "forwarded": [
+    "D+30003 prompt one p0000001z",
+    "D+30003 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2050",
+    "2": "D+7052"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 32.76 20.17 13.51 } 08:39:47 | end { 31.94 21.94 14.58 } 08:40:43",
+  "dropActualMs": 8001,
+  "returnActualMs": 38004,
+  "returnMark": {
+   "t": 41077,
+   "at": 1796391628734.5,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38003.57666015625,
+   "buffered": 0,
+   "droppedWhileShown": 1457,
+   "held": 0,
+   "heldPrompts": 2
+  },
+  "calls": [
+   "D+1003 GET /api/event [refused-link-down]",
+   "D+2047 GET /api/event [refused-link-down]",
+   "D+2071 POST /api/session/ses_exp0001/model [answered-at-once-held]",
+   "D+2071 POST /api/session/ses_exp0001/prompt [answered-at-once-held]",
+   "D+3048 GET /api/event [refused-link-down]",
+   "D+4048 GET /api/event [refused-link-down]",
+   "D+5049 GET /api/event [refused-link-down]",
+   "D+6050 GET /api/event [refused-link-down]",
+   "D+7052 POST /api/session/ses_exp0001/model [answered-at-once-held]",
+   "D+7052 POST /api/session/ses_exp0001/prompt [answered-at-once-held]",
+   "D+7052 GET /api/event [refused-link-down]",
+   "D+8053 GET /api/event [refused-link-down]",
+   "D+9056 GET /api/event [refused-link-down]",
+   "D+10056 GET /api/event [refused-link-down]",
+   "D+11057 GET /api/event [refused-link-down]",
+   "D+12057 GET /api/event [refused-link-down]",
+   "D+13058 GET /api/event [refused-link-down]",
+   "D+14059 GET /api/event [refused-link-down]",
+   "D+15059 GET /api/event [refused-link-down]",
+   "D+16060 GET /api/event [refused-link-down]",
+   "D+17061 GET /api/event [refused-link-down]",
+   "D+18062 GET /api/event [refused-link-down]",
+   "D+19063 GET /api/event [refused-link-down]",
+   "D+20063 GET /api/event [refused-link-down]",
+   "D+21063 GET /api/event [refused-link-down]",
+   "D+22064 GET /api/event [refused-link-down]",
+   "D+23064 GET /api/event [refused-link-down]",
+   "D+24065 GET /api/event [refused-link-down]",
+   "D+25065 GET /api/event [refused-link-down]",
+   "D+26066 GET /api/event [refused-link-down]",
+   "D+27067 GET /api/event [refused-link-down]",
+   "D+28067 GET /api/event [refused-link-down]",
+   "D+29068 GET /api/event [refused-link-down]",
+   "D+30069 GET /api/event",
+   "D+30069 GET /api/location",
+   "D+30069 GET /api/session/ses_exp0001",
+   "D+30069 GET /api/session?limit=200",
+   "D+30069 GET /api/session/ses_exp0001/permission",
+   "D+30069 GET /api/session/ses_exp0001/form",
+   "D+30070 GET /api/session/ses_exp0001/inbox",
+   "D+30070 GET /api/session/ses_exp0001/message?limit=20",
+   "D+30070 GET /api/plugin",
+   "D+30073 GET /api/config",
+   "D+30076 GET /api/vcs",
+   "D+30076 GET /api/agent",
+   "D+30076 GET /api/command",
+   "D+30076 GET /api/integration",
+   "D+30076 GET /api/mcp",
+   "D+30076 GET /api/mcp/resource",
+   "D+30076 GET /api/model",
+   "D+30076 GET /api/provider",
+   "D+30076 GET /api/reference",
+   "D+30076 GET /api/skill",
+   "D+30076 GET /api/shell",
+   "D+30076 GET /api/form",
+   "D+30083 GET /api/session/active",
+   "D+30083 GET /api/location",
+   "D+30083 GET /api/project",
+   "D+30083 GET /api/info",
+   "D+30083 GET /api/plugin",
+   "D+30083 POST /api/rpc/opencode.goal/get",
+   "D+34019 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 29,
+  "overlay": {
+   "polls": 553,
+   "firstSeenAfterDropMs": 1032,
+   "lastSeenAfterReturnMs": 1,
+   "clearedAfterReturnMs": 87,
+   "framesWithConnectionWords": 200,
+   "framesSaved": 258
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 569,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+30070 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-30s-P2-083655",
+  "mode": "shown",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2030",
+    "prompt-2-typed D+7006"
+   ],
+   "promptCalls": [
+    "D+-9523 served GET model",
+    "D+2093 unanswered-until-return POST model",
+    "D+29997 RELEASED POST model",
+    "D+29997 answered POST prompt",
+    "D+29997 answered POST model",
+    "D+29997 answered POST prompt",
+    "D+30092 served GET model"
+   ],
+   "forwarded": [
+    "D+29997 prompt one p0000001z",
+    "D+29997 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2081",
+    "2": "D+7032"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 26.47 11.90 9.77 } 08:36:55 | end { 25.76 14.24 10.78 } 08:37:52",
+  "dropActualMs": 8005,
+  "returnActualMs": 38002,
+  "returnMark": {
+   "t": 41106,
+   "at": 1796391456853.4,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38001.805419921875,
+   "buffered": 0,
+   "droppedWhileShown": 1457,
+   "held": 1,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+1002 GET /api/event [refused-link-down]",
+   "D+2068 GET /api/event [refused-link-down]",
+   "D+2093 POST /api/session/ses_exp0001/model [unanswered-until-return]",
+   "D+3068 GET /api/event [refused-link-down]",
+   "D+4069 GET /api/event [refused-link-down]",
+   "D+5069 GET /api/event [refused-link-down]",
+   "D+6069 GET /api/event [refused-link-down]",
+   "D+7070 GET /api/event [refused-link-down]",
+   "D+8071 GET /api/event [refused-link-down]",
+   "D+9072 GET /api/event [refused-link-down]",
+   "D+10073 GET /api/event [refused-link-down]",
+   "D+11073 GET /api/event [refused-link-down]",
+   "D+12074 GET /api/event [refused-link-down]",
+   "D+13074 GET /api/event [refused-link-down]",
+   "D+14074 GET /api/event [refused-link-down]",
+   "D+15075 GET /api/event [refused-link-down]",
+   "D+16075 GET /api/event [refused-link-down]",
+   "D+17077 GET /api/event [refused-link-down]",
+   "D+18077 GET /api/event [refused-link-down]",
+   "D+19078 GET /api/event [refused-link-down]",
+   "D+20079 GET /api/event [refused-link-down]",
+   "D+21081 GET /api/event [refused-link-down]",
+   "D+22081 GET /api/event [refused-link-down]",
+   "D+23081 GET /api/event [refused-link-down]",
+   "D+24082 GET /api/event [refused-link-down]",
+   "D+25082 GET /api/event [refused-link-down]",
+   "D+26082 GET /api/event [refused-link-down]",
+   "D+27083 GET /api/event [refused-link-down]",
+   "D+28083 GET /api/event [refused-link-down]",
+   "D+29083 GET /api/event [refused-link-down]",
+   "D+29997 RELEASED POST /api/session/ses_exp0001/model",
+   "D+29997 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+29997 POST /api/session/ses_exp0001/model [answered]",
+   "D+29997 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+30084 GET /api/event",
+   "D+30084 GET /api/location",
+   "D+30084 GET /api/session/ses_exp0001",
+   "D+30084 GET /api/session?limit=200",
+   "D+30084 GET /api/session/ses_exp0001/permission",
+   "D+30084 GET /api/session/ses_exp0001/form",
+   "D+30085 GET /api/session/ses_exp0001/inbox",
+   "D+30086 GET /api/session/ses_exp0001/message?limit=20",
+   "D+30086 GET /api/plugin",
+   "D+30088 GET /api/config",
+   "D+30092 GET /api/vcs",
+   "D+30092 GET /api/agent",
+   "D+30092 GET /api/command",
+   "D+30092 GET /api/integration",
+   "D+30092 GET /api/mcp",
+   "D+30092 GET /api/mcp/resource",
+   "D+30092 GET /api/model",
+   "D+30092 GET /api/provider",
+   "D+30092 GET /api/reference",
+   "D+30092 GET /api/skill",
+   "D+30092 GET /api/shell",
+   "D+30092 GET /api/form",
+   "D+30099 GET /api/session/active",
+   "D+30099 GET /api/location",
+   "D+30099 GET /api/project",
+   "D+30099 GET /api/info",
+   "D+30099 GET /api/plugin",
+   "D+30101 POST /api/rpc/opencode.goal/get",
+   "D+34014 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 32,
+  "overlay": {
+   "polls": 546,
+   "firstSeenAfterDropMs": 1011,
+   "lastSeenAfterReturnMs": 51,
+   "clearedAfterReturnMs": 119,
+   "framesWithConnectionWords": 199,
+   "framesSaved": 257
+  },
+  "outageTitleGlyphs": "⠙⠹⠸⠼⠴⠦⠧⠇⠏⠋",
+  "outageChangedPolls": 561,
+  "scroll": {
+   "rowBefore": "exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+30086 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ },
+ {
+  "run": "shown-30s-P2-084237",
+  "mode": "shown",
+  "outageMs": 30000,
+  "prompt": {
+   "typed": [
+    "prompt-1-typed D+2010",
+    "prompt-2-typed D+7012"
+   ],
+   "promptCalls": [
+    "D+-9524 served GET model",
+    "D+2084 unanswered-until-return POST model",
+    "D+30000 RELEASED POST model",
+    "D+30000 answered POST prompt",
+    "D+30000 answered POST model",
+    "D+30001 answered POST prompt",
+    "D+30080 served GET model"
+   ],
+   "forwarded": [
+    "D+30000 prompt one p0000001z",
+    "D+30001 prompt two p0000002z"
+   ],
+   "promptFirstSeen": {
+    "1": "D+2142",
+    "2": "D+7051"
+   },
+   "finalOrder": [
+    "reply2…",
+    "prompt one p0000001z",
+    "prompt two p0000002z"
+   ]
+  },
+  "load": "start { 22.68 22.71 15.89 } 08:42:37 | end { 25.66 23.77 16.73 } 08:43:33",
+  "dropActualMs": 8003,
+  "returnActualMs": 38003,
+  "returnMark": {
+   "t": 40939,
+   "at": 1796391798690.8,
+   "kind": "mark",
+   "name": "link-return",
+   "far": 38003.01806640625,
+   "buffered": 0,
+   "droppedWhileShown": 1457,
+   "held": 1,
+   "heldPrompts": 0
+  },
+  "calls": [
+   "D+1003 GET /api/event [refused-link-down]",
+   "D+2046 GET /api/event [refused-link-down]",
+   "D+2084 POST /api/session/ses_exp0001/model [unanswered-until-return]",
+   "D+3047 GET /api/event [refused-link-down]",
+   "D+4047 GET /api/event [refused-link-down]",
+   "D+5048 GET /api/event [refused-link-down]",
+   "D+6049 GET /api/event [refused-link-down]",
+   "D+7053 GET /api/event [refused-link-down]",
+   "D+8053 GET /api/event [refused-link-down]",
+   "D+9053 GET /api/event [refused-link-down]",
+   "D+10054 GET /api/event [refused-link-down]",
+   "D+11054 GET /api/event [refused-link-down]",
+   "D+12055 GET /api/event [refused-link-down]",
+   "D+13056 GET /api/event [refused-link-down]",
+   "D+14056 GET /api/event [refused-link-down]",
+   "D+15057 GET /api/event [refused-link-down]",
+   "D+16057 GET /api/event [refused-link-down]",
+   "D+17058 GET /api/event [refused-link-down]",
+   "D+18059 GET /api/event [refused-link-down]",
+   "D+19059 GET /api/event [refused-link-down]",
+   "D+20059 GET /api/event [refused-link-down]",
+   "D+21060 GET /api/event [refused-link-down]",
+   "D+22061 GET /api/event [refused-link-down]",
+   "D+23062 GET /api/event [refused-link-down]",
+   "D+24063 GET /api/event [refused-link-down]",
+   "D+25063 GET /api/event [refused-link-down]",
+   "D+26064 GET /api/event [refused-link-down]",
+   "D+27065 GET /api/event [refused-link-down]",
+   "D+28065 GET /api/event [refused-link-down]",
+   "D+29066 GET /api/event [refused-link-down]",
+   "D+30000 RELEASED POST /api/session/ses_exp0001/model",
+   "D+30000 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+30000 POST /api/session/ses_exp0001/model [answered]",
+   "D+30001 POST /api/session/ses_exp0001/prompt [answered]",
+   "D+30072 GET /api/event",
+   "D+30072 GET /api/location",
+   "D+30072 GET /api/session/ses_exp0001",
+   "D+30072 GET /api/session?limit=200",
+   "D+30072 GET /api/session/ses_exp0001/permission",
+   "D+30072 GET /api/session/ses_exp0001/form",
+   "D+30073 GET /api/session/ses_exp0001/inbox",
+   "D+30073 GET /api/session/ses_exp0001/message?limit=20",
+   "D+30073 GET /api/plugin",
+   "D+30076 GET /api/config",
+   "D+30079 GET /api/vcs",
+   "D+30079 GET /api/agent",
+   "D+30080 GET /api/command",
+   "D+30080 GET /api/integration",
+   "D+30080 GET /api/mcp",
+   "D+30080 GET /api/mcp/resource",
+   "D+30080 GET /api/model",
+   "D+30080 GET /api/provider",
+   "D+30080 GET /api/reference",
+   "D+30080 GET /api/skill",
+   "D+30080 GET /api/shell",
+   "D+30080 GET /api/form",
+   "D+30092 GET /api/session/active",
+   "D+30092 GET /api/location",
+   "D+30092 GET /api/project",
+   "D+30092 GET /api/info",
+   "D+30092 GET /api/plugin",
+   "D+30092 POST /api/rpc/opencode.goal/get",
+   "D+34014 GET /api/session/ses_exp0001"
+  ],
+  "callsAfterReturnCount": 32,
+  "overlay": {
+   "polls": 540,
+   "firstSeenAfterDropMs": 1090,
+   "lastSeenAfterReturnMs": 39,
+   "clearedAfterReturnMs": 104,
+   "framesWithConnectionWords": 199,
+   "framesSaved": 258
+  },
+  "outageTitleGlyphs": "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+  "outageChangedPolls": 555,
+  "scroll": {
+   "rowBefore": "eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt",
+   "rowAfter10s": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "same": false,
+   "rowAfterTurnEnd": "t0001429z t0001430z t0001431z t0001432z t0001433z t0001434z t0001435z t0001436z t0001437z",
+   "sameAtTurnEnd": false
+  },
+  "pages": {
+   "beforeDrop": [
+    "newest:20",
+    "older:20",
+    "older:20",
+    "older:20"
+   ],
+   "messagesServedBeforeDrop": 80,
+   "afterDrop": [
+    "D+30073 newest:20 newestIndex=302"
+   ]
+  },
+  "tokens": {
+   "reply1": 450,
+   "reply2": 1600,
+   "missingS": [],
+   "missingT": [],
+   "extra": [],
+   "sweepPanes": 18,
+   "orderBreaksInSweep": [],
+   "orderBreakCount": 0,
+   "liveBreakLongestSamePollsAfterReturn": 1
+  }
+ }
+]

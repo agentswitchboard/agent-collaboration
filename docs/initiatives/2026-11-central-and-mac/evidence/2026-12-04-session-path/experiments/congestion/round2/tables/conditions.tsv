@@ -1,0 +1,129 @@
+profile	outage_ms	history	reverse	controller	n	first_p50_ms	first_p90_ms	first_worst_observed_ms	first_never	stable_p50_ms	stable_p90_ms	stable_worst_observed_ms	stable_never
+phone	2000	false	false	quinn-cubic	400	176	546	1052	0	542	2653	6412	0
+phone	2000	false	false	quinn-bbr	400	176	481	882	0	482	2549	5745	0
+phone	2000	false	false	quiche-cubic	400	178	490	861	0	490	3087	5498	0
+phone	2000	false	false	quiche-bbr2	400	179	491	979	0	484	3216	5929	0
+phone	2000	false	true	quinn-cubic	400	384	589	2476	0	1448	4957	7149	0
+phone	2000	false	true	quinn-bbr	400	389	508	879	0	1093	4361	5505	0
+phone	2000	false	true	quiche-cubic	400	432	500	671	0	1874	9837	10757	0
+phone	2000	false	true	quiche-bbr2	400	435	501	925	0	1667	9736	10702	0
+phone	2000	true	false	quinn-cubic	400	1665	2038	5781	0	6162	20191	27662	7
+phone	2000	true	false	quinn-bbr	400	456	509	1104	0	12462	15541	21431	0
+phone	2000	true	false	quiche-cubic	400	1528	1775	2738	0	5419	16519	26709	4
+phone	2000	true	false	quiche-bbr2	400	1851	2107	2570	0	11861	21369	26643	0
+phone	2000	true	true	quinn-cubic	400	872	2520	4536	0	5496	15488	27092	10
+phone	2000	true	true	quinn-bbr	400	467	510	1056	0	12852	17362	26746	0
+phone	2000	true	true	quiche-cubic	400	839	1512	2225	0	6031	18476	26390	18
+phone	2000	true	true	quiche-bbr2	400	637	998	1472	0	14356	19597	27506	1
+phone	5000	false	false	quinn-cubic	400	176	556	1052	0	569	3346	7548	0
+phone	5000	false	false	quinn-bbr	400	176	481	882	0	482	2549	5745	0
+phone	5000	false	false	quiche-cubic	400	178	490	861	0	490	3087	5498	0
+phone	5000	false	false	quiche-bbr2	400	179	491	979	0	484	3216	5929	0
+phone	5000	false	true	quinn-cubic	400	439	661	6250	0	2058	6371	17041	0
+phone	5000	false	true	quinn-bbr	400	389	508	935	0	1093	4338	5505	0
+phone	5000	false	true	quiche-cubic	400	419	496	673	0	1818	10126	10971	0
+phone	5000	false	true	quiche-bbr2	400	435	501	925	0	1667	9736	10702	0
+phone	5000	true	false	quinn-cubic	400	2062	2671	10077	0	6464	18926	27669	15
+phone	5000	true	false	quinn-bbr	400	625	1165	2580	0	11794	15721	21421	0
+phone	5000	true	false	quiche-cubic	400	1878	2336	3527	0	5752	18230	26527	10
+phone	5000	true	false	quiche-bbr2	400	2147	3760	5364	0	12456	22359	25905	0
+phone	5000	true	true	quinn-cubic	400	2484	4957	10260	0	7001	17501	27208	2
+phone	5000	true	true	quinn-bbr	400	699	6215	6864	0	14079	19799	28129	1
+phone	5000	true	true	quiche-cubic	400	1600	2213	8858	0	6809	20999	28090	29
+phone	5000	true	true	quiche-bbr2	400	645	1010	1472	0	14221	19198	26189	0
+phone	10000	false	false	quinn-cubic	400	176	556	1052	0	569	3441	7548	0
+phone	10000	false	false	quinn-bbr	400	176	481	882	0	482	2549	5708	0
+phone	10000	false	false	quiche-cubic	400	178	490	861	0	490	3087	5498	0
+phone	10000	false	false	quiche-bbr2	400	179	491	979	0	484	3300	6148	0
+phone	10000	false	true	quinn-cubic	400	448	877	11566	1	2453	12253	19327	2
+phone	10000	false	true	quinn-bbr	400	291	505	935	0	1106	4334	5530	0
+phone	10000	false	true	quiche-cubic	400	416	496	673	0	1701	6605	10834	0
+phone	10000	false	true	quiche-bbr2	400	413	499	656	0	1482	6280	10708	0
+phone	10000	true	false	quinn-cubic	400	3834	4886	19670	0	8143	19108	26469	6
+phone	10000	true	false	quinn-bbr	400	961	6245	18880	0	12213	17627	22707	4
+phone	10000	true	false	quiche-cubic	400	3600	4491	6972	0	7680	19076	28111	8
+phone	10000	true	false	quiche-bbr2	400	3456	5973	9293	0	14574	24442	27768	4
+phone	10000	true	true	quinn-cubic	400	4836	6237	19134	1	9829	20787	28030	14
+phone	10000	true	true	quinn-bbr	400	9571	11823	12947	2	21047	25674	28073	17
+phone	10000	true	true	quiche-cubic	400	3343	4249	17432	0	8535	23108	27117	28
+phone	10000	true	true	quiche-bbr2	400	1438	2454	3964	0	14704	21011	27247	0
+phone	30000	false	false	quinn-cubic	400	176	556	1052	0	569	3398	7548	0
+phone	30000	false	false	quinn-bbr	400	176	481	882	0	482	2549	5708	0
+phone	30000	false	false	quiche-cubic	400	178	490	861	0	490	3087	5498	0
+phone	30000	false	false	quiche-bbr2	400	179	491	979	0	484	3300	6148	0
+phone	30000	false	true	quinn-cubic	400	513	28734	29886	37			8526	229
+phone	30000	false	true	quinn-bbr	400	330	508	935	0	1099	4315	5530	0
+phone	30000	false	true	quiche-cubic	400	418	496	21273	0	738	5951	11401	2
+phone	30000	false	true	quiche-bbr2	400	413	499	656	0	1488	6382	10705	0
+phone	30000	true	false	quinn-cubic	400	23852	28161	29957	9			28087	300
+phone	30000	true	false	quinn-bbr	400	23827	25874	27246	8			15756	311
+phone	30000	true	false	quiche-cubic	400	21875	26736	29913	0	28144		28144	200
+phone	30000	true	false	quiche-bbr2	400	4652	8360	24622	0	15589	26391	28122	29
+phone	30000	true	true	quinn-cubic	400	24448	28851	29822	31			28016	366
+phone	30000	true	true	quinn-bbr	400			23416	300			19402	368
+phone	30000	true	true	quiche-cubic	400	21474	24316	27042	0			28154	232
+phone	30000	true	true	quiche-bbr2	400	4479	8500	23795	0	17282	26490	28173	22
+worse	2000	false	false	quinn-cubic	400	689	975	3233	0	3909	10163	25444	0
+worse	2000	false	false	quinn-bbr	400	670	803	1766	0	4441	13551	27733	0
+worse	2000	false	false	quiche-cubic	400	701	1085	3165	0	4768	15027	27719	2
+worse	2000	false	false	quiche-bbr2	400	746	1066	1908	0	2991	11476	26662	0
+worse	2000	false	true	quinn-cubic	400	860	1904	10304	0	6295	17731	27181	12
+worse	2000	false	true	quinn-bbr	400	718	1243	2009	0	5499	20022	23674	0
+worse	2000	false	true	quiche-cubic	400	713	947	5100	0	10321		28015	52
+worse	2000	false	true	quiche-bbr2	400	747	1255	2006	0	8799		25681	42
+worse	2000	true	false	quinn-cubic	400	1119	3238	9290	0	13410		26987	91
+worse	2000	true	false	quinn-bbr	400	733	1299	3371	0			26898	355
+worse	2000	true	false	quiche-cubic	400	1073	3070	6764	0	15189		27971	124
+worse	2000	true	false	quiche-bbr2	400	1046	1647	5922	0	24146		28065	168
+worse	2000	true	true	quinn-cubic	400	1275	1994	4388	0	14715		28055	124
+worse	2000	true	true	quinn-bbr	400	775	1386	4337	0			28186	357
+worse	2000	true	true	quiche-cubic	400	1019	1685	6648	0			27974	306
+worse	2000	true	true	quiche-bbr2	400	1024	1568	2415	0	23151		28118	155
+worse	5000	false	false	quinn-cubic	400	785	1059	5329	0	3545	11814	26796	0
+worse	5000	false	false	quinn-bbr	400	670	803	1766	0	4542	13514	27683	0
+worse	5000	false	false	quiche-cubic	400	704	1355	6058	0	4975	18144	28026	4
+worse	5000	false	false	quiche-bbr2	400	742	1095	1967	0	2919	8698	22421	3
+worse	5000	false	true	quinn-cubic	400	951	5635	16237	0	8679	21478	27630	21
+worse	5000	false	true	quinn-bbr	400	716	1240	2032	0	5399	20282	23824	0
+worse	5000	false	true	quiche-cubic	400	704	1185	14334	0	10539		28231	48
+worse	5000	false	true	quiche-bbr2	400	748	1255	2038	0	8775		25612	41
+worse	5000	true	false	quinn-cubic	400	2174	6391	16839	0	17976		28013	92
+worse	5000	true	false	quinn-bbr	400	768	1283	3517	0			28263	277
+worse	5000	true	false	quiche-cubic	400	3282	6062	15772	0	16914		28144	115
+worse	5000	true	false	quiche-bbr2	400	2222	5314	12299	0	25992		28172	176
+worse	5000	true	true	quinn-cubic	400	5555	7291	22539	0	21145		28066	154
+worse	5000	true	true	quinn-bbr	400	787	1366	6912	0			28244	311
+worse	5000	true	true	quiche-cubic	400	1378	4886	16883	0			27739	301
+worse	5000	true	true	quiche-bbr2	400	1044	1638	5325	0	21575		28076	145
+worse	10000	false	false	quinn-cubic	400	789	1059	10536	0	3462	14068	26796	4
+worse	10000	false	false	quinn-bbr	400	670	803	1766	0	4567	13472	16628	0
+worse	10000	false	false	quiche-cubic	400	708	1383	11096	0	4925	22954	28162	18
+worse	10000	false	false	quiche-bbr2	400	749	1095	1967	0	2911	8920	22421	4
+worse	10000	false	true	quinn-cubic	400	974	11639	28095	0	11987	26455	26455	40
+worse	10000	false	true	quinn-bbr	400	713	1240	2009	0	5446	20282	23824	0
+worse	10000	false	true	quiche-cubic	400	713	1337	9183	0	10934		28166	47
+worse	10000	false	true	quiche-bbr2	400	707	844	2383	0	8896	25849	26098	36
+worse	10000	true	false	quinn-cubic	400	2826	11364	15114	9	18260		28166	120
+worse	10000	true	false	quinn-bbr	400	1401	5738	16171	0			28256	271
+worse	10000	true	false	quiche-cubic	400	1784	10651	24709	4	17751		28264	135
+worse	10000	true	false	quiche-bbr2	400	2214	8962	23974	0	27902		28168	195
+worse	10000	true	true	quinn-cubic	400	4007	14256	26252	1			28118	204
+worse	10000	true	true	quinn-bbr	400	1652	12818	23275	4			28211	309
+worse	10000	true	true	quiche-cubic	400	1618	9246	21449	0			27827	299
+worse	10000	true	true	quiche-bbr2	400	1891	3139	12706	0	19956		28240	130
+worse	30000	false	false	quinn-cubic	400	786	1059	14886	0	3431	14768	27864	3
+worse	30000	false	false	quinn-bbr	400	670	803	1766	0	4542	13551	27708	0
+worse	30000	false	false	quiche-cubic	400	708	6146	20308	0	4975	19865	28026	11
+worse	30000	false	false	quiche-bbr2	400	746	1143	17873	0	2998	14351	26545	4
+worse	30000	false	true	quinn-cubic	400	1285	25804	29310	8	21909		28089	182
+worse	30000	false	true	quinn-bbr	400	719	1243	2009	0	5418	20053	23848	0
+worse	30000	false	true	quiche-cubic	400	717	8134	15149	0	6886		28233	59
+worse	30000	false	true	quiche-bbr2	400	707	844	2383	0	8737	25833	26096	36
+worse	30000	true	false	quinn-cubic	400	15427	21249	25271	14			28119	283
+worse	30000	true	false	quinn-bbr	400	16806	21746	24935	18				400
+worse	30000	true	false	quiche-cubic	400	12495	17510	26463	10			28279	210
+worse	30000	true	false	quiche-bbr2	400	11022	18609	29366	4			28202	294
+worse	30000	true	true	quinn-cubic	400	16938	25392	29157	19			28142	335
+worse	30000	true	true	quinn-bbr	400			29989	318			25638	399
+worse	30000	true	true	quiche-cubic	400	11056	14831	19113	5			27636	364
+worse	30000	true	true	quiche-bbr2	400	12266	16753	23305	7			28271	262

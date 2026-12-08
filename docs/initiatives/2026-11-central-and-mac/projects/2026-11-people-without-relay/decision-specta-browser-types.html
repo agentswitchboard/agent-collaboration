@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For you: Specta types for browser person calls</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to people without relay</a></p>
+<h1>For you: Specta types for browser person calls</h1>
+<p>Written 28 November 2026. One decision. Two owner rulings recorded on 24 November 2026 directly contradict each other on whether Specta generates TypeScript types for sign-in's browser person pages.</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p>On 24 November 2026, <code>central-foundation/D12</code> ruled that Specta with Zod generates TypeScript types <strong>only</strong> for the internal private link between central and the authentication system ("No generated TypeScript exists for anything a person does"). On the same day, <code>sign-in/D17</code> ruled that <strong>the browser person page's types for its calls to central are generated from central's Rust types with Specta</strong>. Both deliverables (<code>DEL-16</code> and <code>DEL-19</code>) cannot simultaneously satisfy both sentences; pick which rule governs.</p>
+</ex-callout>
+
+<h2 id="contradiction">The 24 November contradiction</h2>
+<p>Only one wire boundary is in question: the browser's forwarded person WebSocket (<code>DEL-19</code>). Internal Central↔Sign-in calls always use Specta+Zod, and all old signed-relay person types are always deleted under <code>DEL-16</code>.</p>
+<ex-mermaid id="specta-boundary-pic" data-width="canvas" label="Wire boundaries for DEL-16 and DEL-19: internal link stays Specta+Zod, signed relay is deleted, and D1 picks Option A or Option B for browser person WebSocket frames."><script type="text/plain">
+flowchart LR
+  central["Central (Rust wire types)"]
+  internal["Internal Central ↔ Sign-in link<br/>Always Specta + Zod"]
+  relay["Old signed-relay person routes<br/>Deleted in DEL-16 (both options)"]
+  browserA["Option A<br/>Browser Person WS · Specta from Rust"]
+  browserB["Option B (Selected 28 Nov)<br/>Browser Person WS · Hand-written TS<br/>Auth service is auth-only; clients use WS directly"]
+
+  central -->|"D12 kept"| internal
+  central -.->|"Removed"| relay
+  central -->|"D17 kept"| browserA
+  central -.->|"Tests check drift"| browserB
+
+  classDef done fill:var(--tone-done-surface),stroke:var(--tone-done),stroke-width:2px
+  classDef risk fill:var(--tone-risk-surface),stroke:var(--tone-risk),stroke-width:2px,stroke-dasharray:4 3
+  classDef optA fill:var(--tone-note-surface),stroke:var(--tone-note),stroke-width:2px
+  classDef optB fill:var(--tone-question-surface),stroke:var(--tone-question),stroke-width:2px
+  class internal done
+  class relay risk
+  class browserA optA
+  class browserB optB
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+  <thead>
+    <tr>
+      <th scope="col">Ruling</th>
+      <th scope="col">Date</th>
+      <th scope="col">What the typed record says</th>
+      <th scope="col">Affected deliverable</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>central-foundation/D12</code></td>
+      <td>2026-11-24</td>
+      <td>"Specta with Zod generates TypeScript types only for the calls between central and the authentication system, in both directions, on their internal private link. No generated TypeScript exists for anything a person does."</td>
+      <td><code>people-without-relay/DEL-16</code> (signed-relay deletion unconditional; browser WebSocket export and drift proof governed by D1)</td>
+    </tr>
+    <tr>
+      <td><code>sign-in/D17</code></td>
+      <td>2026-11-24</td>
+      <td>"The browser person page's types for its calls to central are generated from central's Rust types with Specta."</td>
+      <td><code>people-without-relay/DEL-19</code> (browser pages over person WebSocket unconditional; TypeScript shape source and drift proof governed by D1)</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+<p>In both options, all old <strong>signed-relay</strong> person intent/result types, JSON Schemas, and signature vectors are still deleted under <code>DEL-16</code>. The only question is whether the browser's <strong>person WebSocket</strong> request/response types are generated from Rust with Specta or maintained as small hand-written TypeScript shapes checked against real central in tests.</p>
+
+<h2 id="D1">D1 · Which Specta boundary governs DEL-16 and DEL-19?</h2>
+<ex-section id="open-specta-choice" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent-specta-choice" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled-specta-choice" title="You decided" holds="settled"></ex-section>
+
+<ex-section-item record="people-without-relay/D1">
+  <ex-choice>
+    <template data-record-body>
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>A · Specta for browser person WebSocket calls too (recommended)</th>
+            <th>B · Internal central↔sign-in link only; hand-written browser types</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Which ruling stands</strong></td>
+            <td>Keeps <code>sign-in/D17</code>; narrows <code>central-foundation/D12</code> so it forbids signed-relay person types while allowing Specta export for the browser person WebSocket frames.</td>
+            <td>Keeps <code>central-foundation/D12</code> strictly; supersedes <code>sign-in/D17</code> so Specta generates only internal central↔sign-in calls.</td>
+          </tr>
+          <tr>
+            <td><strong>What <code>DEL-16</code> deletes</strong></td>
+            <td>All signed-relay person intents, results, schemas, and signature vectors; keeps internal link types plus browser person WebSocket frame types.</td>
+            <td>Every person-operation type in the generated file, leaving only internal central↔sign-in calls.</td>
+          </tr>
+          <tr>
+            <td><strong>What <code>DEL-19</code> uses</strong></td>
+            <td>Generated TypeScript types from central's Rust person-WebSocket wire types, guarded by the drift test.</td>
+            <td>A small set of hand-written TypeScript shapes for the browser's calls, verified against real central in integration tests.</td>
+          </tr>
+          <tr>
+            <td><strong>What you gain</strong></td>
+            <td>Compile-time drift prevention between central's Rust person WebSocket frames and sign-in's browser UI without maintaining parallel TS types by hand.</td>
+            <td>Smallest possible Specta export surface (internal link only) and zero Rust export coupling to UI iterations.</td>
+          </tr>
+          <tr>
+            <td><strong>What it costs</strong></td>
+            <td>Cross-repo regeneration step whenever a person WebSocket wire type changes in central.</td>
+            <td>Manual TS shapes can drift from Rust wire changes until integration tests catch them.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p><strong>Recommendation: A.</strong> It honors your explicit <code>sign-in/D17</code> choice to use Specta for the browser person page while still removing every signed-relay type under <code>DEL-16</code>.</p>
+      <p><strong>What waits if deferred:</strong> <code>DEL-19</code> (Sign-in's browser pages over the person WebSocket) and <code>DEL-16</code> (final cut of generated types). Central admission (<code>DEL-17</code>) and the Rust CLI (<code>DEL-18</code>) do not wait.</p>
+    </template>
+    <ex-option data-option="specta-for-browser-person-calls">
+      <template slot="summary">Keep sign-in/D17: generate browser person-WebSocket types from central's Rust types with Specta, while DEL-16 still removes all signed-relay person types.</template>
+    </ex-option>
+    <ex-option data-option="internal-link-only-handwritten-browser-types">
+      <template slot="summary">Keep central-foundation/D12 strictly: Specta+Zod covers only internal central-to-sign-in calls, and the browser person page uses hand-written TypeScript shapes checked against real central.</template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="evidence">Where this comes from</h2>
+<ul>
+  <li><a href="../2026-11-central-foundation/index.html#D12"><code>central-foundation/D12</code></a> (24 November 2026): generated types restricted to internal calls between central and the authentication system.</li>
+  <li><a href="../2026-11-sign-in/index.html#D17"><code>sign-in/D17</code></a> (24 November 2026): browser person page types generated from central's Rust types with Specta.</li>
+  <li><a href="index.html#DEL-16"><code>people-without-relay/DEL-16</code></a> and <a href="index.html#DEL-19"><code>people-without-relay/DEL-19</code></a>.</li>
+</ul>
+<p id="people-without-relay/D1-answer">Decision people-without-relay/D1. Your words, 2026-11-28, in review 78a4f272-6781-4215-82f0-c48f426a2820: "I want to make it absolutely clear: there is no communication from central to the authentication service. Replication service is almost for authentication. All the other after‑authentication locations that central needs, with any of the clients, need to go through WebSocket. The Specta types are for when and how the authentication service needs to communicate with central. No client routing goes through the authentication service. I don&#39;t know if I&#39;m being clear. Yeah, do not ask questions."</p>
+</ex-document>
+</body>
+</html>

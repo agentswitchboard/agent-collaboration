@@ -1,0 +1,384 @@
+{
+  "note": "Mac Lead, 25 Nov 2026. The eight projects the owner accepted (review d92f329b, C1-eight), plus one finished project that keeps the accepted central rows. Whole deliverables move; none is split. Existing dependsOn stay unless listed under changedDependsOn. Keys are proposals; rename as your tool needs. Converted to the Demistify lead form. mac-side/DEL-18 is already gone from the plan; DEL-17 is withdrawn by owner decision C3 (mac-side D56). 25 Nov, after the dry-run warnings: accepted rows mac-side/DEL-01 and DEL-08 go to a finished project mac-foundation (number 0), and messages/DEL-01 to central-foundation, so no project waits on a higher-numbered one.",
+  "projects": [
+    {
+      "key": "central-foundation",
+      "folder": "2026-11-central-foundation",
+      "number": 0,
+      "title": "Central's engine and machine login",
+      "achieves": "Central stores and runs its work in one transaction per write, and a Mac logs in to it through sign-in.",
+      "acceptance": "Accepted: thirteen of its deliverables were accepted between 19 and 23 November.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "mac-foundation",
+      "folder": "2026-11-mac-foundation",
+      "number": 0,
+      "title": "The Mac's session store, its events and the watch boundary",
+      "achieves": "The session store and the session events are crates of their own, and a watcher is told where the kept history ends.",
+      "acceptance": "Accepted: both deliverables were accepted on 21 and 22 November.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "harness-contract",
+      "folder": "2026-11-harness-contract",
+      "number": 1,
+      "title": "One contract for every harness",
+      "achieves": "One session controller, outside the Host, talks to every harness through one small trait: Claude through its SDK, Codex through its app-server, Cursor and Antigravity through ACP.",
+      "acceptance": "One real send crosses the trait on each of the four harnesses, and a steer on Claude is added after the next tool call without cutting an answer short.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "link-calls",
+      "folder": "2026-11-link-calls",
+      "number": 1,
+      "title": "The Mac and central can call each other",
+      "achieves": "The Mac makes a typed call to central and answers one from central, and its run is registered after every welcome.",
+      "acceptance": "On staging, one call each way including a lost answer, and a refused call when the run is not registered.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "people-without-relay",
+      "folder": "2026-11-people-without-relay",
+      "number": 1,
+      "title": "People reach central without the relay",
+      "achieves": "Everything a person does goes to central on their own websocket, and the signed relay through sign-in is deleted.",
+      "acceptance": "On staging, each action from the browser and from the command line; then the relay's files and its generated TypeScript are gone from main.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "staging",
+      "folder": "2026-11-staging",
+      "number": 1,
+      "title": "Staging proves itself",
+      "achieves": "Both staging pairs are up, and agents can run the checks without the owner.",
+      "acceptance": "A full run on each pair that the owner did not have to sign in for.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "sessions",
+      "folder": "2026-11-sessions",
+      "number": 2,
+      "title": "Central knows every session",
+      "achieves": "Every session the Router runs is registered with central once, and central checks the session, not only the Mac, when something is sent to it.",
+      "acceptance": "On staging, start a session on each harness and see it in central; end it and see it end; send to a session that does not exist and be refused.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "messages",
+      "folder": "2026-11-messages",
+      "number": 2,
+      "title": "A message reaches any session, and the sender is told",
+      "achieves": "The owner's table of 19 November holds for every harness, and the sender reads what happened, including 'not seen'.",
+      "acceptance": "The journey of the First message design on staging, for Claude, Cursor and Codex, idle and running, with the sender's reading in each case.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "front-door",
+      "folder": "2026-11-front-door",
+      "number": 2,
+      "title": "One front door, the old Mac retired",
+      "achieves": "One door does everything the old doors did, and the old doors, the old identities and the Tailscale exposure are gone.",
+      "acceptance": "Every call through the one door on a fresh install; then a list of what is deleted from main, and the four database files and nothing else on disk.",
+      "lead": "mac-lead"
+    },
+    {
+      "key": "approvals",
+      "folder": "2026-11-approvals",
+      "number": 3,
+      "title": "Approvals, whole",
+      "achieves": "A harness asks, central holds the request, a person or a parent session answers, and the Mac applies the answer once.",
+      "acceptance": "On each staging pair, one approval asked on a real session and answered from the browser, and one answered by a parent session.",
+      "lead": "mac-lead"
+    }
+  ],
+  "moves": [
+    {
+      "from": "central-path/DEL-01",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-02",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-07",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-10",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-03",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-06",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-08",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-09",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-11",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-12",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-13",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-14",
+      "to": "central-foundation"
+    },
+    {
+      "from": "central-path/DEL-15",
+      "to": "central-foundation"
+    },
+    {
+      "from": "sign-in/DEL-01",
+      "to": "central-foundation"
+    },
+    {
+      "from": "sign-in/DEL-02",
+      "to": "central-foundation"
+    },
+    {
+      "from": "mac-side/DEL-01",
+      "to": "mac-foundation"
+    },
+    {
+      "from": "mac-side/DEL-06",
+      "to": "harness-contract"
+    },
+    {
+      "from": "mac-side/DEL-07",
+      "to": "harness-contract"
+    },
+    {
+      "from": "mac-side/DEL-02",
+      "to": "harness-contract"
+    },
+    {
+      "from": "mac-side/DEL-10",
+      "to": "harness-contract"
+    },
+    {
+      "from": "mac-side/DEL-13",
+      "to": "link-calls"
+    },
+    {
+      "from": "link-and-mac-core/DEL-04",
+      "to": "link-calls"
+    },
+    {
+      "from": "sign-in/DEL-06",
+      "to": "people-without-relay"
+    },
+    {
+      "from": "approvals/DEL-09",
+      "to": "people-without-relay"
+    },
+    {
+      "from": "central-path/DEL-16",
+      "to": "people-without-relay"
+    },
+    {
+      "from": "sign-in/DEL-05",
+      "to": "staging"
+    },
+    {
+      "from": "sign-in/DEL-03",
+      "to": "staging"
+    },
+    {
+      "from": "sign-in/DEL-04",
+      "to": "staging"
+    },
+    {
+      "from": "mac-side/DEL-16",
+      "to": "sessions"
+    },
+    {
+      "from": "mac-side/DEL-19",
+      "to": "sessions"
+    },
+    {
+      "from": "mac-side/DEL-14",
+      "to": "sessions"
+    },
+    {
+      "from": "link-and-mac-core/DEL-02",
+      "to": "messages"
+    },
+    {
+      "from": "link-and-mac-core/DEL-03",
+      "to": "messages"
+    },
+    {
+      "from": "first-message/DEL-01",
+      "to": "messages"
+    },
+    {
+      "from": "first-message/DEL-02",
+      "to": "messages"
+    },
+    {
+      "from": "mac-side/DEL-08",
+      "to": "mac-foundation"
+    },
+    {
+      "from": "mac-side/DEL-03",
+      "to": "front-door"
+    },
+    {
+      "from": "mac-side/DEL-11",
+      "to": "front-door"
+    },
+    {
+      "from": "mac-side/DEL-04",
+      "to": "front-door"
+    },
+    {
+      "from": "mac-side/DEL-05",
+      "to": "front-door"
+    },
+    {
+      "from": "mac-side/DEL-09",
+      "to": "front-door"
+    },
+    {
+      "from": "link-and-mac-core/DEL-01",
+      "to": "front-door"
+    },
+    {
+      "from": "link-and-mac-core/DEL-05",
+      "to": "front-door"
+    },
+    {
+      "from": "mac-side/DEL-12",
+      "to": "approvals"
+    },
+    {
+      "from": "messages/DEL-01",
+      "to": "central-foundation"
+    }
+  ],
+  "records": [],
+  "add": [
+    {
+      "project": "harness-contract",
+      "title": "Claude through its SDK",
+      "dependsOn": [],
+      "why": "owner 25 Nov: 'yes use claude sdk'"
+    },
+    {
+      "project": "harness-contract",
+      "title": "Antigravity through ACP",
+      "dependsOn": [],
+      "why": "owner 25 Nov: 'acp (agy and cursor)'; design of 20 Nov sent back by its review"
+    },
+    {
+      "project": "people-without-relay",
+      "title": "Central admits a person and answers their calls: lookups, change records, create workspace",
+      "dependsOn": [],
+      "why": "merged, pull requests 430, 433, 435; never had a row"
+    },
+    {
+      "project": "people-without-relay",
+      "title": "A command-line client for a person, with its own login",
+      "dependsOn": [],
+      "why": "merged, pull request 432; never had a row"
+    },
+    {
+      "project": "people-without-relay",
+      "title": "Sign-in's pages use the websocket, with types generated from Rust",
+      "dependsOn": [],
+      "why": "not started; owner 22 and 24 Nov on Specta"
+    },
+    {
+      "project": "people-without-relay",
+      "title": "Central tells sign-in when a Mac is removed, and keeps trying",
+      "dependsOn": [],
+      "why": "owner 24 Nov (central tells sign-in) and 25 Nov (kept in the engine's existing tables)"
+    },
+    {
+      "project": "staging",
+      "title": "Staging checks that agents run without the owner",
+      "dependsOn": [],
+      "why": "owner 24 Nov, project decision D36"
+    },
+    {
+      "project": "sessions",
+      "title": "Joined check: a Claude session is registered with central, on staging",
+      "dependsOn": [
+        "mac-side/DEL-16",
+        "sessions/DEL-01",
+        "sessions/DEL-02"
+      ],
+      "why": "the first thing the owner accepts end to end"
+    },
+    {
+      "project": "messages",
+      "title": "Codex's message through the trait",
+      "dependsOn": [
+        "mac-side/DEL-02"
+      ],
+      "why": "a Codex recipient is answered 'not open' today"
+    },
+    {
+      "project": "messages",
+      "title": "Joined check: a message reaches a Codex session, on staging",
+      "dependsOn": [
+        "mac-side/DEL-02",
+        "link-and-mac-core/DEL-03"
+      ],
+      "why": "the second thing the owner accepts end to end"
+    },
+    {
+      "project": "front-door",
+      "title": "The identifier crate builds on its own with type export on",
+      "dependsOn": [],
+      "why": "found by the checks on 25 Nov: workspace-ids fails E0277 alone because specta's std feature is selected only through central (Cargo.toml:228, crates/workspace-ids/Cargo.toml:27)"
+    },
+    {
+      "project": "approvals",
+      "title": "Joined check: one approval, asked and answered, on staging",
+      "dependsOn": [
+        "mac-side/DEL-12",
+        "approvals/DEL-06",
+        "approvals/DEL-09",
+        "sign-in/DEL-06",
+        "mac-side/DEL-13"
+      ],
+      "why": "the third thing the owner accepts end to end"
+    }
+  ],
+  "withdraw": [
+    "mac-side/DEL-17"
+  ],
+  "dependsOnChanges": [
+    {
+      "deliverable": "mac-side/DEL-19",
+      "from": [],
+      "to": [
+        "mac-side/DEL-02"
+      ],
+      "why": "the Codex lifecycle needs Codex behind the trait; its old dependency on DEL-17 went with DEL-17"
+    }
+  ],
+  "open": [
+    "mac-side/DEL-09 (one session address in a types-only crate) is design-blocked on refuted A8; I would withdraw it, since the pair exists on main as workspace_ids::SessionRef. Not yet put to the owner; it moves to front-door unchanged.",
+    "approvals/DEL-05 (a person's signed way to answer) is the relay way ended by project D31; approvals/DEL-09 replaces it. It moves to approvals unchanged until the owner sees its withdrawal as a typed record."
+  ]
+}

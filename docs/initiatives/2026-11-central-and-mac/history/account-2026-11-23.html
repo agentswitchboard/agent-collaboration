@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central and the Mac: the Lead's account, 22 to 23 November</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-document id="content">
+    <h1>The central Lead's account, 22 to 23 November</h1>
+    <p>Moved off the project page on 23 November at 06:47 EST because it had grown into a wall of text there. It is a record, not something you are expected to read. <a href="../index.html">Back to the project page</a>.</p>
+    <h2 id="today-account">Overnight, Sunday 22 to Monday 23 November </h2>
+    <p>As of 05:41 EST on Monday 23 November. Written by the central Lead. First what waits for you, then what you decided yesterday, then the work and what I got wrong. Production is untouched and still on 0.1.125; nothing was deployed, tagged or released.</p>
+
+    <ex-section id="night-waiting" title="Waiting on you" tone="question"></ex-section><ex-section-item section="night-waiting">
+      <p>Three decisions belong to the Mac Lead and one to your design session; they are listed so you see everything in one place, and each is answered on its own page.</p>
+
+      <ex-callout id="settlement-rules" title="How a message is settled: main follows your later decisions, and I told you the opposite twice" tone="question">
+        <p>Corrected at 05:41 EST. Overnight I wrote that central's receipts differ from your rules and should go back to them, and this morning that I had accepted them without checking your rules. Both statements were wrong. The receipts on main were built from <a href="../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/decisions.html">your decisions of 20 and 21 November</a>, on the model you reviewed with its diagrams (<a href="../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-model.html">the message model</a>, <a href="../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html">the contract</a>): seen is the Router's completed write; central's message gets one more step with a receipt on the minute; at the deadline "delivered, not seen" kept apart; news after the sender was told changes the record only; the expiry column on the inbox row; no sender cancel.</p>
+        <p>What went wrong: last night's check compared main only with your set of 19 November (R10, R15, R16), which those later decisions changed, and I did not cross-check before reporting. No code is being changed. The contract change I sent the Mac Lead this morning is withdrawn.</p>
+        <p>What is really open, and I will bring it as one page: your rules of 19 November were never amended to say what you decided on the 20th and 21st, so two sets of your words disagree; and a few things on main are my proposals, marked as such when I made them, that you have not ruled on (a two-minute margin for receipts, "past the mark" as a stored state, the not-seen receipt and its waiting reasons, "session closed" as a refusal reason).</p>
+      </ex-callout>
+      <ex-callout id="requirements-inventory" title="Your requirements are being inventoried against what is on main" tone="note">
+        <p>Ordered by you on Monday morning. Four research helpers are reading sessions, approvals, the engine and storage against your words, from source, each requirement with your sentence, where it is recorded, and whether main matches. Messages were done overnight. The result is one file, with the differences listed first.</p>
+      </ex-callout>
+
+
+        <details id="night-mac-decisions" open>
+          <summary>Where the Mac keeps its enrollment state (D42), and two on the inbox that are not ready yet (D40, D41) <small>· The Mac Lead's decisions · his pages</small></summary>
+          <p>D42 gates a real Mac enrolling, which is the first phase of the delivery sequence.</p>
+          <p><strong>Happened</strong> The Mac Lead designed "one encrypted file" twice and it failed two reviews; it now recommends one row in the Mac's core database, the same database that holds the machine id, which follows what you said about the machine id ("its database is what I prefer").</p>
+          <p><strong>For you</strong> Answer D42 on <a href="../projects/2026-11-mac-side/decision-enrollment-record-home.html">the Mac Lead's page</a>. D40 (the inbox row's shape) and D41 (a notice the Router may or may not have written, which touches your "exactly once" rule) are marked not ready on <a href="../projects/2026-11-mac-side/index.html#D40">its index</a>; do not answer those yet.</p>
+          <p><strong>Next</strong> Until D42: the enrollment client is on main with no place to keep its state, so no real Mac can enroll.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="night-mac-decisions-src"><summary>Source</summary><p>The Mac Lead's messages of 23 November and its pages; I have read the D42 page's options, not its reviews.</p></details>
+          </details>
+        </details>
+
+
+
+        <details id="night-demistify" open>
+          <summary>Converting this project to the new record shape: postponed from last night, and a choice is coming to you <small>· The typed project system · from your design session</small></summary>
+          <p>Both Leads chose to convert. It was stopped before anything was applied.</p>
+          <p><strong>Happened</strong> The Mac Lead found that a converted page opened from Finder, or from its own static server, shows every record empty and has no working links to a rule or deliverable; only the tool's own preview server fills them. Every link we have written to you points at these pages. Your design session called it its miss and stopped the release.</p>
+          <p><strong>For you</strong> It will bring you one choice: the tool writes each record's text into the page so pages read as they do now (its recommendation), or it exports a separate site. This page and its links are unchanged either way until you choose.</p>
+          <p><strong>Next</strong> We convert after you choose. The conversion itself was rehearsed on this project: every deliverable's state is identical before and after.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="night-demistify-src"><summary>Source</summary><p>The design session's messages of 22 and 23 November and the tool agent's reader test; the rehearsal's before-and-after comparison of all 55 deliverable states was run by me.</p></details>
+          </details>
+        </details>
+
+
+      <details slot="smaller">
+        <summary>3 smaller things only you can do</summary>
+
+          <details id="night-turnstile">
+            <summary>The Turnstile widget's hostname list for the second Mac's pair <small>· Sign-in's staging · when you have a minute</small></summary>
+            <p>Unchanged from yesterday: the agents' Cloudflare login lacks that scope; the Sign-in Lead gives you the hostname.</p>
+            <p><strong>Happened</strong> The Sign-in Lead confirmed your Google and GitHub steps worked.</p>
+            <p><strong>For you</strong> Add the pair's hostname to the widget, or give the agents a Turnstile-scoped token.</p>
+            <p><strong>Next</strong> Signing in on that pair. Not urgent: central is not on that Mac yet.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="night-turnstile-src"><summary>Source</summary><p>The Sign-in Lead's message of 22 November; not read by me in the console.</p></details>
+            </details>
+          </details>
+
+
+          <details id="night-neon">
+            <summary>Gemini Neon reviews are blocked by a hook <small>· A third reviewer family · one setting</small></summary>
+            <p>A hook refuses the command that runs a Gemini Neon review.</p>
+            <p><strong>Happened</strong> You allowed Neon for design reviews on 21 November; the hook blocks nested agent commands.</p>
+            <p><strong>For you</strong> Set <code>NESTED_AGENT_CLI=1</code> in the environment section of <code>~/.claude/settings.json</code>.</p>
+            <p><strong>Next</strong> Reviews keep using one model family until then. I have not worked around the hook.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="night-neon-src"><summary>Source</summary><p>The hook's refusal message on 22 November.</p></details>
+            </details>
+          </details>
+
+
+          <details id="night-board">
+            <summary>Lead on two board projects <small>· The board · one grant</small></summary>
+            <p>I created the delivery board, so I hold lead on all six of its projects.</p>
+            <p><strong>Happened</strong> Both other Leads are advisors on the projects they work in; a seventh project is the Schema Lead's own.</p>
+            <p><strong>For you</strong> Grant the Mac Lead lead on project 1 and the Sign-in Lead lead on project 5, if you want the roles to match the work.</p>
+            <p><strong>Next</strong> Nothing is blocked without it.</p>
+            <details>
+              <summary>The record: 1 entry</summary>
+              <details id="night-board-src"><summary>Source</summary><p>The board's role records.</p></details>
+            </details>
+          </details>
+
+      </details>
+    </ex-section-item>
+
+    <ex-section id="night-yours" title="Decided by you on Sunday" tone="decision"></ex-section><ex-section-item section="night-yours">
+      <ex-card id="night-core" title="Regroup on the approval system, built from its core outward" tone="decision" tag="Owner selected · 22 Nov" pick>
+        <p>"ok let's regroup and not waste time then. focus on what we need to have a central based approval system"; and "a delegate's approval is answered by parent. the lead, if lead cannot answer or has to raise, it goes to owner/user".</p>
+        <footer>The core is four calls between the Mac and central, a session's answer and pass-on, and a person's list, read and answer. Two Routers racing on one enrollment was dropped ("really off the field").</footer>
+      </ex-card>
+      <ex-card id="night-rpc" title="Our own RPC, typed exhaustively" tone="decision" tag="Owner selected · 22 Nov" pick>
+        <p>"our own rpc is fine as long as we use discriminated unions to properly type things exhaustively"; "make sure you have inventory of non compliance and then we can handle it later".</p>
+        <footer>The inventory has 230 items and is sequenced in the backlog. Everything built last night matches exhaustively with no default arm.</footer>
+      </ex-card>
+      <ex-card id="night-cycles" title="No module cycles; crates and a clear dependency order" tone="decision" tag="Owner selected · 22 Nov" pick>
+        <p>"yeah modules are a deadly sin. crates and clear dag is what we need"</p>
+        <footer>Every helper runs the cycle check without blessing anything. New cycles were caught three times overnight and removed before merge.</footer>
+      </ex-card>
+      <ex-card id="night-machine-id" title="The machine id is a row in the Router's database" tone="decision" tag="Owner selected · 22 Nov" pick>
+        <p>"its database is what i prefer. and the token agent receives should be keyed for that id, not replicated everywhere for authority with device login, right?"</p>
+        <footer>On main since last night in the Mac's core database (pull request 373).</footer>
+      </ex-card>
+      <ex-card id="night-terminal" title="Terminal sessions are adopted for messaging only" tone="decision" tag="Owner selected · 22 Nov" pick>
+        <p>"yes, but they have no authority because they have no tokens"; "no approval is needed, it's just for messaging for now".</p>
+        <footer>Sequenced behind the session service.</footer>
+      </ex-card>
+      <ex-card id="night-rc" title="Remote Control is left alone" tone="decision" tag="Owner selected · 22 Nov" pick>
+        <p>"i said leave remote control alone and just start app server and communicate with it"</p>
+        <footer>I had listed this as waiting on you when you had already decided it. It is closed.</footer>
+      </ex-card>
+    </ex-section-item>
+
+    <ex-section id="night-work" title="The work" tone="note"></ex-section><ex-section-item section="night-work">
+
+        <details id="night-merged" open>
+          <summary>Twelve central pull requests and fourteen of the Mac Lead's, each merged on checks that passed against a main that had not moved <small>· On main · Sunday and overnight</small></summary>
+          <p>Central: machine login (360), approval types (361), the approval machine (362), the due-time table (363), two stop causes (364, 372), held session starts (366), session calls' types (368), the session service (371), typed calls on the link (367), the approvals store (376), and the unit that connects a Mac's session calls to central (380).</p>
+          <p><strong>Happened</strong> The Mac Lead: harness contracts and session read types (357 to 359), the approval holder machines (365), the enrollment client (369, 374), the approval ports (370), the Mac's core database with machine identity, outbox and inbox (373, 375, 378, 381), the holder's handling of held session starts (377), the Mac's link driver with its message lane (379), and the Mac's custody of messages (382), whose tests run custody, the real driver and central's real server in one process. The core database and the link driver are your message system's Mac half arriving on main. Separately, the Sign-in Lead merged sign-in's half of device login in its own repository, so both halves of device login now exist.</p>
+          <p><strong>For you</strong> Each central unit had one full review, one correction pass and one Verifier's observation on both hosts, as you set. Three observations came back "not observed" because of a wrong sentence in my brief, not a defect; I ruled each from the reviewed design and wrote the ruling down.</p>
+          <p><strong>Next</strong> In build since 05:00: run registration and the approval calls connected to the store, with endings offered back to the Mac and the one-hour deadline driven by the engine (which was not wired in production).</p>
+          <details>
+            <summary>The record: 3 entries</summary>
+            <details id="night-merged-dir"><summary>Every unit, its branch, builder and state</summary><p><a href="../../../wip/2026-11-22-delivery-directory.md">Central's delivery directory</a>; the order of work is <a href="../../../wip/2026-11-22-delivery-sequence.md">the delivery sequence</a>.</p></details>
+            <details id="night-merged-seam"><summary>What the two Leads asked each other</summary><p><a href="../../../wip/2026-11-22-central-mac-seam.md">The seam file</a>, rows 18 to 26, with the merge queue.</p></details>
+            <details id="night-merged-flake"><summary>A test that fails at random</summary><p>One Host test failed three times on pull requests that do not touch it. The Schema Lead traced it the same night: a known defect on the old Codex interface ("provider session is busy" straight after a turn completes), removed when that interface is replaced.</p></details>
+          </details>
+        </details>
+
+
+        <details id="night-messages" open>
+          <summary>Central checked against your design, rule by rule; the Mac's half is being ported onto main <small>· The message system · what stands between here and one message</small></summary>
+          <p>For a message from one Mac to a session on another over a live connection, central is missing nothing. A real Mac still cannot connect.</p>
+          <p><strong>Happened</strong> I had not checked central against your 25 rules before building it. A helper did it from source last night. Besides the settlement difference above, it found four central defects: a message that commits while a Mac reconnects can be offered twice on one connection; a refusal first seen after the deadline tells the sender nothing; a status question closes the connection on a storage error; a ping is still answered after the connection's authority lapsed.</p>
+          <p><strong>For you</strong> The four defects are sequenced before the two-Mac proof and not started. The Mac's link driver merged overnight (pull request 379; by the Mac Lead's account reviewed three times, and I read only its five edits to central's test fixtures). What a real Mac still needs to connect: a place for the enrollment state (D42), and the Host wired to the driver and the core database.</p>
+          <p><strong>Next</strong> Then one message between two Macs, on the second Mac's staging pair.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="night-messages-src"><summary>The rule-by-rule report</summary><p>Written by a research helper from source at main <code>7ca82cbce</code>; nothing was run. Summarised in <a href="../../../wip/2026-11-22-central-mac-seam.md">seam row 21</a>; follow-ups are backlog items 28 and 29.</p></details>
+          </details>
+        </details>
+
+
+        <details id="night-approvals" open>
+          <summary>The contract, the machine and the store exist; nothing connects them to a live connection yet <small>· Approvals · what stands between here and one approval</small></summary>
+          <p>After typed calls merged, no production code answers them: every typed call from a real Mac is answered "unknown call". The Mac Lead found this; I had not noticed my own unit stopped there.</p>
+          <p><strong>Happened</strong> One unit now connects the calls to their services on both hosts: session calls first (merged at 04:56; its review found six real defects, two of them serious, all corrected, then observed on both hosts), then run registration and the approval calls with the store, in build since 05:00. The store itself merged at 04:06. The store's review found that it accepted identity labels as proof of who was calling; it now takes proofs that only the part which authenticated the caller can make.</p>
+          <p><strong>For you</strong> The first approval is you approving "start a session" from the command line. It still needs: the calls connected, your signed way to list and answer (built with the Sign-in Lead, not started), and the Mac's custody of a waiting request (the Mac Lead's, in build).</p>
+          <p><strong>Next</strong> The typed record of the approval types and machine is held on one assumption the Mac Lead has not confirmed: that the Mac can own one waiting thing end to end.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="night-approvals-src"><summary>The rulings</summary><p>The store's review (eleven findings, ten taken), its observation and the typed calls' observation each have a written ruling of mine, listed in <a href="../../../wip/2026-11-22-delivery-directory.md">the delivery directory</a>.</p></details>
+          </details>
+        </details>
+
+
+        <details id="night-wrong" open>
+          <summary>I built central without reading your message design, and five smaller things <small>· What I got wrong · Sunday and overnight</small></summary>
+          <p>You designed the outbox, inbox, machine identity and connection on 19 November. I archived that design on the 20th and built the typed project on the 21st without opening it.</p>
+          <p><strong>Happened</strong> On Sunday I told you the Mac had no production connection to central, which was true of main only: your design, and three open pull requests that implemented half of it, already existed. The cost was most of a day, and a central receipts unit accepted without your rules beside it. Since then: your design is a typed milestone with its 25 rules, the Mac Lead owns the Mac half and is porting it, and central has been checked against it.</p>
+          <p><strong>For you</strong> Smaller: I listed three things as waiting on you that you had already decided. I labelled times wrongly by up to an hour and a half on Sunday evening; I now read the clock before writing one. Helpers stopped silently several times; each now sets its own wake and sends "blocked" instead of stopping, and I replaced one that stalled three times. I set one helper up where it could not commit. I detached a builder's checkout by mistake and restored it within a minute, with nothing lost.</p>
+          <p><strong>Next</strong> Before I say something does not exist, I now search open pull requests, unmerged branches, the design archive and your decision record.</p>
+          <details>
+            <summary>The record: 1 entry</summary>
+            <details id="night-wrong-src"><summary>The fuller account</summary><p><a href="../../../wip/2026-11-22-carry-forward-ledger.md">The carry-forward ledger</a>: 77 of your decisions had no typed record and 68 had part of one when it was written.</p></details>
+          </details>
+        </details>
+
+    </ex-section-item>
+
+    <h2 id="plan">The plan from here</h2>
+    <p><strong>Superseded in part on 22 November.</strong> The order of work now is <a href="../../../wip/2026-11-22-delivery-sequence.md">the delivery sequence</a> (a real Mac connects; one message between two Macs; sessions; one approval; a parent answers its delegate), after your regroup on the approval system's core and after your message design was put back in front. What follows was written before that and is kept for the change-over notes.</p>
+    <p>As of 06:27 EST on 22 November 2026. The goal has not changed: one message between two Macs, proven once on each host. The change-over of production to the new system comes after that and is not close; there is a lot to build first. Production stays on 0.1.125 until then.</p>
+    <ex-callout id="plan-cutover" title="The change-over: later, and nothing about it is designed now" tone="decision">
+      <p>When it comes, the new system starts on empty state, and the backup is just moving the old data somewhere safe at that time (<a href="../decisions.html#D6">D6</a>, your words). No change-over milestone is being written now. An earlier version of this plan said I would write one today; you corrected that the same morning.</p>
+    </ex-callout>
+    <ex-mermaid id="plan-picture" data-width="canvas" label="PROPOSED. The steps in order, who owns each, and where each stands. Green is done, blue is being built, orange is not started. The change-over is last and not close"><script type="text/plain">
+flowchart TB
+  subgraph s1[1 · Central can carry a message]
+    direction LR
+    done1[Trust, messages, wire types,<br/>workspace list, checked SQL:<br/>on main]
+    login[Machine login:<br/>built, in correction · Central Lead]
+    done1 --> login
+  end
+  subgraph s2[2 · The two ends that use it]
+    direction LR
+    mac[The Mac's half: link, token, outbox,<br/>inbox, notice, receipts, built on<br/>empty state · Mac Lead · to design]
+    signin[Sign-in's device login<br/>Sign-in Lead · waits on machine login]
+  end
+  subgraph s3[3 · Somewhere real to run it]
+    direction LR
+    you[You: two return addresses<br/>for the second Mac's pair]
+    stage[Two staging pairs from final code,<br/>each starting empty · Central Lead<br/>with Sign-in Lead · runbook to write]
+    you --> stage
+  end
+  proof([4 · One message between two Macs,<br/>once on Cloudflare, once on the second Mac<br/>designed · Central Lead])
+  subgraph s5[5 · Before anything is deployed, alongside 2 to 4]
+    direction LR
+    sess[Central creates every session<br/>design passed,<br/>your three answers are in]
+    appr[Approvals, the whole system<br/>two components built,<br/>in correction]
+  end
+  over([6 · Later, not close: change over.<br/>New system starts empty; old data is moved<br/>somewhere safe then. Nothing designed now])
+  s1 --> s2
+  s1 --> s3
+  s2 --> proof
+  s3 --> proof
+  proof --> over
+  s5 --> over
+  class done1 slot3
+  class login slot1
+  class mac,signin,stage,sess,appr slot2
+  class you slot6
+  class proof,over slot4
+</script></ex-mermaid>
+    <table>
+      <thead><tr><th>Step</th><th>What "done" is</th><th>Owner</th><th>Stands at</th><th>Waits on</th><th>Typed record</th></tr></thead>
+      <tbody>
+        <tr id="plan-1"><td>1 · Central can carry a message</td><td>Machine login on main. Everything else central needs for the first message is already there</td><td>Central Lead</td><td>Ten units on main; machine login built, in correction after its one review (twelve findings)</td><td>Its correction pass, one observation, the Sign-in Lead's mixed-page test</td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-03">central-path/DEL-03</a></td></tr>
+        <tr id="plan-2a"><td>2 · The Mac's half</td><td>A Router that keeps the link open, saves what it sends and receives, writes the notice into a session and reports back, with reads a person can check. Built for empty state, nothing migrated</td><td>Mac Lead</td><td>Being designed entities and types first; its approval machines are built</td><td>The Mac Lead's design and build</td><td><a href="../projects/2026-11-messages/index.html#DEL-02">messages/DEL-02</a>, a placeholder until the Mac Lead types its own</td></tr>
+        <tr id="plan-2b"><td>2 · Sign-in's device login</td><td>A Mac can be approved in a browser and issued its credential</td><td>Sign-in Lead</td><td>In its pull request</td><td>Machine login on central's main</td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-17">sign-in/DEL-02</a></td></tr>
+        <tr id="plan-3"><td>3 · Staging</td><td>Central and sign-in running as two pairs from the final commits, each on storage nothing has used</td><td>Central Lead, Sign-in Lead</td><td>Decisions written; the step-by-step runbook is not</td><td>Steps 1 and 2b; your two console steps</td><td><a href="../projects/2026-11-staging/index.html#delivery">staging/DEL-01 to DEL-03</a>, sign-in/DEL-03 to DEL-05</td></tr>
+        <tr id="plan-4"><td>4 · The first message</td><td>The journey on <a href="../projects/2026-11-first-message/index.html">the first-message page</a> run once on each pair, every claim read through the product</td><td>Central Lead</td><td>Designed and reviewed</td><td>Steps 1 to 3</td><td><a href="../projects/2026-11-first-message/index.html#delivery">first-message/DEL-01, DEL-02</a></td></tr>
+        <tr id="plan-5a"><td>5 · Sessions in central</td><td>Central creates every session, with its secret; the transient rule the first proof ran on is removed</td><td>Central Lead for central, Mac Lead for the Mac</td><td>Design passed review; your three answers are recorded</td><td>Nothing of yours; <a href="#decide">answered on 22 November</a></td><td><a href="../projects/2026-11-sessions/index.html#delivery">sessions/DEL-01 to DEL-03</a></td></tr>
+        <tr id="plan-5c"><td>5 · Approvals</td><td>The whole approval system: a waiting agent, a question or an unproven call gets one answer, from any of your clients, decided by central. You said on 22 November to build the whole thing and that nothing is deployed until it is done with central</td><td>Central Lead; the Mac's half is the Mac Lead's; your signed-in way in is the Sign-in Lead's</td><td>Designed and reviewed; the shared types and the lifecycle machine are built and in correction; the store's schema is agreed</td><td>The types' correction; then machine login, the due table and sessions in central for the later parts; your answer on Remote Control for the Codex interfaces</td><td><a href="../projects/2026-11-approvals/index.html#delivery">approvals/DEL-01 to DEL-08</a></td></tr>
+        <tr id="plan-6"><td>6 · Change over, later</td><td>Both Macs and central on the new system, started on empty state, with the old data moved somewhere safe at that time. Not close, and nothing about it is designed or built now</td><td>You say when</td><td>Not started, on purpose</td><td>Everything above, and more that is not on this page yet</td><td>None, on purpose (<a href="../decisions.html#D6">D6</a>)</td></tr>
+      </tbody>
+    </table>
+    <p>The picture above is drawn by hand from the typed records; the last column says which record each step is. The records themselves, with every deliverable's state and what blocks it, are under <a href="../index.html#overview">the overview</a>, drawn by your component from the typed files.</p>
+    <h3 id="fixing">What is being fixed, apart from building the above</h3>
+    <table>
+      <thead><tr><th>What</th><th>How</th><th>State</th></tr></thead>
+      <tbody>
+        <tr id="fix-carry"><td>Designs that carried old state forward</td><td>Struck. Project decision D6; the session-name page rewritten by the Mac Lead with your words; the sessions question closed; builders told to add no more upgrade-from-old proofs</td><td>Done in central's records; the Mac Lead's page in progress</td></tr>
+        <tr id="fix-mark"><td>The re-check of one direct message's due mark reads every mark</td><td>Its own small change, <a href="../projects/2026-11-central-foundation/index.html#DEL-14">central-path/DEL-14</a></td><td>Built; with the Verifier</td></tr>
+        <tr id="fix-d13"><td>Two defects a review found in the next piece of checked SQL</td><td>One correction pass, then the Verifier</td><td>Corrected; with the Verifier</td></tr>
+        <tr id="fix-due"><td>Finding what is due reads everything pending</td><td>Decision D10: you chose one table of due times owned by the engine (<a href="#decide-5">your answer</a>)</td><td>To build, after the engine statements land</td></tr>
+        <tr id="fix-router"><td>Two real defects in the Router that make a few tests fail now and then</td><td>Each needs its lifecycle designed; the Mac Lead's</td><td>Reproduced, not fixed</td></tr>
+        <tr id="fix-process"><td>How I work: decisions of yours that were not typed records; review rounds; merging onto a main that had moved; reading a run's result wrongly</td><td>Typed project decisions in your words; one full review, substance only; merge only when green on a main that has not moved, with notice to the other Lead; results read from the run itself</td><td>In force. The <a href="../work-logs/work-log-2026-11-22-central-lead.html">work log</a> has each mistake and what it cost</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="for-you">For you, when you are back</h2>
+    <p>As of 12:27 EST on 22 November 2026. Two things wait for you and they are at the top of this page under <a href="#night-waiting">Waiting on you</a>. Below are the decisions you already answered. On the morning of 22 November you answered what names a session, the three sessions decisions and the due-time decision, said yes to a paragraph in <code>AGENTS.md</code>, and did the two console steps. Your answers are below in place of the choices. Your last review reached me through the Mac Lead's session, where it was pasted; if a card is not what you chose, say so. The next open decision for you will appear here as a choice.</p>
+
+    <h3 id="act">Done by you on 22 November ("donef"): two console steps for the second Mac's staging pair</h3>
+    <p>The exact addresses are not on this page, because no staging name may be in the public repository or on a page. They are in the private operations repository at <code>owner-steps/2026-11-22-staging-owner-steps.md</code>, and I give them to you in chat. <strong>Done already, on the evening of 21 November:</strong> you logged the Cloudflare tool in on this Mac (it expired once that day after about two and a half hours, so it may need repeating before a deploy), and you decided the Cloudflare pair's sign-in uses the existing old staging host (the Sign-in Lead's report of your words: "aaah use the old oen for testing"), so that pair needs nothing from you in Google or GitHub.</p>
+    <table>
+      <thead><tr><th>#</th><th>What</th><th>Where</th><th>Why only you</th><th>What waits on it</th></tr></thead>
+      <tbody>
+        <tr id="act-1"><td>1</td><td>Add the second Mac pair's return address and origin to the Google sign-in client</td><td>Google Cloud Console</td><td>Google has no way to change that list except by hand, on your account (Sign-in Lead's report)</td><td>Signing in on the second Mac's pair. It is also the first test of whether Google accepts the private network's host name</td></tr>
+        <tr id="act-2"><td>2</td><td>Add the same pair's return address to the GitHub staging app, keeping what is there</td><td>GitHub, developer settings</td><td>Your account's app settings. Nobody could read what the list holds today (Sign-in Lead's report)</td><td>Signing in with GitHub on that pair</td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="decide">Three sessions decisions, answered</h3>
+    <p>All three are from the sessions design, which passed its fifth review on the night of 21 November with conditions; the second and third fix its schema. None blocks the first proof of a message between two Macs. Each has its picture and its full comparison at the link.</p>
+
+    <h4 id="decide-1">1 · A call with no proof, on your own Mac</h4>
+    <p>A session's own shell can open the Router's socket as you, and today the caller says who it is and is believed. Fixed in every option: turning on full access needs your sign-in. <strong>What waits:</strong> the interfaces in the Mac's half of sessions. <strong>If you defer:</strong> your socket keeps working as today. Full passage: <a href="../projects/2026-11-sessions/index.html#Q4">sessions Q4</a>.</p>
+    <ex-card id="q4-decided" title="Decided by you: B, nothing without proof, through the approval system" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>B · Nothing without proof</strong>, and wrote: "either i approve things in the client.  it goes thorugh approval system aprpoval system is what i wanted i menteiond many times". <strong>My reading, not your words:</strong> a call with no proof does nothing on its own; it becomes a request you approve in the client, through the approval system. The Mac Lead designs that interface.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h4 id="decide-2">2 · Which crate owns the record of who acted</h4>
+    <p>It changes one line of your crate design of 17 November. <strong>What waits:</strong> the first pull request of central's half of sessions; not next in line. <strong>If you defer:</strong> nothing of it is built until you answer. Full passage: <a href="../projects/2026-11-sessions/index.html#Q5">sessions Q5</a>.</p>
+    <ex-card id="q5-decided" title="Decided by you: B, a crate of its own, <code>fleet-actor-identity</code>" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>B · A crate of its own</strong>, and wrote: "dont do circular dependenciesf". The new crate takes nothing from <code>fleet-workspace-access</code>; that is checked before it is built.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h4 id="decide-key">3 · The key of a session's row</h4>
+    <p>I had recorded this as my own call; the fifth review said, rightly, that the stored key was kept as yours on 19 November. <strong>What waits:</strong> the schema in the first pull request of central's half of sessions, with decision 2. <strong>If you defer:</strong> the same. Full passage: <a href="../projects/2026-11-sessions/index.html#Q7">sessions Q7</a>.</p>
+    <ex-card id="q7-decided" title="Decided by you: A, one id" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>A · One id: the session's row is keyed by its actor's id</strong>.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h3 id="decide-later">The due-time decision, answered</h3>
+    <h4 id="decide-5">4 · How central finds what is due</h4>
+    <p>Found on 22 November: each time the alarm asks what is due, and at the end of every request, central reads every pending wake, schedule and expiring message (20,001 and 10,013 rows with 10,000 pending, on the Workers runtime's own count). Correct, and free at today's volume; it is your "good indexes" requirement. The repair adds stored data, which is why it is yours. <strong>If you defer:</strong> nothing breaks. Full passage: <a href="../projects/2026-11-central-foundation/index.html#D10">central's path D10</a>.</p>
+    <ex-card id="d10-decided" title="Decided by you: C, one table of due times owned by the engine" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>C · One table of due times, owned by the engine</strong>. It becomes a build unit, with the raw time kept in the table and the check that compares the table with the computed view as part of it.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+    <h3 id="decide-mac">Decided since the last version of this page</h3>
+    <ex-card id="decide-4" title="What names a session: machine id and session id, and the Mac starts from nothing" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>Your comments on the Mac Lead's page, on the morning of 22 November: the interface changes once and refuses the old three-part form ("yes"); history is not migrated ("when we finish we re movign to new systme.  im fine with not migrating history"); an installed Mac is not asked to remember anything ("yes, we copy and back up my current mac and sunclaw thats good enough"). The two rows of that page that recommended keeping an old id and re-keying a table are struck; see <a href="../decisions.html#D6">D6</a>.</p>
+      <footer><a href="../projects/2026-11-mac-side/decision-session-name.html">The Mac Lead's page</a>. Also decided, on the night of 21 November: nothing works without central (<a href="../projects/2026-11-sessions/index.html#Q3">sessions Q3</a>).</footer>
+    </ex-card>
+
+    <h3 id="know">What you should know before deciding: the sessions design failed four reviews, then passed the fifth</h3>
+    <p>Two independent reviewers from two model families read the sessions design on 21 November. Four rounds failed it: twelve and seven blocking findings, then ten and nine, then five and six, then three and four. The first two rounds failed on the same thing: the order in which a Router's start, central's record and the agent program can each fail or repeat, which tables in prose did not close. So I stopped rewriting prose. A helper wrote the protocol as a small program that tries every ordering against the properties that must hold, about 94 million states; it broke my version in four places, one of them my own mistake, and the pages were rewritten from its two tables. The Mac Lead read the Router's table and accepted its shape.</p>
+    <p>Rounds three and four found nothing wrong with the orderings, only smaller things at the program's edges; each was added to the program and searched. The last was that my rule leaned on central's clock never running backwards, which the Cloudflare host does not promise. The repair is a rule and not a guard: central stores a final answer before it gives it.</p>
+    <p><strong>The fifth round, by the first reviewer: sound, with three conditions.</strong> One was mine and is done. The other two are your answers to rows 2 and 3 above. The reviewer also said to stop reviewing prose: what is left is shown by the product's own tests. The second reviewer's fifth read was not back when this was written. Central's half can be planned now; its schema waits for your two answers, and nothing of it is built before the message unit and machine login are on main. <a href="../projects/2026-11-sessions/index.html">The sessions set</a>.</p>
+
+    <h3 id="know-mac-half">And one finding: nobody owned the Mac's half of the first message</h3>
+    <p>Found on the night of 21 November while rewriting the first-message proof. A helper read main, and the Mac Lead answered plainly: the Router has no working driver for the link, no real source of machine tokens, no outbox, no inbox, no message tools and no path from central's delivery to a notice in a session, and none of the Mac side's ten deliverables builds them. Two pull requests from 19 November (300 and 307) hold earlier attempts at parts and are stale. My messages page said the Mac's half was "built by the Mac Lead's milestone"; that sentence was mine and nobody had checked it against the Mac side's deliverables. So the path to the first message had a missing piece on every diagram I drew.</p>
+    <p><strong>It has an owner now.</strong> The Mac Lead took it on the night of 21 November, as one Mac-side deliverable written against the link and message contracts I own; I own the first-message milestone, which says what must be readable on a real Router. In the Mac Lead's words:</p>
+    <blockquote><p>The Mac's half of the first message is a deliverable nobody owned, and it is now mine. It is the smallest thing on a Router that lets one session send to a session on another Mac and lets that session be shown the notice, with the expiry: the Router's link to central kept open in the Host, the machine's credential and where its token comes from, a saved outbox row for each send, a saved inbox row for each message delivered to this Mac, the step that writes the notice into the session and ties it to the message, the receipts owed back, and the reads a person can use on a real Router to see each of those. It is written against the Central Lead's link contract and the Mac half of the message contract, and it starts from the two stale pull requests of 19 November (300 and 307) as material to read, not as code to merge. It needs nothing from my other deliverables to begin: not the store and controller moves, not the provider interface. It waits on one thing of yours: D28, because every row of it names this Mac by its machine id, and this Mac's present id is one central refuses. With D28 answered (the proposal and its second row, what an already-installed Mac does about its identity) I design it; without it I can read the old pull requests and the contract but not fix the shapes. It is designed and reviewed as its own page before anything is built, and it is proven first with Claude and Cursor. One thing I will not do in it: add a way for a Router to work without central, which you ruled out tonight.</p></blockquote>
+    <p><strong>You answered D28, what names a session, on the morning of 22 November (<a href="#decide-4">the decision</a>), so that gate is open; the Mac Lead designs from empty state.</strong> Not checked, by the Mac Lead's own account: that the work needs nothing from its other deliverables; it has not yet read the two old pull requests or the contract's Mac half. A managed Codex session cannot be in the first proof yet.</p>
+
+    <h2 id="overnight">What changed since you left, 21 November</h2>
+    <table>
+      <thead><tr><th>What</th><th>State at 05:02 EST, 22 November</th><th>Whose evidence</th></tr></thead>
+      <tbody>
+        <tr id="night-trust"><td>Sign-in trust and the organization stamp (central's path, deliverable 1)</td><td>On main as <code>19d097732</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/335">pull request 335</a>), accepted by me against its typed rules and checks. It went red twice first: once because none of us had run the repository's own build commands before opening it (now a standing rule, and every builder hands back the full command table), and once on a test of the local Workers runtime that fails about three runs in ten on Linux on main too; its cause was found, repaired and recorded as a workaround</td><td>The Verifier (200 of 200 runs with the repair, 126 of 200 without) and an independent review ending "mergeable"; I read the three late commits, the new crate and the migration myself</td></tr>
+        <tr id="night-mail"><td>Central's half of the message contract (messages, deliverable 1)</td><td>On main as <code>0169c3d73</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/339">pull request 339</a>), accepted by me against its typed rules and check. Central now offers a message with the time left, takes the receiving Mac's receipts, and tells a sender "seen" or "not seen". This is what the first message needs from central</td><td>Two independent reviews, the second after main was merged in; two Verifiers, the second on both hosts. The last defect was found by the Verifier: tests of invalid stored rows had been only partly carried over, and were restored. I read the migration, the state machine and the last merge. The totals at the final commit are the builder's and were not rerun after the last merge</td></tr>
+        <tr id="night-wire"><td>Central's wire types for the Sign-in Lead, generated by Specta as you said (central's path, deliverable 7)</td><td>On main as <code>ac2e62323</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/341">pull request 341</a>), accepted by me. It also exports the signed request and the token claims that sign-in builds by hand, which were the things most likely to drift. One call of mine in it: times on this wire must fit a JavaScript number, so central now refuses an absurdly large one when it reads it; the Sign-in Lead confirmed sign-in never sends one. The Sign-in Lead now takes the file and adds its reader, which machine login's merge waits on</td><td>One review (six real defects, corrected in one pass); the Verifier, before and after</td></tr>
+        <tr id="night-login"><td>The workspace list for sign-in's approval picker (central's path, deliverable 8)</td><td>On main as <code>b0e33b15e</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/338">pull request 338</a>), accepted by me. Paged, because nothing limits how many workspaces an organization has; the builder stopped and asked instead of guessing</td><td>One review (three real defects, corrected in one pass); the Verifier on both hosts; I read the query, the typed row and the second-factor table</td></tr>
+        <tr id="night-machine-login"><td>Machine login (central's path, deliverable 3)</td><td>Building; the last unit of central's path. It now writes the new allowance record, with one added migration, and has retired the old kind; the machine-login crate itself and the typed close codes on the link are still being built. Nothing outside it now holds its merge: the Sign-in Lead's reader for the new record is on sign-in's main (its report). Things added to it during the night, each from another Lead: a stored approval always answers as itself and never as a later permission refusal; a test on both hosts that a token carrying a retired field is refused; two fields on the link so the first-message proof can show a renewal took effect</td><td>The builder's checkpoints; nothing independent yet</td></tr>
+        <tr id="night-allowance-kind"><td>The new allowance record on the wire, ahead of what writes it (central's path, deliverable 10)</td><td>On main as <code>c58d1b222</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/342">pull request 342</a>). I had put this record inside machine login, which made sign-in and machine login each wait for the other; the Sign-in Lead found it and I carved it out</td><td>The Verifier; I read the change against the agreed record</td></tr>
+        <tr id="night-engine-sql"><td>The engine's administration statements checked at compile time, and its list of retired attempts fixed (central's path, deliverable 9)</td><td>On main as <code>6d48d0dd4</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/348">pull request 348</a>), accepted by me. Main moved under it twice while its checks ran; I took main in and waited again each time, and merged it only when green on a main that had not moved. It came from an inventory of every statement central still runs without a compile-time check, which is your rule; this is the first piece, the rest is listed and ordered. The inventory also found a real defect: the list of retired attempts could lose a row, and could read thousands of rows for one request</td><td>One review (three real defects, corrected in one pass); the Verifier on both hosts; I read the pager</td></tr>
+        <tr id="night-engine-sql-2"><td>The engine's wake, schedule and mail-expiry statements checked (central's path, deliverable 13)</td><td>Built in half an hour by the builder of the first piece, with that piece's three review findings as requirements from the start; with its one reviewer and the Verifier now</td><td>The builder's report so far</td></tr>
+        <tr id="night-due-lists"><td><strong>Found, and not fixed: what the engine reads to learn what is due grows with everything pending</strong></td><td>Each time central's alarm asks which wakes, schedules or expiring system messages are due, the statement sorts every pending one before taking the first. On the Cloudflare host's own meter, asking for one due row read 41 rows with 20 pending and 20,001 with 10,000 pending: two rows read for every pending item, every time, which is what Cloudflare bills. It is correct, and at today's volume it costs nothing; it is the kind of cost your "good indexes" requirement is about. It is not a quick fix: stopping the scan early could change which work goes first, because a failed attempt can move an item's effective time. The options are measured and drawn: <a href="#decide-5">decision 4</a>, only if there is time. A third statement of the same kind turned out to be a plain defect (the re-check of one direct message's mark reads every mark) and is being fixed as its own small change</td><td>The builder's measurement and the Verifier's reading of the platform's meter on the exact statements; neither is a production measurement</td></tr>
+        <tr id="night-guard"><td>The check that central's native build holds no test code (central's path, deliverable 11)</td><td>On main as <code>03f35b4d9</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/344">pull request 344</a>). It now works out which crates to cover from the dependency graph and scans the program that runs. It picked up the Mac side's two new crates the same night with no edit</td><td>The Verifier; the hosted Linux step, which I read</td></tr>
+        <tr id="night-clock"><td>Verification tests that depended on a clock (central's path, deliverable 12)</td><td>On main as <code>e6a52c4d2</code> (<a href="https://github.com/agentswitchboard/agent-collaboration/pull/346">pull request 346</a>). Several tests failed on a busy machine with nothing wrong, against your rule that no test depends on wall-clock time; each now waits for the event it needs</td><td>The builder's runs under load, which I read (main 433 of 440, the change 440 of 440); no Verifier, because the change is to tests</td></tr>
+        <tr id="night-staging"><td>Staging</td><td>Its own milestone now, as you agreed. The page a reviewer failed is replaced; its first version was failed again on seven points about the safety of the procedure, all accepted, and the revision goes back to the reviewer. Nothing is stood up from it before it passes, and nothing on Cloudflare before your login</td><td>A helper's read of main; my own check of the login and the vault</td></tr>
+        <tr id="night-sessions"><td>Sessions</td><td>Failed four review rounds, then passed the fifth with three conditions, two of them your answers; above. You decided on the night of 21 November that nothing works without central</td><td>Two reviewers; the helper's program and its runs, which I read and did not run</td></tr>
+        <tr id="night-first-message"><td>The first message</td><td>Now its own milestone, rewritten from what the product can really show, and passed by an independent reviewer. It found that the Mac's half had no owner; the Mac Lead took it. Above</td><td>A helper's read of main; the Mac Lead's account; one reviewer</td></tr>
+        <tr id="night-main-runs"><td>Main's own test runs</td><td>Green on the last four of my merges. Earlier in the night they were red now and then on six tests, none of them central's; the pull requests' own checks were green before every merge. The Mac Lead investigated: four were tests assuming an order or a time the Router does not promise, now repaired; <strong>two are real defects in the Router</strong>, reproduced and deliberately not fixed yet because the first repairs were found unsafe in review: a store owner left behind when the Host shuts down after an agent's connection closes, and a client refused as "session is busy" straight after its turn is announced complete. Two mistakes of mine here: I first told you one red run had passed, having read the wrong exit code; and I merged the message unit after the Mac Lead's change had landed without rerunning its checks on the two together, which left main unable to build with a locked dependency file until the Mac Lead's one-line fix. Since then I do not merge a pull request whose checks ran on an older main, and the Mac Lead and I tell each other before merging</td><td>The failed runs' logs, read by me; the Mac Lead's investigation, its report</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="calls">Calls I made that you can overturn</h2>
+    <table>
+      <thead><tr><th>The call</th><th>Why</th><th>Where</th></tr></thead>
+      <tbody>
+        <tr id="call-crates"><td>Two small crates: <code>fleet-lent-transaction</code> (one trait: the transaction a host lends) and <code>fleet-request-log</code> (the request log's three checked statements)</td><td>So sign-in and the engine share the lending trait without depending on each other, and so the request log's SQL has one home without pulling the database library into a crate that must stay free of it</td><td>Pull request 335; the message unit's branch</td></tr>
+        <tr id="call-batch"><td>Work the alarm finds due (a message passing its mark, a retry being charged) recomputes the alarm once per batch, not once per item</td><td>The alarm statement reads about 318 rows; per item it would be billed per item. A reviewer flagged it as two schedules; I kept both and asked for a recovery test on both hosts</td><td>The message unit's review rulings</td></tr>
+        <tr id="call-list"><td>"Sessions in the last month" is counted from when a session was bound, not last used</td><td>Counting from last use lets the list's order change between pages. A session you have used for more than a month is under "all"</td><td><a href="../projects/2026-11-sessions/index.html#calls">Sessions, calls</a></td></tr>
+        <tr id="call-rehearse"><td>A staging pair may be stood up early from the main of the day, as a rehearsal</td><td>To find what is wrong with the procedure while it is cheap. The proof counts only on the final commit</td><td><a href="../projects/2026-11-staging/index.html#D5">Staging D5</a></td></tr>
+        <tr id="call-paged"><td>The workspace list sign-in reads is paged, 100 at a time</td><td>Nothing limits how many workspaces an organization has</td><td><a href="../projects/2026-11-central-foundation/index.html#D9">Central's path D9</a></td></tr>
+        <tr id="call-safe-times"><td>Times and revision numbers between sign-in and central must fit a JavaScript number; central refuses a larger one when it reads it</td><td>In place of special handling for 64-bit numbers on both sides. It changes what central answers for an absurd value; the Sign-in Lead confirmed sign-in never sends one</td><td><a href="../projects/2026-11-central-foundation/index.html#DEL-07">Central's path, deliverable 7</a></td></tr>
+        <tr id="call-audit-columns"><td>One added migration in machine login: two columns on the change-record table, for the workspace and the state of an allowance, both allowed to be empty</td><td>The agreed new record has those two facts and the table had nowhere to keep them. No constraint in the database; the rule is enforced in code, as the repository requires</td><td><a href="../projects/2026-11-central-foundation/index.html#D7">Central's path D7</a></td></tr>
+        <tr id="call-pager"><td>The list of the engine's retired attempts continues from the last row central looked at, and a page may come back short or empty while there is more</td><td>So one request reads a bounded number of rows without a new index. Nothing reads this list yet</td><td><a href="../projects/2026-11-central-foundation/index.html#R9">Central's path R9</a></td></tr>
+        <tr id="call-link-fields"><td>Two fields added to the machine link: the time the link's authority ends, when it opens, and central's time, when it is renewed</td><td>So the first-message proof can show a renewal took effect without stitching frames together. No released Router reads these frames yet</td><td><a href="../projects/2026-11-messages/index.html#R25">First message R5</a></td></tr>
+        <tr id="call-proof-readers"><td>The first-message proof claims only what the product can show; no reader is added to central just for the proof</td><td>Central cannot count a send's stored rows through any product request. Tests that read the store do that on both hosts; the run does not pretend to</td><td><a href="../projects/2026-11-messages/index.html#D8">First message D5</a></td></tr>
+        <tr id="call-staging-later"><td>The staging design is not rewritten until stand-up is close</td><td>Its second review's seven points are real, and nearly all are about the step-by-step procedure for writing to the Cloudflare account and the second Mac. Nothing can be stood up before machine login and sign-in's device login exist, so it becomes a runbook then, reviewed once before it runs</td><td><a href="../projects/2026-11-staging/index.html">Staging</a></td></tr>
+        <tr id="call-sessions"><td>Nine further calls inside the sessions design</td><td>Each has its reason where it lives</td><td><a href="../projects/2026-11-sessions/index.html#calls">Sessions, calls</a></td></tr>
+      </tbody>
+    </table>
+
+  </ex-document>
+</body>
+</html>

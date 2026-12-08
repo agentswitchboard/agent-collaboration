@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S4b · Schedules and runs · Plan</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="plan">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">S4b home</a>
+    <a href="audit.html">1 · Audit</a>
+    <a href="requirements.html">2 · Requirements</a>
+    <a href="plan.html">6 · Plan</a>
+    <a href="decisions.html">7 · Decisions</a>
+    <a href="inventory.html">8 · Inventory</a>
+  </nav>
+</ex-nav>
+<ex-document id="plan">
+<h1>S4b · Schedules and runs: how it's verified, accepted and reviewed</h1>
+<p>Your rule (2026-11-15): every deliverable explains its process as a plan on its own page, covering verification, the acceptance map, and the reviewer's packet, "so we don't repeat mistakes".</p>
+
+<h2 id="verification">1 · How verification fully happens, and what is verified</h2>
+<p>The Specification and Verification Design for schedules and runs aren't written yet. When they are, this page gets one row per check, in the same shape as <a href="../2026-11-15-central-s4a-wakes/plan.html#verification">S4a's plan</a>: what's proven, at which boundary (both central hosts; a real debug Router and provider for runs and summaries), which of your existing schedule, run and summary tests are pointed at central, run by an independent Verifier, and the wrong build each check fails.</p>
+<h2 id="acceptance">2 · How acceptance happens: the map</h2>
+<p>The same rule as S4a: approved obligation → check → evidence → accepted, against the design you approved and its Verification Design. Anything not delivered or not proven goes to you as a scope decision before acceptance.</p>
+<h2 id="review">3 · The reviewer's packet</h2>
+<p>The same packet shape as <a href="../2026-11-15-central-s4a-wakes/plan.html#review">S4a</a>, with your schedule sources: the S-rows (S1–S17, S19–S23, S38, S41, S42), U14 and U17, your 2026-11-15 run-log and no-expiry words, and the <code>automation-storage</code> schedule, run, summary and instruction code and tests.</p>
+</ex-document>
+</body>
+</html>

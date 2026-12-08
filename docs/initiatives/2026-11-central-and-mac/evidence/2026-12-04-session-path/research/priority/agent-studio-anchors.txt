@@ -1,0 +1,19 @@
+agentstudio HEAD e3f4ba7ad2e02983efbfeb9b54fa5223e2abeae4 (2026-11-30)
+Key anchors (all OBSERVED):
+- lane enum web: BridgeWeb/src/core/models/bridge-demand-models.ts:3-18 (lanes foreground,active,visible,nearby,speculative,idle; roles selected,visible,nearby,speculative,background)
+- web interest order: comm-worker/bridge-comm-worker-metadata-interest-order.ts:16-32 (foreground,visible,nearby,active,...)
+- swift file order: BridgePaneProductFileMetadataSource+Contracts.swift:205-207 (foreground,active,visible,...)
+- swift content priority: BridgePaneProductContentDemandAuthority.swift:153-173 (foreground=active=0 -> selected)
+- reconciler membership: bridge-comm-worker-reconciler.ts:28-125 (hard-coded 1x/2x viewport nearby)
+- policy constants unused: bridge-content-demand-policy.ts:27-34 (lookAhead etc. only referenced in policy file)
+- ledger 3 reserved+9 dynamic: bridge-comm-worker-review-demand-ledger.ts:205-226, reserved only selected/visible :420-422
+- ledger reconcile does not cancel records that left membership: :184-193
+- generation change: published records keep positions :265-282; test 'keeps twelve old-generation publications occupying their positions during churn' ledger.unit.test.ts:318
+- onCurrentActiveDemandChanged only in tests
+- scheduling: interests to native = selected+visible only: review-demand-scheduling.ts:503-523; content open waits latest interest commit :231-250
+- pump strict rank + aging 8 bypasses: bridge-worker-content-preparation-pump.ts:59-70,268-308; promote-only :233-266 (spread freezes getter)
+- ticket pause only before start; isDemandCurrent before fetch: bridge-comm-worker-review-preparation.ts:141-270
+- transport content admission 12 FIFO no priority: bridge-product-content-response-admission.ts:3,30-80; pause before start only :96-150
+- native admission: BridgeContentDemandAdmission.swift (selected/visible user-blocking; background tokens 12 burst, 1/s refill, 2 s cooldown; nearby/speculative/unspecified pass) AppPolicies.swift:351-366
+- native interest per request: ContentDemandAuthority.swift:77-119; unspecified when no lane
+- dead policies: metadataIdleNoStarvationBudget, metadataSchedulerMaxQueuedJobsPerLane only in AppPolicies.swift

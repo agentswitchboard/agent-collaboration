@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Contract 1: how a Mac joins central</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Contract 1: how a Mac joins central</h1>
+    <p>A contract between two lanes: the Sign-in Lead, who owns sign-in and machine login, and the central Lead, who owns central and the Mac's connection to it ("the link"). It says what each side provides at the place they meet, so neither has to guess. Written by hand on 19 November 2026 and agreed by both Leads the same day. It carries one decision for the owner.</p>
+
+    <ex-callout title="The contract in one paragraph" tone="tldr">
+      <p>The sign-in side gives each enrolled Mac a short-lived machine token and keeps it fresh. The Router hands that token to central when it connects and again before it runs out. Central checks the token against sign-in's keys and checks, live, that the Mac is still enrolled. Neither side reaches into the other: the Router's link code only ever asks "what is the token now, and tell me when it changes".</p>
+    </ex-callout>
+
+    <h2 id="flow">The meeting point</h2>
+    <ex-mermaid id="join-sequence" label="A Mac joins central and stays connected"><script type="text/plain">
+sequenceDiagram
+  participant P as Person
+  participant R as Router on the Mac
+  participant S as Sign-in
+  participant X as Carrier in front of central
+  participant C as Central
+  R->>R: first start makes one machine id
+  R->>S: machine login with that id
+  P->>S: approves the Mac
+  S-->>R: machine token, 10 minutes
+  R->>X: connect to the link, token as bearer
+  X->>C: forwards the connection
+  Note over C: checks the token with sign-in's keys, then reads the Mac's enrollment live
+  C-->>R: welcome
+  S-->>R: fresh token before the old one ends
+  R->>C: renew on the same connection
+  Note over C: same checks, and the new token must name the same Mac
+</script></ex-mermaid>
+
+    <h2 id="sides">What each side provides</h2>
+    <ex-markdown id="sides-table" label="Responsibilities"><script type="text/markdown">
+| Piece | Sign-in Lead | Central Lead |
+| --- | --- | --- |
+| Machine login, the person's approval, enrollment records at sign-in | Owns | Uses the result only |
+| Issuing and refreshing the machine token; where the Mac keeps its credential | Owns | Never stores or logs a token |
+| The Router's token source: the code that answers "what is the token now" | Builds it, to the interface below | Owns the interface and the link code that calls it |
+| The carrier that receives a Mac's connection and forwards it to central | Owns | Says where central listens (below) |
+| Checking a token and the Mac's enrollment at connect, at renewal and before each request | Publishes the keys and keeps enrollment records current | Owns the checks |
+| The machine and enrollment tables inside central (`login_machines`, `login_machine_approvals`) | Owns their meaning and columns | Hosts them; changes nothing in them without this contract changing |
+| The renew message on the open connection | Says what a renewed token must contain | Owns the message and its refusals |
+</script></ex-markdown>
+
+    <h2 id="answers">Answers to the Sign-in Lead's four points</h2>
+
+    <h3 id="a1">1. The token source interface survives, unchanged</h3>
+    <p>The Sign-in Lead builds the Router's token source against the interface from the earlier link work. It stays exactly as it is on the Mac link branch (<code>crates/collaboration-runtime/src/central_link_driver/link_transport.rs</code>), read by the central Lead on 19 November:</p>
+    <ex-markdown id="token-source" label="The interface"><script type="text/markdown">
+| The Router's link asks | The token source answers |
+| --- | --- |
+| `availability()`: what is the token now? Never waits | `Ready(token)`: connect or renew with this. `RefreshPending`: sign-in is refreshing, wait for a change. `NeedsNewCode`: a person must approve this Mac again; the link stops retrying and reports "not enrolled" |
+| `changed()`: tell me when that answer changes | Resolves on the next change. It must be safe to drop and call again, and must not poll on a timer |
+| `report_renewal(result)`: here is what central said to the last renewal | The source uses it to refresh once more or to move to `NeedsNewCode` |
+</script></ex-markdown>
+    <p><strong>One agreed change to this interface.</strong> The Sign-in Lead pointed out that <code>report_renewal(result)</code> does not say which token the answer is about, so a late answer from an old connection could be applied to a new enrollment. It becomes <code>report_renewal(token, result)</code>: the link passes back the token it tried to renew, and the source ignores an answer for a token that is no longer current. The central Lead makes this change when the Mac's link code is next built (deliverable M5). Until then the Sign-in Lead's own guard covers it: his code closes the old connection before publishing a new enrollment.</p>
+    <p>Behaviour the Sign-in Lead can rely on: with no usable token the link does not dial; a different <code>Ready</code> token on a connected link triggers a renewal; a transient "central unavailable" on renewal is retried after 5 seconds; outbox writes are still accepted while not enrolled and end after 15 minutes.</p>
+
+    <h3 id="a2">2. Where the carrier forwards to</h3>
+    <p>Today the carrier forwards a Mac's connection to central over a fixed private Unix socket, as a stand-in. On the central link branch the self-hosted central already has two listeners: a TCP listener that serves the link at <code>/v1/organizations/{organization}/link</code>, and a private Unix socket, <code>signin.sock</code>, that serves only sign-in's own organization link.</p>
+    <ex-markdown id="carrier-table" label="Carrier target"><script type="text/markdown">
+| Host | Proposed target for the Mac's connection | Why |
+| --- | --- | --- |
+| Self-hosted (Tokio) | Central's TCP listener, bound to a private address the carrier can reach and the public cannot | It exists and is tested; a second Unix-socket listener for the link would be new code with no gain |
+| Cloudflare Worker | The CENTRAL binding to the organization's object, as the carrier does now | No change |
+</script></ex-markdown>
+    <p>This is the central Lead's proposal, not yet agreed. If the Sign-in Lead needs the Unix socket for a reason not seen here, the alternative is for central to serve the link on a second private Unix socket.</p>
+
+    <h3 id="a3">3. Binding the refresh to the Mac's Secure Enclave key</h3>
+    <p>This is the owner's decision; it is the choice box at the end of this page.</p>
+
+    <h3 id="a4">4. One machine id per Mac</h3>
+    <p>The owner settled this on 18 November: "there should be no v4 ever"; "why is it machine id and service id why not just one?"; "we not doing an upgrade this is a cut over man". What follows for sign-in's machine login:</p>
+    <ul>
+      <li>A Router has one machine id: a UUIDv7 it creates on first start and keeps in its own database. It is the id the Mac presents at machine login, the key of central's <code>login_machines</code> row, and the machine named inside the token.</li>
+      <li>There is no separate installation id, peer id or service id, and no identity file.</li>
+      <li>There is no re-keying and no "former id": the cutover starts every Router with a fresh id and reads nothing old. The parts of machine login that handled a changed id can be dropped.</li>
+      <li>A machine id that is not a UUIDv7 is refused wherever one is accepted.</li>
+    </ul>
+
+    <h2 id="token">What the token must say, and what central does with it</h2>
+    <ex-markdown id="token-table" label="Token rules"><script type="text/markdown">
+| Rule | Source |
+| --- | --- |
+| A token lasts 10 minutes | Owner, 14 Nov: "lets just use always 10 minutes" |
+| It names the organization, the machine, the enrollment and the client. The client id is the enrollment's own UUIDv7, so central also refuses a token whose client differs from its enrollment | Confirmed by the Sign-in Lead on 19 Nov against the approved machine-login specification; the client-equals-enrollment refusal is his addition and is new work for central |
+| Central accepts it up to 60 seconds past its end, and never past the end of the enrollment's grant | Confirmed by the Sign-in Lead |
+| A renewed token must name the same organization, machine, enrollment and client; otherwise the renewal is refused and the old token runs to its own end. After one refusal the Router refreshes once more; after a second refusal, or "enrollment not active", it asks a person for a new code | Confirmed by the Sign-in Lead; the retry-once behaviour is the token source's, which he builds |
+| Revoking a Mac takes effect at central at once. In one step central ends the enrollment, withdraws what it was allowed, removes its sessions, bumps the generation and writes a record; then the connection is closed, sign-in disables that client, and the next renewal is refused | Confirmed by the Sign-in Lead, with the full shape from his specification |
+| A second connection for the same Mac replaces the first | The central link branch's behaviour; central Lead's choice |
+</script></ex-markdown>
+
+    <h2 id="names">The field names sign-in sends, and how it revokes a Mac</h2>
+    <p>Agreed with the Sign-in Lead on 19 November, after the map of central's link work showed two places where central's code was behind this contract.</p>
+    <ex-markdown id="names-table" label="Names and revocation"><script type="text/markdown">
+| Point | Agreed |
+| --- | --- |
+| The machine field | `machine_id` in code, `machineId` on the wire, the same style as the enrollment and client ids. It replaces both `installation` and `peer` in the machine-login decision and the presented-machine type, and replaces `installation` and `installation_id` in the granted decision and in the token's machine principal. No `peer` field remains anywhere |
+| Refusing the old names | A request that still sends `installation` or `peer` is refused |
+| Test vectors | One JSON example per type, plus one refused example each that still uses an old name. The sign-in lane's builder sends them; central changes its types when they arrive, so both sides change together |
+| Revoking a Mac | Sign-in sends `RevokeMachineEnrollment` (organization, enrollment, the person acting, when their second factor was checked) over its private organization link, the same channel its other admin commands use. Central answers revoked, not found, already ended, or refused with a reason |
+| What central does on revoke | Checks the person may enroll and that the second factor is recent; in one step ends the enrollment, withdraws what it was allowed, bumps the generation and writes the record; then closes that Mac's connection. Sign-in then disables that enrollment's client |
+| Who builds it | Central owns the command and mounts it, because the transaction already lives there; sign-in calls it. This moves one piece of work from the sign-in lane to the central lane |
+| The carrier's target | The `listen` setting in the file given to `codex-router central serve --config` |
+</script></ex-markdown>
+
+    <h2 id="staging">What is needed on staging</h2>
+    <ul>
+      <li>From the Sign-in Lead: a staging organization, and a way for a debug Router to complete machine login and receive real tokens.</li>
+      <li>From the central Lead: a central on staging that accepts those tokens, and the link address for the carrier.</li>
+      <li>Credentials come from the owner's vault. Running on the second Mac goes through the Station Chief there; the Sign-in Lead already has a working route.</li>
+    </ul>
+
+    <h2 id="owner">For the owner: one decision</h2>
+    <p>A Mac keeps a long-lived credential that lets it get fresh 10-minute tokens without a person approving it each time. If that credential is copied off the Mac, whoever holds it could get tokens as that Mac. The question was whether to tie it to the Mac's Secure Enclave.</p>
+    <ex-callout title="You decided on 19 November: no Secure Enclave requirement" tone="decision">
+      <p>You pointed out that a software key has the same problem as the credential, and that machines like Fly machines and VMs have no Secure Enclave. You said "Yeah 2 and 4 good": the credential is kept in the Keychain as this-device-only and readable only by our signed app, and every refresh hands back a new credential, with an old one presented again ending that Mac's login. The Sign-in Lead agrees and has changed their recommendation: hardware binding is optional hardening later, per platform.</p>
+    </ex-callout>
+    <ex-markdown id="refresh-facts" label="What the Sign-in Lead confirmed on 19 November"><script type="text/markdown">
+| Point | Fact |
+| --- | --- |
+| Rotation with reuse detection | Already how sign-in works, from the sign-in library it uses. Every refresh revokes the old credential; presenting a revoked one ends that enrollment's login and the Mac needs a new code. They will add a test that proves it |
+| Two machines with the same credential (a cloned image) | Whichever refreshes second presents a revoked credential; the login is ended and both must sign in again. It fails closed |
+| Secure Enclave from a Homebrew command-line Router | Believed to need an app bundle with a provisioning profile. Not verified; to be checked before anyone builds it |
+| Linux and other machines without a Keychain | You decided on 7 November: the only lasting secret store is the Mac Keychain. Other Routers keep the credential in memory and sign in again after a restart, until a later design for machine identity on servers |
+| A machine with nobody at it (a VM, a Fly machine) | Out of scope for now; it belongs to that same later design |
+</script></ex-markdown>
+
+    <h2 id="status">Status</h2>
+    <ul>
+      <li><strong>Agreed by both Leads on 19 November</strong>, except the Secure Enclave choice, which is the owner's.</li>
+      <li>The Sign-in Lead agreed the carrier target (central's TCP listener on a private address; the Worker's CENTRAL binding) and will move his work off the Unix-socket stand-in. The central Lead owes him the name of the setting that holds that private address and port.</li>
+      <li>The Sign-in Lead agreed one machine id with a fresh cutover and is dropping re-keying, the former id and the installation id from his machine-login work.</li>
+      <li>He will provide a staging organization and the debug Router's machine-login path once his login work lands.</li>
+      <li>Nothing here changes sign-in's tables or its machine-login flow.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

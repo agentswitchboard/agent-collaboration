@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>12b · Settings notifications verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>12b · Settings notifications verification design</h1>
+    <ex-callout title="Planned" tone="note">
+      <p>Only the state-machine and test plan exists so far. The proof for each requirement isn't written, because this deliverable's requirements and specification aren't written.</p>
+    </ex-callout>
+    <h2 id="state-machines">State machines and automated tests</h2>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">Lifecycle</th><th scope="col">Machine</th><th scope="col">Hegel checks</th><th scope="col">Turmoil forces</th><th scope="col">Size</th></tr></thead>
+        <tbody>
+          <tr><td>Applying a settings snapshot</td><td>The owner's settings machine, fed by the shared codec</td><td>For any mix of valid, malformed, unknown and ambiguous snapshots: a bad snapshot never replaces a known model or effort; an unrecognised option is reported as unrecognised and never as "not offered"</td><td>A snapshot arriving while idle, during a prompt, and during a queued load's replay</td><td>M</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h2 id="verification-scripts">Verification scripts</h2>
+    <p>The Mac Lead's 12b test plan gives no verification-script steps yet.</p>
+  </ex-document>
+</body>
+</html>

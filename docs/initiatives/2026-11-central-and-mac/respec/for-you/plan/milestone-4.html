@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Milestone 4 · One kind of call on the link</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a></p>
+<h1>Milestone 4 · One kind of call on the link</h1>
+<ex-callout title="What you can do at the end" tone="tldr">
+<p>Nothing new on screen: the link has one call frame, the Mac can call central, a session proves who it is.</p>
+</ex-callout>
+<h2 id="order">Its deliveries, in order</h2>
+<p>An arrow means the next delivery cannot start before the one it comes from. Boxes with no arrow between them can be built at the same time.</p>
+<ex-mermaid id="pic" label="Milestone 4: deliveries and the order the code forces"><script type="text/plain">
+flowchart LR
+  d_one_call["4.1 · One kind of call<br/>on the link"]
+  d_mac_calls_central["4.2 · The Mac can call<br/>central"]
+  d_sessions_prove["4.3 · Sessions prove<br/>who they are"]
+  d_one_call --> d_mac_calls_central
+  d_mac_calls_central --> d_sessions_prove
+  class d_one_call,d_mac_calls_central,d_sessions_prove slot3
+</script></ex-mermaid>
+<ex-mermaid id="key" label="Colours"><script type="text/plain">
+flowchart LR
+  k1["On main today"]
+  k2["Partly built"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+<h2 id="deliveries">The deliveries</h2>
+<ex-markdown id="deliveries-table" label="Tracking: one line per delivery. Design written, built, on main, and how many decisions are yours"><script type="text/markdown">
+| | Delivery | Design page written | Built | On main | Yours to decide | |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4.1 | One kind of call on the link | yes | no | no | 1 | [open 4.1](delivery-4-1.html) |
+| 4.2 | The Mac can call central | **no** | no | no | none | [open 4.2](delivery-4-2.html) |
+| 4.3 | Sessions prove who they are | **no** | no | no | none | [open 4.3](delivery-4-3.html) |
+</script></ex-markdown>
+<h2 id="accept">What you do to accept this milestone</h2>
+<p>Read the before and after of the wire; see a forged session ID refused.</p>
+<p>The exact steps, with what you should see at each, are written on this page before the milestone is offered to you. They are not written yet.</p>
+</ex-document>
+</body>
+</html>

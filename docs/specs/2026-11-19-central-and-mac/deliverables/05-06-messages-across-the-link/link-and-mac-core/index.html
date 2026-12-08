@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Link and Mac core: audit and overview</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../../overview.html">Back to the overview</a> · <a href="../index.html">Messages across the link</a></p>
+    <h1>Link and Mac core: audit and overview</h1>
+    <p>The design set for objective O1, messages between agents on two Macs, and F1, one identity per Mac. "The link" is a Mac's one connection to central. "The Mac core" is the small database a Router keeps: its identity, its outbox and its inbox. This page says what exists, what must be fixed, and where each of the four documents stands. 19 November 2026.</p>
+
+    <ex-callout title="Where this set stands" tone="risk">
+      <p>All four documents are written and Sol has reviewed the whole set: it needs revision before anything is planned from it. Nothing here is accepted. The review's main findings:</p>
+      <ul>
+        <li>The receiving half as drawn cannot work: the existing delivery routes take one short line with a link, not grouped full text. This needs your choice (question 6 on the Decisions page).</li>
+        <li>The promise that a restart never repeats a hand-over is stronger than the routes can give.</li>
+        <li>Deleting the old delivery store removes things the hand-over still needs (resume permission for Codex, the signal that a session became ready); the design must say what replaces each.</li>
+        <li>The deadline rules still disagree with each other in two places, and a 30-day removal in the Program Design contradicts a rule in the Specification.</li>
+        <li>Outcomes come from two places (the sender's own Router and central) and the design drew only one.</li>
+        <li>This page's picture of the two branches is out of date: the Mac branch has since merged central's wire format.</li>
+      </ul>
+    </ex-callout>
+
+    <h2 id="documents">The four documents</h2>
+    <ex-markdown id="doc-table" label="Documents"><script type="text/markdown">
+| Document | Answers | State |
+| --- | --- | --- |
+| [Requirements](requirements.html) | Why, for whom, within what limits: 17 needs in your words | Revision 2 |
+| [Specification](specification.html) | What must be observably true: 7 things, 35 rules, each with its authority and what passes | Revision 2 |
+| [Program Design](program-design.html) | How it is built: who owns what, what crosses each boundary, what happens on failure | Draft 1 |
+| [Verification Design](verification-design.html) | How each need is proven, on what, and what stays unverified | Draft 1 |
+</script></ex-markdown>
+
+    <h2 id="why">Why this set exists</h2>
+    <p>The link was built from a short note with no requirements, specification or program design. The result: a ninth Mac database added beside eight old ones, tables without prefixes, two branches that cannot talk to each other, and an inbox that saves a message and never gives it to the agent. You made the link one deliverable on 17 November ("pr3 is both 4a and 4b"); this set is its missing design.</p>
+
+    <h2 id="exists">What exists today</h2>
+    <p>Read from source by a Sol researcher at these commits: central link branch <code>a3beb20a2</code>, Mac link branch <code>a6b20f44b</code>, main <code>62833154e</code>. The Mac branch has since moved to <code>5ef053a50</code>, which was not read. No test was run for this page.</p>
+    <ex-mermaid id="today-flow" label="A message today, piece by piece"><script type="text/plain">
+flowchart TB
+  tool[Message tools:<br/>NOT CONNECTED to<br/>this path on any branch] --> ob[Outbox: WORKS on<br/>the Mac branch,<br/>in tests]
+  ob --> token[Token for central:<br/>MISSING in production<br/>wiring on both branches]
+  token --> c[Central accepts, offers,<br/>settles, cancels:<br/>WORKS on the central<br/>branch, in tests]
+  c --> wire[Offer on the wire:<br/>the two branches use<br/>DIFFERENT shapes]
+  wire --> ib[Inbox saves and answers:<br/>WORKS on the Mac branch,<br/>in tests]
+  ib --> gap[Hand-over to the agent:<br/>MISSING on both branches]
+  gap --> b[Agent on Mac B]
+  class ob,c,ib slot6
+  class tool,token,wire,gap slot5
+</script></ex-mermaid>
+    <ex-markdown id="exists-table" label="What exists"><script type="text/markdown">
+| Piece | Central branch | Mac branch | Note |
+| --- | --- | --- | --- |
+| Central: admit, renew, batch, immediate requests | Built, with tests on both hosts | Earlier copy | |
+| Central: offer at once, replay on reconnect, one connection per Mac | Built, with tests on both hosts | Absent | |
+| Central: 15-minute cutoff, cancel on the 5-minute pass, outcome to sender, late correction | Built, with tests | Absent | |
+| Mac: outbox, minute flush, 15-minute end, status | Outbox only | Built, with tests | |
+| Mac: inbox, "I have it" on the minute mark, repeats ignored, replay on reconnect | Absent: the driver ignores an offer | Built, with tests | |
+| Mac: one machine id in the core database | Absent: start-up still reads the identity files | Built; Host start-up uses it | Elsewhere on the Mac the old enrollment command can still create the old files |
+| The shape of an offer on the wire | Message plus sender | Message only | Each side rejects the other's |
+| The Router's token for central | No production source | No production source | Tests inject one |
+| Hand-over from inbox to a provider session | Absent | A task exists; production gives it nothing to call | Main's delivery routes can be called without the old stores |
+| Outcome reaching the sending session | Central creates it | Recorded on the outbox row, then only logged | |
+| Message tools using this path | None | None | |
+| Table prefixes on the Mac core | n/a | Missing | |
+</script></ex-markdown>
+
+    <h2 id="fix">What needs fixing, and what "fully fixed" means</h2>
+    <ex-markdown id="fix-table" label="Fix list"><script type="text/markdown">
+| Problem | Fully fixed means | Where designed |
+| --- | --- | --- |
+| A delivered message never reaches the agent | A session on Mac B receives each message once, in per-minute batches, across Router restarts | Specification R23 to R25; Program Design, receiving |
+| The two branches cannot exchange an offer | One wire shape: message plus sender | Program Design, structure decision |
+| No production token | The Router gets its machine token from sign-in and renews it | Contract 1; Specification R26, R27 |
+| Outcomes stop at a log line | The sending session receives them, batched | Specification R16; Program Design, receiving |
+| No tool uses the path | Send, status and outcomes work through MCP and the CLI | Program Design, bindings; plan deliverable M6 |
+| The Mac core was added beside old storage | It is merged only after the old stores are deleted | Specification R34 |
+| Tables without a prefix | Each core table name starts with its concern | Specification R35; Program Design, bindings |
+| No end-to-end proof | Proof 1 on two real Macs | Verification Design, observation F |
+</script></ex-markdown>
+
+    <h2 id="open">Open</h2>
+    <ul>
+      <li><strong>Contract 1</strong> with the Sign-in Lead: the admission and renewal shapes, where the Router's credentials come from, and a staging enrollment.</li>
+      <li><strong>For you, when you read the Program Design:</strong> delivered text is no longer kept on the Mac after hand-over, so today's "load full message" link goes away for these messages; and the three table names.</li>
+      <li><strong>For you, in the Verification Design:</strong> real Claude Code and ACP sessions are not driven through the one duplicate window. That leaves a stated risk unobserved on two of three provider paths.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

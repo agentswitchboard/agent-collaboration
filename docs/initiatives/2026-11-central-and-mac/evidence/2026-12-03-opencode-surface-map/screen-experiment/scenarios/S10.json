@@ -1,0 +1,194 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    },
+    {
+      "id": "msg_0002_asst",
+      "type": "assistant",
+      "agent": "fixture",
+      "model": {
+        "id": "fixture",
+        "providerID": "fixture"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "Earlier answer."
+        }
+      ],
+      "finish": "stop",
+      "time": {
+        "created": "$T-100000",
+        "completed": "$T-90000"
+      }
+    },
+    {
+      "id": "msg_0003_idle",
+      "type": "idle",
+      "outcome": "succeeded",
+      "time": {
+        "created": "$T-89000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "capture": "0-before-typing"
+    },
+    {
+      "text": "echo hello from the prompt"
+    },
+    {
+      "capture": "1-typed",
+      "delay": 300
+    },
+    {
+      "keys": [
+        "Enter"
+      ]
+    },
+    {
+      "waitForRequest": {
+        "method": "POST",
+        "path": "/prompt$"
+      },
+      "timeout": 5000
+    },
+    {
+      "capture": "2-after-enter-before-echo"
+    },
+    {
+      "event": {
+        "type": "session.inbox.enqueued",
+        "data": {
+          "inboxID": "$PROMPT_ID",
+          "item": {
+            "type": "user",
+            "delivery": "$PROMPT_DELIVERY",
+            "payload": {
+              "text": "$PROMPT_TEXT"
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.inbox.delivered",
+        "data": {
+          "inboxID": "$PROMPT_ID"
+        }
+      }
+    },
+    {
+      "capture": "3-after-enqueued-delivered"
+    },
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0005_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0005_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0005_asst",
+          "ordinal": 0,
+          "delta": "Working on the prompt."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0005_asst",
+          "ordinal": 0,
+          "text": "Working on the prompt."
+        }
+      }
+    },
+    {
+      "capture": "4-running"
+    },
+    {
+      "keys": [
+        "Escape"
+      ]
+    },
+    {
+      "capture": "5-after-first-escape",
+      "delay": 300
+    },
+    {
+      "keys": [
+        "Escape"
+      ]
+    },
+    {
+      "waitForRequest": {
+        "method": "POST",
+        "path": "/interrupt$"
+      },
+      "timeout": 3000
+    },
+    {
+      "capture": "6-after-second-escape"
+    },
+    {
+      "event": {
+        "type": "session.step.failed",
+        "data": {
+          "assistantMessageID": "msg_0005_asst",
+          "error": {
+            "type": "aborted",
+            "message": "Step interrupted"
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.interrupted",
+        "data": {
+          "reason": "user"
+        }
+      }
+    },
+    {
+      "capture": "7-after-interrupted"
+    }
+  ],
+  "name": "S10",
+  "sessionID": "ses_exp0001"
+}

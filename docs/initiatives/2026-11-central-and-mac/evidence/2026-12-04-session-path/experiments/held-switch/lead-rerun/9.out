@@ -1,0 +1,2 @@
+{"run":"/Users/shravansunder/code/projects/codex-router.design-central-and-mac/tmp/2026-12-04-experiments/sol-return/round6/native/runs/switch-action-guarded-phone-20-atGfXF","cell":"switch-action-guarded","profile":"phone","size":"20","result":{"first":33,"firstView":"cached","current":1387,"falsePane":false,"falseFrames":0,"refused":1,"staleEffects":0,"cost":{"kind":"cost","at":1796449198463,"ms":419.642792,"rows":20,"bodyBytes":160,"serializedBytes":1538,"fileBytes":12288,"prior":false}},"loadStart":18.2333984375,"loadEnd":18.69482421875,"exit":"kill"}
+exit 0

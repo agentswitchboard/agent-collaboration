@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>3d · Session registry deletion: verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>3d · Session registry deletion: verification design</h1>
+    <p>How each need on the <a href="requirements.html">requirements</a> page will be shown to hold. Written by the Mac Lead on 20 November 2026, after the <a href="program-design.html">program design</a>. <strong>This is a plan. Nothing on this page has been run.</strong> It replaces the earlier version of this page, which planned checks for keeping the Codex watcher; you decided on 20 November that the watcher is deleted.</p>
+
+    <ex-callout title="How we'll know, in short" tone="tldr">
+      <ul>
+        <li><strong>The file is never touched:</strong> run the real Host on a folder with an old registry file and on an empty one, watch every attempt to open that file for the whole run, and see none.</li>
+        <li><strong>The tools are gone:</strong> ask the running Router for each of the six by name and get the same answer as for a name that never existed.</li>
+        <li><strong>No watcher:</strong> let the Host sit idle next to a scripted Codex and see that it asks Codex nothing.</li>
+        <li><strong>Nothing else changed:</strong> ask the same questions of the old build and the new build against the same scripted Codex, and get the same answers.</li>
+      </ul>
+      <p>One check isn't settled yet: how to watch file opens without administrator rights. It's the first item under <a href="#unverified">What stays unverified</a>.</p>
+    </ex-callout>
+
+    <h2 id="proven-by">Each need, and how it's proven</h2>
+    <ex-mermaid id="vd-map" label="Needs, and the observations that decide them" data-width="canvas"><script type="text/plain">
+flowchart LR
+  U1["U1 registry retired"] --> O1["O1 Host run, file opens watched"]
+  U5["U5 old files left alone"] --> O1
+  U1 --> O6["O6 start and stop, log and time"]
+  U2["U2 only useful state"] --> O2["O2 schema and folder compared"]
+  U4["U4 tools retired"] --> O3["O3 six names asked for"]
+  U6["U6 watcher deleted"] --> O4["O4 idle Host beside scripted Codex"]
+  U3["U3 nothing else changes"] --> O5["O5 old and new answers compared"]
+  U3 --> O6
+  class O1 slot2
+  class O2,O3,O4,O5,O6 slot1
+</script></ex-mermaid>
+    <ul>
+      <li><strong><a href="requirements.html#U1">U1</a> The registry is retired.</strong> Proven by starting the real Host on a folder that has no registry file and on one that has an old one, using it, stopping it, and seeing that nothing tried to open that file and that no start or stop message mentions a journal. Unverified: the file-watching method (below).</li>
+      <li><strong><a href="requirements.html#U2">U2</a> Only useful state is kept.</strong> Proven by comparing the provider database's tables and the folder's files after a run with what the old build leaves: nothing new. Unverified: nothing.</li>
+      <li><strong><a href="requirements.html#U3">U3</a> Nothing that stays changes.</strong> Proven by asking the old and the new build the same things (list, pick, inspect, send, observe) against the same scripted Codex and getting the same answers, and by one run against real Codex once its debug quota is back. Unverified: real Codex until about 22 November.</li>
+      <li><strong><a href="requirements.html#U4">U4</a> The journal tools are retired.</strong> Proven by asking for each of the six by name and getting exactly what a name that never existed gets on MCP, and what an already-retired command gets on the CLI. Unverified: nothing.</li>
+      <li><strong><a href="requirements.html#U5">U5</a> Old files are left alone.</strong> Proven by the same runs as U1 on a folder seeded with an old file, its two side files, and once with a directory of that name: every byte and timestamp unchanged afterwards. Unverified: the file-watching method (below).</li>
+      <li><strong><a href="requirements.html#U6">U6</a> The Codex watcher is deleted.</strong> Proven by leaving the Host idle beside a scripted Codex that records everything it's asked, and seeing that the Host asks it nothing after start-up. Unverified: real Codex until about 22 November.</li>
+    </ul>
+
+    <h2 id="observations">The six observations</h2>
+
+    <h3 id="O1">O1 · A whole Host run with every open of the registry file watched</h3>
+    <ex-mermaid id="vd-o1" label="O1: what runs and what is watched" data-width="canvas"><script type="text/plain">
+flowchart LR
+  T["Test owns a data folder:<br/>empty, or seeded with an old file"] --> H["Real Host, started as a child process"]
+  H --> U["Use it: list sessions,<br/>inspect, wait, stop"]
+  W["Watcher of file opens<br/>on the three registry paths"] -. "for the whole run" .-> H
+  U --> C["Compare the folder:<br/>bytes, timestamps, names"]
+  W --> V["Verdict: zero opens"]
+  C --> V
+  class W slot2
+  class V slot1
+</script></ex-mermaid>
+    <p><strong>What decides it:</strong> zero attempts to open, create, rename or remove <code>session-registry.sqlite</code> or its two side files, from Host start to Host exit, plus an unchanged folder. Four starting states: no file; a valid old journal with both side files; a damaged file; a directory with that name.</p>
+    <p><strong>A wrong build that must fail:</strong> today's main (it creates the file when absent and opens it when present). And a subtler one, made for the purpose: a build that opens the file read-only, reads it and closes it, changing nothing. The folder comparison can't catch that second build; only watching the opens can. The watching method counts as built only when it has been shown to catch it.</p>
+    <p><strong>A different build that must pass:</strong> any build that never forms the path, whatever else it does.</p>
+    <p>Decides <a href="specification.html#R1">R1</a>. Journey: needed, lasting. See the open question on its method.</p>
+
+    <h3 id="O2">O2 · The provider database's schema and the folder's contents, compared</h3>
+    <p><strong>What decides it:</strong> the provider database's tables, columns and indexes after a run equal those from a run of the build at <code>d9440d91f</code>; and the data folder holds the same file names as that run, minus the registry file and its side files.</p>
+    <p><strong>A wrong build that must fail:</strong> one that adds a table for thread events, or writes a new cache file.</p>
+    <p>Decides <a href="specification.html#R2">R2</a>. A focused test over the migrated schema, plus the folder listing already taken by O1. No journey of its own.</p>
+
+    <h3 id="O3">O3 · The six retired names, asked for</h3>
+    <p><strong>What decides it:</strong></p>
+    <ul>
+      <li>MCP: the tool list has 21 names, none of the three, and every other name and input schema equal to the list at <code>d9440d91f</code>. A call to each of the three returns error <code>-32602</code> "tool not found" with no data, identical to the answer for an invented name.</li>
+      <li>CLI: the real executable run with <code>journal status</code>, <code>journal read</code>, <code>addresses list</code>, each also with <code>--help</code>, with <code>--json</code>, and with a quoted first argument: exit 2 and "not available in this build", identical in form to <code>wake</code>, which is already retired. No Router is running during these, so a command that tried to reach one would fail differently.</li>
+    </ul>
+    <p><strong>A wrong build that must fail:</strong> one that removes the handlers and leaves the names out of the retired list (the command then falls through to the session picker); one that leaves a tool registered with a stub.</p>
+    <p>Decides <a href="specification.html#R3">R3</a> and <a href="specification.html#R4">R4</a>. Extends two existing tests, named under <a href="#reuse">Reuse</a>.</p>
+
+    <h3 id="O4">O4 · An idle Host beside a scripted Codex</h3>
+    <p><strong>What decides it:</strong> a scripted Codex backend records every request and subscription it receives. The Host starts, the backend becomes ready, and nothing is asked of the Router. After the Host's start-up exchange, the record stays empty until the test stops the Host. "Idle" is ended by the test, on the injected clock advanced past the old watcher's longest back-off (30 seconds), not by waiting.</p>
+    <p><strong>A wrong build that must fail:</strong> today's main, which lists loaded threads and subscribes to thread events as soon as the backend is ready. Both starting states of the registry file, because today the watcher only starts when a journal exists.</p>
+    <p>Decides <a href="specification.html#R5">R5</a>. A Host integration test. No journey.</p>
+
+    <h3 id="O5">O5 · The same questions asked of the old and the new build</h3>
+    <ex-mermaid id="vd-o5" label="O5: one scripted Codex, two builds, the same questions" data-width="canvas"><script type="text/plain">
+flowchart LR
+  S["Scripted Codex:<br/>fixed threads, statuses, a turn"] --> A["Build at d9440d91f"]
+  S --> B["Build with 3d"]
+  Q["The same requests through MCP and the CLI:<br/>list (stored, loaded, active), inspect,<br/>send a message, observe events"] --> A
+  Q --> B
+  A --> CA["Answers recorded once,<br/>kept as the reference"]
+  B --> CB["Answers"]
+  CA --> D["Equal, field for field"]
+  CB --> D
+  class D slot1
+</script></ex-mermaid>
+    <p><strong>What decides it:</strong> for a fixed scripted Codex, each retained request returns the same rows, order, cursor, fields, refusals ("too large", "backend not ready") and events as the recorded answers from <code>d9440d91f</code>. The backend's "ready" is observed before the first loaded-list request is answered, in both starting states of the registry file.</p>
+    <p><strong>A wrong build that must fail:</strong> one that drops the stored list's size check along with the write-through; one that removes a status type a retained answer uses; one where "ready" is no longer published because the code after it was cut carelessly.</p>
+    <p><strong>The reference</strong> is recorded once from the old build and checked into the test's fixtures. That's the one place this design uses "what the app does today" as its reference, and it's the right one here: U3 says exactly that today's answers must not change.</p>
+    <p>Decides <a href="specification.html#R6">R6</a> and <a href="specification.html#R7">R7</a>. Tests through the real entry points; plus one lasting journey against real Codex (Luna) in the project's verification skill: create a session, list it, inspect it, send it one message, observe the turn end.</p>
+
+    <h3 id="O6">O6 · Start and stop, by their log and their time</h3>
+    <p><strong>What decides it:</strong> in each of O1's four starting states, the Host's log from start to exit has no warning or error naming a journal or a registry; and shutdown, measured on the injected clock, takes no more steps than at <code>d9440d91f</code> and waits on no task that was removed.</p>
+    <p><strong>A wrong build that must fail:</strong> one that still tries to open the file and logs the failure when a directory is in its place; one whose shutdown waits for a retention worker that's no longer stopped properly.</p>
+    <p>Decides <a href="specification.html#R8">R8</a>. Taken from O1's runs. No journey of its own.</p>
+
+    <h2 id="machines">State machines, Hegel and Turmoil</h2>
+    <p>Your rule: every lifecycle is an explicit state machine with a Hegel test, and every place where order, delay, loss or restart matters gets a Turmoil test.</p>
+    <ul>
+      <li><strong>This deliverable adds no lifecycle and removes one.</strong> The Codex watcher's connect, cover, lose, back off, retire cycle goes with the watcher. The earlier version of this page planned an explicit machine and both kinds of test for it; that plan is withdrawn, because there's nothing left to model.</li>
+      <li><strong>The journal store's own machines</strong> (retention, the commit watch, the address snapshot cache) are deleted with their tests.</li>
+      <li><strong>The Host's start-up and shutdown</strong> are a hidden state machine that this deliverable makes smaller and doesn't otherwise change. Writing it as an explicit machine is listed for the Mac core, part one, which changes start-up. Here, O1, O4 and O6 observe the two transitions 3d touches.</li>
+      <li><strong>Order:</strong> the one ordering 3d could break is "backend ready, then the first loaded-list request". O5 forces it with a hand-shake at the announcement.</li>
+    </ul>
+    <aside class="design-item" id="VD1" data-design-item="decision" data-authority="author">
+      <p>No Hegel or Turmoil test is added by 3d, because 3d adds no state machine and no new interleaving. If the review of this page finds a lifecycle I've missed, it gets both.</p>
+    </aside>
+
+    <h2 id="reuse">What is reused, what is replaced, what is removed</h2>
+    <aside class="design-item" id="VD2" data-design-item="assumption" data-authority="author">
+      <p><strong>I have not read these tests' source.</strong> The names and what each asserts come from the reader inventory, section 8. Before any is counted as proof, the Verifier reads it and confirms what it drives and what it keeps real.</p>
+    </aside>
+    <ex-markdown id="vd-reuse" label="Existing tests and readers, and their fate"><script type="text/markdown">
+| Existing test or reader | What the inventory says it does | Fate |
+| --- | --- | --- |
+| MCP catalog test (`collaboration-mcp`, `catalog_tests.rs`) | Asserts 24 unique tool names and that retired names answer "tool not found" | Reused for O3: expects 21, and the three names join its retired list |
+| CLI retired-group tests (`agent-collaboration`) | Run the executable for retired groups; exit 2 | Reused for O3: `journal` and `addresses` join them |
+| Host test "journal failure isolation" | Puts a directory at the registry path; asserts the journal reports unavailable while everything else works | Replaced: the same seeded directory becomes one of O1's four states, asserting silence |
+| Host runtime integration test | Checks journal bounds, watcher coverage, second start, shutdown file access | Replaced by O1, O4 and O6. Its journal assertions are removed |
+| Host manifest publication test | Asserts the registry file exists after start | Replaced: asserts it doesn't |
+| Two CLI integration tests that seed a journal | Read the journal through the served API | Removed with the commands; O3 covers the names |
+| Debug `--lifecycle-readers` proof | Mixes journal paging with "a fresh thread can be prompted and appears in the stored list" | Split: the journal half is removed; the retained half becomes part of O5's real-Codex journey |
+| TypeScript `readObserverJournal` and its worker check | Reads journal rows to show whether a Codex backend became ready | Replaced: the worker reads the published backend announcement instead. Its SQL reader is removed |
+| The journal crate's own tests (about 40 files) | Migrations, retention, capacity, address projection | Removed with the crate |
+</script></ex-markdown>
+
+    <h2 id="coverage">Coverage rows</h2>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">Need</th><th scope="col">Obligations</th><th scope="col">Seam (program design)</th><th scope="col">Observation</th><th scope="col">Target, and journey or test</th><th scope="col">Passes when</th><th scope="col">Reference</th><th scope="col">Unverified</th></tr></thead>
+        <tbody>
+          <tr><td>U1</td><td>R1, R8</td><td>File access over a whole Host run; Host log and stop</td><td>O1, O6</td><td>The debug Host on macOS, built from the 3d commit, in a test-owned folder. Journey needed, lasting</td><td>Zero opens of the three paths in all four starting states; no journal message; stop waits on nothing removed. Fails on main, and on a read-only-open build</td><td>R1 and R8 as written</td><td>The watching method; Linux</td></tr>
+          <tr><td>U2</td><td>R2</td><td>Migrations directory; folder listing</td><td>O2</td><td>Focused test in <code>collaboration-runtime</code>; O1's folder listing</td><td>Schema and file names equal the old build's, minus the registry. Fails on an added table or file</td><td>The provider database's migrations at <code>d9440d91f</code></td><td>Nothing</td></tr>
+          <tr><td>U3</td><td>R6, R7, R8</td><td>The announcement and each retained entry point against a scripted backend</td><td>O5, O6</td><td>Host and MCP tests with a scripted Codex; one lasting journey on the debug Router with real Codex on Luna</td><td>Every retained answer equals the recorded one; "ready" before the first loaded list. Fails when a size check, a type or the announcement is lost</td><td>Answers recorded from <code>d9440d91f</code></td><td>Real Codex until its quota returns; the session picker's screen (its rows are compared, its drawing isn't)</td></tr>
+          <tr><td>U4</td><td>R3, R4</td><td>The tool table; the CLI as a process</td><td>O3</td><td>The MCP catalog test and the CLI retired-group tests, extended</td><td>21 names; the three answer like an invented name; both CLI groups answer like <code>wake</code>, exit 2, in every invocation shape. Fails on a fall-through or a stub</td><td>The same server's unknown-tool answer; the <code>wake</code> group's answer</td><td>Nothing</td></tr>
+          <tr><td>U5</td><td>R1</td><td>File access over a whole Host run</td><td>O1</td><td>As U1, seeded states</td><td>Every byte and timestamp of the seeded file, side files or directory unchanged, and zero opens</td><td>R1 as written</td><td>The watching method</td></tr>
+          <tr><td>U6</td><td>R5</td><td>Requests a scripted Codex receives over an idle run</td><td>O4</td><td>Host integration test with a scripted Codex, injected clock</td><td>No request or subscription after start-up, through 30 seconds of injected time, in both file states. Fails on main</td><td>R5 as written</td><td>Real Codex until its quota returns</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="unverified">What stays unverified, and one open question</h2>
+    <aside class="design-item" id="VD3" data-design-item="assumption" data-authority="unknown">
+      <p><strong>How to watch file opens without administrator rights isn't settled.</strong> The repository has no such observer today. On macOS the system's own tracers need administrator rights. Two candidates don't: running the Host child under a sandbox profile that denies and reports access to those three paths; or seeding the path with a special file that reveals an opener. Neither is tried.</p>
+      <p>The rule for accepting one: it must be shown to catch the read-only-open build described under O1. If neither qualifies, R1's "even a read that changes nothing" can't be proved by an automated test here. The weaker proof would then be: the folder comparison, the four starting states, and the fact that the crate able to read the file no longer exists in the build. Accepting that weaker proof would be your decision, and I'd bring it to you with both options; I'm not accepting it on this page.</p>
+    </aside>
+    <ul>
+      <li><strong>Real Codex.</strong> Its debug quota is out until about 21:00 Eastern on 22 November. Until then U3 and U6 rest on the scripted Codex.</li>
+      <li><strong>Linux.</strong> The runs are planned on macOS. The code path is the same, and CI builds and tests on Linux, but O1's file watching is designed for macOS only.</li>
+      <li><strong>The session picker's screen.</strong> Its rows are compared; how it draws them isn't looked at, because 3d doesn't touch drawing.</li>
+      <li><strong>A Router built before 3d and one built after, used in turn on one folder.</strong> The design says this is safe. Nothing here runs it.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

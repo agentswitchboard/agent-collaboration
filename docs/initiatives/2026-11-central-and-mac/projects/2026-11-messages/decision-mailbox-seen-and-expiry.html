@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For you: mailbox seen state, expiry, and Codex notices</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to messages across the link</a></p>
+<h1>For you: mailbox seen state, expiry, and Codex notices</h1>
+<p>Written 28 November 2026 from first-hand inspection of <code>crates/switchboard-message-custody/src/handover.rs</code>, <code>crates/switchboard-message-custody/src/recipient_inbox.rs</code>, <code>crates/switchboard-message-system/src/message_tool_port.rs</code>, and <code>crates/switchboard-machine-core-store/src/inbox_handoff.rs</code> on <code>main</code>. Two owner decisions: what counts as <code>Seen</code> alongside hiding expired inbox rows (<a href="#D11">D11</a>), and how a Codex session is told it has a message (<a href="#D12">D12</a>).</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p><strong>Settled 28 November 2026 (Review <code>cc352b95</code>):</strong> both <a href="#D11">D11</a> (only session send counts as <code>Seen</code>; plain pull and opt-in acknowledge never mark <code>Waiting</code> as <code>Seen</code>; hide expired <code>NotSeen</code> rows under <code>MG-2</code>) and <a href="#D12">D12</a> (Codex uses the same unified harness notice-write steer contract as Claude and Cursor) are owner-decided. Background observed on <code>main</code>: plain <code>message_inbox</code> pull leaves <code>Waiting</code> unchanged (<code>message_tool_port.rs:31-59</code>), opt-in <code>acknowledge</code> currently calls <code>ReadAcknowledged</code> with no expiry guard (<code>handover.rs:215</code>), <code>direct_inbox_messages</code> still returns expired <code>NotSeen</code> rows (<code>inbox_handoff.rs:179-192</code>, <code>MG-2</code>), and <code>CannotSteer</code> transitions silently (<code>handover.rs:194-200</code>).</p>
+</ex-callout>
+
+<h2 id="state-machine">Observed mailbox handoff state machine on <code>main</code></h2>
+<p>Every direct message saved to the Router's inbox starts in <code>Waiting</code> (which corresponds to <code>Delivered</code> at central once the delivery receipt is confirmed) with its stored <code>expires_at</code>. Below is the exact transition graph in <code>DirectHandoffMachine</code> (<code>crates/switchboard-message-custody/src/handover.rs:148-255</code>).</p>
+
+<ex-mermaid id="handover-state-machine" label="Observed DirectHandoffMachine in handover.rs on main" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Waiting: inbox save (Delivered)
+  Waiting --> Writing: EligibleAtMark [now < expires_at] / OfferClaimedNotice
+  Waiting --> NotSeen: EligibleAtMark [now >= expires_at]
+  Waiting --> NotSeen: Cutoff [now >= expires_at]
+  Waiting --> Seen: ReadAcknowledged [NO expiry guard · handover.rs:215] / WakeReceiptPump
+  Writing --> Writing: Cutoff [now >= expires_at]
+  Writing --> Seen: WriteFinished(Written) [taken_at < expires_at] / WakeReceiptPump
+  Writing --> NoticeRefused: WriteFinished(CannotSteer) [silent · handover.rs:194-200]
+  Writing --> Waiting: WriteFinished(PreTakeRefusal | SteerNotInjected) [now < expires_at]
+  Writing --> NotSeen: WriteFinished(PreTakeRefusal | SteerNotInjected | SteerRefused) [expired or refused]
+  Writing --> NotKnown: WriteFinished(NotKnown)
+  Writing --> NotKnown: RecoverWriting
+  NotKnown --> Seen: ReadAcknowledged [NO expiry guard · handover.rs:215] / WakeReceiptPump
+  Seen --> [*]
+  NotSeen --> [*]
+  NoticeRefused --> [*]
+</script></ex-mermaid>
+
+<ex-callout title="Three defects found on main" tone="risk">
+  <ul>
+    <li><strong>Missing expiry guard on opt-in <code>ReadAcknowledged</code> (<code>handover.rs:215</code>):</strong> a plain <code>message_inbox</code> pull never fires <code>ReadAcknowledged</code>, but a second call passing the read token in <code>acknowledge</code> invokes <code>record_inbox_read</code> (<code>message_tool_port.rs:38-49</code>, <code>recipient_inbox.rs:341-384</code>) on <code>Waiting | NotKnown</code> rows, and <code>(Waiting | NotKnown, ReadAcknowledged { completed_at }) =&gt; seen(completed_at)</code> never checks <code>completed_at &lt; state.expires_at</code>. An opt-in acknowledgement arriving after <code>expires_at</code> (before <code>Cutoff</code> commits) can still mark an expired <code>Waiting</code> row as <code>Seen</code> and wake the receipt pump.</li>
+    <li><strong><code>MG-2</code> — expired <code>NotSeen</code> rows remain visible in <code>message_inbox</code> (<code>inbox_handoff.rs:179-192</code>):</strong> <code>InboxStore::direct_inbox_messages</code> scans all stored direct rows for <code>target</code> without filtering out <code>DirectHandoff::NotSeen</code> or rows past <code>expires_at</code>, so an agent reading its inbox still sees expired messages that <code>R24</code> forbids listing or reading.</li>
+    <li><strong>Silent <code>CannotSteer</code> refusal (<code>handover.rs:194-200</code>):</strong> <code>NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer)</code> moves the row to terminal <code>NoticeRefused { reason: CannotSteer }</code> with <code>vec![]</code> effects — it neither wakes the receipt pump nor reports the refusal to central, leaving the sender waiting until central's deadline.</li>
+  </ul>
+</ex-callout>
+
+<h2 id="transition-table">Complete state-transition table (<code>handover.rs</code>)</h2>
+<p>Every match arm in <code>DirectHandoffMachine::transition</code> (<code>crates/switchboard-message-custody/src/handover.rs:156-236</code>):</p>
+<div class="ex-table-scroll">
+<table>
+  <thead>
+    <tr>
+      <th scope="col">From State</th>
+      <th scope="col">Event</th>
+      <th scope="col">Guard</th>
+      <th scope="col">To State / Error</th>
+      <th scope="col">Effect</th>
+      <th scope="col">Code Anchor</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>Waiting</code></td>
+      <td><code>EligibleAtMark { attempt, now }</code></td>
+      <td><code>now &lt; expires_at</code></td>
+      <td><code>Writing { attempt }</code></td>
+      <td><code>OfferClaimedNotice</code></td>
+      <td><code>handover.rs:163-165</code></td>
+    </tr>
+    <tr>
+      <td><code>Waiting</code></td>
+      <td><code>EligibleAtMark { .. }</code></td>
+      <td><code>now &gt;= expires_at</code></td>
+      <td><code>NotSeen</code> (terminal)</td>
+      <td>none</td>
+      <td><code>handover.rs:166</code></td>
+    </tr>
+    <tr>
+      <td><code>Waiting | Writing</code></td>
+      <td><code>Cutoff { now }</code></td>
+      <td><code>now &lt; expires_at</code></td>
+      <td>Err <code>Domain(CutoffNotReached)</code></td>
+      <td>none</td>
+      <td><code>handover.rs:167-169</code></td>
+    </tr>
+    <tr>
+      <td><code>Waiting</code></td>
+      <td><code>Cutoff { .. }</code></td>
+      <td><code>now &gt;= expires_at</code></td>
+      <td><code>NotSeen</code> (terminal)</td>
+      <td>none</td>
+      <td><code>handover.rs:170</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing</code></td>
+      <td><code>Cutoff { .. }</code></td>
+      <td><code>now &gt;= expires_at</code></td>
+      <td><code>Writing</code> (unchanged)</td>
+      <td>none</td>
+      <td><code>handover.rs:173</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing { active }</code></td>
+      <td><code>WriteFinished { attempt, .. }</code></td>
+      <td><code>active != attempt</code></td>
+      <td>Err <code>Stale</code></td>
+      <td>none</td>
+      <td><code>handover.rs:182-184</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing</code></td>
+      <td><code>WriteFinished(Written { taken_at })</code></td>
+      <td><code>taken_at &lt; expires_at</code></td>
+      <td><code>Seen { completed_at: taken_at, receipt: Owed }</code></td>
+      <td><code>WakeReceiptPump</code></td>
+      <td><code>handover.rs:186-188, 257-265</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing</code></td>
+      <td><code>WriteFinished(Written { taken_at })</code></td>
+      <td><code>taken_at &gt;= expires_at</code></td>
+      <td>Err <code>Domain(TakeOutsideDeliveryWindow)</code></td>
+      <td>none</td>
+      <td><code>handover.rs:189-193</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing</code></td>
+      <td><code>WriteFinished(DefinitelyNotWritten(CannotSteer))</code></td>
+      <td>none</td>
+      <td><code>NoticeRefused { CannotSteer }</code> (terminal)</td>
+      <td>none (silent)</td>
+      <td><code>handover.rs:194-200</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing</code></td>
+      <td><code>WriteFinished(DefinitelyNotWritten(other) | SteerNotInjected)</code></td>
+      <td><code>now &lt; expires_at</code></td>
+      <td><code>Waiting</code></td>
+      <td>none</td>
+      <td><code>handover.rs:202-207</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing</code></td>
+      <td><code>WriteFinished(DefinitelyNotWritten(other) | SteerNotInjected | SteerRefused)</code></td>
+      <td><code>now &gt;= expires_at</code> or <code>SteerRefused</code></td>
+      <td><code>NotSeen</code> (terminal)</td>
+      <td>none</td>
+      <td><code>handover.rs:208-210</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing</code></td>
+      <td><code>WriteFinished(NotKnown(_))</code></td>
+      <td>none</td>
+      <td><code>NotKnown</code></td>
+      <td>none</td>
+      <td><code>handover.rs:211</code></td>
+    </tr>
+    <tr>
+      <td><code>Writing</code></td>
+      <td><code>RecoverWriting</code></td>
+      <td>none</td>
+      <td><code>NotKnown</code></td>
+      <td>none</td>
+      <td><code>handover.rs:214</code></td>
+    </tr>
+    <tr>
+      <td><code>Waiting | NotKnown</code></td>
+      <td><code>ReadAcknowledged { completed_at }</code></td>
+      <td><strong>none (missing expiry check)</strong></td>
+      <td><code>Seen { completed_at, receipt: Owed }</code></td>
+      <td><code>WakeReceiptPump</code></td>
+      <td><code>handover.rs:215</code></td>
+    </tr>
+    <tr>
+      <td><code>Waiting | NotKnown | NotSeen | NoticeRefused | Seen</code></td>
+      <td><code>WriteFinished { .. }</code></td>
+      <td>none</td>
+      <td>Err <code>Stale</code></td>
+      <td>none</td>
+      <td><code>handover.rs:216-221</code></td>
+    </tr>
+    <tr>
+      <td>All remaining pairs (including terminal states)</td>
+      <td><code>EligibleAtMark | Cutoff | RecoverWriting | ReadAcknowledged</code></td>
+      <td>none</td>
+      <td>Err <code>NotAllowed</code></td>
+      <td>none</td>
+      <td><code>handover.rs:222-233</code></td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="D11">D11 · What counts as Seen, and hiding expired rows from <code>message_inbox</code></h2>
+<p><strong>Settled 28 November 2026 (Option A):</strong> only a completed send from inbox into the session counts as <code>Seen</code>; neither a plain <code>message_inbox</code> pull nor an opt-in <code>acknowledge</code> call marks a <code>Waiting</code> row <code>Seen</code>; expired <code>NotSeen</code> rows are hidden under <code>MG-2</code>. Historical background on <code>main</code>: a plain pull returns messages and a read token without changing <code>Waiting</code> (<code>message_tool_port.rs:31-59</code>), while a second opt-in <code>acknowledge</code> call previously invoked <code>ReadAcknowledged</code> without an expiry check (<code>handover.rs:215</code>), and <code>InboxStore::direct_inbox_messages</code> returned expired <code>NotSeen</code> rows (<code>inbox_handoff.rs:179-192</code>).</p>
+
+<ex-mermaid id="d11-options-pic" data-width="canvas" label="Comparison of Option A vs Option B for D11: plain pull returns a read token without changing Waiting; opt-in acknowledge uses that token; local Seen records SeenReceiptState::Owed and wakes the receipt pump before Central records it; MG-2 hides expired NotSeen rows under both options."><script type="text/plain">
+flowchart LR
+  inbox["Router Inbox<br/>Waiting (Delivered)"]
+  expired["Expired (NotSeen)<br/>Hidden by MG-2 (both options)"]
+  pull["Plain message_inbox pull<br/>Returns rows + read token<br/>(stays Waiting)"]
+  ack["2nd call: opt-in acknowledge<br/>(uses read token from pull)"]
+  send["Notice written to session<br/>before expiry"]
+  seen["Seen locally<br/>(SeenReceiptState::Owed<br/>wakes receipt pump)"]
+  central["Central records Seen<br/>(after pump delivers receipt)"]
+  still["Stays Waiting (Delivered)"]
+
+  inbox -->|"now >= expires_at"| expired
+  inbox --> pull
+  pull --> still
+  pull -->|"passes read token"| ack
+  inbox --> send --> seen
+  ack -->|"Option A (Selected)"| still
+  ack -->|"Option B (if unexpired)"| seen
+  seen -->|"receipt pump"| central
+
+  classDef done fill:var(--tone-done-surface),stroke:var(--tone-done),stroke-width:2px
+  classDef note fill:var(--tone-note-surface),stroke:var(--tone-note),stroke-width:2px
+  classDef ask fill:var(--tone-question-surface),stroke:var(--tone-question),stroke-width:2px
+  classDef risk fill:var(--tone-risk-surface),stroke:var(--tone-risk),stroke-width:2px
+  class seen,central done
+  class send note
+  class ack ask
+  class expired risk
+</script></ex-mermaid>
+
+<ex-section id="open-mailbox-choices" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent-mailbox-choices" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled-mailbox-choices" title="You decided" holds="settled"></ex-section>
+
+<ex-section-item record="messages/D11">
+  <ex-choice>
+    <template data-record-body>
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>A · Only session send counts as Seen (recommended)</th>
+            <th>B · Session send or non-expired opt-in inbox acknowledge counts as Seen</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Plain <code>message_inbox</code> pull</strong></td>
+            <td>Returns messages and a read token; leaves <code>Waiting</code> handoff state unchanged (<code>Delivered</code>).</td>
+            <td>Returns messages and a read token; leaves <code>Waiting</code> handoff state unchanged (<code>Delivered</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>Rule for <code>Seen</code> (opt-in <code>acknowledge</code> vs. session send)</strong></td>
+            <td>Only a completed notice write from inbox into the session (<code>WriteFinished(Written)</code> with <code>taken_at &lt; expires_at</code>) transitions to <code>Seen</code>. Neither a plain pull nor an opt-in <code>acknowledge</code> call marks a <code>Waiting</code> row <code>Seen</code>.</td>
+            <td>Either a completed notice write into the session OR a second opt-in <code>message_inbox</code> call passing the read token in <code>acknowledge</code> before expiry (<code>completed_at &lt; expires_at</code> added at <code>handover.rs:215</code>) transitions <code>Waiting | NotKnown</code> to <code>Seen</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Expired <code>NotSeen</code> rows (<code>MG-2</code>)</strong></td>
+            <td>Hidden from <code>InboxStore::direct_inbox_messages</code> (<code>inbox_handoff.rs:179-192</code>).</td>
+            <td>Hidden from <code>InboxStore::direct_inbox_messages</code> (<code>inbox_handoff.rs:179-192</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>What you gain</strong></td>
+            <td>Exact match with your stated rule ("going to inbox is delivered; inbox to session sent is seen") and one single transition path into <code>Seen</code>.</td>
+            <td>A session that explicitly sends the second opt-in <code>acknowledge</code> call with its read token before the minute-mark claim suppresses a duplicate notice write, records <code>Seen</code> locally and queues its receipt, and lets the sender read <code>Seen</code> from Central once the receipt is recorded (Central does not emit a separate <code>Seen</code> sender outcome), while plain polling stays read-only.</td>
+          </tr>
+          <tr>
+            <td><strong>What it costs</strong></td>
+            <td>Even if a session pulls <code>message_inbox</code> early, the row remains <code>Waiting</code> and still receives the scheduled minute-mark notice unless pull or acknowledge suppresses re-notice separately.</td>
+            <td>Two paths into <code>Seen</code>; requires keeping opt-in <code>ReadAcknowledged</code> strictly gated by <code>completed_at &lt; expires_at</code> and verifying both plain-pull and opt-in-acknowledge paths.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p><strong>Recommendation: A.</strong> It matches your explicit mental model verbatim, removes the unguarded opt-in <code>ReadAcknowledged</code> shortcut on <code>Waiting</code> rows while keeping plain <code>message_inbox</code> pulls read-only, and still fixes <code>MG-2</code> by hiding expired <code>NotSeen</code> rows from <code>message_inbox</code>.</p>
+      <p><strong>What waits if deferred:</strong> the <code>messages/DEL-04</code> inbox handover fix and <code>MG-2</code> verification on <code>main</code>.</p>
+    </template>
+    <ex-option data-option="seen-only-on-session-send-hide-expired">
+      <template slot="summary">Only sending from inbox into the session counts as Seen; neither a plain message_inbox pull nor opt-in acknowledge marks a Waiting row Seen; hide expired NotSeen rows from message_inbox.</template>
+    </ex-option>
+    <ex-option data-option="seen-on-session-send-or-unexpired-inbox-ack-hide-expired">
+      <template slot="summary">Sending into the session OR a second opt-in message_inbox acknowledge call before expiry counts as Seen (plain pulls still leave Waiting unchanged; add completed_at &lt; expires_at at handover.rs:215), and hide expired NotSeen rows from message_inbox.</template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="D12">D12 · How a Codex session is told it has a message (Review 20 D8)</h2>
+<p>In Review 20 (<code>D8</code>), you raised a mental-model break over how a Codex session learns it has a waiting message once Codex sits behind the harness contract (<code>messages/DEL-07</code> and <code>DEL-08</code>). Today on <code>main</code>, notice handover runs only for ACP-managed sessions; Codex sessions have no notice delivery path yet, and a steered notice into a running Claude turn was observed cutting short a long plain answer.</p>
+
+<ex-mermaid id="d12-options-pic" data-width="canvas" label="Comparison of Option A vs Option B for D12 when a message arrives for a busy Codex session."><script type="text/plain">
+flowchart LR
+  arrived["Message arrives for Codex"]
+  idle["Codex is idle"]
+  busy["Codex is mid-turn"]
+  prompt["Start turn with notice<br/>(both options)"]
+  optA["Option A (Recommended)<br/>Steer into running turn<br/>(or CannotSteer)"]
+  optB["Option B<br/>Wait until idle or<br/>message_inbox pull"]
+
+  arrived --> idle --> prompt
+  arrived --> busy
+  busy --> optA
+  busy --> optB
+
+  classDef note fill:var(--tone-note-surface),stroke:var(--tone-note),stroke-width:2px
+  classDef ask fill:var(--tone-question-surface),stroke:var(--tone-question),stroke-width:2px
+  class optA note
+  class optB ask
+</script></ex-mermaid>
+
+<ex-section-item record="messages/D12">
+  <ex-choice>
+    <template data-record-body>
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>A · Same harness notice-write contract (recommended)</th>
+            <th>B · Idle prompt or inbox pull only (never steer a running Codex turn)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>How Codex learns</strong></td>
+            <td>Codex implements the same harness notice-write contract as Claude and Cursor: steer into a running turn when supported, start a turn when idle, or refuse with <code>CannotSteer</code> when unsupported.</td>
+            <td>The Router never interrupts a running Codex turn with a steered notice; notices are written only when the Codex session is idle, or pulled by the session via <code>message_inbox</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>What you gain</strong></td>
+            <td>Uniform behaviour across every harness behind one trait and no harness-specific branching in custody handover.</td>
+            <td>Running Codex turns are never interrupted or truncated mid-answer by an incoming notice.</td>
+          </tr>
+          <tr>
+            <td><strong>What it costs</strong></td>
+            <td>Requires confirming Codex's steer semantics and priority rules under the harness contract before <code>DEL-07</code> lands.</td>
+            <td>Messages to a busy Codex session wait until the turn finishes or the session polls, increasing expiry risk on long turns.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p><strong>Recommendation: A</strong> once Codex's steer semantics are verified behind the harness contract, keeping one uniform notice contract across all harnesses.</p>
+      <p><strong>What waits if deferred:</strong> <code>messages/DEL-07</code> (Codex's message through the trait) and <code>messages/DEL-08</code> (joined check on staging). M1 (Claude and Cursor two-Mac proof) is not blocked.</p>
+    </template>
+    <ex-option data-option="same-notice-steer-contract">
+      <template slot="summary">Use the same harness notice-write contract as Claude and Cursor (steer when running, prompt when idle, or refuse CannotSteer when unsupported).</template>
+    </ex-option>
+    <ex-option data-option="inbox-pull-or-idle-prompt-only">
+      <template slot="summary">Never interrupt a running Codex turn with a steered notice; notify only when idle or let the session pull from message_inbox.</template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="evidence">Where this comes from</h2>
+<ul>
+  <li><code>crates/switchboard-message-system/src/message_tool_port.rs:31-59</code>: plain <code>read_inbox</code> pull returns messages plus <code>read_token</code> without calling <code>record_inbox_read</code>; only an opt-in <code>read.acknowledge</code> value invokes <code>record_inbox_read</code>.</li>
+  <li><code>crates/switchboard-message-custody/src/recipient_inbox.rs:341-384</code>: <code>record_inbox_read</code> filters requested message IDs to <code>DirectHandoff::Waiting | DirectHandoff::NotKnown</code> rows and emits <code>HandoffEvent::ReadAcknowledged</code>.</li>
+  <li><code>crates/switchboard-message-custody/src/handover.rs:148-265</code>: <code>DirectHandoffMachine</code>, all transitions, silent <code>CannotSteer</code> at lines 194–200, and unguarded <code>ReadAcknowledged</code> at line 215.</li>
+  <li><code>crates/switchboard-machine-core-store/src/inbox_handoff.rs:179-192</code>: <code>InboxStore::direct_inbox_messages</code> returning all stored direct rows without filtering <code>NotSeen</code> or expired rows (<code>MG-2</code>).</li>
+  <li><code>initiative/D8</code> (23 November 2026): removes <code>PastTheMark</code> as a stored state and removes waiting reasons on not-seen receipts; central still settles <code>delivered, not seen</code> at its deadline.</li>
+</ul>
+<p id="messages/D12-answer">Decision messages/D12. Your words, 2026-11-28, in review cc352b95-231e-42cb-900a-f2037aa50472: "why is codex speciaon? w hats wrong with steer?"</p>
+<p id="messages/D11-answer">Decision messages/D11. Your words, 2026-11-28, in review cc352b95-231e-42cb-900a-f2037aa50472: "if not sent by expriy it is expried?"</p>
+</ex-document>
+</body>
+</html>

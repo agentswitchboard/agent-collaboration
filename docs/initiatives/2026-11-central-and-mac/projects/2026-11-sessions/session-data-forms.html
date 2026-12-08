@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One turn through the three stores</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Sessions project</a> · <a href="session-storage-layouts.html">Why three stores</a> · <a href="session-log-record.html">The log record</a></p>
+<h1>One turn through the three stores: the form of the data at each step</h1>
+<p>Written by the Lead on 26 November 2026 for your request: "I need to see the data form and transition in a diagram". One small turn, "rename the helper", followed from the agent's wire to a screen. It draws the proposal on the two pages above; nothing here is built or decided. Store 3 is called the projection, your word.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>The data takes five forms.</strong> A: the agent's line on the wire. B: a record in the session's log. C: two kinds of row in the projection. D: rows in the session database. E: the events a screen receives.</li>
+<li><strong>Each step adds or drops something on purpose.</strong> The Router adds what only it knows (the turn, the order, who sent it). It drops only the wrapping, never the agent's content.</li>
+<li><strong>Writing goes A to B, then C. Reading goes C to B to E.</strong> D is touched only at boundaries. Both paths are drawn as data flows with a table of every step.</li>
+<li><strong>Store 3 is an index of places in the log.</strong> <a href="#three">What it is, and why it can start with nothing on disk.</a></li>
+</ul>
+</ex-callout>
+
+<h2 id="who">First: who talks to whom</h2>
+<p>Read from the code at main. The agent program is a separate process that the Router starts as a child. It keeps the conversation and decides what to do next. Two different connections run between it and the Router, and the earlier version of this page drew only the first.</p>
+<ex-mermaid id="who-pic" label="One turn: who sends what to whom, and on which channel"><script type="text/plain">
+sequenceDiagram
+  participant C as Session controller
+  participant H as Harness
+  participant A as Agent program
+  participant P as Proxy
+  participant M as Model provider
+  C->>H: your prompt (harness contract)
+  H->>A: 1 · session channel: only the new prompt
+  A->>P: 2 · model channel: the whole conversation so far
+  P->>M: the same call, forwarded
+  M-->>P: the answer, streamed
+  P-->>A: the same answer, forwarded
+  A-->>H: 1 · session channel: each piece of the answer
+  H-->>C: the piece, with its session and turn
+  A->>P: 2 · model channel again, if the agent used a tool
+  P->>M: forwarded
+  M-->>P: more of the answer
+  P-->>A: forwarded
+  A-->>H: 1 · session channel: more pieces, then "turn ended"
+  H-->>C: the pieces, then "turn ended"
+</script></ex-mermaid>
+<p>The first three are inside the Router program. The agent program is a child process. Channel 1 carries only what is new, in both directions. Channel 2 carries the whole conversation on every call, and the proxy passes it through without reading it for the session.</p>
+<ex-markdown id="who-table" label="The same picture for each kind of agent, as the code has it today"><script type="text/markdown">
+| | Claude | Cursor | Codex |
+| --- | --- | --- | --- |
+| **The program the Router starts** | Node running Anthropic's `claude-agent-acp` package, which wraps the Claude Agent SDK | Cursor's command-line agent in its ACP mode (`agent acp`) | `codex app-server` |
+| **1 · Session channel** | The child's standard input and output, one JSON line per message (ACP) | The same | A socket file on this Mac that the Router connects to (Codex's own protocol) |
+| **2 · Model channel** | Through the Router's proxy: the Router gives the child its own address as the Anthropic address | Straight from Cursor's program to Cursor's servers. The Router does not see it | Through the Router's proxy: Codex's settings name the Router as its model provider |
+| **Who keeps the conversation** | The agent program, in its own file | The agent program | Codex, in its own file |
+</script></ex-markdown>
+<ex-markdown id="who-answers" label="So, to your question"><script type="text/markdown">
+- **Does the session go back and forth over the session channel?** No. Going down, the Router sends only the new prompt. Coming up, the agent sends each new piece of its answer once. The agent program holds the conversation; the Router never sends it back.
+- **The one exception is loading.** When the Router asks the agent to load a saved session, the agent replays its saved history up the session channel, once.
+- **Does the whole session pass through the Router at all?** For Claude and Codex, yes, on the model channel: every model call carries the conversation so far, and it passes through the Router's proxy. The proxy forwards it and chooses the account; it does not read it for the session.
+- **What the log is made from:** channel 1 only, plus what the Router itself knows. The proxy is not touched by this design.
+</script></ex-markdown>
+
+<h2 id="write">Writing: from the agent's wire into the stores</h2>
+<p>Everything below the agent happens inside the Router program, in two layers with a named seam between them. "The wire" here is channel 1, the session channel.</p>
+<ex-board id="layers-pic" cols="3" data-width="canvas">
+  <ex-region id="lay-agent" title="Agent program" tone="note" icon="terminal">
+    <p>Claude Code, Cursor or Codex. Its own process. Speaks its own protocol and keeps its own conversation file.</p>
+  </ex-region>
+  <ex-region id="lay-harness" title="Harness · inside the Router" tone="note" icon="plug">
+    <p>One per kind of agent. Holds the connection, reads the agent's lines, knows that agent's protocol. Steps 1 and 2.</p>
+  </ex-region>
+  <ex-region id="lay-controller" title="Session controller · inside the Router" tone="note" icon="cpu">
+    <p>The same for every kind of agent. Owns the session, its order, its log and its stores. Steps 3 to 8.</p>
+  </ex-region>
+  <ex-arrow from="lay-agent" to="lay-harness" label="the wire"></ex-arrow>
+  <ex-arrow from="lay-harness" to="lay-controller" label="the harness contract"></ex-arrow>
+</ex-board>
+<p>So yes: the agent's line is read in the harness. It does not stop there. The harness hands each message across the harness contract to the session controller, with its session and turn, and the controller is the only writer of the log. The harness never writes a store.</p>
+<p>In the data flow below, rounded boxes are steps, square boxes are data passing between steps, cylinders are the stores. Steps 5 to 8 run in that order: the log first, then the projection, then whoever is watching, and the session database only at a boundary.</p>
+<ex-mermaid id="write-pic" label="The write path as a data flow: every step, what goes in and what comes out"><script type="text/plain">
+flowchart TB
+  wire["A · the agent&apos;s line on the wire"]
+  subgraph HA["Harness · one per kind of agent"]
+    s1(["1 · Read the line<br/>split at the newline, parse the JSON"])
+    s2(["2 · Find its session and turn<br/>hand the message over"])
+  end
+  subgraph SC["Session controller · the same for every agent"]
+    out["what the Router sends<br/>your prompt, a steer"]
+    own["what only the Router knows<br/>turn started, approval asked"]
+    s3(["3 · Stamp<br/>add the next sequence number and the time"])
+    s4(["4 · Join per tick<br/>small text pieces become one"])
+    rec["B · a log record<br/>our envelope + the message"]
+    s5(["5 · Append<br/>one line at the end of the file"])
+    s6(["6 · Note the place<br/>where a turn started: file + byte"])
+    s7(["7 · Reshape for screens<br/>the harness knows how"])
+    s8(["8 · At a boundary<br/>flush the file, then settle the operation"])
+    ev["E · screen events"]
+  end
+  log[("Store 2 · log files")]
+  proj[("Store 3 · projection")]
+  db[("Store 1 · session database")]
+  watch["Whoever is watching"]
+  wire --> s1 --> s2
+  s2 -- "harness contract" --> s3
+  out --> s3
+  own --> s3
+  s3 --> s4 --> rec --> s5 --> s6 --> s7 --> s8
+  s5 --> log
+  s6 --> proj
+  s7 --> ev --> watch
+  s8 --> db
+  class wire,watch slot1
+  class s1,s2 slot4
+  class out,own,s3,s4,s5,s6,s7,s8,ev slot2
+  class rec,log slot3
+  class proj slot6
+  class db slot5
+</script></ex-mermaid>
+<p>Blue is outside the Router. Purple is the harness. Amber is the session controller. Teal is the log, green the projection, red the session database.</p>
+<ex-callout title="Two things this asks of the harness contract" tone="planned">
+<ul>
+<li><strong>The agent's message crosses the contract whole,</strong> as a labelled payload the controller does not look inside. Today only reshaped events cross.</li>
+<li><strong>Reshaping for screens becomes something the harness offers</strong> (given records of its protocol, return screen events) and the controller calls, both for a live watcher and for an old session. Today the harness does it once, on the way in, and the original is gone.</li>
+</ul>
+<p>Both follow from keeping the agent's message as it said it, the question on <a href="session-log-record.html#q">the log record page</a>. Neither is in the harness contract's part two.</p>
+</ex-callout>
+<ex-markdown id="write-steps" label="Each step: what goes in, what it does, what comes out, and what a failure there costs"><script type="text/markdown">
+| Step | Where | Takes in | Does | Gives out | Exists today? | If it fails here |
+| --- | --- | --- | --- | --- | --- | --- |
+| **1 · Read the line** | Harness | Bytes from the agent's output | Splits at the newline, parses the JSON. A line over 64 MiB ends the connection | One parsed message | Yes | The connection to the agent is lost; the turn is reported lost |
+| **2 · Find its session and turn** | Harness | A parsed message | Reads the session id in it and attaches the turn the controller named when it sent the prompt. A reply is matched to its request by its number | The message, handed across the harness contract with its session, turn and protocol | The hand-over exists; today it carries a reshaped event, not the message | A message for a session the Router does not have is refused |
+| **3 · Stamp** | Controller | The agent's message from the harness, or what the Router sends, or a fact of the Router's own | Adds the next sequence number for this session and the time | A stamped message | New | Nothing is written; the sequence number is not used up |
+| **4 · Join per tick** | Controller | Stamped text pieces | Holds them for one tick (about a quarter of a second) and joins the pieces of one message | Fewer, larger records | New | A crash loses at most that one tick of text from our log. The agent's own file has it |
+| **5 · Append** | Controller | A log record | Writes one line at the end of the session's current file | The record's place: file and byte | New | A torn last line, cut off at the next start. Everything before is whole |
+| **6 · Note the place** | Controller | The record's place, when the record starts a turn | Remembers "turn 37 starts in file 3 at byte 86,002", and the session's latest sequence and time | Projection rows | New | Nothing is lost. The projection reads the log and catches up |
+| **7 · Reshape for screens** | Controller, calling the harness | A log record | Asks the harness for that protocol to turn it into the events a screen understands | Screen events, sent to whoever is watching | Yes, but today it runs before anything is kept | A watcher misses an update and asks again from its last number |
+| **8 · At a boundary** | Controller | "A turn ended" or "a request was answered" | Flushes the file to disk, then marks the operation settled | The caller is told "done" | The settling exists; the flush before it is new | The log says the turn ended but the operation is open. Settled from the log at the next start |
+</script></ex-markdown>
+
+<h2 id="three">What store 3 is, plainly</h2>
+<p>Yes: it is an index of places in the log, updated often. Nothing else. Think of the log as a book that is only ever written at the end. Store 3 is its table of contents, plus a note of the last page written.</p>
+<ex-markdown id="three-table" label="The three questions it answers, and what happens without it"><script type="text/markdown">
+| A reader asks | With store 3 | Without store 3 |
+| --- | --- | --- |
+| "Show me the newest page of this session" | Look up where the last few turns start, open the file there | Read the last file backwards from its end until a "turn started" line. Cheap; this one does not really need it |
+| "Take me to turn 12", or "continue from number 2,000" | Look up one row, open the file there | Pick the file by the number in its name, then read through it to find the place. Slower as files grow |
+| "List every session with its last activity" | Read one small table | Ask the file system when each session's last file changed; anything more (a title, a count) means opening every log |
+</script></ex-markdown>
+<p><strong>What this tells us.</strong> The basic path (write the log, show the newest page, keep watching) works without store 3 on disk. So by your own rule of 20 November, no machinery before the basic path works, it does not have to be a database on the first day. It can start as a small table the Router holds in memory and refills at start from the file names and the ends of the files; it becomes a database file only when a measured read is too slow. Because it is a projection, adding it later moves no data. This changes what I recommended on the storage page: the three kinds of data stand, but the third store can begin with nothing on disk.</p>
+
+<h2 id="forms">The same turn in each form</h2>
+
+<h3 id="form-a">A · On the wire</h3>
+<p>What crosses between the Router and the agent. One line per message. The agent's text arrives in small pieces: in the one real answer measured today, 31 pieces at about 47 a second, about 23 bytes of text each.</p>
+<ex-code id="form-a-code" title="Router → agent, then agent → Router (shortened)" lang="jsonl"><script type="text/plain">
+→ {"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s1","prompt":[{"type":"text","text":"rename the helper"}]}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I will "}}}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"rename it "}}}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"in two files."}}}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"Edit helper.rs","kind":"edit","status":"pending","rawInput":{"path":"src/helper.rs"}}}}
+← {"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}
+</script>
+  <ex-note line="1" tone="note">Your prompt goes out. The agent never sends it back during the turn.</ex-note>
+  <ex-note line="2" tone="note">No turn anywhere on these lines. Only the Router knows which turn this is.</ex-note>
+</ex-code>
+
+<h3 id="form-b">B · In the log (store 2)</h3>
+<p>One file series per session, lines only ever added. The three text pieces above became one record, because they arrived within one tick.</p>
+<ex-code id="form-b-code" title="The same turn as records (the session&apos;s address is left out of each line to fit)" lang="jsonl"><script type="text/plain">
+{"v":1,"seq":4790,"turn":"t37","body":{"kind":"router","fact":{"kind":"turnStarted","input":"i3","operation":"o9"}}}
+{"v":1,"seq":4791,"turn":"t37","body":{"kind":"toAgent","protocol":"acp","sender":{"human":"you"},"message":{"prompt":[{"type":"text","text":"rename the helper"}]}}}
+{"v":1,"seq":4792,"turn":"t37","body":{"kind":"fromAgent","protocol":"acp","message":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I will rename it in two files."}}}}
+{"v":1,"seq":4793,"turn":"t37","body":{"kind":"fromAgent","protocol":"acp","message":{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"Edit helper.rs","kind":"edit","status":"pending","rawInput":{"path":"src/helper.rs"}}}}
+{"v":1,"seq":4794,"turn":"t37","body":{"kind":"router","fact":{"kind":"turnEnded","outcome":{"kind":"ended","stopReason":"endTurn"}}}}
+</script>
+  <ex-note line="1" tone="added">Added by the Router: the turn, a sequence number, and that a turn started.</ex-note>
+  <ex-note line="3" tone="changed">Three pieces joined into one. The words are the agent's, unchanged.</ex-note>
+  <ex-note line="4" tone="note">The tool call exactly as the agent said it, input included.</ex-note>
+</ex-code>
+<ex-markdown id="a-to-b" label="A to B: what changes"><script type="text/markdown">
+| | What happens to it |
+| --- | --- |
+| The agent's content (text, tool call, input, status) | Kept as it is |
+| The JSON-RPC wrapping and the request number | Dropped. They are only how the line travelled |
+| The session id | Moved out of the message into the envelope |
+| Turn, sequence, time, who sent it | Added by the Router |
+| Small text pieces of one message | Joined once per tick |
+| Things the agent never says (turn started, approval asked and answered, turn ended) | Written as the Router's own records |
+</script></ex-markdown>
+
+<h3 id="form-c">C · In the projection (store 3)</h3>
+<p>Two small tables computed from the log. No text and no agent messages. If they are lost they are read back out of the log.</p>
+<ex-markdown id="form-c-rows" label="The rows this turn touches"><script type="text/markdown">
+**Summary, one row per session**
+
+| Session | Last activity | Last sequence | Turns | Read through |
+| --- | --- | --- | --- | --- |
+| this Mac + s1 | 12:41:07 | 4794 | 37 | file 3, byte 88,140 |
+
+**Signposts, one row per turn**
+
+| Session | Turn | Starts at sequence | File and byte | Started | Ended |
+| --- | --- | --- | --- | --- | --- |
+| this Mac + s1 | t37 | 4790 | file 3, byte 86,002 | 12:40:51 | 12:41:07 |
+</script></ex-markdown>
+
+<h3 id="form-d">D · In the session database (store 1)</h3>
+<p>The truth that must never be lost. This turn does not touch the session's own row at all. It moves one operation row through its stages. The fields shown are today's; this table is the one to redesign with you.</p>
+<ex-mermaid id="form-d-pic" label="The operation row during this turn"><script type="text/plain">
+flowchart TB
+  o1["operation o9 · admitted<br/>written before anything is sent"]
+  o2["operation o9 · may have been sent<br/>written just before the prompt goes out"]
+  o3["operation o9 · settled: ended, end of turn<br/>written after the log&apos;s turn-ended record is flushed"]
+  o1 --> o2 --> o3
+  class o1,o2,o3 slot5
+</script></ex-mermaid>
+
+<h3 id="form-e">E · What a screen receives</h3>
+<p>The Router's own event set, the one clients read today. It is made from B when someone reads, by the same code for a live watcher and for an old session.</p>
+<ex-code id="form-e-code" title="The same turn as events for a screen (today&apos;s event names; values shortened)" lang="jsonl"><script type="text/plain">
+{"kind":"turnStarted","turnId":"t37","inputId":"i3"}
+{"kind":"itemStarted","item":{"itemId":"m1","kind":{"kind":"userMessage"},"text":"rename the helper"}}
+{"kind":"itemStarted","item":{"itemId":"m2","kind":{"kind":"agentMessage"},"text":"I will rename it in two files."}}
+{"kind":"itemStarted","item":{"itemId":"tc1","kind":{"kind":"toolCall","tool_kind":"edit","status":"pending"},"text":"Edit helper.rs"}}
+{"kind":"turnEnded","turnId":"t37","outcome":{"kind":"ended","stop_reason":"endTurn","local_cause":null}}
+</script>
+  <ex-note line="4" tone="risk">Today's event has no place for the tool's input. The log has it; the event set would have to grow before a screen can show it.</ex-note>
+</ex-code>
+
+<h2 id="read">Reading: from the stores to a screen</h2>
+<ex-mermaid id="read-pic" label="The read path as a data flow: a screen asks for the newest page, then keeps watching"><script type="text/plain">
+flowchart TB
+  ask["a request: the newest page of session s1"]
+  r1(["1 · Check the session<br/>does it exist, may this caller read it"])
+  db[("Store 1 · session database")]
+  r2(["2 · Find where to start<br/>where do the last few turns begin"])
+  proj[("Store 3 · projection")]
+  place["a place: file 3, byte 86,002"]
+  r3(["3 · Read the records from there"])
+  log[("Store 2 · log files")]
+  recs["B · records 4790 to 4794"]
+  r4(["4 · Reshape for screens<br/>the same code as live"])
+  page["E · events, and &apos;you are at 4794&apos;"]
+  r5(["5 · Keep sending<br/>each new record after 4794, as it is appended"])
+  screen["Screen or daemon"]
+  ask --> r1
+  db --> r1
+  r1 --> r2
+  proj --> r2
+  r2 --> place --> r3
+  log --> r3
+  r3 --> recs --> r4 --> page --> screen
+  page --> r5 --> screen
+  class ask,screen slot1
+  class r1,r2,r3,r4,r5 slot2
+  class recs,log slot3
+  class proj,place slot6
+  class db slot5
+  class page slot4
+</script></ex-mermaid>
+<ex-markdown id="read-steps" label="Each read step"><script type="text/markdown">
+| Step | Takes in | Does | Gives out |
+| --- | --- | --- | --- |
+| **1 · Check the session** | The request and store 1's row | Confirms the session exists and the caller may read it | Go ahead, or a refusal that says why |
+| **2 · Find where to start** | The session, and store 3 | Looks up where the last few turns begin. Without store 3: reads the last file backwards | A file and a byte |
+| **3 · Read the records** | That place, and store 2 | Reads lines from there to the end of the log | Records |
+| **4 · Reshape for screens** | Records | Asks the harness for that protocol to turn them into screen events, the same way as for a live watcher | Events, and the number of the last one |
+| **5 · Keep sending** | "Continue from 4794" | Sends each record appended after that number, reshaped | A live stream |
+</script></ex-markdown>
+<p>"You are at 4794" is a place in a file that is never rewritten, so it never expires. A screen that comes back a week later asks from the same number.</p>
+
+<h2 id="table">The five forms side by side</h2>
+<ex-markdown id="forms-table" label="Where each form lives and what it costs to lose"><script type="text/markdown">
+| Form | Where | Written | If it is lost |
+| --- | --- | --- | --- |
+| **A** · wire line | Nowhere. It passes through | By the agent and the Router | Nothing; it was never kept |
+| **B** · log record | Store 2, a file series per session | By the Router, appended every tick | The Router's account of that session. The agent still has its own conversation |
+| **C** · projection rows | Store 3 | By the Router, as it appends | Nothing. Rebuilt from B |
+| **D** · truth rows | Store 1 | By the Router, a few times in a session's life and at each turn's start and end | The session itself. Nothing rebuilds it |
+| **E** · screen events | Nowhere. Made when read | By the Router, from B | Nothing; made again on the next read |
+</script></ex-markdown>
+<p>This picture assumes the answer I recommend on <a href="session-log-record.html#q">the log record page</a>: the agent's message is kept as it said it. If today's screen events were stored instead, B would hold form E, and the tool's input in A would be gone before anything was written.</p>
+<p>Sources: the wire lines follow the agent protocol's published shapes and are illustrative, not captured. The event names are today's, read in <code>session-event-model</code> at main. The piece count and rate are from one Claude answer observed on the debug Router today.</p>
+</ex-document>
+</body>
+</html>

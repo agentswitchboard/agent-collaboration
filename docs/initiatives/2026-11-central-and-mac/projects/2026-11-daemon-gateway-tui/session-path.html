@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session path</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Daemon, Gateway, and TUI</a> · Evidence: <a href="../../evidence/2026-12-04-session-path/README.md">4 December</a>, <a href="../../evidence/2026-12-03-stream-experiments/README.md">3 December</a></p>
+<h1>The session path</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<ex-callout title="Read the report first" tone="risk"><p>On the evening of 4 December a wider survey and a challenger's review changed the picture on this page: <a href="transport-paths.html">Remote sessions that feel local: the paths and their tradeoffs</a>. This page remains the record of the measurements. Where the two differ, the report is right; in particular this page was written for one device and one machine, and some of its conclusions from the measurements are stated more strongly than the report now allows.</p></ex-callout>
+<p>How a session running on another machine feels local in the OpenCode client. One idea runs underneath, and six forks hang off it. This page says where each stands.</p>
+
+<ex-callout title="Where it stands" tone="tldr">
+<ul>
+  <li><strong>From your words:</strong> the shim sits next to OpenCode and is the boundary, and the Router's own storage is open to redesign. <strong>My reading of that:</strong> our own deltas cross the link, and nothing beyond the shim knows about OpenCode.</li>
+  <li><strong>My calls from the results, changeable later:</strong> a dropped link is hidden from OpenCode's client and shown to you in a status line. Live text is sent every 20 ms as a datagram that repeats the last stretch of text, with one ordered stream carrying everything, under the BBR congestion control.</li>
+  <li><strong>Corrected by you on 4 December:</strong> how much of a session the gateway holds is not a pick among sizes. It follows from demand: the page in view, the pages nearby fetched ahead, the rest only when the link is idle. Fetching ahead is being tested.</li>
+  <li><strong>What goes first, from your words and the results:</strong> the session in view. One scheduler on the machine decides the order and limits how much it hands to QUIC at a time. QUIC's own stream priorities were not enough.</li>
+</ul>
+</ex-callout>
+
+<ex-callout title="How far to trust the numbers" tone="risk">
+<p>Measured on 3 and 4 December with made-up content, on one shared and busy machine, through a relay that imitates a link. No run joined the client, the link and a Router in one path. The phone-grade link is an imitation: 300 ms round trip with jitter, about 5% loss in bursts, 256 KiB a second. Real phone loss may behave differently. Helpers ran the experiments. I opened the result tables and the decisive source lines, and a separate helper checked the numbers here against those tables in three passes. For fork 6 I recomputed the main figures from the raw run logs myself, and a second helper checked the section against those logs in two passes.</p>
+</ex-callout>
+
+<h2 id="spine">The one idea underneath</h2>
+<p><strong>Your words, 4 December:</strong> "Can you not do optimistic loading with pages?" "This is with demand intent." "I also told you to look into dataflow and delta, which OpenCode already does with delta syncs." <strong>My reading, which you have not confirmed:</strong> the forks below are faces of one idea, and I had been treating them as separate picks.</p>
+<ex-mermaid id="d-spine" label="One idea: an ordered log of deltas per session, a mark that says complete up to here, and a view that states what it wants. Green is what you said, amber is ours to build"><script type="text/plain">
+flowchart TB
+  view["The view states its demand<br/>in view · nearby · speculative"]
+  log["Each session is an ordered log of deltas<br/>every delta has a position"]
+  sched["One scheduler on the machine<br/>serves the demand in order"]
+  held["The gateway holds what demand pulled<br/>and knows: complete from here to here"]
+  view -- "demand, over the link" --> sched
+  log --> sched
+  sched -- "deltas, then a mark: complete up to here" --> held
+  held -- "what is held, and where the reader is" --> view
+  class view slot6
+  class log,sched,held slot2
+</script></ex-mermaid>
+<ex-markdown id="t-spine" label="Each part of the idea: where it already exists, and what it is on this page"><script type="text/markdown">
+| Part of the idea | In OpenCode already | In the Router today | In your Agent Studio bridge | On this page |
+|---|---|---|---|---|
+| Ordered deltas, each with a position | Every saved session event gets the next number in that session's sequence (`bus.ts:22-50, 68-73`) | A counter per session that starts again when the Router restarts or a session's history is rebuilt | | Our own deltas cross the link (fork 1). Positions have to survive a restart (fork 5) |
+| Read after a position, then keep following | `log({aggregateID, after, follow})`, also an HTTP route that takes `after` and `follow` (`bus.ts:829-872`, `handlers/session.ts:598-606`). On a stock local server the past events are not kept (`persist` is off by default, `bus.ts:214`; only the hosted build turns it on, `workerd.ts:76`), so there the route has nothing to replay | The observe call takes "after this sequence", sends what it holds, then goes live | | How catching up after a dropped link works (fork 4) |
+| A mark that says "complete up to here" | One `log.synced` marker carrying the position the replay was complete through (`bus.ts:855-863`) | A snapshot-end marker after the held history | | Not specified here yet. The gateway needs it to know a catch-up or a page range is whole |
+| Fast live updates beside the complete record | A separate live channel: "nothing before or across a disconnect. Consumers that need reliability combine it with `log`" (`bus.ts:134-135`) | | | A datagram every 20 ms beside one ordered stream (fork 3) |
+| What the client does with positions | Nothing. Its only read of a position is a debug log line (`connection.ts:127-132`). It appends text deltas blindly (`data.ts:1092-1096`) and re-reads after any disconnect (`data.ts:2210-2213`). A page carries no position saying which events it already includes (`handlers/message.ts:14-29`) | | | Ordering, exactly-once delivery and resuming by position are done on our side of the client, in the shim and gateway |
+| The view states its demand | The TUI asks for 20 older messages when the reader is within a screen of the top. Nothing is fetched ahead | None | Lanes: foreground, active, visible, nearby, speculative, idle. Only selected and visible were ever sent on, so nothing was fetched ahead | One demand statement from the client side, served by one scheduler (fork 6). Nearby pages are being tested |
+</script></ex-markdown>
+<ul>
+  <li><strong>What I read myself:</strong> the OpenCode lines above, in the vendored source, on 4 December. The Router column is from the code reading of the same day. The Agent Studio column is from the helper's investigation, whose anchors I opened.</li>
+  <li><strong>What this changes:</strong> fork 2 stops being a pick among three sizes. What the gateway holds is whatever demand has pulled, up to a memory ceiling.</li>
+  <li><strong>Is one counter per session enough, or are Lamport-style clocks needed?</strong> One counter is enough while one writer writes a session, which you settled ("the router writes"). OpenCode's own rule, in its source: "Never require a cross-source event order: each publishing fiber is sequential, so per-source order holds by construction, and consumers fold by id/ordinal rather than global position" (<code>publish-llm-event.ts:101-103</code>). A Lamport or hybrid clock would be needed only if a second machine could write the same session's record. The places where two sources meet are handled in the systems surveyed by three smaller things: the client numbers its own inputs and the stream says the last one applied; every answer names the last position it includes; and the writer carries an epoch beside its count, so a restart does not make old positions meaningless.</li>
+  <li><strong>A risk found, not yet tested:</strong> OpenCode's client cuts a reverted session by comparing message ids as text, and it makes the id for your own prompt from its own clock (<code>data.ts:1265-1281, 1784</code>), while the server cuts by position. OpenCode is built for a client and a server that may be on different machines (<code>default.ts:105</code>: "an explicit --server may be on another machine"), so this is OpenCode's own exposure whenever the two clocks differ, and ours too, because the ids our shim hands its client come from the machine. Not tested.</li>
+  <li><strong>What I got wrong:</strong> I had the engines benchmarked as libraries and did not take the concept. I asked you to pick a cache size when the research already held TanStack DB's on-demand and progressive loading and your own lane names.</li>
+</ul>
+
+<h2 id="compare">How Rex does it, how OpenCode does it, and what is better</h2>
+<p><strong>Your ask, 4 December:</strong> look up how Rex does it, look at how OpenCode does it, and figure out a better system; you are open to alternatives. Rex's own goal, in its builder's words: "make everything feel like localhost".</p>
+<ex-mermaid id="d-better" label="Proposed: what each part takes from Rex, from OpenCode, and from the two other approaches found. Green is unchanged, amber is ours, blue is where a session is saved"><script type="text/plain">
+flowchart TB
+  oc["OpenCode's client · unchanged"]
+  shim["Shim<br/>speaks OpenCode's own client contract, locally<br/>every answer names the last event it includes"]
+  gw["Gateway<br/>holds what demand pulled, newest first, history behind<br/>knows its exact position in each session and resumes from it"]
+  sch["One scheduler on the machine<br/>in view first · nearby pages · status only for the rest<br/>the record ends in a mark: complete up to here<br/>the live edge is the newest text as a difference from what was confirmed"]
+  rt[("Router<br/>one stored log per session, read from a position<br/>position = writer epoch + count, so a restart does not void it")]
+  oc <--> shim
+  shim <--> gw
+  gw -- "demand" --> sch
+  sch -- "the record, in order" --> gw
+  sch -- "the live edge" --> gw
+  rt --> sch
+  class oc slot6
+  class shim,gw,sch slot2
+  class rt slot1
+</script></ex-mermaid>
+
+<h3 id="compare-rex">Rex against OpenCode</h3>
+<ex-markdown id="t-rex-oc" label="How each one moves a session from a server to a client. Rex from its documentation and its builder's walkthrough; OpenCode from its source"><script type="text/markdown">
+| | Rex | OpenCode |
+|---|---|---|
+| What the server sends | A snapshot of the screen, then every byte the program writes: "we take the PTY bytes, we tee them off to all the clients, and we send them raw" | Saved facts with a position, and live-only text deltas beside them |
+| Opening | The server pauses the terminal, sends "just enough" state to draw, then a ready frame. You can type, select and scroll at once. Scrollback follows in the background, "newest to oldest ... chunk by chunk" | The newest 20 messages. 20 more each time the reader gets within a screen of the top; that key press waits for the page |
+| A snapshot against events still arriving | Solved by a rule: "Apply `view` first, then each event whose `seq` is higher than the response's `seq`, even one that arrived before the response" | Not solved. Separate reads describe different moments; the source calls its guard a "Band-aid" (`data.ts:784-797`) |
+| Order and gaps | "Events arrive in order, and their `seq` has no gaps" | Positions exist on saved events; the client never reads them (`connection.ts:127-132` is a debug line) |
+| A short drop | Content and state are handled differently. A dropped content stream is kept for a time the server states and resumes "from the first byte you haven't received" when the client sends the number of bytes it has; if more output piled up than the server could keep, the client must start a new stream. Events missed on the control connection are lost, and the client reads the state again. Source: Rex's API reference at revision 19, a copy generated by a Rex server and posted publicly; it is not in the documentation file on Rex's site | "Volatile by contract": events during the drop are missed; the client discards what it loaded and reads again (`data.ts:2210-2213`) |
+| What is not in view | Content connections only for visible blocks, at most 8 at attach. The rest report status as events | One stream carries every session's events |
+| A slow reader | The program is slowed (back-pressure). A connection more than 8 MiB behind is closed, never skipped | A queue of 4,096 events; overflow fails the stream |
+| Who draws | Every client is a full terminal of its own and scrolls on its own | The client folds events into its own store |
+| Transport | WebSocket, over SSH or Tailscale. The welcome leaves room for others "such as quic" | HTTP and one event stream. A server may be on another machine (`default.ts:105`) |
+| Announced, not shipped by its builder's word in November | The focused terminal going first on a poor link; measuring the link from both sides and adjusting | |
+</script></ex-markdown>
+<ul>
+  <li><strong>What Rex gets right, and we take:</strong> the newest screen first and history behind it; a snapshot and the events after it made to agree by a numbered rule; content only for what is in view. For content, resuming from an exact position within a bound, and starting over past it. For state, reading it again.</li>
+  <li><strong>What OpenCode gets right, and we take:</strong> a complete saved record with fast live-only deltas beside it, and the exact contract its client expects, which the shim speaks to it locally.</li>
+  <li><strong>What neither does:</strong> live text that does not wait behind a lost packet (both send in order on one connection), and the view in focus going first on a poor link.</li>
+</ul>
+
+<h3 id="compare-ways">Four ways to build it</h3>
+<ex-markdown id="t-ways" label="The four approaches found, each with a primary source, and where each is weak"><script type="text/markdown">
+| Way | How it works | Who does it | Strong at | Weak at |
+|---|---|---|---|---|
+| Facts, and read again | Ordered saved facts, live-only deltas, re-read after a drop | OpenCode | Least to build | Every drop is a re-read. People building on it report "deltas are lost on disconnect" and "hydration reads are not atomic" |
+| One stored log, read from a position | Everything, text chunks included, is appended. A reader resumes from its position and is told when it is up to date | Durable Streams, built for "AI conversation histories and token streaming" | Exact resume, nothing twice, survives the writer restarting | Live text has to arrive in order, so one lost packet holds back what follows |
+| State sync | Always send the newest state, as the difference from what the other side confirmed. A lost update is covered by the next | mosh; a 2026 design over QUIC with BBR | Poor links. Nothing queues behind old data | Not a complete record by itself |
+| Query-driven sync | The view's query is the demand; only that subset loads and is kept current | TanStack DB, Electric, Zero | Loading only what is looked at | The general engines were heavier than a structure kept by hand on our two views (fork 5) |
+| OpenCode's own protocol across the link | Its client here, something speaking its server protocol on the machine | OpenCode's remote mode | Nothing to design | Built for a link that mostly stays up; everything in the first row applies across the link |
+</script></ex-markdown>
+
+<h3 id="compare-proposal">Proposed: three of them, each for the part it is strong at</h3>
+<ul>
+  <li><strong>The record:</strong> one stored log per session, read from a position, ending in a mark that says complete up to here.</li>
+  <li><strong>The live edge:</strong> state sync. The newest text travels as the difference from what the gateway confirmed, in datagrams.</li>
+  <li><strong>What loads:</strong> demand from the view (in view, nearby, speculative), served by one scheduler.</li>
+</ul>
+<p>This is close to what the forks below already say. The research changes three things:</p>
+<ul>
+  <li><strong>Positions that outlive a Router restart.</strong> Durable Streams uses a writer epoch beside the count: after a crash the writer raises the epoch and starts its count again, and old positions still mean something. Today the Router starts its count again and refuses the old position (fork 5).</li>
+  <li><strong>Live text as a difference from what was confirmed,</strong> in place of my fixed "repeat the last 128 bytes" (fork 3). It covers a gap of any size, and the live text is right without waiting for the ordered stream. A third-party test on a 940 ms link with 10% loss showed keys after one round trip this way, against 1.76 s over TCP. Not reproduced here.</li>
+  <li><strong>Every answer names the last event it includes.</strong> Rex's rule. The shim serves both the pages and the events to OpenCode's client, so it can apply the rule on our side and hand the client a page and events that agree.</li>
+</ul>
+<ul>
+  <li><strong>The one I would not pick:</strong> the stored log alone, with live text inside it. It is the simplest correct design and right for good links. On the phone-grade link, live text on an ordered stream alone ran 341 ms typically and 825 ms at the worst 1 in 100, against 176 and 208 ms with datagrams (fork 6).</li>
+  <li><strong>To test next:</strong> live text as a difference from the confirmed position against the fixed repeat, on the phone-grade link; a Router restart in the middle of a stream, with epoch-and-count positions; fetching pages ahead under the scheduler, which is running.</li>
+  <li><strong>How far to trust this section:</strong> I read OpenCode's source lines and Rex's documentation file myself. The builder's walkthrough is quoted from a transcript mirror. The state-sync figures are a third party's, five runs. Two third-party notes disagree on whether newer OpenCode releases replay the log on a stock server; the copy in this repository does not.</li>
+</ul>
+
+<h2 id="maze">The six forks</h2>
+<ex-mermaid id="d-maze" label="The forks in the order they depend on each other. Green rests on your words, amber is my call from the results, purple is yours to decide"><script type="text/plain">
+flowchart TB
+  f1["1 · What crosses the link<br/>YOUR WORDS, MY READING: our own deltas"]
+  f2["2 · How much of a session the gateway holds<br/>YOUR WORDS: by demand, pages fetched ahead<br/>BEING TESTED"]
+  f3["3 · How live text travels<br/>MY CALL: a datagram every 20 ms, over BBR"]
+  f4["4 · What a dropped link looks like<br/>MY CALL: hidden from OpenCode, shown in a status line"]
+  f5["5 · What the Router keeps and serves<br/>YOURS, AFTER FORK 2"]
+  f6["6 · What goes first on a busy or returning link<br/>YOUR WORDS: the session in view<br/>MY CALL: one scheduler on the machine"]
+  f1 --> f2 --> f3 --> f4 --> f5 --> f6
+  class f1,f2 slot6
+  class f3,f4,f6 slot2
+  class f5 slot4
+</script></ex-mermaid>
+
+<h2 id="path">The path as it stands</h2>
+<ex-mermaid id="d-path" label="From OpenCode's client to the Router. Green is fixed, amber is ours, blue is the one place a session is saved"><script type="text/plain">
+flowchart TB
+  oc["OpenCode's client · unchanged<br/>sees one local connection that never drops"]
+  shim["Shim · in the TUI process, next to OpenCode<br/>turns our deltas into OpenCode's pages and events<br/>draws the link's state in a status line"]
+  gw["Gateway<br/>holds sessions (fork 2)<br/>owns the link: reconnect and catch-up<br/>tells the machine which session is in view"]
+  link["One QUIC connection between gateway and daemon<br/>live text: a datagram every 20 ms<br/>everything, in order: one stream per session<br/>older history: its own stream, paced<br/>requests and commands: short streams"]
+  dm["Daemon · on the machine<br/>one scheduler decides what is sent first (fork 6)"]
+  rt[("Router<br/>the only place a session is saved")]
+  oc <--> shim
+  shim <--> gw
+  gw <--> link
+  link <--> dm
+  dm <--> rt
+  class oc slot6
+  class shim,gw,link,dm slot2
+  class rt slot1
+</script></ex-mermaid>
+<p>Your words: "Daemon and gateway will have multiple applications. One of them is sessions to the client and agent control."</p>
+
+<h2 id="yardstick">The yardstick</h2>
+<p>Your words: "We should feel like it is Claude Code with the local computer as much as possible", and "expect terrible connections like on phones". I turned the first into five moments. You have not confirmed the list.</p>
+<ex-markdown id="t-yardstick" label="The five moments, which fork decides each, and where each stands"><script type="text/markdown">
+| Moment | Decided by | Where it stands |
+|---|---|---|
+| **Live updates feel immediate** | Fork 3 | On the phone-grade link: 175 ms typically and 204 ms for the worst 1 in 100. The link's own one-way delay there is about 150 ms. With five other sessions catching up and sending older history on the same link it was 199 ms and 418 ms (fork 6). OpenCode's client then adds up to about 22 ms of its own, a 10 ms batch and a frame, which cannot change without patching it |
+| **Opening a session is instant** | Fork 2 | The first page has to cross the link whatever you pick. After that it depends on your pick |
+| **Scrolling never waits** | Fork 2 | A read from what the gateway holds takes under 0.1 ms. A page over the phone-grade link takes 0.4 to 1 second under BBR |
+| **What you send shows at once** | Already true | OpenCode's client draws your prompt before any reply. During an outage it stays grey until the machine has it |
+| **A dropped link heals without the screen restarting** | Fork 4 | Shown on the real client: nothing is dropped and the scroll position stays |
+</script></ex-markdown>
+<p>An interrupt stays remote. OpenCode's client shows "stopped" only when the machine confirms it.</p>
+
+<h2 id="fork1">Fork 1 · What crosses the link</h2>
+<p><strong>Decided by you on 4 December:</strong> the third row. Your words on this row: "Yes this is it." Earlier: "I asked for a shim because I thought it is better to have the OpenCode boundary close to OpenCode." Terminal output is not part of this: "we would use Rex or zmx and figure out how to compose and do it. That is a separate later project."</p>
+<ex-markdown id="t-fork1" label="The four places the link could cut the path, and what each would mean"><script type="text/markdown">
+| What crosses | What it means |
+|---|---|
+| Terminal output | OpenCode runs on the machine and only its screen crosses, as remote Rex does. Your typing becomes remote |
+| OpenCode's own pages and events | The machine speaks OpenCode's format, so it is tied to one version of OpenCode |
+| **Our own deltas** | The shim converts next to OpenCode. The link and the Router know nothing of OpenCode |
+| Raw frames from each agent | Every client must understand every agent |
+</script></ex-markdown>
+<p>Speed does not pick between these. Converting one update took 0.3 to 4 millionths of a second in <a href="../../evidence/2026-12-03-stream-experiments/shim-cost/NOTES.md">the shim benchmark</a>.</p>
+
+<h2 id="fork2">Fork 2 · How much of a session the gateway holds</h2>
+<ex-callout title="This section is being rewritten" tone="risk"><p>You corrected the framing on 4 December: "Can you not do optimistic loading with pages?" "This is with demand intent." The three options below are three settings of one rule (fetch nothing ahead, fetch everything ahead, and the same with a file), so there is no pick to make among them. The measurements below still hold as the cost of a page. A test of fetching a few pages ahead under the scheduler is running, and this section will be replaced by its results.</p></ex-callout>
+<p><strong>Why it is open.</strong> You said what our side keeps is "up to us to decide". The measurements do not pick. Under BBR a page crosses even the phone-grade link in about a second, so fetching as you scroll is workable. Holding the whole session removes that wait and costs bytes and a small delay to live text. A file on your disk is a question no measurement answers.</p>
+<h3 id="fork2-today">Today</h3>
+<ex-mermaid id="d-keep-now" label="Stock OpenCode: the client starts empty and asks for 20 messages at a time"><script type="text/plain">
+flowchart TB
+  oc["OpenCode's client<br/>starts empty<br/>holds open tabs and the 3 most recent sessions in memory"]
+  srv["The shim answers these requests"]
+  oc -->|"open: the newest 20 messages"| srv
+  oc -->|"scroll near the top: 20 older"| srv
+  class oc slot6
+  class srv slot3
+</script></ex-mermaid>
+<p>We cannot change what OpenCode's client holds or asks for. We decide where the answer comes from. How big a page of 20 messages is has not been measured on real sessions; the made-up sessions in the benchmarks gave 42 to 101 KB, so the table shows three sizes.</p>
+<ex-markdown id="t-page-cost" label="What one page costs when it has to cross the link under BBR, after a quiet spell, against a read from what the gateway holds"><script type="text/markdown">
+| Link | 20 KB page | 50 KB page | 100 KB page | Read from what the gateway holds |
+|---|---|---|---|---|
+| 20 ms round trip, clean | not measured | not measured | 29 ms | under 0.1 ms |
+| 50 ms, clean | not measured | not measured | 71 ms | same |
+| 50 ms, 1% loss | not measured | not measured | 112 ms | same |
+| 150 ms, clean | not measured | not measured | 302 ms | same |
+| 300 ms, clean | 301 ms | 332 ms | 605 ms | same |
+| Phone-grade | 0.40 s, range 0.36 to 0.73 | 0.68 s, range 0.49 to 1.14 | 1.04 s, range 0.74 to 1.40 | same |
+</script></ex-markdown>
+<ul>
+  <li><strong>On the phone-grade link under BBR the time is steady:</strong> a page after a quiet spell and the page straight after it took about the same. The slowest of 180 pages took 2.1 s.</li>
+  <li><strong>Under the default, Cubic, the same pages took 1.5, 2.8 and 4.5 s</strong> on the phone-grade link, and up to 14 s.</li>
+  <li><strong>While a page crosses the phone-grade link under BBR,</strong> live text on the same connection ran 4 to 176 ms further behind, typically. Its worst 1 in 100 did not move for a 20 KB page and rose by about 0.3 s for a 100 KB page, from 0.6 to 0.8 s before to about 1.0 to 1.1 s during. Live text in that test was a plain stream.</li>
+</ul>
+<h3 id="fork2-options">Three options</h3>
+<ex-compare label="How much of a session the gateway holds" data-width="canvas">
+  <section id="opt-a" label="A · Only what you looked at">
+    <section data-compare-row="picture"><ex-mermaid id="d-opt-a" label="A: a page crosses the link the first time it is asked for, then is held"><script type="text/plain">
+flowchart TB
+  m["Machine"]
+  gw["Gateway<br/>holds the pages<br/>already fetched"]
+  oc["OpenCode's client"]
+  m -->|"each page, once,<br/>when first asked for"| gw
+  gw -->|"pages"| oc
+  class oc slot6
+  class gw slot2
+  class m slot3
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>What it gains</strong></p><p>Nothing travels that you did not ask for. A page you have already seen is local.</p></section>
+    <section data-compare-row="open"><p><strong>Opening a session</strong></p><p>The first page crosses the link: the table above.</p></section>
+    <section data-compare-row="scroll"><p><strong>Scrolling back</strong></p><p>Each page you have not seen crosses the link once: the table above. On the phone-grade link that is a wait of 0.4 to 1 second at each one, typically, and 2.1 s at the slowest seen. On a 50 ms link it is about a tenth of a second.</p></section>
+    <section data-compare-row="live"><p><strong>Effect on live text</strong></p><p>None while you are not scrolling. While a page crosses the phone-grade link, 4 to 176 ms later, typically.</p></section>
+    <section data-compare-row="restart"><p><strong>After a restart, or with no link</strong></p><p>The TUI restarting loses nothing: the gateway is its own process. After the gateway or the computer restarts, everything is fetched again. With no link, only what was fetched can be read.</p></section>
+    <section data-compare-row="holds"><p><strong>What the gateway holds</strong></p><p>The pages you opened, in memory.</p></section>
+    <section data-compare-row="cost"><p><strong>What it costs, and who pays</strong></p><p>Least to build. You pay a wait at every first scroll: typically 0.4 to 1 second on a poor link, close to nothing on a good one.</p></section>
+  </section>
+  <section id="opt-b" label="B · The whole session, in memory">
+    <section data-compare-row="picture"><ex-mermaid id="d-opt-b" label="B: the newest screen first, the rest sent in behind"><script type="text/plain">
+flowchart TB
+  m["Machine"]
+  gw["Gateway<br/>holds the whole session<br/>in memory"]
+  oc["OpenCode's client"]
+  m -->|"newest page first,<br/>then the rest, paced"| gw
+  gw -->|"pages"| oc
+  class oc slot6
+  class gw slot2
+  class m slot3
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>What it gains</strong></p><p>Scrolling is local once the session has arrived. This is how remote Rex handles scrollback, by its builder's account.</p></section>
+    <section data-compare-row="open"><p><strong>Opening a session</strong></p><p>The same first page as A.</p></section>
+    <section data-compare-row="scroll"><p><strong>Scrolling back</strong></p><p>Local, under 0.1 ms, once the rest has arrived. The transfer tests used 0.5 MB and 18 MB. In <a href="../../evidence/2026-12-03-stream-experiments/earlier-measurements-inventory.md">the earlier measurements of real sessions</a>, the median Claude session was 0.5 MB raw and the 99th percentile for Codex was 18.4 MB. The 0.5 MB arrived in 0.14 to 0.5 s on a fast link, 2 s paced on a link capped at 1 MiB a second, and 8 s paced on the phone-grade link under BBR. The 18 MB, paced at a quarter of the link's rate, took 69 s on a link capped at 1 MiB a second and 275 s on one capped at 256 KiB a second. Scrolling past what has arrived needs a fetch that goes ahead of the rest.</p></section>
+    <section data-compare-row="live"><p><strong>Effect on live text</strong></p><p>While the rest arrives, paced at a quarter of the link's rate: 0.3 ms later on the capped link, and about 70 to 90 ms later on the phone-grade link under BBR for those 8 seconds. Unpaced on that link it was about 650 ms later. Under Cubic on lossy links, pacing did not protect live text.</p></section>
+    <section data-compare-row="restart"><p><strong>After a restart, or with no link</strong></p><p>The TUI restarting loses nothing. After the gateway or the computer restarts, as a first open. With no link, every session the gateway holds can be read.</p></section>
+    <section data-compare-row="holds"><p><strong>What the gateway holds</strong></p><p>Every session you opened, whole, in memory. Memory was measured on made-up sessions in <a href="../../evidence/2026-12-03-stream-experiments/shim-cost/NOTES.md">the shim benchmark</a>: 378 items took 1.4 MB and 10,206 items about 29 MB, as JavaScript objects. It is not measured in the gateway.</p></section>
+    <section data-compare-row="cost"><p><strong>What it costs, and who pays</strong></p><p>We build the pacing, a memory ceiling with a rule for what is dropped first, and a "history was replaced, start again" path. The link carries each opened session once, wanted or not. You pay a small delay to live text on a poor link while a session arrives.</p></section>
+  </section>
+  <section id="opt-c" label="C · The whole session, on disk too">
+    <section data-compare-row="picture"><ex-mermaid id="d-opt-c" label="C: as B, and the gateway also writes what it holds to a file"><script type="text/plain">
+flowchart TB
+  m["Machine"]
+  gw["Gateway<br/>holds the whole session<br/>in memory"]
+  disk[("and in a file on<br/>your disk")]
+  oc["OpenCode's client"]
+  m -->|"newest page first,<br/>then the rest, paced"| gw
+  gw --- disk
+  disk -->|"pages"| oc
+  class oc slot6
+  class gw slot2
+  class disk slot1
+  class m slot3
+</script></ex-mermaid></section>
+    <section data-compare-row="gains"><p><strong>What it gains</strong></p><p>Everything B gains, and it survives a restart.</p></section>
+    <section data-compare-row="open"><p><strong>Opening a session</strong></p><p>As B the first time. A session seen before a restart opens from the file in about 2.5 ms, then catches up.</p></section>
+    <section data-compare-row="scroll"><p><strong>Scrolling back</strong></p><p>As B.</p></section>
+    <section data-compare-row="live"><p><strong>Effect on live text</strong></p><p>As B.</p></section>
+    <section data-compare-row="restart"><p><strong>After a restart, or with no link</strong></p><p>Sessions seen before can be read at once, with or without a link.</p></section>
+    <section data-compare-row="holds"><p><strong>What the gateway holds</strong></p><p>As B, plus session content in a file on your disk until something removes it.</p></section>
+    <section data-compare-row="cost"><p><strong>What it costs, and who pays</strong></p><p>Writing is cheap: at the fastest text rate, written in a batch every 100 ms, it is about 1.4 ms of work a second at SQLite's relaxed sync setting and 3 ms at its full setting, which is what the Router's own database uses. If every change is its own write it is 17 and 42 ms a second. The real cost is a second place where session content sits at rest. It needs answers for who can read it, whether it is encrypted, when it is deleted, and what happens when its format changes. You carry that risk; we carry the upkeep.</p></section>
+  </section>
+</ex-compare>
+<h3 id="fork2-sqlite">Your question: can the cache be a SQLite file on the device, and was that evaluated?</h3>
+<p>Yes. Option C was measured on 4 December as a SQLite file beside the gateway, with made-up content shaped like real sessions.</p>
+<ul>
+  <li><strong>Reading a page from it:</strong> about 0.02 ms once the file is open. In an app that has just started, 1.5 to 2.8 ms from opening the file to having the page. The same page over the phone-grade link took 400 to 1,000 ms.</li>
+  <li><strong>Keeping it current while text streams:</strong> under 2% of one core even when every single piece is its own write at the fastest rate we have seen (363 a second); a small fraction of that if writes are grouped every 100 ms.</li>
+  <li><strong>What was not looked at:</strong> how large it grows, when it is cleaned up, whether it is encrypted, and how it knows after a crash which record and position it reflects.</li>
+  <li><strong>What changed since I ranked it second.</strong> On 4 December you said what a device keeps is ours to decide. And the evening's work on returning devices showed why it matters on a phone: an app the system has killed comes back empty, which is the slow case. With this file it comes back still holding its sessions, and needs only the short list of changes it missed. I now rate C above B for phones. A test of returning after an app is killed, with and without the file, is on the list.</li>
+</ul>
+<h3 id="fork2-stand">Where the agents stand</h3>
+<p>Only I have weighed in. Nobody has reviewed the reasoning.</p>
+<h3 id="fork2-recommend">Recommended: B, by a smaller margin than it first looked</h3>
+<ul>
+  <li><strong>What A costs:</strong> a wait at each first scroll, typically 0.4 to 1 second on a phone-grade link and close to nothing on a good one. If you want the least machinery, A is defensible.</li>
+  <li><strong>What B buys for its cost:</strong> no wait when scrolling, and a whole session you can read during an outage. A typical session is half a megabyte, so sending it once is cheap: 8 seconds paced on the phone-grade link, with live text 70 to 90 ms later meanwhile.</li>
+  <li><strong>Why B before C:</strong> C adds reading after a restart, and it is the one option that puts session content at rest on your computer. That is a risk to take on purpose, not by default.</li>
+  <li><strong>Both B and C rest on positions</strong> that still mean something later, which the Router does not have today (fork 5). I expect adding C's file later to change the gateway only. That is an expectation, not something measured.</li>
+  <li><strong>What would prove B wrong:</strong> real pages being small enough that A's wait is not felt; the gateway restarting often, so that "as a first open" is what you usually see; memory growing past what is acceptable with many or large sessions; or the background transfer delaying live text more on a real poor link than it did here.</li>
+</ul>
+<p>A neighbouring choice comes up for sessions that are open but not in view: catch them up in the background, or send status only until you look. The numbers are under <a href="#fork6-others">fork 6</a>. It does not have to be settled with this one.</p>
+<h3 id="fork2-defer">If you defer</h3>
+<p>Fork 5 waits, because the Router must serve history differently for A than for B. The status line, the datagram sending and the priority work do not wait. Until you pick, the gateway holds what was fetched, which is A and is also the first step of B and C.</p>
+<ex-choice id="fork2-choice" title="How much of a session should the gateway hold?">
+  <ex-option id="keep-a" title="A · Only what you looked at">
+    <template slot="summary">A page crosses the link the first time you ask for it, and is held after that.</template>
+  </ex-option>
+  <ex-option id="keep-b" title="B · The whole session, in memory">
+    <template slot="summary">The newest page first, then the rest sent in behind, paced. Recommended.</template>
+  </ex-option>
+  <ex-option id="keep-c" title="C · The whole session, on disk too">
+    <template slot="summary">As B, and written to a file on your computer.</template>
+  </ex-option>
+</ex-choice>
+
+<h2 id="fork3">Fork 3 · How live text travels</h2>
+<ex-mermaid id="d-live" label="Live text goes out twice: quickly and repeatably as datagrams, and completely on an ordered stream"><script type="text/plain">
+flowchart TB
+  grow["The agent's text grows on the machine"]
+  dg["Every 20 ms, if it grew: one datagram<br/>where it starts, and the last 128 bytes of the text so far"]
+  rep["When the text pauses: the last datagram again<br/>after 30 ms and after 100 ms"]
+  st["Every piece also goes on one ordered stream<br/>the complete record"]
+  cl["The gateway takes whichever gives it the next bytes first"]
+  grow --> dg
+  grow --> st
+  dg -->|"fast, may be lost"| cl
+  dg -.-> rep
+  rep -->|"repairs a lost last one"| cl
+  st -->|"never missing anything"| cl
+  class dg,rep slot2
+  class st slot1
+  class grow,cl slot3
+</script></ex-mermaid>
+<p>Each datagram repeats the last 128 bytes of the text, so a later one repairs a lost one without waiting for a resend. The stream guarantees nothing is ever missing.</p>
+<ex-markdown id="t-fork3-phone" label="Phone-grade link, 363 pieces of text a second. Delays exclude the 2-second outage in each run and the recovery after it"><script type="text/markdown">
+| | Typical delay | Worst 1 in 100 | Total time more than 250 ms behind, in five 30-second runs | After the outage, all earlier text shown within |
+|---|---|---|---|---|
+| One ordered stream, Cubic | 253 ms | 870 ms | 67 s | 1.3 to 1.6 s |
+| One ordered stream, BBR | 306 ms | 777 ms | 78 s | 0.5 s |
+| A datagram every 20 ms with repeat, Cubic | 178 ms | 553 ms | 15 s | 2.3 to 4.1 s |
+| **A datagram every 20 ms with repeat, BBR** | **175 ms** | **204 ms** | **0 s** | **0.5 s** |
+</script></ex-markdown>
+<p>At the slow text rate (47 pieces a second) on the same link, the worst 1 in 100 went from 709 ms to 223 ms, and the time behind from 20 s to 0.1 s.</p>
+<ex-markdown id="t-fork3-other" label="The same two ways on better links: one ordered stream under Cubic against a datagram every 20 ms with repeat under BBR"><script type="text/markdown">
+| Link and measure | Stream, Cubic | Datagrams, BBR |
+|---|---|---|
+| 50 ms round trip, 1% loss, fast text: worst 1 in 100 | 82 ms | 44 ms |
+| 50 ms, 1% loss, slow text: worst 1 in 100 | 97 ms | 41 ms |
+| 150 ms, 5% loss, fast text: worst 1 in 100 | 408 ms | 113 ms |
+| 150 ms, 5% loss, slow text: worst 1 in 100 | 354 ms | 105 ms |
+| The last piece before a pause is lost, 50 ms: worst case | 161 ms | 78 ms |
+| The same, 150 ms: worst case | 406 ms | 128 ms |
+</script></ex-markdown>
+<ul>
+  <li><strong>Neither change works alone.</strong> BBR did not help a plain stream outside the outage. Datagrams under Cubic fell behind; Cubic's sending allowance at the end of those runs was 3 to 10 KB, which is the likely cause and was not tested.</li>
+  <li><strong>What failed:</strong> a datagram for every piece of text (on 150 ms with 5% loss the worst 1 in 100 passed 2.8 seconds), a stream for every piece (fell seconds behind), faster acknowledgements (no effect), and a tick of half the round trip in place of 20 ms (229 ms typically on the phone-grade link).</li>
+  <li><strong>Gathering text on the stream every 50 ms</strong> was worse on good links, and under Cubic on the phone-grade link it was the best of the plain-stream ways: about a quarter of the time behind at the fast text rate and about 0.6 at the slow one, probably because it sends least.</li>
+  <li><strong>The cost is bytes:</strong> 10 to 12.6 on the wire for each byte of text, against 3 to 8 for the plain stream. At the fastest text rate that is roughly 23 KB a second.</li>
+</ul>
+<ex-markdown id="t-cc" label="The congestion control, which decides how fast a sender may send"><script type="text/markdown">
+| | Cubic, the library's default | BBR |
+|---|---|---|
+| How it reacts to a lost packet | Cuts its sending allowance to 70% each time | Does not cut on each loss. In this library it works out a sending rate, but the connection does not use that rate |
+| Phone-grade link, a plain stream of live text alone, ten runs each: worst 1 in 100 | 0.5 to 1.1 s in nine runs, 4.6 s in one | 0.5 to 1.0 s in all ten |
+| Phone-grade link, a 0.5 MB transfer | 11 s | 3 s, or 8 s when paced |
+| Phone-grade link, a 100 KB page after a quiet spell | 4.5 s, up to 8.2 s | 1.0 s, up to 1.4 s |
+| Overflowed the phone-grade link's queue while sending pages | 0 of 60 runs | 20 of 60 runs, 0.23% of packets dropped |
+| Fast clean link, live text | 10 ms | 10 ms |
+| A large transfer beside live text | Fine when paced on the capped links; on the phone-grade link pacing did not protect live text | Must be paced by us; unpaced it was worse than paced Cubic on the capped link |
+| Standing in the library | Default | Marked "Experimental! Use at your own risk" |
+</script></ex-markdown>
+<p><strong>My call:</strong> a datagram every 20 ms with the repeat, the ordered stream as the complete record, BBR. It is a mechanism between gateway and daemon and can be changed without touching the shim or the Router.</p>
+<p><strong>What would change it:</strong> BBR misbehaving on a real network. The library also lets us plug in a congestion control of our own; that has not been examined.</p>
+
+<h2 id="fork4">Fork 4 · What a dropped link looks like</h2>
+<p><strong>Decided by you on 4 December:</strong> the shim hides the drop and catches up, and our own plugin tells the person what is happening. Your words: "This one, but our plugin can show feedback to the user, not OpenCode though. Plugins are Effect RPC." So the plugin talks to the shim over the client's own plugin calls, and OpenCode's "connection lost" screen is never the messenger.</p>
+<ex-mermaid id="d-outage" label="An outage with the shim keeping OpenCode's connection open"><script type="text/plain">
+sequenceDiagram
+  participant O as OpenCode's client
+  participant S as Shim and gateway
+  participant M as Machine
+  M-->>S: live text
+  S-->>O: events
+  Note over S,M: the link drops
+  Note over S: keeps OpenCode's stream open<br/>status line: link lost 14 s, catching up
+  O->>S: you send a prompt
+  S-->>O: accepted, drawn grey
+  Note over S,M: the link returns
+  S->>M: continue after my last position, and here is the prompt
+  M-->>S: everything since
+  S-->>O: events, then live again
+  Note over S: status line cleared
+</script></ex-mermaid>
+<ex-markdown id="t-fork4" label="The real OpenCode client through outages of 3, 30 and 120 seconds, in runs where no prompt was sent"><script type="text/markdown">
+| | OpenCode's client is told | The shim hides it and catches up |
+|---|---|---|
+| Screen during the outage | "Connection lost" overlay after 1 second | Unchanged, plus our status line |
+| Calls when the link returns | 29 | 1, the same call a run with no outage makes |
+| Older pages you had scrolled to | Dropped: 81 messages held became 20 | Kept |
+| Scroll position | Lost in every run | Kept in every run |
+| Final state against a run with no outage | 62 rows missing | Identical |
+</script></ex-markdown>
+<ul>
+  <li><strong>With a prompt sent during the outage,</strong> the hidden runs still kept every page. Three things differ from a run with no outage: the prompt carries the time the link returned; sending a prompt scrolls the view to the bottom, as it always does; and in the runs where the shim left the send unanswered, the client made 4 calls on return against 1.</li>
+  <li><strong>The status line is a plugin, with no change to OpenCode.</strong> It showed "link lost 14 s, catching up" under the prompt, counted up each second, and cleared when the shim had caught up.</li>
+  <li><strong>A toast also works,</strong> but it shows no running count and by default disappears after 5 seconds.</li>
+  <li><strong>The shim accepts sends itself and holds them.</strong> In the runs where it left a send unanswered, the second prompt was not sent until the first was released.</li>
+  <li><strong>Without the status line a hidden outage is invisible.</strong> The text freezes, the spinner keeps turning, and the missed text then lands all at once.</li>
+  <li><strong>Not covered:</strong> a real socket that goes silent, and whether a signed build lets the plugin load the way the test did.</li>
+</ul>
+
+<h2 id="fork5">Fork 5 · What the Router keeps and serves</h2>
+<p>Not a decision yet; it follows from fork 2. Your words so far: "sqlite good that's settled", "the router writes", and the goal of "an event-log based system that has materialization for searching".</p>
+<ex-markdown id="t-fork5" label="What the path above needs from the Router, against what the Router does today, read from its code and not timed"><script type="text/markdown">
+| The path needs | The Router today |
+|---|---|
+| A position that still means something after a restart | A position belongs to one run of the process and dies with it |
+| Deltas: only what was added | Every chunk goes out as the item's whole text so far, so the bytes grow with the reply |
+| The newest page of a session as of a position | Nothing of a session's content is saved; its database has two tables and neither holds items or events |
+| History by range, newest first, at the reader's pace | Not there |
+| No delay added to live text | No timer, batch or disk write sits on the way in. Two delays exist around that: its own follow client makes one call per event, and a queue of 16 that refuses when full can block a session for up to 10 seconds |
+</script></ex-markdown>
+<h3 id="fork5-query">Does it need a query system or differential dataflow?</h3>
+<p><strong>Your words:</strong> "would something like this help? Or the concepts?" And on the last version of this paragraph: "This is way too information dense and I do not understand it, so I want to know more."</p>
+<ex-mermaid id="d-query" label="Something has to keep each list on screen right while changes stream in. Three ways to do it. Amber is the one the measurements favour"><script type="text/plain">
+flowchart LR
+  chg["A change arrives<br/>a new item, or more text<br/>on the newest item"]
+  q1["Ask again every time<br/>run the SQLite query again<br/>after each change"]
+  q2["A general engine keeps the answer current<br/>TanStack DB live queries, differential dataflow<br/>you write the query once, it works out<br/>what each change does to the result"]
+  q3["A small structure written for this view<br/>a list in order and a lookup by id<br/>a change replaces one slot"]
+  view["The list on screen<br/>the newest 20 items of a session<br/>or all sessions, filtered and sorted"]
+  chg --> q1 --> view
+  chg --> q2 --> view
+  chg --> q3 --> view
+  class chg slot6
+  class view slot6
+  class q1 slot4
+  class q2 slot4
+  class q3 slot2
+</script></ex-mermaid>
+<ul>
+  <li><strong>The question in plain words.</strong> When the agent writes, the screen's lists must stay right: the items of the session you are in, and the list of all sessions. Something has to turn "this changed" into "the list now looks like this". The picture shows the three ways.</li>
+  <li><strong>What was measured,</strong> on made-up data shaped like real sessions (the biggest session has 10,206 items; 2,000 sessions in the list):
+    <ul>
+      <li><strong>The newest 20 items of a big session:</strong> all three ways were fast enough. Each change cost under a thousandth of a second even at the worst 1 in 100.</li>
+      <li><strong>All 2,000 sessions, filtered and sorted:</strong> the general engine went over a thousandth of a second per change in 8 of 11 runs. Asking SQLite again went over in 1 of 4. The hand-written structure stayed far under.</li>
+      <li><strong>Overall:</strong> the hand-written structure took 25 to 200 times less time than the others, and 0.7 MB of memory against 12 MB for the dataflow engine and 16 MB for TanStack DB.</li>
+    </ul>
+  </li>
+  <li><strong>Why the engines lose here.</strong> They treat "a row changed" as the smallest thing that can happen. Live text is "add five bytes to this item", hundreds of times a second. An engine handles the whole item again each time. That last point is read from how the engines take changes; it was not run.</li>
+  <li><strong>The concepts: yes. The engines: no.</strong> The idea behind differential dataflow is "never work the answer out again; pass along only what changed". That idea is the whole design here: the Router's log is a stream of changes, the readable view is derived from it, and the gateway applies changes to what it holds. What we do not need is a general engine to do it, because we have two or three simple lists, and a list plus a lookup keeps them right.</li>
+  <li><strong>What that choice costs, and who pays.</strong> Every new kind of list is code we write and test by hand, where an engine would take a new query. We pay, once per new list.</li>
+  <li><strong>What would change it.</strong> A list that joins or searches across sessions and has to stay current as you watch, such as a live search. That case was not measured. Also not measured: one session's items in order while the newest one keeps changing.</li>
+</ul>
+
+
+<h2 id="fork6">Fork 6 · What goes first on a busy or returning link</h2>
+<p>Your words: "When something connects or reconnects, how do we prioritize? For example, we would want to prioritize either terminals or sessions that have the view as priority." And: "We also want to know what the path to do that is."</p>
+<ex-mermaid id="d-first" label="Who decides what is sent first. Green is your requirement, amber is my call from the results"><script type="text/plain">
+flowchart TB
+  view["Client side<br/>says which session is in view<br/>each time that changes"]
+  sched["One scheduler on the machine<br/>the only thing that hands session data to QUIC<br/>limits what QUIC holds to a round trip or two of data"]
+  order["The order, each line only when nothing above it is waiting<br/>1 · your actions, and what you must act on<br/>2 · session in view: live text, then what it missed<br/>3 · session in view: the page you are waiting for<br/>4 · other open sessions: their state<br/>5 · session in view: pages ahead of your scroll<br/>6 · other open sessions: what they missed, then older history"]
+  link["The link"]
+  view --> sched
+  sched --> order
+  order --> link
+  class view slot6
+  class sched,order slot2
+  class link slot3
+</script></ex-mermaid>
+<p>The order in the picture was corrected on the evening of 4 December to match <a href="transport-paths.html#order">the report</a>: the test below ran an earlier order, in which other sessions caught up before the viewed session's older history.</p>
+<p><strong>My call from the results:</strong> one scheduler on the machine decides the order, from what the client side says is in view. In the test QUIC's own stream priorities were left unused under the scheduler; setting them to the same order as a second guard costs one line and has not been tested. One part is left open until fork 2 is picked: <a href="#fork6-others">what open sessions that are not in view get</a>.</p>
+
+<h3 id="fork6-short">The short answer</h3>
+<ul>
+  <li><strong>The session in view goes first, and the device says which one that is.</strong></li>
+  <li><strong>QUIC can rank streams, and that alone is not enough.</strong> It sends the right session first, but live text still queues behind what QUIC is already holding.</li>
+  <li><strong>What worked is one scheduler of ours on the machine</strong> that hands QUIC a little at a time, in order.</li>
+</ul>
+
+<h3 id="fork6-setup">What was tested</h3>
+<ex-mermaid id="d-first-setup" label="The test: six open sessions share one connection. The link goes dark for five seconds and comes back"><script type="text/plain">
+flowchart LR
+  m["Machine<br/>six open sessions"]
+  l["One QUIC connection<br/>dark for 5 s, then back"]
+  d["Device<br/>one session in view"]
+  n["When the link returns, every session has<br/>100 KB it missed and 500 KB of older history.<br/>The one in view is also writing live text"]
+  m --> l --> d
+  n -.-> l
+  class m slot6
+  class d slot6
+  class l slot3
+  class n slot4
+</script></ex-mermaid>
+<p>The question is what the machine should send first when the link comes back and there is far more waiting than the link can carry at once. Four ways were tried.</p>
+<ex-mermaid id="d-first-four" label="Four ways to decide what is sent first, from the least work to the most"><script type="text/plain">
+flowchart TB
+  a["1 · Hand everything to QUIC at once<br/>six sessions share the link equally"]
+  b["2 · The same, with QUIC's stream priorities<br/>the session in view gets the highest number"]
+  c["3 · One scheduler of ours is the only writer<br/>it hands QUIC a little at a time, in order"]
+  e["4 · The scheduler, and live text also goes as datagrams<br/>so a lost packet does not hold live text back"]
+  a --> b --> c --> e
+  class a slot4
+  class b slot4
+  class c slot2
+  class e slot2
+</script></ex-mermaid>
+<ex-mermaid id="d-first-live-chart" label="Phone-grade link: how far behind the live text of the session in view ran, typical, in milliseconds. Lower is better"><script type="text/plain">
+xychart-beta
+  title "Live text delay in ms (lower is better)"
+  x-axis ["1 All at once", "2 QUIC priorities", "3 Our scheduler", "4 With datagrams"]
+  y-axis "ms" 0 --> 2200
+  bar [2091, 1424, 443, 199]
+</script></ex-mermaid>
+<ex-mermaid id="d-first-catch-chart" label="Phone-grade link: time until the session in view had everything it missed, typical, in seconds. Lower is better"><script type="text/plain">
+xychart-beta
+  title "Time to catch up in seconds (lower is better)"
+  x-axis ["1 All at once", "2 QUIC priorities", "3 Our scheduler", "4 With datagrams"]
+  y-axis "s" 0 --> 8
+  bar [7.3, 1.0, 0.87, 0.87]
+</script></ex-mermaid>
+<ex-markdown id="t-first-trade" label="The four ways: what each one is, what it gains, what it costs and who pays. Phone-grade link, five runs each"><script type="text/markdown">
+| Way | What you build | What it gains | What it costs, and who pays |
+|---|---|---|---|
+| **1 · All at once** | Nothing | Fine on a fast link with no limit | On the phone-grade link the session in view took 7.3 s to catch up and its live text ran 2 s behind. 13 to 14 MB was sent to deliver 3.7 MB. You pay, every time you are on a phone |
+| **2 · QUIC's priorities** | One number per stream | The right session catches up first: 1.0 s | Live text still ran 1.4 s behind, because other sessions' data was already inside QUIC when the next text was written. It also cannot follow a change of view for data already waiting. You pay, in live text |
+| **3 · Our scheduler** | A scheduler in the daemon that is the only writer and has to learn how fast the link is | Catch-up in 0.87 s and live text 0.44 s behind. A change of view applies from the very next piece | Code we own and must get right. Older history arrives later: all of it took 24.7 s against 15.1 s. We pay in upkeep; you pay in slower background filling |
+| **4 · Scheduler and datagrams** | Way 3, plus live text sent a second way | Live text 0.2 s behind, close to having the link alone (0.18 s) | A second carrier that must never contradict the first. Whether short reliable streams do as well, with no second carrier, is being tested tonight |
+</script></ex-markdown>
+<ul>
+  <li><strong>Why QUIC's priorities are not enough,</strong> in one sentence: a priority only chooses among data QUIC is already holding, and nothing already sent can be called back, so the fix is to hold little.</li>
+  <li><strong>Can each session have its own streams with priorities?</strong> Yes, and that is the arrangement: on each machine's connection every session has its own streams, ranked. In quinn a higher number goes first and datagrams always go ahead of streams (read from its source). In quiche a lower urgency number goes first, from 0 to 255 with 127 as the default (its documentation, opened by me; I first wrote "eight levels", which is HTTP/3's range, and your research corrected that). It alternates datagrams and stream data packet by packet, and it can throw away queued datagrams (a helper's source reading). In both the limit above holds. The ranked list is drawn on <a href="transport-paths.html#order">the report</a>.</li>
+  <li><strong>Across machines.</strong> As you said, the client knows what matters to you and which machine it is on. It tells each machine. Whether that is enough when two machines share one phone link is being measured now.</li>
+</ul>
+
+<h3 id="fork6-others-short">Sessions that are open but not in view</h3>
+<ex-markdown id="t-first-others-trade" label="Two ways to treat them, under way 4"><script type="text/markdown">
+| Way | What it gains | What it costs |
+|---|---|---|
+| **They catch up behind the session in view** | Moving to one of them is instant once it has caught up, about 4 s after the link returned on the phone-grade link | The session in view pays: 18% of its live text arrived more than a quarter second late while they caught up |
+| **They send only their state until you look** | The session in view was as good as having the link alone | Moving to one of them costs a cold catch-up: about 1 s on the phone-grade link. And what the device holds of it is out of date if the link drops |
+</script></ex-markdown>
+<p><strong>My call:</strong> state only for sessions not in view, because it protects what you are looking at. Catching the others up slowly behind, held to a fraction of the link, is the obvious improvement and has not been run.</p>
+
+<h3 id="fork6-record">The full numbers, for the record</h3>
+<p>Everything above is drawn from the tables below. They are kept for checking, not for reading through.</p>
+<h3 id="fork6-test">What was run</h3>
+<p>Six sessions on one connection. The link goes dark for 5 seconds. When it returns, every session has 100 KB it missed and 500 KB of older history to send. The session in view is producing live text fast, three others slowly, and two are silent. Three links, five runs of each arrangement, BBR unless said. <a href="../../evidence/2026-12-04-session-path/experiments/priority/REPORT.md">The helper's report</a>, and <a href="../../evidence/2026-12-04-session-path/experiments/priority/LEAD-CHECK.md">my recomputation from the raw logs</a>.</p>
+<ex-markdown id="t-first-caught" label="After the link returns: time until everything the session in view missed has arrived. Typical of five runs, with the range"><script type="text/markdown">
+| How the order is decided | 50 ms round trip, 1% loss, no cap | 50 ms, capped at 1 MiB a second | Phone-grade |
+|---|---|---|---|
+| Everything handed to QUIC at once, shared equally | 194 ms (104 to 407) | 1.2 s (1.1 to 3.6) | 7.3 s (6.9 to 9.9) |
+| The same, with QUIC's stream priorities set | 98 ms (43 to 106) | 126 ms (125 to 136) | 1.0 s (1.0 to 1.3) |
+| One scheduler of ours, QUIC's priorities unused | 129 ms (86 to 180) | 127 ms (126 to 149) | 0.87 s (0.84 to 0.92) |
+| **The scheduler, with the viewed session's live text as datagrams** | **145 ms (84 to 189)** | **128 ms (126 to 154)** | **0.87 s (0.73 to 1.20)** |
+| As the row above, and sessions not in view send status only | 131 ms (127 to 176) | 126 ms (125 to 138) | 0.84 s (0.75 to 1.18) |
+</script></ex-markdown>
+<ex-markdown id="t-first-live" label="The viewed session's live text in the 20 seconds after the link returns: typical delay and worst 1 in 100. On the 50 ms links, 25 ms is the one-way trip"><script type="text/markdown">
+| How the order is decided | 50 ms, 1% loss, no cap | 50 ms, capped at 1 MiB a second | Phone-grade | Phone-grade: time more than 250 ms behind, of the 20 s |
+|---|---|---|---|---|
+| Everything handed to QUIC at once | 25 ms, 81 ms | 25 ms, 2.5 s | 2.1 s, 6.5 s | 19 s |
+| The same, with QUIC's stream priorities set | 25 ms, 81 ms | 25 ms, 965 ms | 1.4 s, 3.1 s | 18 s |
+| One scheduler of ours | 25 ms, 82 ms | 25 ms, 38 ms | 443 ms, 964 ms | 16 s |
+| **The scheduler, with live text as datagrams** | **25 ms, 44 ms** | **25 ms, 37 ms** | **199 ms, 418 ms** | **3.9 s** |
+| Nothing else on the link, live text on a stream | 25 ms, 82 ms | 25 ms, 26 ms | 341 ms, 825 ms | 12 s |
+| Nothing else on the link, live text as datagrams | 25 ms, 44 ms | 25 ms, 26 ms | 176 ms, 208 ms | 0 s |
+</script></ex-markdown>
+<ul>
+  <li><strong>Handing everything to QUIC at once fails on a link with a limit.</strong> On the uncapped link it did as well as the scheduler. On the phone-grade link under BBR it put 13 to 14 MB on the wire to deliver about 3.7 MB, the link's queue dropped 5,700 to 6,900 packets a run, and the viewed session's live text ran 2 seconds behind.</li>
+  <li><strong>QUIC's stream priorities fix the catch-up and not the live text.</strong> The viewed session's missed text arrived almost as soon as with the scheduler. Its live text still ran 1.4 seconds behind on the phone-grade link, and its worst 1 in 100 was 965 ms on the capped link. The runs point at the link's queue: on the capped link, the two runs where the queue did not overflow spent 36 and 83 ms more than 250 ms behind, and the three where it dropped 2,400 to 3,500 packets spent 2.7 to 3.0 s. My explanation, not measured directly: with everything handed over at once, the other sessions' data is already on its way when the next live text is written.</li>
+  <li><strong>The scheduler is the only writer and limits what QUIC holds.</strong> It caps the data QUIC has sent and not yet had acknowledged, plus what is waiting, at one to two round trips of the link's rate and a 16 KB margin: 68 KB on the capped link. With the scheduler and datagrams, the viewed session's live text on that link ran at 25 ms and 37 ms, against 25 ms and 26 ms with nothing else on the link, and the queue dropped nothing. On the phone-grade link the queue dropped 24 to 47 packets a run and 4.5 to 4.6 MB went on the wire. How much sat unsent inside QUIC was not measured.</li>
+  <li><strong>On the phone-grade link the other sessions' data still costs the viewed one something.</strong> Its worst 1 in 100 was 418 ms against 208 ms alone, and it spent 3.9 of the 20 seconds more than 250 ms behind. The section on open sessions below splits that by time.</li>
+  <li><strong>The default congestion control makes a returning link slow whatever the order.</strong> Under Cubic, with the scheduler and datagrams, the viewed session's missed text took 5.5 s (5.2 to 7.9) on the phone-grade link, against 0.87 s under BBR. On a fresh connection Cubic typically took 1.6 s, and 8.9 s in the slowest run. In those runs Cubic's sending allowance was 6 to 8 KB when the outage began and 3 to 12 KB a second after the link returned; a fresh connection had 11 to 65 KB a second in.</li>
+</ul>
+
+<h3 id="fork6-switch">When the view moves</h3>
+<ex-markdown id="t-first-switch" label="Moving the view to another open session: time from the move until everything that session missed has arrived, under the scheduler with datagrams"><script type="text/markdown">
+| The session you move to | 50 ms, 1% loss, no cap | 50 ms, capped at 1 MiB a second | Phone-grade |
+|---|---|---|---|
+| Had been catching up in the background, view moved 3 s after the link returned | 0 ms, it had finished | 0 ms, it had finished | 0 ms in three runs of five, where it had finished; 22 and 466 ms in the other two |
+| Was still catching up in the background, view moved early | 131 ms (77 to 193) | 133 ms (132 to 133) | 0.90 s (0.60 to 1.18) |
+| Had sent status only, view moved 10 s after the link returned | 78 ms (77 to 130) | 140 ms (139 to 141) | 0.98 s (0.85 to 1.14) |
+</script></ex-markdown>
+<ul>
+  <li><strong>The scheduler looks up the order each time it hands over the next piece,</strong> so a move applies to everything it has not yet handed over. QUIC's own priorities could not follow a move the same way: by the library's source, a changed priority applies to a stream only after the data already waiting on it has gone. That is read from the source and was not run.</li>
+  <li><strong>Cancelling the half-sent piece did not help.</strong> With an early move, resetting the stream that was being sent gave 89 ms against 131 ms on the uncapped link (inside the spread), 194 ms against 133 ms on the capped link (slower in all five runs), and 0.91 s against 0.90 s on the phone-grade link. It also sends bytes twice. I had taken "cancel work that left the view" as a rule from the research; with the scheduler limiting what QUIC holds there is little to cancel, so the half-sent piece is left to finish.</li>
+</ul>
+
+<h3 id="fork6-others">Open sessions that are not in view</h3>
+<ex-markdown id="t-first-others" label="Two ways to treat open sessions that are not in view, under the scheduler with datagrams. Live-text figures are typical delay and worst 1 in 100"><script type="text/markdown">
+| | They catch up behind the session in view | They send status only until you look |
+|---|---|---|
+| Moving the view to one of them | No wait once it has caught up; on the phone-grade link the last of five had caught up 3.8 s (3.7 to 4.7) after the link returned. A move before that cost 131 ms and 133 ms on the 50 ms links and 0.90 s on the phone-grade link | 78 ms and 140 ms on the 50 ms links, 0.98 s on the phone-grade link |
+| The viewed session's live text on the phone-grade link, in the first 1.5 s, while its own missed text crosses | 209 ms, 611 ms | 181 ms, 496 ms |
+| The same from 1.5 to 9 s after the link returned | 198 ms, 415 ms. 18% of pieces more than 250 ms late | 177 ms, 206 ms. None more than 250 ms late |
+| For comparison, nothing else on the link, 1.5 to 9 s | 177 ms, 215 ms | 177 ms, 215 ms |
+| The same on the 50 ms links | No difference seen | No difference seen |
+| Sent in the first 10 s after the link returned, for six sessions | 4.0 MB on the 50 ms links, 2.0 MB on the phone-grade link, where the link is the limit | 0.6 and 0.8 MB on the 50 ms links, 0.9 MB on the phone-grade link |
+</script></ex-markdown>
+<ul>
+  <li><strong>With status only, the viewed session's live text was as good as having the link to itself</strong> once its own missed text had crossed. Its own older history was crossing during that time, paced at a quarter of the link's rate, and added nothing measurable.</li>
+  <li><strong>With the others catching up, the extra delay did not end when they had caught up.</strong> From 9 to 20 s, while only older history was still crossing, the viewed session's live text was 199 ms and 411 ms against 176 ms and 205 ms alone.</li>
+  <li><strong>The other sessions' data was not paced in this test.</strong> Pacing it the way the viewed session's history is paced might remove most of that cost. That was not tried.</li>
+  <li><strong>The status-only figures stop at 9 s</strong> because the test moved the view at 10 s.</li>
+</ul>
+<p><strong>How this sits with fork 2.</strong> It is a neighbouring choice, not the same one. Status only, as tested, still sent the viewed session's whole older history, which is what B does for that session; what it holds back is the other open sessions' data until you look. If you pick A, status only for the others follows, and the viewed session's older history would not be pushed either. If you pick B or C, both ways are possible. Status only then has a cost of its own: a session you are not viewing is not brought up to date until you look, so what the gateway holds of it can be out of date when the link is down.</p>
+<p><strong>My call until then:</strong> status only for sessions not in view. Once the viewed session's own missed text had crossed, it was the arrangement measured to leave its live text as good as having the link alone; that was measured from 1.5 to 9 s after the link returned. Catching the others up behind, paced, is the thing to test next, since it would make a view move free once they have caught up.</p>
+
+<h3 id="fork6-lessons">What went wrong in Agent Studio, and what this does instead</h3>
+<p>Your words: "There were a lot of issues with how I did it in Agent Studio, I want to avoid those issues." Read from its code at commit <code>e3f4ba7ad</code> and its own notes; <a href="../../evidence/2026-12-04-session-path/research/priority/REPORT.md">the research</a> has the lines.</p>
+<ex-markdown id="t-first-lessons" label="Agent Studio's demand lanes against the arrangement above"><script type="text/markdown">
+| In Agent Studio | Here | Tested here? |
+|---|---|---|
+| Three orderings that disagreed, though only three lanes were emitted in production so it stayed hidden, and four places that each decided order | One order, decided in one place | No, it is a rule for the design |
+| The transport's limit of 12 ignored priority, so a visible request could wait behind background ones | The scheduler is the only writer and limits what QUIC holds | Yes, the two tables above |
+| A lane was fixed when work opened, and a demotion never took effect | The order is looked up each time the next piece is handed over | Yes, the view-change table |
+| Work that left the view was skipped but kept its place; old work held all 12 places while new work waited | Nothing holds a place. A half-sent piece is small and is left to finish | Yes, leaving against resetting |
+| Opening content waited for the latest view to be confirmed | Data does not wait for the view message; the machine starts from the last view it was told | No. The test was told the instant the link returned |
+| Its notes record "2408 background-interest loads in a few minutes while scrolling" and a "47-second urgent-command backlog" | Sessions not in view go one at a time, behind the session in view | Partly. That ordering ran. Scrolling back and forth and commands were not in the test |
+| Six lanes and five roles, with two classes in effect on the native side by my reading | Five places in one order | No, it is a rule for the design |
+</script></ex-markdown>
+<p><strong>Rex.</strong> You said you think Rex does this well. What I could establish from its documents: when a client attaches, it gets a data ticket "for each visible block in an attached session", at most 8, and a block's content then streams on its own connection. Blocks not in focus report status as events. Nothing in the documents says output for other blocks is slowed or held back, and its focus priority is advertised but, by a reply from its builder dated 11 November that I could read only through a mirror, "isn't shipped yet". So I found no shipped Rex mechanism to copy for this.</p>
+
+<h3 id="fork6-path">The path to it</h3>
+<ex-markdown id="t-first-path" label="The steps, in the order they depend on each other, and how far each is shown"><script type="text/markdown">
+| Step | Shown so far |
+|---|---|
+| 1. The client side tells the machine which session is in view, on connect and on each change. The machine keeps the last one | Not built. The test was given the view and the instant the link returned |
+| 2. One scheduler in the daemon is the only writer of session data on a connection, with the five places above | Run in a test harness, on an imitated link |
+| 3. The scheduler learns how fast the link delivers, from what the client side reports receiving, and limits what QUIC holds to one or two round trips' worth | Run only on the uncapped link, at two round trips. On the capped links the test told it the cap and used one. One setting of its sizes was tried |
+| 4. The viewed session's live text also goes as datagrams (fork 3) | Run in the same harness |
+| 5. Open sessions not in view send status only until you look. Catching them up behind, paced, is next to test | Status only and unpaced catching up were both run. Paced catching up was not |
+</script></ex-markdown>
+<ul>
+  <li><strong>What it costs:</strong> older history arrives later. On the uncapped link all of it finished in 1.2 s against 0.26 s for handing everything over at once, because the scheduler starts slowly and speeds up as it measures the link. On the phone-grade link all of it finished in 24.7 s against 15.1 s, and the viewed session's own in 19.9 s against 15.1 s.</li>
+  <li><strong>What I got wrong beforehand:</strong> I expected QUIC's priorities to do little on the capped link, and they matched the scheduler for the catch-up. I expected the viewed session's live text to stay within 100 ms of its figure alone on the phone-grade link, and its worst 1 in 100 was about 210 ms above. I expected status only to cut the bytes by more than three quarters. Over the whole run, which includes the view move at 10 s, it cut 63%. In the first 10 s it cut 79 to 86% on the 50 ms links and 55% on the phone-grade link. I expected Cubic never to keep the worst 1 in 100 under a second on the phone-grade link; two arrangements came in at 892 and 980 ms, and one of them gave 3.2 s when run again.</li>
+  <li><strong>Terminals:</strong> by your words a terminal travels on its own stream, later. A terminal in view would take the first place the same way. It was not in this test.</li>
+  <li><strong>What would change this call:</strong> the scheduler failing to learn a real link's rate well enough to limit what QUIC holds, since everything above rests on that.</li>
+</ul>
+
+<h2 id="not">Not established</h2>
+<ul>
+  <li>The whole path in one run, on a real network, with a real agent.</li>
+  <li>A network change in mid-session. By the library's source, a gateway that is only receiving is not noticed as moved until it sends something; that is inferred, not tested.</li>
+  <li>How long the machine takes to notice that the link is back. The priority test was told the instant.</li>
+  <li>The scheduler on a link whose rate it has to learn and that is also capped, and how sensitive it is to its sizes.</li>
+  <li>Pacing the other sessions' data in the priority test, which might remove their cost to the viewed session's live text on the phone-grade link.</li>
+  <li>Whether the last place in the order can be starved when the places above it never go quiet. In the test all older history did finish.</li>
+  <li>How big a page of 20 messages is in real sessions.</li>
+  <li>Permission requests and question forms through OpenCode's client.</li>
+</ul>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,37 @@
+Written 2026-12-04 before the first measured run (smoke runs only so far: one warm run at RTT 50, 100 KB, quiet 3 s; one cold run of 3 reps each variant at RTT 50).
+
+From the brief:
+1. A 100 KB page after quiet takes at least 3 round trips with the default settings, because the window starts near 12 KB.
+2. The second page straight after is close to 1 round trip plus transfer time.
+3. A 20 KB page takes about 1 to 2 round trips.
+4. Reading the page locally costs under 1 ms from memory and under 5 ms from a warm SQLite file.
+5. The page transfer delays live text on the same connection by less than one round trip on an uncapped link.
+
+My own, before the run:
+6. The third page (after another 10 s of quiet) is about as fast as the second, not the first: quinn's Cubic has no idle restart (QUIC report), so the window grown by pages 1-2 survives the quiet period.
+7. Raising Cubic's initial window to 120,000 bytes brings the first 100 KB page to about 2 round trips (request + one window), paced over ~1 RTT.
+8. BBR's 240,000-byte initial window does the same as 7 without configuration; NewReno equals Cubic for the first page (same initial window, same slow start).
+9. 0-RTT saves one round trip for the first page on a new connection but no more: the server is limited by anti-amplification (3x bytes received) until the client's address is validated, and by the 12 KB initial window.
+10. At 1% loss the median page time barely moves for 20-100 KB pages (few packets, low chance of a loss), but worst cases add about one RTT plus timer; 1 MB pages slow markedly.
+11. The 363/s x 5 B live rate makes no difference to page time compared with 47/s x 23 B (both are far below the window).
+
+What would mean what: if page 1 (after quiet) is within ~1 RTT of page 2, the app-limited window is not the cost and prediction 1 fails. If page 3 is close to page 1, the window is being reset or decayed during quiet (6 fails). If live text delay during a page exceeds baseline by more than one RTT, the page competes with live text inside the connection (5 fails).
+
+Phone-link series, written 2026-12-04 ~09:00 before its first measured run (one smoke run only: 100 KB at 363/s, quiet 5 s).
+Link: one-way 120 ms + uniform 0..60 ms jitter per direction (mean RTT 300 ms; packets never reordered), bursty loss: a burst
+starts with p = 1/105.5 per packet and drops 3..8 consecutive packets (about 5% overall), each direction; cap 262,144 B/s with a 65,536 B queue.
+From the Lead:
+P6. A 100 KB page after quiet takes more than 2 seconds on this link.
+P7. A 20 KB page takes under 1 second.
+Mine:
+P8. The cap (256 KiB/s) is not what sets the time for 20-100 KB pages; loss bursts during quiet (window at the floor) and 1 s+ retransmission timers are.
+P9. A brand-new connection's first page costs about one extra round trip (0-RTT) or two (full) over a warm page, plus about 1 s whenever a handshake packet is lost.
+
+BBR-on-phone series, written 2026-12-04 ~09:10 before its first run (no smoke run on this link under BBR).
+Cells: phone link and clean 300 ms link; Cubic vs BBR on both ends (quinn BbrConfig::default); pages 20/50/100 KB; live 47/s and 363/s (clean link 47/s only); 10 runs per cell, all interleaved.
+From the Lead:
+P8. Under BBR a 100 KB page after quiet arrives in under 1.5 s at the median on the phone link; a 20 KB page in under 0.9 s.
+P9. Under BBR the page after the second quiet is as fast as the page straight after.
+P10. Under BBR live text during a 100 KB page falls less than 300 ms further behind at the median.
+Mine:
+P11. BBR's 240,000 B initial window covers a 100 KB page, so after quiet it should be ~1-2 RTT plus recovery of lost bursts; but quinn's BBR barely reduces on loss and its pacing rate is unused (QUIC report), so with a 64 KiB queue at 256 KiB/s it may overflow the cap queue and cause queue drops that Cubic never caused.

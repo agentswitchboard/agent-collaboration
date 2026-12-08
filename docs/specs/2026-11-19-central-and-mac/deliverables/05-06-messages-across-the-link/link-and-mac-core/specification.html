@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Link and Mac core: Specification</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../../overview.html">Back to the overview</a> · <a href="index.html">Link and Mac core</a></p>
+    <h1>Link and Mac core: Specification</h1>
+    <p>What must be observably true, traced to the needs in <a href="requirements.html#needs">Requirements</a>. Revision 2, 19 November 2026, after an independent Sol review of revision 1. The system is one box: a Router on each Mac, and central. Nothing here names a table, a crate or a type.</p>
+    <p>Each rule says where its authority comes from: <strong>Owner</strong> (his words, with the decision-record line), <strong>Link note</strong> (the note frozen on 17 November between the previous Lead and the MCP Lead, which the owner has not reviewed line by line), or <strong>Lead</strong> (this author's choice, open to overturn).</p>
+
+    <h2 id="context">Who touches the system</h2>
+    <ex-mermaid id="context-diagram" label="Context"><script type="text/plain">
+flowchart TB
+  sender[Sending session<br/>on Mac A] -- "send, read,<br/>ask status" --> sys[Router A +<br/>central + Router B]
+  sys -- "receipts and outcomes,<br/>batched" --> sender
+  sys -- "messages, batched<br/>per minute" --> recipient[Receiving session<br/>on Mac B]
+  owner[Owner] -- "starts and stops<br/>Routers, reads health" --> sys
+  signin[Sign-in] -- "issues the<br/>machine token" --> sys
+  tools[Tools in other lanes] -- "one entry:<br/>submit and status" --> sys
+  class sys slot1
+</script></ex-mermaid>
+
+    <h2 id="entities">The things the rules are about</h2>
+    <ex-markdown id="entity-table" label="Entities"><script type="text/markdown">
+| Id | Thing | Two are the same when | States a reader can see | Source |
+| --- | --- | --- | --- | --- |
+| E1 | Machine | They have the same machine id: a UUIDv7 a Router install creates once and keeps for its life | Enrolled at central, or not | U1, U12 |
+| E2 | Session address | Same machine id and same session id. The session id is what the provider minted, kept as given | none | U2 |
+| E3 | Write | Same request id (a UUIDv7 the caller mints) and same caller. Outbox writes are direct messages and thread posts; every other write is immediate | Outbox write: in outbox; sent; accepted; refused; not sent (ended); not confirmed (ended). Immediate write: answered, or uncertain | U3, U4, U5, U6 |
+| E4 | Receipt | It names the same outbox write. Immediate writes have no receipt | Given when the write enters the outbox | U3 |
+| E5 | Message | Same message id, which central mints when it accepts a direct message or creates a notice or outcome | At central: queued; delivered; cancelled; failed. At the recipient Router: held for the session; handed over; refused | U8, U10 |
+| E6 | Connection | One open link between one machine and central | Connecting; admitted; closed | U13 |
+| E7 | Outcome | It names the same write and the same result. A later outcome may correct an earlier one for the same write | Sent to the sending session | U5, U7 |
+</script></ex-markdown>
+    <ex-mermaid id="entity-map" label="How the entities relate"><script type="text/plain">
+erDiagram
+  MACHINE ||--o{ SESSION_ADDRESS : "hosts"
+  MACHINE ||--o| CONNECTION : "has at most one admitted"
+  SESSION_ADDRESS ||--o{ WRITE : "submits"
+  WRITE ||--o| RECEIPT : "an outbox write gets one"
+  WRITE ||--o| MESSAGE : "a direct message becomes one"
+  WRITE ||--o{ OUTCOME : "may get one, and a correction"
+  SESSION_ADDRESS ||--o{ MESSAGE : "is the target of"
+</script></ex-mermaid>
+
+    <h2 id="rules-identity">Identity and addressing</h2>
+    <ex-markdown id="rules-identity-table" label="Identity rules"><script type="text/markdown">
+| Id | Rule | Authority | Passes when |
+| --- | --- | --- | --- |
+| R1 | A Router install has one machine id, a UUIDv7, the same after every restart. No surface a caller or central can see carries any other id for the install. A machine id that is not a UUIDv7 is refused wherever one is accepted | Owner 378, 385 | Every surface that shows the id shows the same value before and after a restart; a v4 id offered at connect, in an address, or in a tool input is refused |
+| R2 | A Router with no machine id creates one on first start. It reads no earlier identity file and no old Router state, and leaves any such files unchanged | Owner 378, 21 | Start a Router beside old identity files holding unusable content: it starts, its id is new, the files are byte-identical |
+| R3 | A caller names a target either as "local" with a session id, meaning the caller's own Mac, or as a machine id with a session id. Central and the link carry only machine id plus session id | Owner 384 | The two forms naming the same session reach the same session; nothing on the link or in central's stored addresses carries a provider or endpoint name |
+| R4 | The recipient Router decides which of its sessions an address names. Exactly one match: it accepts. No match, or more than one (under different providers or the same one): it refuses for good with the matching reason. If it cannot look (a temporary failure), it gives no answer and tries again | Owner 384 for resolving locally; refusing rather than guessing is the Link note's | Unknown and doubly-known sessions each end refused with their reason and the sender is told; with the lookup failing, no answer is sent and the message is accepted once the lookup recovers |
+</script></ex-markdown>
+
+    <h2 id="rules-sending">Sending</h2>
+    <ex-markdown id="rules-sending-table" label="Sending rules"><script type="text/markdown">
+| Id | Rule | Authority | Passes when |
+| --- | --- | --- | --- |
+| R5 | A direct message or thread post is kept durably on the sender's Mac and then answered "in outbox" with a receipt naming the minute mark it will leave on. The caller is not made to wait for central | Owner 197, 203 | The answer arrives with central unreachable; after a Router restart the write is still there and still leaves |
+| R6 | Outbox writes leave only within 3 seconds either side of a minute mark of the shared clock. All writes waiting at a mark go together, up to 64; any beyond 64 go at the next mark, oldest first. A write that arrives after a mark's sending has begun goes at the next mark | Owner 197, 280; the 64 and the overflow rule are the Link note's | Sends spread over an hour all leave inside the window; 70 writes waiting at one mark leave as 64 then 6; no write is skipped or sent twice |
+| R7 | Every other write, every read and every approval goes at once. The caller gets exactly one of: central's answer; "refused, nothing was sent" (central unreachable, or this Mac not enrolled); "uncertain, it may have been applied" (it left and the answer was lost; a write only); "the answer was lost, read again" (a read only). Nothing immediate is ever sent later on the caller's behalf | Owner 203, 142; the four answers are the Link note's | Each of the four answers is produced by its own condition; with central down a command is refused and never arrives later |
+| R8 | Resubmitting or resending a write with the same request id, caller and content has no second effect and returns the first answer, for 24 hours after central first answered it. The same id with different content, or from a different caller, is refused as a conflict. After 24 hours the same id is a new write | Owner 116 | Within 24 hours, repeats through a dropped connection leave one effect; a changed-content repeat is refused; after 24 hours a repeat is applied as new |
+| R9 | The sender's Mac gives up on an outbox write 15 minutes after the caller sent it, by the Router's own clock, whether or not the Router was running in between. If it never left the Mac it ends "not sent". If it left and no answer came it ends "not confirmed: it may have been applied" | Owner 358, 364, 376; the two endings are the Link note's | Central unreachable for 16 minutes: "not sent". Answer dropped for 16 minutes: "not confirmed". Router stopped across the deadline: on restart the write ends, it is not sent |
+| R10 | Central stops offering a direct message to its recipient 15 minutes after the sender sent it. The send time is the sender Router's stamp, and central will not treat it as earlier than 15 minutes before central received it, nor later than when central received it | Owner 364; the limit on the stamp is the link branch's choice, adopted by the Lead | A recipient that connects 16 minutes after the send is not offered the message; a sender clock set an hour slow or fast does not lengthen the window |
+| R11 | After that cutoff central records the message as cancelled on one of its 5-minute passes, no sooner than 2 minutes after the cutoff, and sends the sending session an outcome saying so. The outcome travels like any message to the sender's Router and waits there or at central if the sender is offline | Owner 358, 365; the 2 minutes and the outcome-as-message are the link branch's choices, adopted by the Lead | With the recipient offline, the sending session receives "cancelled: not delivered within 15 minutes" no later than 13 minutes after the cutoff when both are online; a sender offline at that moment receives it after it reconnects |
+| R12 | If proof arrives after the cancel that the recipient Router had saved the message before the cutoff, central records the message as delivered and sends the sender a correcting outcome | Link note | Hold back the recipient's "I have it" until after the cancel, then release it: the message reads delivered and the sender receives "delivered after all" |
+| R13 | A sender can ask about a write it made and gets exactly one of: in outbox; sent, awaiting an answer; accepted, with central's answer; refused, with the reason; ended, with which ending; not found; or "status unavailable". "Not found" means no record exists anywhere within 24 hours; an unreadable outbox or an unreachable central answers "status unavailable", never "not found". Another session asking about the same write gets "not found" | Owner 207; the answers are the Link note's | Each answer is reached by its own condition; with central down a write not held locally answers "status unavailable" |
+| R14 | A sender can ask about a message it sent, by message id, and gets queued, delivered, failed with reason, or cancelled with reason. Only the sender may ask | Owner 207 | Each state is reported as central holds it; a non-sender is refused |
+| R15 | A session's reads of a thread or of its own messages include its own unsent posts and messages, marked "in outbox". No other session sees them | Owner 209 | The poster sees its waiting post, marked; another member does not; once accepted the post appears once, unmarked |
+| R16 | Outcomes reach a session batched: at most one delivery per minute mark, saying how many writes were accepted and, for each refusal or ending, which write and why | Owner 202, 207; "one delivery per mark" and the counts are the Link note's | Ten sends in one minute produce one outcome delivery; a refusal in it names its write |
+| R17 | A message to a session on the sender's own Mac takes the same path through central | Owner 198 | With central unreachable it does not arrive; with central reachable it does, and central's records show it |
+</script></ex-markdown>
+
+    <h2 id="rules-receiving">Receiving</h2>
+    <ex-markdown id="rules-receiving-table" label="Receiving rules"><script type="text/markdown">
+| Id | Rule | Authority | Passes when |
+| --- | --- | --- | --- |
+| R18 | When a sender's message is accepted, central offers it to the recipient's Router in that same moment if that Router is connected. Central sets no timer to deliver or redeliver a message | Owner 169, 278 | A message to a connected recipient is offered without waiting for any clock mark; central's alarm is not set by a message |
+| R19 | A Router that is offered a message keeps it durably, and only then is its answer "I have it" owed. The answer leaves on that Router's next minute mark. Central records the message delivered when the answer arrives | Owner 297, 218 | Kill the Router between the offer and its save: after restart the message is absent and is offered again on reconnect. Kill it after the save: the message is there and the answer still goes out |
+| R20 | A Router's only answers to an offer are "I have it" and a refusal for good (R4). It never asks to be sent the message again later, and a failure to save or to look up the session produces no answer at all | Owner 297 | With the Router's disk failing, central receives no answer and the message stays queued |
+| R21 | On every reconnect a Router repeats "I have it" for each message it accepted in the last 24 hours, and central treats repeats as nothing new. An answer about a message addressed to a different machine is ignored | Link note | Drop an answer on a live connection, then reconnect: central records delivered with no new offer. An answer from the wrong machine changes nothing |
+| R22 | Central offers a still-undelivered message again only when its machine's Router reconnects, and then offers every one it still holds for that machine that is inside its window, oldest first | Owner 299; "oldest first" is from the earlier verification note | Drop an offer on a live connection: nothing is resent until the Router reconnects, then it is |
+| R23 | The recipient Router hands each saved message to its session's provider and stops when the provider accepts it; that acceptance is trusted. If the provider is not ready or refuses for now, the Router keeps trying. A session never receives a message twice, with one stated exception: if the Router stops between the provider accepting and the Router recording it, a provider that cannot recognise a repeat may be handed the message once more | Owner 112 ("if acp acks, why? just trust and move on"); the exception is the Lead's and is the same one recorded on 12 Nov (record 60) | The same message offered three times across restarts reaches the session once. With a kill injected in the stated window, a Codex session still sees it once; another provider sees it at most twice |
+| R24 | A Router hands a session its waiting messages together, at most once per minute mark | Owner 169 | Five messages arriving within one minute reach the session as one hand-over |
+| R25 | A message for a session that exists but is not running stays with the Router until the session next runs | Lead, keeping today's behaviour; no end is set | Deliver to an idle session, then start it: the message arrives then |
+</script></ex-markdown>
+
+    <h2 id="rules-connection">The connection</h2>
+    <ex-markdown id="rules-connection-table" label="Connection rules"><script type="text/markdown">
+| Id | Rule | Authority | Passes when |
+| --- | --- | --- | --- |
+| R26 | Central admits a connection only with a machine token that its sign-in issued for that machine, and only while that machine is enrolled. A token lasts 10 minutes | Owner 145, 159 (10 minutes); the checks are the relayed fleet-access contract, to be confirmed as contract 1 | A forged token, another machine's token, an expired token and a revoked machine are each refused at connect |
+| R27 | A Router renews on the open connection before its token ends. The new token must name the same organization, machine and enrollment. A refused renewal leaves the old authority in place until its own end | Relayed contract (record 301, 351), to be confirmed as contract 1 | A connection kept open for 25 minutes keeps working; a renewal naming another machine is refused and the connection ends at the old token's end |
+| R28 | Revoking a machine takes effect at central at once: its next request is refused and its connection is closed, whatever its token says | Owner 175 | Revoke a connected machine, then send a write: it is refused, and no later write is accepted |
+| R29 | A machine has at most one admitted connection; a new one replaces the old | Link branch's choice, adopted by the Lead | Connect twice as one machine: the first connection is closed and messages go only to the second |
+| R30 | A Router that loses its connection reconnects by itself. Outbox writes made meanwhile leave after it returns if still inside their 15 minutes, and messages held for it are offered again | Owner 195 ("covers network drops"), 299 | Cut the network for 2 minutes: writes made during the cut arrive; cut it for 16: they end "not sent" |
+</script></ex-markdown>
+
+    <h2 id="rules-storage">What the Mac keeps</h2>
+    <ex-markdown id="rules-storage-table" label="Storage rules"><script type="text/markdown">
+| Id | Rule | Authority | Passes when |
+| --- | --- | --- | --- |
+| R31 | The Mac's own state for this work (identity, outbox, inbox) lives in one core database, separate from the provider-sessions database | Owner 210 | The provider database holds no outbox, inbox or identity data, and the core database holds no provider data |
+| R32 | The Mac keeps no per-project database and no copy of any board | Owner 7 | After every tool has been used, no such file exists in the Router's data folder |
+| R33 | The Router reads nothing from the old Router state, the old identity files or the old router list | Owner 21, 378, 247 | With old state present and deliberately corrupt, the Router starts and behaves the same |
+| R34 | The old Mac storage this replaces is deleted from main before this work's Mac half is merged | Owner, 19 Nov | The merge of the Mac half happens on a main that no longer contains the old stores |
+| R35 | Every table this work adds carries a name beginning with its concern, uses no CHECK constraint except on a boolean, declares uniqueness as a separate index, and is created by a standard SQLx migration | Owner 233, 50, 12 | The schema is read against these four conditions |
+</script></ex-markdown>
+
+    <h2 id="timeline">Who holds a message, and what the sender sees</h2>
+    <ex-mermaid id="write-states" label="One direct message: custody and the sender's view"><script type="text/plain">
+sequenceDiagram
+  participant S as Sender sees
+  participant RA as Router A holds
+  participant C as Central holds
+  participant RB as Router B holds
+  Note over RA: write is in outbox
+  S->>S: in outbox
+  RA->>C: leaves on the minute mark
+  Note over C: message is queued
+  S->>S: accepted, message id
+  C->>RB: offered
+  Note over RB: message is saved
+  RB->>C: I have it
+  Note over C: message is delivered
+  S->>S: message status reads delivered
+  Note over RB: handed to the session, then accepted
+</script></ex-mermaid>
+    <ex-mermaid id="deadline-timeline" label="When the recipient stays offline"><script type="text/plain">
+flowchart TB
+  t0[Send at 12:00:10] --> t1[Leaves Mac A at 12:01]
+  t1 --> t2[Central queues it]
+  t2 --> t3[12:15:10 central<br/>stops offering it]
+  t3 --> t4[12:20 central's pass:<br/>2 minutes after the<br/>cutoff has passed,<br/>so it records cancelled]
+  t4 --> t5[Outcome sent to<br/>the sender's Router<br/>at once]
+  t5 --> t6[Sender's session<br/>receives it on its<br/>next minute mark]
+  class t3,t4 slot5
+</script></ex-mermaid>
+
+    <h2 id="coverage">Coverage</h2>
+    <ex-markdown id="coverage-table" label="Need to rule"><script type="text/markdown">
+| Need | Rules |
+| --- | --- |
+| U1 one identity | R1 |
+| U2 addressing | R3, R4 |
+| U3 outbox | R5, R6, R8 |
+| U4 immediate kinds | R7 |
+| U5 15 minutes | R9, R10, R11, R12 |
+| U6 status | R13, R14, R15 |
+| U7 batched outcomes | R16 |
+| U8 inbox | R4, R19, R20, R21, R23, R24, R25 |
+| U9 no same-Mac shortcut | R17 |
+| U10 resend on reconnect | R18, R22, R30 |
+| U11 Mac storage | R31, R32, R35 |
+| U12 cutover | R2, R33 |
+| U13 admission | R26, R27, R28, R29 |
+| U14 behaviour tests | Each rule's "passes when", carried into the Verification Design |
+| U15 delete first | R34 |
+| U16 schema rules | R35 |
+| U17 token life and revocation | R26, R28 |
+</script></ex-markdown>
+
+    <h2 id="open">Design items</h2>
+    <ex-markdown id="design-items" label="Design items"><script type="text/markdown">
+| Item | Kind | Authority |
+| --- | --- | --- |
+| "Delivered" means saved by the recipient Router, not yet seen by the agent | Decision | Owner 297 |
+| The 2-minute allowance before central records a cancel, and the limit on the sender's time stamp | Decision | Lead, adopting the link branch's behaviour; you have not seen these numbers |
+| A provider that cannot recognise a repeat may see a message twice in one crash window (R23) | Assumption | Lead; the alternative is never to hand over again and to report the message as "unknown", which can lose one |
+| A message for a session that is not running waits with no end (R25) | Assumption | Lead; the Program Design sets how long the Router keeps it |
+| Outcomes and notices that cannot be delivered are dropped after 24 hours | Decision | Owner 377 for notices; applying it to outcomes is the link branch's choice |
+| Whether a direct message starts a session that is not running. Today's Router resumes a Router-owned Codex session for a message sent in its default mode; R25 as written makes the message wait | Open | Lead to settle with the hand-over design; found after revision 2 was written |
+| Admission and renewal details (R26, R27) | Open | To be settled as contract 1 with the Sign-in Lead |
+| Who is asking, inside an admitted connection, is the Router's claim until session tokens exist | Open, parked by you | Owner 324 |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

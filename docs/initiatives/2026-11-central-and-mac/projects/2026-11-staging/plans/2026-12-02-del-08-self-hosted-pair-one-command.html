@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plan: DEL-08, the self-hosted pair with one command</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../index.html#DEL-08">Back to DEL-08 on the staging page</a></p>
+<h1>Plan: DEL-08, the self-hosted pair with one command</h1>
+<p>Written by the Staging Lead on 2 December 2026. The owner's requirement, relayed by the Initiative Lead: "sunclaw and https should work in such a way that I can startup seamlessly the non-cloudflare node/tokio system easily with a script in work computer." The steps below are the record's issues, explained under the same ids. The record holds the scope (R5, V5) and the dependency on DEL-04. The passkey rpID pin (R9) is the Node host's own, from DEL-04. The command reads it back in <code>health</code> and doesn't own it.</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p>One command, <code>switchboard-pair</code>, in the Node sign-in host's package. Five verbs: <code>init</code>, <code>start</code>, <code>stop</code>, <code>status</code> and <code>health</code>.</p>
+  <ul>
+    <li>It derives every setting of the Node sign-in host and the Tokio central from the Mac's tailnet name.</li>
+    <li>It runs both as LaunchAgents under its own labels, maps them through tailscale serve, and checks them end to end.</li>
+    <li>It refuses anything that would touch the Mac's own Router: its folders, its ports, labels outside its own, or HTTPS mappings it doesn't own.</li>
+  </ul>
+  <p>It is the same stack that runs on the second Mac today (staging a02-p1), started by hand there with the procedure on the staging page.</p>
+</ex-callout>
+
+<h2 id="home">Where it lives, and why</h2>
+<p><strong>Repository:</strong> <code>agentswitchboard/switchboard</code>. <strong>Package:</strong> <code>packages/sign-in-host-node</code>. <strong>New binary:</strong> <code>switchboard-pair</code> (<code>src/cli/switchboard-pair.ts</code>, built to <code>dist/cli/switchboard-pair.js</code>).</p>
+<p>That package's README already owns the runbook "Run the Tokio pair on one Mac", its example settings and its LaunchAgent templates, and codex-router PR #495 points self-hosted central at that runbook. A new package would have one consumer, that same runbook. The command's logic lives in its own folder, <code>src/pair/</code>, separate from the host it starts, so the host's code does not change for it. The central binary is an input path. The command never builds or changes codex-router.</p>
+
+<h2 id="model">How it works</h2>
+<ex-mermaid id="pair-picture" label="What switchboard-pair owns on one Mac"><script type="text/plain">
+flowchart TB
+  cmd[switchboard-pair<br/>init · start · stop · status · health]
+  subgraph root[The pair's root folder, 0700]
+    cfg[config/<br/>pair-ids.json · central-serve.jsonc · sign-in-host-node.jsonc · sign-in.secrets.json]
+    cst[central/<br/>signin.sock · central state]
+    sst[sign-in/<br/>sign-in.sqlite · passkey-relying-party-id]
+  end
+  la1[LaunchAgent<br/>dev.switchboard.pair.NAME.central]
+  la2[LaunchAgent<br/>dev.switchboard.pair.NAME.signin]
+  ts[tailscale serve<br/>HTTPS sign-in port → 127.0.0.1:sign-in<br/>HTTPS central port → 127.0.0.1:central]
+  prod[The Mac's own Router<br/>never named, never touched]
+  cmd --> cfg
+  cmd --> la1
+  cmd --> la2
+  cmd --> ts
+  la1 --> cst
+  la2 --> sst
+  la2 -- private socket --> cst
+  class prod slot2
+  class la1,la2,ts slot3
+  class cfg,cst,sst slot1
+</script></ex-mermaid>
+
+<h2 id="steps">Steps</h2>
+
+<h3 id="pair-settings-from-machine-name">pair-settings-from-machine-name · Derive both services' settings from the machine's tailnet name</h3>
+<p><strong>The input file</strong> is <code>pair.jsonc</code>, checked with a strict Zod schema. Its fields:</p>
+<ul>
+  <li><code>name</code>: a lowercase label, <code>[a-z0-9-]{1,32}</code>;</li>
+  <li><code>root</code>: absolute path; defaults to <code>~/.switchboard-pair/&lt;name&gt;</code>;</li>
+  <li><code>machineName</code>: optional. When absent, it is read from <code>tailscale status --json</code> → <code>Self.DNSName</code>, without the trailing dot, and refused if <code>CertDomains</code> is empty;</li>
+  <li><code>ports</code>: <code>{ signIn: 9200, central: 9300, httpsSignIn: 443, httpsCentral: 8443 }</code>, each overridable;</li>
+  <li><code>centralBinary</code>: absolute path to a <code>codex-router</code> that has <code>central serve</code>;</li>
+  <li><code>nodeBinary</code>: defaults to the running Node;</li>
+  <li><code>ownerEmail</code>;</li>
+  <li><code>google.clientId</code> and <code>github.clientId</code>;</li>
+  <li><code>turnstileSiteKey</code>.</li>
+</ul>
+<p><strong><code>init</code> writes</strong>:</p>
+<ul>
+  <li><code>config/pair-ids.json</code>: UUIDv7s for the sign-in service id, the organization id and the router client id, plus the three client ids <code>switchboard-{admin-page,fleet-cli,owner-cli}-&lt;name&gt;</code>. These are minted once and never regenerated;</li>
+  <li><code>config/central-serve.jsonc</code> and <code>config/sign-in-host-node.jsonc</code>, mode 0600;</li>
+  <li><code>config/sign-in.secrets.json</code>, mode 0600, only if absent: a freshly generated 48-byte base64 <code>secret</code>, plus empty provider and Turnstile secrets for the person to fill in.</li>
+</ul>
+<p><strong>Derivation</strong> is a pure function. With <code>H</code> the machine name, <code>S</code> the HTTPS sign-in port and <code>C</code> the HTTPS central port, written with a <code>:port</code> only when it is not 443:</p>
+<ul>
+  <li>issuer, allowed web origin and tool portal origin: <code>https://H[:S]</code>;</li>
+  <li>central public origin: <code>https://H:C</code>, and WebSocket origin <code>wss://H:C</code>;</li>
+  <li>the identity, admin, web-link, CLI-link and machine audiences: <code>&lt;central origin&gt;/aud/{identity,admin,web-link,cli-link,machine}</code>;</li>
+  <li>management audience: <code>&lt;issuer&gt;/aud/management</code>;</li>
+  <li>link URL template: <code>&lt;central origin&gt;/v1/organizations/{organization_id}/link</code>;</li>
+  <li>central <code>root</code>: <code>&lt;root&gt;/central</code>; Sign-in <code>centralSocketPath</code>: <code>&lt;root&gt;/central/signin.sock</code>, refused at or over 103 bytes;</li>
+  <li>Sign-in <code>stateDirectory</code>: <code>&lt;root&gt;/sign-in</code>;</li>
+  <li><code>clientAddress</code>: <code>trusted-proxy</code>, with peers <code>127.0.0.1</code> and <code>::1</code> and header <code>x-forwarded-for</code>;</li>
+  <li>central <code>jwksUrl</code>: <code>&lt;issuer&gt;/api/auth/jwks</code>. See <a href="#runbook-and-key-fetch-path">the runbook step</a> for why it is not loopback.</li>
+</ul>
+<p><strong>Re-running <code>init</code></strong> with the same input changes nothing and exits 0. With a changed input, it prints the differing derived fields and exits 2, unless <code>--rewrite</code> is given. Even then, ids and the auth secret are never regenerated.</p>
+<p><strong>Proof:</strong> a unit test derives the settings for a sample machine name and compares them, field by field, with a hand-written expected object that follows the README table. A wrong audience or origin fails it. Other unit tests cover idempotent re-init and the refused changed input (through an injected file system).</p>
+
+<h3 id="isolated-service-lifecycle">isolated-service-lifecycle · Start and stop only the pair's own services</h3>
+<p><strong><code>start</code></strong>, with LaunchAgents by default (<code>--foreground</code> runs both as children and stops both on SIGINT or SIGTERM):</p>
+<ol>
+  <li>Check that the configs exist and that the secrets file is 0600 with no empty secret field (exit 2, naming the empty fields).</li>
+  <li>Run the isolation checks below.</li>
+  <li>Write <code>~/Library/LaunchAgents/dev.switchboard.pair.&lt;name&gt;.central.plist</code> and <code>….signin.plist</code>, then <code>launchctl bootstrap gui/$UID</code> each. Central goes first; wait up to 20 s for its socket, then start Sign-in and wait up to 20 s for its listener.</li>
+  <li>A label that is already loaded and running is left alone, so <code>start</code> is idempotent.</li>
+</ol>
+<p><strong><code>stop</code></strong>:</p>
+<ul>
+  <li><code>launchctl bootout gui/$UID/&lt;label&gt;</code> for its own two labels only, and only if they are loaded;</li>
+  <li>the plists and all data stay. <code>stop</code> is idempotent.</li>
+</ul>
+<p><strong>Isolation checks, each a refusal with exit 2.</strong> <code>start</code> is refused when:</p>
+<ul>
+  <li>the root lies inside <code>~/.codex-router</code>, <code>~/.codex-router-debug</code> or <code>~/.codex</code>;</li>
+  <li>a configured port is 19741 or 19742, or is listened on by a process that is not this pair's own LaunchAgent PID;</li>
+  <li><code>&lt;centralBinary&gt; central serve --help</code> does not exit 0. Any binary with that command is accepted, including the Homebrew one. Running <code>central serve</code> starts a separate process with its own root and port, and it never touches the running Router (R5 is about that process, not about the executable file).</li>
+</ul>
+<p>The command calls <code>launchctl</code> only with its own two labels, and never signals a process it did not start.</p>
+<p><strong>Proof:</strong> unit tests with injected system capabilities:</p>
+<ul>
+  <li>the plist rendering;</li>
+  <li>each refusal above;</li>
+  <li><code>start</code> twice bootstraps once;</li>
+  <li><code>stop</code> twice boots out once;</li>
+  <li><code>stop</code> never calls <code>launchctl</code> with any other label.</li>
+</ul>
+<p>An integration test, gated on <code>SIGN_IN_PAIR_CENTRAL_BIN</code> like DEL-04's, runs <code>init</code> then <code>start --foreground --no-serve</code> on loopback ports with the real central and the real host. It asserts the central socket and the Sign-in listener, then stops.</p>
+
+<h3 id="own-https-mappings-only">own-https-mappings-only · Claim and release only the pair's own HTTPS mappings</h3>
+<p><strong><code>start</code></strong> (unless <code>--no-serve</code>):</p>
+<ul>
+  <li>Read <code>tailscale serve status --json</code>.</li>
+  <li>For each of the two HTTPS ports: if it is unmapped, run <code>tailscale serve --bg --https=&lt;port&gt; http://127.0.0.1:&lt;local port&gt;</code>. If it is already mapped to exactly that target, leave it.</li>
+  <li>If it is mapped to anything else, refuse with exit 2 and change neither port.</li>
+</ul>
+<p><strong><code>stop</code></strong>: <code>tailscale serve --https=&lt;port&gt; off</code>, only for a port whose mapping is exactly this pair's target.</p>
+<p><strong>Proof:</strong> unit tests over recorded <code>serve status</code> JSON shapes (empty, own, foreign), checking the exact commands issued or refused.</p>
+
+<h3 id="read-only-status-and-health">read-only-status-and-health · Report status and health without changing anything</h3>
+<p><strong><code>status [--json]</code></strong> reports:</p>
+<ul>
+  <li>each label: loaded, PID and last exit status;</li>
+  <li>listeners on the two local ports, with their PIDs;</li>
+  <li>the two HTTPS mappings and whether they are the pair's own;</li>
+  <li>the rpID pin file's content;</li>
+  <li>the SHA-256 of both configs.</li>
+</ul>
+<p><strong><code>health [--json] [--machine &lt;name&gt; --https-sign-in &lt;port&gt; --https-central &lt;port&gt;]</code></strong> runs these checks, from this Mac, over HTTPS:</p>
+<ol>
+  <li><code>GET &lt;issuer&gt;/.well-known/fleet-login</code> answers 200, and its <code>link_url</code> equals the link URL template;</li>
+  <li><code>GET &lt;issuer&gt;/api/auth/jwks</code> answers 200 with <code>keys</code>;</li>
+  <li><code>GET &lt;central origin&gt;/v1/organizations/&lt;org&gt;/link</code> answers 426;</li>
+  <li>a token-less WebSocket to <code>&lt;central wss origin&gt;/v1/organizations/&lt;org&gt;/ws/web</code> is refused;</li>
+  <li>locally only: the rpID pin file equals the machine name (R9).</li>
+</ol>
+<p>Exit 0 when all pass, 1 otherwise, with one result per check. With <code>--machine</code> it checks a pair on another Mac and skips check 5. It reads no secret and changes nothing.</p>
+<p><strong>Proof:</strong></p>
+<ul>
+  <li>Unit tests over a fake fetch: each check fails when its answer is wrong, for example a <code>link_url</code> off by one character, a 404 JWKS, or a WebSocket that opens.</li>
+  <li>The live checks are this deliverable's V5 proof below.</li>
+</ul>
+
+<h3 id="runbook-and-key-fetch-path">runbook-and-key-fetch-path · One runbook, with a key-fetch path that works behind the proxy</h3>
+<p><strong>The README's "Run the Tokio pair on one Mac"</strong> becomes command-first:</p>
+<ol>
+  <li>Install and build.</li>
+  <li>Write <code>pair.jsonc</code>.</li>
+  <li><code>switchboard-pair init</code>, then fill in the secrets file.</li>
+  <li><code>start</code>, <code>status</code>, <code>health</code> and <code>stop</code>.</li>
+</ol>
+<p>The settings table stays as reference.</p>
+<p><strong>A correction found on staging, 2 December.</strong> The README told central to fetch keys from <code>http://127.0.0.1:9200/api/auth/jwks</code> while Sign-in uses <code>trusted-proxy</code>. A request from a trusted peer with no forwarding header has no client address, and the host answers <code>invalid-request</code> (<code>src/trusted-client-address.ts</code> lines 31–34). So central could never read the keys.</p>
+<ul>
+  <li>The runbook, <code>examples/central-serve.jsonc</code> and the command all use <code>&lt;issuer&gt;/api/auth/jwks</code> through tailscale serve, which always sets the header.</li>
+  <li>The host's address rule itself does not change in this deliverable. That is a separate question, with the Initiative Lead.</li>
+</ul>
+<p><strong>Proof:</strong> the integration test in step 2 runs with <code>clientAddress: trusted-proxy</code>, and asserts that the loopback JWKS without the header answers 400 and with it answers 200. That pins down the reason behind the runbook's choice.</p>
+
+<h3 id="second-mac-proof-of-the-command">second-mac-proof-of-the-command · Prove the command on a second Mac with the production Router untouched</h3>
+<p><strong>This step earns V5</strong>, observed by the 🔬 Verifier on the first Mac (Sunbook), the stand-in for a work computer. It uses a fresh pair with its own name and root. The HTTPS ports are 443 and 8443 if Sunbook's serve config has them free; otherwise any free pair.</p>
+<p>The cases, in order:</p>
+<ol>
+  <li>Record the production Router's PIDs, start times, listeners and folders, and the serve config.</li>
+  <li><code>init</code>, then <code>init</code> again: nothing changes.</li>
+  <li>Fill the secrets from the vault.</li>
+  <li><code>start</code>, then <code>status</code>, then <code>health</code>: all pass.</li>
+  <li><code>start</code> again: nothing changes.</li>
+  <li>Restart central by its label (<code>launchctl kickstart -k</code>); <code>health</code> passes again.</li>
+  <li><code>stop</code>, then <code>stop</code> again: only the pair's labels and mappings are gone.</li>
+  <li>The production Router has the same PIDs, start times, listeners and folders as in case 1.</li>
+  <li><code>health --machine</code> against the second Mac's live staging pair, read-only: all pass.</li>
+</ol>
+<p>The negative cases, each refused before anything changes:</p>
+<ul>
+  <li>a pair whose root is under <code>~/.codex-router</code>;</li>
+  <li>a pair whose central port is held by another process;</li>
+  <li>a pair whose HTTPS port is mapped by someone else.</li>
+</ul>
+
+<h2 id="order">Order and pull request</h2>
+<p>Steps 1 to 5 are one pull request on <code>agentswitchboard/switchboard</code>, branch <code>feat/self-hosted-pair-command</code>, built by one 🐒 Implementer in that order. Step 6 is observed on the pull request's head commit.</p>
+<p>The gate, in order:</p>
+<ol>
+  <li>the Lead's acceptance;</li>
+  <li>an independent 🔎 Reviewer of a different family from the Implementer;</li>
+  <li>the Initiative Lead's merge approval.</li>
+</ol>
+<p>Checks the repository requires:</p>
+<ul>
+  <li><code>vitest</code>, unit and integration projects, for the package;</li>
+  <li><code>tsc --noEmit</code>;</li>
+  <li><code>oxlint</code> and <code>oxfmt --check</code>;</li>
+  <li>the README's own commands.</li>
+</ul>
+
+<h2 id="receipt-del-08">Receipt: built, proven and reviewed (2 Dec)</h2>
+<ex-markdown id="receipt-del-08-table" label="What the acceptance rests on"><script type="text/markdown">
+| | |
+| --- | --- |
+| Candidate | switchboard `64d62af135907e3b4ac9450e3774508f16c100f5`, branch `feat/self-hosted-pair-command`: `d46a7bc37` plus the DEL-08 commits, with main (PRs #37 and #38) merged in. The last commit removes an unused timestamp from the journey script to satisfy main's architecture audit |
+| Checks | Tier 1: unit 49/49. Tier 2: Hegel properties for derivation agreement, serve ownership and the lifecycle model; each goes red when its guard is broken. Tier 3: integration 61/61 with a real central. Tier 5: `verify-auth` script tests 40/40. Workspace gate 12/12 |
+| Tier 5 | `verify-auth` journey "Self-hosted pair, one command" and its script, driven cold on the first Mac: 10 of 10 steps, Router unchanged |
+| Browser UI | Not applicable: DEL-08 adds no browser surface |
+| V5 | passed live on the first Mac: lifecycle, idempotency, restart by label, ordered Ctrl-C shutdown, five refusals, production Router identical, health against the second Mac's pair |
+| Review | independent, clean: 0 blocking. Six should-fix items fixed in round 3 and rechecked clean |
+| Seats | 🐒 Implementer OpenAI Sol (codex `01a236f0`); 🔬 Verifier Gemini Neon (`f7159ffb`); 🔎 Reviewer Gemini Neon, zero history (`e6ac41a4`); 🦁 Lead Claude Opus (`c5abe652`) |
+| Receipts | Lead acceptance, Verifier report and reviews in the design checkout's `tmp/2026-12-02-del08-*`; raw captures in the private operations record |
+| Not covered | an authenticated session through the pair; the owner's own work Mac; a locked keychain; GitHub sign-in |
+</script></ex-markdown>
+
+<h2 id="not-in-scope">Not in this deliverable</h2>
+<ul>
+  <li>Changing the host's trusted-proxy rule.</li>
+  <li>Building codex-router.</li>
+  <li>Creating Turnstile widgets or OAuth clients. The command takes their public values and leaves the secrets for the person to fill in.</li>
+  <li>Any Cloudflare deployment.</li>
+  <li>Changing the running staging pair a02-p1, which stays under its own labels.</li>
+</ul>
+</ex-document>
+</body>
+</html>

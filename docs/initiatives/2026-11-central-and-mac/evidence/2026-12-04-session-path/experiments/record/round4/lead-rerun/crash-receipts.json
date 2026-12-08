@@ -1,0 +1,2757 @@
+{
+  "receipts": [
+    {
+      "kind": "text-open",
+      "cut": "before-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 306,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": "separate D29 bytes"
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "text-open",
+      "cut": "before-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 306,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": "separate D29 bytes"
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "text-open",
+      "cut": "after-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic text-open"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 306,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": "separate D29 bytes"
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic text-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic text-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "text-open",
+      "cut": "after-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic text-open"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 306,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": "separate D29 bytes"
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic text-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic text-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "text-open",
+      "cut": "notice-in-flight",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic text-open"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 306,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": "separate D29 bytes"
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic text-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic text-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "text-open",
+      "cut": "notice-in-flight",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic text-open"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 306,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": "separate D29 bytes"
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic text-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic text-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "item-end",
+      "cut": "before-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 304,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "item-end",
+      "cut": "before-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 304,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "item-end",
+      "cut": "after-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic item-end"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 304,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "item-end",
+      "cut": "after-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic item-end"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 304,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "item-end",
+      "cut": "notice-in-flight",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic item-end"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 304,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "item-end",
+      "cut": "notice-in-flight",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic item-end"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 304,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "tool-result",
+      "cut": "before-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 310,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "tool-result",
+      "cut": "before-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 310,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "tool-result",
+      "cut": "after-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic tool-result"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 310,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic tool-result",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic tool-result",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "tool-result",
+      "cut": "after-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic tool-result"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 310,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic tool-result",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic tool-result",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "tool-result",
+      "cut": "notice-in-flight",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic tool-result"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 310,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic tool-result",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic tool-result",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "tool-result",
+      "cut": "notice-in-flight",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic tool-result"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 310,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic tool-result",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic tool-result",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "permission",
+      "cut": "before-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 308,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "permission",
+      "cut": "before-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 308,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "permission",
+      "cut": "after-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic permission"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 308,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "permission",
+      "cut": "after-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic permission"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 308,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "permission",
+      "cut": "notice-in-flight",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic permission"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 308,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "permission",
+      "cut": "notice-in-flight",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic permission"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 308,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "action-outcome",
+      "cut": "before-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 316,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "action-outcome",
+      "cut": "before-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 316,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "action-outcome",
+      "cut": "after-save",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic action-outcome"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 316,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": true,
+        "bodies": [
+          "synthetic-open",
+          "synthetic action-outcome",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": true,
+        "bodies": [
+          "synthetic-open",
+          "synthetic action-outcome",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "action-outcome",
+      "cut": "after-save",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic action-outcome"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 316,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": true,
+        "bodies": [
+          "synthetic-open",
+          "synthetic action-outcome",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": true,
+        "bodies": [
+          "synthetic-open",
+          "synthetic action-outcome",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "action-outcome",
+      "cut": "notice-in-flight",
+      "reconnect": "kept-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic action-outcome"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 316,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": true,
+        "bodies": [
+          "synthetic-open",
+          "synthetic action-outcome",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": true,
+        "bodies": [
+          "synthetic-open",
+          "synthetic action-outcome",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "action-outcome",
+      "cut": "notice-in-flight",
+      "reconnect": "reopened-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic action-outcome"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 316,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": true,
+        "bodies": [
+          "synthetic-open",
+          "synthetic action-outcome",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": true,
+        "bodies": [
+          "synthetic-open",
+          "synthetic action-outcome",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "item-end",
+      "cut": "notice-in-flight",
+      "reconnect": "deliver-before-detach",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor",
+        "synthetic item-end"
+      ],
+      "reusedNumber": false,
+      "earlyBytes": 304,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 0,
+      "staleReplies": [
+        "stale",
+        "stale"
+      ],
+      "oldCertificateSent": true,
+      "firstNewCertificate": "held",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic item-end",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": false
+    },
+    {
+      "kind": "permission",
+      "cut": "before-save",
+      "reconnect": "unsafe-retain-in-shim",
+      "signal": "SIGKILL",
+      "routerAfterKill": [
+        "synthetic-open",
+        "synthetic-old-anchor"
+      ],
+      "reusedNumber": true,
+      "earlyBytes": 308,
+      "observedBefore": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetach": {
+        "applied": 2,
+        "anchorIndex": 1,
+        "places": [
+          100,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "afterDetachBytes": 308,
+      "staleReplies": [
+        "stale"
+      ],
+      "oldCertificateSent": false,
+      "firstNewCertificate": "applied",
+      "aResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": true,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "synthetic permission",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "bResumed": {
+        "applied": 3,
+        "anchorIndex": 2,
+        "places": [
+          100,
+          200,
+          300
+        ],
+        "permissionReady": false,
+        "outcomeTrusted": false,
+        "bodies": [
+          "synthetic-open",
+          "replacement reused three",
+          "synthetic-old-anchor"
+        ],
+        "draft": null
+      },
+      "expectedNegative": true
+    }
+  ],
+  "nonCrashControls": {
+    "wrongEpochRejected": true,
+    "certificateBeforeGap": true,
+    "heldBudget": 1024,
+    "duplicateDeduplicated": true,
+    "appliedAfterGap": {
+      "applied": 4,
+      "anchorIndex": 2,
+      "places": [
+        100,
+        200,
+        300,
+        400
+      ],
+      "permissionReady": true,
+      "outcomeTrusted": true,
+      "bodies": [
+        "synthetic-open",
+        "synthetic permission",
+        "synthetic-old-anchor",
+        "synthetic action-outcome"
+      ],
+      "draft": null
+    },
+    "oversizedCommittedFallback": true
+  },
+  "liveRollback": {
+    "durableBody": "live rollback replacement",
+    "unfenced": {
+      "applied": 3,
+      "anchorIndex": 2,
+      "places": [
+        100,
+        200,
+        300
+      ],
+      "permissionReady": true,
+      "outcomeTrusted": false,
+      "bodies": [
+        "synthetic-open",
+        "synthetic permission",
+        "synthetic-old-anchor"
+      ],
+      "draft": null
+    },
+    "fenced": {
+      "applied": 3,
+      "anchorIndex": 2,
+      "places": [
+        100,
+        200,
+        300
+      ],
+      "permissionReady": false,
+      "outcomeTrusted": false,
+      "bodies": [
+        "synthetic-open",
+        "live rollback replacement",
+        "synthetic-old-anchor"
+      ],
+      "draft": null
+    }
+  }
+}

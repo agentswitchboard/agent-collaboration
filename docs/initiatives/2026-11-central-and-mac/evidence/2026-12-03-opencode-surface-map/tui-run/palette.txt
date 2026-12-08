@@ -1,0 +1,280 @@
+Commands                                         esc
+
+Search
+
+Suggested
+Switch session                              ctrl+x l
+New session                                 ctrl+x n
+Switch model                                ctrl+x m
+Connect an integration
+Open settings
+
+Prompt
+Queue prompt                            ctrl+x enter
+Skills
+
+Session
+Open editor                                 ctrl+x e
+Manage workspaces
+Ask a side question One-shot answer from the session
+Rename session                                ctrl+r
+Commands                                         esc
+
+Search
+
+Prompt
+Queue prompt                            ctrl+x enter
+Skills
+
+Session
+Open editor                                 ctrl+x e
+Manage workspaces
+Ask a side question One-shot answer from the session
+Rename session                                ctrl+r
+Jump to message                             ctrl+x g
+Fork session
+Compact session                             ctrl+x c
+Undo previous message                       ctrl+x u
+Verbosity: Low
+Copy last assistant message                 ctrl+x y
+Copy session ID                                     
+Commands                                         esc
+
+Search
+
+Fork session
+Compact session                             ctrl+x c
+Undo previous message                       ctrl+x u
+Verbosity: Low
+Copy last assistant message                 ctrl+x y
+Copy session ID
+Copy session transcript
+Export session transcript                   ctrl+x x
+Toggle subagent picker                             ↓
+Hide sidebar                                ctrl+x b
+Switch session                              ctrl+x l
+New session                                 ctrl+x n
+Clear session
+Open session or project                       ctrl+o
+Close tab                                   ctrl+x w
+Reopen closed tab                       ctrl+shift+t
+Commands                                         esc
+
+Search
+
+Close tab                                   ctrl+x w
+Reopen closed tab                       ctrl+shift+t
+
+VCS
+Open diff viewer
+
+System
+Usage statistics
+Plugins
+Open settings
+View status                                 ctrl+x s
+Pair device
+Reload configuration
+View debug info
+Switch theme
+Help                                                
+Commands                                         esc
+
+Search
+
+View status                                 ctrl+x s
+Pair device
+Reload configuration
+View debug info
+Switch theme
+Help
+Open docs
+Exit the app                ctrl+c, ctrl+d, ctrl+x q
+Toggle console
+
+Agent
+Switch model                                ctrl+x m
+Switch agent                                ctrl+x a
+View usage
+MCP servers
+Variant cycle                                 ctrl+t
+Commands                                         esc
+
+Search
+
+Suggested
+Switch session                              ctrl+x l
+New session                                 ctrl+x n
+Switch model                                ctrl+x m
+Connect an integration
+Open settings
+
+Prompt
+Queue prompt                            ctrl+x enter
+Skills
+
+Session
+Open editor                                 ctrl+x e
+Manage workspaces
+Ask a side question One-shot answer from the session
+Rename session                                ctrl+r
+Commands                                         esc
+
+Search
+
+
+Session
+Open editor                                 ctrl+x e
+Manage workspaces
+Ask a side question One-shot answer from the session
+Rename session                                ctrl+r
+Jump to message                             ctrl+x g
+Fork session
+Compact session                             ctrl+x c
+Undo previous message                       ctrl+x u
+Verbosity: Low
+Copy last assistant message                 ctrl+x y
+Copy session ID
+Copy session transcript
+Export session transcript                   ctrl+x x
+Toggle subagent picker                             ↓
+Commands                                         esc
+
+Search
+
+Verbosity: Low
+Copy last assistant message                 ctrl+x y
+Copy session ID
+Copy session transcript
+Export session transcript                   ctrl+x x
+Toggle subagent picker                             ↓
+Hide sidebar                                ctrl+x b
+Switch session                              ctrl+x l
+New session                                 ctrl+x n
+Clear session
+Open session or project                       ctrl+o
+Close tab                                   ctrl+x w
+Reopen closed tab                       ctrl+shift+t
+
+VCS
+Open diff viewer                                    
+Commands                                         esc
+
+Search
+
+VCS
+Open diff viewer
+
+System
+Usage statistics
+Plugins
+Open settings
+View status                                 ctrl+x s
+Pair device
+Reload configuration
+View debug info
+Switch theme
+Help
+Open docs
+Exit the app                ctrl+c, ctrl+d, ctrl+x q
+Toggle console                                      
+Commands                                         esc
+
+Search
+
+View debug info
+Switch theme
+Help
+Open docs
+Exit the app                ctrl+c, ctrl+d, ctrl+x q
+Toggle console
+
+Agent
+Switch model                                ctrl+x m
+Switch agent                                ctrl+x a
+View usage
+MCP servers
+Variant cycle                                 ctrl+t
+
+Integration
+Connect an integration                              
+Commands                                         esc
+
+Search
+
+Suggested
+Switch session                              ctrl+x l
+New session                                 ctrl+x n
+Switch model                                ctrl+x m
+Connect an integration
+Open settings
+
+Prompt
+Queue prompt                            ctrl+x enter
+Skills
+
+Session
+Open editor                                 ctrl+x e
+Manage workspaces
+Ask a side question One-shot answer from the session
+Rename session                                ctrl+r
+Commands                                         esc
+
+Search
+
+Manage workspaces
+Ask a side question One-shot answer from the session
+Rename session                                ctrl+r
+Jump to message                             ctrl+x g
+Fork session
+Compact session                             ctrl+x c
+Undo previous message                       ctrl+x u
+Verbosity: Low
+Copy last assistant message                 ctrl+x y
+Copy session ID
+Copy session transcript
+Export session transcript                   ctrl+x x
+Toggle subagent picker                             ↓
+Hide sidebar                                ctrl+x b
+Switch session                              ctrl+x l
+New session                                 ctrl+x n
+Commands                                         esc
+
+Search
+
+Copy session transcript
+Export session transcript                   ctrl+x x
+Toggle subagent picker                             ↓
+Hide sidebar                                ctrl+x b
+Switch session                              ctrl+x l
+New session                                 ctrl+x n
+Clear session
+Open session or project                       ctrl+o
+Close tab                                   ctrl+x w
+Reopen closed tab                       ctrl+shift+t
+
+VCS
+Open diff viewer
+
+System
+Usage statistics                                    
+Commands                                         esc
+
+Search
+
+System
+Usage statistics
+Plugins
+Open settings
+View status                                 ctrl+x s
+Pair device
+Reload configuration
+View debug info
+Switch theme
+Help
+Open docs
+Exit the app                ctrl+c, ctrl+d, ctrl+x q
+Toggle console
+
+Agent
+Switch model                                ctrl+x m

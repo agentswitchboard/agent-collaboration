@@ -1,0 +1,575 @@
+{
+"runs": [
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-cubic",
+"profile": "phone",
+"cell": "live",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 155,
+"p99": 575
+},
+"historyMs": null,
+"historyReceived": null,
+"queueTotalPeakMs": 1,
+"loadStart": "{ 115.21 100.39 59.73 }",
+"loadEnd": "{ 108.46 100.06 60.79 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-reno",
+"profile": "phone",
+"cell": "live",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 160,
+"p99": 643
+},
+"historyMs": null,
+"historyReceived": null,
+"queueTotalPeakMs": 1,
+"loadStart": "{ 115.21 100.39 59.73 }",
+"loadEnd": "{ 108.46 100.06 60.79 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-bbr",
+"profile": "phone",
+"cell": "live",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 155,
+"p99": 613
+},
+"historyMs": null,
+"historyReceived": null,
+"queueTotalPeakMs": 1,
+"loadStart": "{ 115.21 100.39 59.73 }",
+"loadEnd": "{ 108.46 100.06 60.79 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-cubic",
+"profile": "phone",
+"cell": "live",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 156,
+"p99": 601
+},
+"historyMs": null,
+"historyReceived": null,
+"queueTotalPeakMs": 0,
+"loadStart": "{ 108.46 100.06 60.79 }",
+"loadEnd": "{ 97.98 98.13 61.44 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-reno",
+"profile": "phone",
+"cell": "live",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 158,
+"p99": 612
+},
+"historyMs": null,
+"historyReceived": null,
+"queueTotalPeakMs": 0,
+"loadStart": "{ 108.46 100.06 60.79 }",
+"loadEnd": "{ 97.98 98.13 61.44 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-bbr2",
+"profile": "phone",
+"cell": "live",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 195,
+"p99": 1596
+},
+"historyMs": null,
+"historyReceived": null,
+"queueTotalPeakMs": 0,
+"loadStart": "{ 108.46 100.06 60.79 }",
+"loadEnd": "{ 97.98 98.13 61.44 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-bbr",
+"profile": "phone",
+"cell": "bulk",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 473,
+"p99": 2496
+},
+"historyMs": 12691,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 250,
+"loadStart": "{ 97.98 98.13 61.44 }",
+"loadEnd": "{ 89.98 96.26 62.04 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-cubic",
+"profile": "phone",
+"cell": "bulk",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 214,
+"p99": 736
+},
+"historyMs": 29741,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 217,
+"loadStart": "{ 97.98 98.13 61.44 }",
+"loadEnd": "{ 88.54 95.86 62.10 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-reno",
+"profile": "phone",
+"cell": "bulk",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 256,
+"p99": 831
+},
+"historyMs": 49413,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 217,
+"loadStart": "{ 97.98 98.13 61.44 }",
+"loadEnd": "{ 86.08 94.80 62.50 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-cubic",
+"profile": "phone",
+"cell": "bulk",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 215,
+"p99": 738
+},
+"historyMs": 23269,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 242,
+"loadStart": "{ 89.98 96.26 62.04 }",
+"loadEnd": "{ 85.59 94.56 62.60 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-reno",
+"profile": "phone",
+"cell": "bulk",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 231,
+"p99": 710
+},
+"historyMs": null,
+"historyReceived": 2723884,
+"queueTotalPeakMs": 74,
+"loadStart": "{ 88.54 95.86 62.10 }",
+"loadEnd": "{ 81.02 92.53 62.97 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-bbr2",
+"profile": "phone",
+"cell": "bulk",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 2181,
+"p99": 4430
+},
+"historyMs": 32858,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 236,
+"loadStart": "{ 86.08 94.80 62.50 }",
+"loadEnd": "{ 81.02 92.53 62.97 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-cubic",
+"profile": "phone",
+"cell": "cap",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 222,
+"p99": 627
+},
+"historyMs": 31934,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 173,
+"loadStart": "{ 85.59 94.56 62.60 }",
+"loadEnd": "{ 81.50 92.44 63.11 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-bbr",
+"profile": "phone",
+"cell": "cap",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 171,
+"p99": 521
+},
+"historyMs": 17937,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 16,
+"loadStart": "{ 81.02 92.53 62.97 }",
+"loadEnd": "{ 89.49 93.43 64.31 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-cubic",
+"profile": "phone",
+"cell": "cap",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 205,
+"p99": 527
+},
+"historyMs": 36400,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 83,
+"loadStart": "{ 81.50 92.44 63.11 }",
+"loadEnd": "{ 90.24 93.46 64.67 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-reno",
+"profile": "phone",
+"cell": "cap",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 251,
+"p99": 691
+},
+"historyMs": 49749,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 172,
+"loadStart": "{ 81.02 92.53 62.97 }",
+"loadEnd": "{ 91.82 93.68 65.08 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-bbr2",
+"profile": "phone",
+"cell": "cap",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 215,
+"p99": 879
+},
+"historyMs": 20973,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 12,
+"loadStart": "{ 90.24 93.46 64.67 }",
+"loadEnd": "{ 93.28 93.87 65.81 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-reno",
+"profile": "phone",
+"cell": "cap",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 262,
+"p99": 793
+},
+"historyMs": null,
+"historyReceived": 2478821,
+"queueTotalPeakMs": 45,
+"loadStart": "{ 89.49 93.43 64.31 }",
+"loadEnd": "{ 95.74 94.37 66.48 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-cubic",
+"profile": "phone",
+"cell": "rank",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 201,
+"p99": 682
+},
+"historyMs": 30030,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 217,
+"loadStart": "{ 91.82 93.68 65.08 }",
+"loadEnd": "{ 95.74 94.37 66.48 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-bbr",
+"profile": "phone",
+"cell": "rank",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 459,
+"p99": 2543
+},
+"historyMs": 12732,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 250,
+"loadStart": "{ 95.74 94.37 66.48 }",
+"loadEnd": "{ 92.15 93.70 67.04 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-cubic",
+"profile": "phone",
+"cell": "rank",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 196,
+"p99": 713
+},
+"historyMs": 23246,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 241,
+"loadStart": "{ 95.74 94.37 66.48 }",
+"loadEnd": "{ 91.98 93.64 67.18 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-reno",
+"profile": "phone",
+"cell": "rank",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 231,
+"p99": 854
+},
+"historyMs": 49487,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 216,
+"loadStart": "{ 93.28 93.87 65.81 }",
+"loadEnd": "{ 89.55 93.07 67.29 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-bbr2",
+"profile": "phone",
+"cell": "rank",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 2048,
+"p99": 4842
+},
+"historyMs": 27811,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 250,
+"loadStart": "{ 91.98 93.64 67.18 }",
+"loadEnd": "{ 82.23 91.18 67.21 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-cubic",
+"profile": "phone",
+"cell": "outage",
+"seed": 4104,
+"live": {
+"n": 800,
+"missing": 0,
+"p50": 272,
+"p99": 1994
+},
+"historyMs": 38902,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 213,
+"loadStart": "{ 89.55 93.07 67.29 }",
+"loadEnd": "{ 77.46 89.46 67.15 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-reno",
+"profile": "phone",
+"cell": "rank",
+"seed": 4104,
+"live": {
+"n": 1000,
+"missing": 0,
+"p50": 219,
+"p99": 847
+},
+"historyMs": null,
+"historyReceived": 2713673,
+"queueTotalPeakMs": 216,
+"loadStart": "{ 92.15 93.70 67.04 }",
+"loadEnd": "{ 77.46 89.46 67.15 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-bbr",
+"profile": "phone",
+"cell": "outage",
+"seed": 4104,
+"live": {
+"n": 800,
+"missing": 0,
+"p50": 1373,
+"p99": 11525
+},
+"historyMs": 22618,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 250,
+"loadStart": "{ 77.46 89.46 67.15 }",
+"loadEnd": "{ 72.86 87.22 67.10 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quinn-reno",
+"profile": "phone",
+"cell": "outage",
+"seed": 4104,
+"live": {
+"n": 800,
+"missing": 0,
+"p50": 286,
+"p99": 2410
+},
+"historyMs": null,
+"historyReceived": 2402119,
+"queueTotalPeakMs": 217,
+"loadStart": "{ 82.23 91.18 67.21 }",
+"loadEnd": "{ 74.55 87.33 67.26 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-cubic",
+"profile": "phone",
+"cell": "outage",
+"seed": 4104,
+"live": {
+"n": 800,
+"missing": 0,
+"p50": 225,
+"p99": 3245
+},
+"historyMs": 35965,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 247,
+"loadStart": "{ 77.46 89.46 67.15 }",
+"loadEnd": "{ 74.03 87.01 67.27 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-bbr2",
+"profile": "phone",
+"cell": "outage",
+"seed": 4104,
+"live": {
+"n": 800,
+"missing": 0,
+"p50": 2014,
+"p99": 4790
+},
+"historyMs": 34898,
+"historyReceived": 3000000,
+"queueTotalPeakMs": 248,
+"loadStart": "{ 74.55 87.33 67.26 }",
+"loadEnd": "{ 72.82 85.53 67.41 }",
+"quicheDrive": "send-hint"
+},
+{
+"series": "matrix-1-phone-controls",
+"controller": "quiche-reno",
+"profile": "phone",
+"cell": "outage",
+"seed": 4104,
+"live": {
+"n": 800,
+"missing": 0,
+"p50": 291,
+"p99": 2132
+},
+"historyMs": null,
+"historyReceived": 2348594,
+"queueTotalPeakMs": 78,
+"loadStart": "{ 72.86 87.22 67.10 }",
+"loadEnd": "{ 69.66 84.21 67.26 }",
+"quicheDrive": "send-hint"
+}
+],
+"failures": []
+}

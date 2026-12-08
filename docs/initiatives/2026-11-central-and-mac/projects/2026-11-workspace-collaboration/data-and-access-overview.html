@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Org &amp; Workspace Data &amp; Access — Complete Model (D6 + D7)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="overview.html">Workspace Collaboration Overview</a> &middot; <a href="data-and-access-spec.html">Complete Technical Spec, DDL &amp; Verification</a> &middot; <a href="../../decisions-2026-12-05-owner-review.html#D6-answer">Rulings D6 &amp; D7</a></p>
+
+    <h1>Organization &amp; Workspace Data &amp; Access Model</h1>
+    <p><ex-badge tone="planned">Revised After Sol Review Round 1 (F1&ndash;F9) &middot; DEL-04 Coding Held Until Reviewed &amp; D8&ndash;D10 Settled</ex-badge> <ex-badge tone="done">Grounded in D6, D7, D92, D116</ex-badge></p>
+    <p><strong>Plain-English Summary:</strong> Per your December 5 rulings (<a href="../../decisions-2026-12-05-owner-review.html#D6-answer"><code>D6</code></a> &amp; <a href="../../decisions-2026-12-05-owner-review.html#D7-answer"><code>D7</code></a>), we paused piecemeal <code>DEL-04</code> coding to design the <strong>complete</strong> data visibility and access control model across Sign-in, Central, and the Mac Host in one coherent picture. Two core principles govern everything below: (1) <strong>Workspace membership is the primary privacy &amp; trust boundary</strong> (unjoined admins never see private content), and (2) <strong>once admitted to a workspace, every member is an active actor who influences the system and its agents</strong> &mdash; not a passive read-only viewer.</p>
+
+    <ex-callout title="The Two Trust Layers (Sign-in + Central + Mac Host)" tone="note" icon="shield-check" data-width="canvas">
+      <ul>
+        <li><strong>Organization Role (owned by Sign-in):</strong> <strong>Org Owner</strong> (full org admin, workspace discovery &amp; audited <code>JoinWorkspaceAsOwner</code>), <strong>Org Manager</strong> (workspace discovery, org-level metadata/lifecycle settings &amp; durable Ask-to-Join without reading private content), or <strong>Org Member</strong> (invite-only isolation: unjoined workspaces and unjoined machines are hidden).</li>
+        <li><strong>Workspace Role (owned by Central):</strong> <strong>Workspace Manager</strong> (administers members, Ask-to-Join approvals, bots, bilateral collaborations, and workspace boundaries) or <strong>Workspace Member</strong> (active peer actor: creates sessions on workspace-allowed machines attributed to themselves &mdash; never faking the Mac Owner &mdash; answers workspace approvals, and reads workspace bots/collaborations; future Person session-steering and board RPCs inherit this identical gate).</li>
+        <li><strong>Immediate Revocation (<code>D92</code>):</strong> Removing or leaving a workspace cuts off access instantly across Central turns, in-flight <code>CreateSession</code> grants, retained approval/write replays, and future streams &mdash; even for sessions you created.</li>
+      </ul>
+    </ex-callout>
+
+    <h2 id="picture">1. How Roles, Discovery, Ask-to-Join &amp; Active Agent Access Fit Together</h2>
+    <ex-mermaid id="org-workspace-access-map" data-width="canvas" label="Complete two-layer data &amp; access architecture across Organization roles (Sign-in), Workspace roles (Central), and Mac Host attribution"><script type="text/plain">
+flowchart LR
+  subgraph org["Layer 1 · Organization Role (Sign-in)"]
+    owner["Org Owner\n• Sees all workspace metadata\n• Audited JoinWorkspaceAsOwner (2FA)\n• Org audit, machines &amp; parked calls"]
+    orgmgr["Org Manager\n• Sees all workspace metadata\n• Edits org-level settings (pending D9)\n• Submits Ask-to-Join request\n• ZERO private workspace content"]
+    orgmem["Org Member\n• Sees ONLY joined workspaces\n• Sees ONLY machines allowed in\n  joined workspaces\n• Invite-only isolation"]
+  end
+
+  subgraph gate["Workspace Admission Gate (Central)"]
+    joinreq["Ask-to-Join Request\n(workspace_join_requests)\nPending -&gt; Approved | Declined |\nWithdrawn | Expired | Superseded"]
+    invite["Direct Invite / Creator\n(workspace_members)\nMonotonic generation (D92)"]
+  end
+
+  subgraph ws["Layer 2 · Inside One Workspace (Central · D7 Active Actors)"]
+    wsmgr["Workspace Manager (Admin + Actor)\n• Approve/decline Ask-to-Join (2FA)\n• Add/update/remove members (2FA)\n• Manage Bots &amp; Bilateral Collabs\n• Plus all Active Actor rights"]
+    wsmem["Workspace Member (Active Actor · D7)\n• Create sessions on allowed Macs/VMs\n  (attributed to Person, NOT Mac Owner)\n• Answer workspace approvals (no 2FA)\n• Read workspace Bots &amp; Collabs\n• Future: steer sessions &amp; boards\n• Leave voluntarily (no 2FA)"]
+    host["Mac / VM Host (Allowed Machines)\n• Verifies CentralCreateGrant\n• Records Person creator\n• Routes approvals to Central People"]
+  end
+
+  owner -->|"Audited self-join\n(fresh 2FA)"| wsmgr
+  orgmgr -->|"Cannot read content;\nasks to join"| joinreq
+  joinreq -->|"Workspace Manager\napproves (exact role)"| wsmem
+  joinreq -->|"Or approves\nManager request"| wsmgr
+  orgmem -->|"Invited by\nWorkspace Manager"| invite
+  invite --> wsmem
+  invite --> wsmgr
+  wsmgr --> host
+  wsmem -->|"Active actor\ninfluence (D7)"| host
+
+  class owner,wsmgr slot3
+  class orgmgr,joinreq slot1
+  class orgmem slot5
+  class wsmem,invite,host slot6
+    </script></ex-mermaid>
+
+    <h2 id="matrix">2. Complete Data &amp; Action Matrix (Every Role &times; Every Surface)</h2>
+    <p>Cells marked <em>[Pending D8/D9/D10]</em> stay strictly fail-closed until you settle those three choices below. Notice the clear line between <strong>surfaces live on <code>main @ 293bba907</code> (enforced directly in <code>DEL-04</code>)</strong> and <strong>future Person surfaces</strong> that inherit this exact contract when built.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Surface / Data</th>
+            <th scope="col">Unjoined Org Owner</th>
+            <th scope="col">Unjoined Org Manager</th>
+            <th scope="col">Unjoined Org Member</th>
+            <th scope="col">Joined Workspace Member (any org role)</th>
+            <th scope="col">Joined Workspace Manager (any org role)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Discover workspace metadata</strong><br><small><code>ListOrganizationWorkspaces</code> (badged) &amp; <code>LookupOrganizationWorkspace</code> (plain metadata)</small></td>
+            <td><strong>Yes</strong> (all org workspaces; list badge <code>notMember</code>)</td>
+            <td><strong>Yes</strong> (all org workspaces; list badge <code>notMember</code> / <code>joinPending</code>; zero private content)</td>
+            <td><strong>Hidden</strong> (omitted from list; lookup returns <code>Absent</code>)</td>
+            <td><strong>Yes</strong> (joined workspaces; list badge <code>activeMember</code>)</td>
+            <td><strong>Yes</strong> (joined workspaces; list badge <code>activeManager</code>)</td>
+          </tr>
+          <tr>
+            <td><strong>Create a new workspace</strong><br><small>(<code>D116</code>: Owner &amp; Org Manager only)</small></td>
+            <td><strong>Yes</strong> (2FA; auto-Manager)</td>
+            <td><strong>Yes</strong> (2FA; auto-Manager)</td>
+            <td><strong>No</strong> (<code>NotPermitted</code>)</td>
+            <td>Only if org role is Owner or Manager</td>
+            <td>Only if org role is Owner or Manager</td>
+          </tr>
+          <tr>
+            <td><strong>Enter an unjoined workspace</strong></td>
+            <td><strong>Audited Self-Join</strong> (2FA &rarr; Manager)</td>
+            <td><strong>Ask-to-Join Request</strong> (awaits Workspace Manager approval)</td>
+            <td><strong>No</strong> (invite-only; refused <code>NotPermitted</code> before existence lookup)</td>
+            <td>Already joined</td>
+            <td>Already joined</td>
+          </tr>
+          <tr>
+            <td><strong>Edit org-level workspace settings</strong><br><small><code>UpdateOrgWorkspaceSettings</code> &mdash; <em>[Pending D9]</em></small></td>
+            <td><strong>Yes</strong> (2FA; directory name/description &amp; archive lifecycle)</td>
+            <td><strong>Yes</strong> (2FA; metadata &amp; lifecycle only per <code>D9</code> Option A; zero private content)</td>
+            <td><strong>No</strong> (<code>NotPermitted</code>)</td>
+            <td>Only if also Org Owner or Org Manager</td>
+            <td>Only if also Org Owner or Org Manager (prevents non-discoverers probing org-wide name uniqueness)</td>
+          </tr>
+          <tr>
+            <td><strong>Create workspace agent sessions (<code>D7</code>, live RPC)</strong><br><small><code>CreateSession</code> on workspace-allowed Macs/VMs</small></td>
+            <td><strong>No</strong> (must self-join first)</td>
+            <td><strong>No</strong> (must be approved to join first)</td>
+            <td><strong>No</strong> (<code>NotPermitted</code>)</td>
+            <td><strong>Yes</strong> (attributed to durable Person creator, never Mac Owner; approvals route to Central People)</td>
+            <td><strong>Yes</strong> (same Person attribution)</td>
+          </tr>
+          <tr>
+            <td><strong>Answer workspace approvals (live RPC)</strong><br><small>Provider tool permissions &amp; questions</small></td>
+            <td><strong>Hidden / No</strong> (must self-join first)</td>
+            <td><strong>Hidden / No</strong> (must join first)</td>
+            <td><strong>Hidden / No</strong> (even on replay)</td>
+            <td><strong>Yes</strong> (no 2FA on ordinary decisions)</td>
+            <td><strong>Yes</strong> (no 2FA on ordinary decisions)</td>
+          </tr>
+          <tr>
+            <td><strong>Read Workspace Bots, bot approvals &amp; collaborations (live RPCs)</strong></td>
+            <td><strong>Hidden / No</strong> (must self-join first)</td>
+            <td><strong>Hidden / No</strong> (must join first)</td>
+            <td><strong>Hidden / No</strong></td>
+            <td><strong>Yes</strong> (read bots, bot approvals, active collabs &amp; invited threads)</td>
+            <td><strong>Yes</strong> (+ mutate Bots &amp; Bilateral Collabs with 2FA)</td>
+          </tr>
+          <tr>
+            <td><strong>Future Person surfaces (not yet built; inherit same gate)</strong><br><small>Session read/prompt/steer, Person board read/post, Person bot replies, <code>RemoveSession</code></small></td>
+            <td><strong>No</strong> (must self-join first)</td>
+            <td><strong>No</strong> (must join first)</td>
+            <td><strong>No</strong></td>
+            <td><strong>Yes</strong> for session read/prompt/steer &amp; workspace boards (<code>D7</code>); <code>RemoveSession</code> <em>[Pending D10]</em></td>
+            <td><strong>Yes</strong> (+ <code>RemoveSession</code> <em>[Pending D10]</em>)</td>
+          </tr>
+          <tr>
+            <td><strong>Manage workspace members &amp; Ask-to-Join requests</strong></td>
+            <td><strong>No</strong> (must self-join first)</td>
+            <td><strong>No</strong> (can only list/withdraw own Ask-to-Join)</td>
+            <td><strong>No</strong></td>
+            <td><strong>No</strong> (can list roster &amp; leave voluntarily without 2FA)</td>
+            <td><strong>Yes</strong> (2FA: add/role/remove members; list/approve/decline Ask-to-Join; blocks 0 active Managers)</td>
+          </tr>
+          <tr>
+            <td><strong>Machine list &amp; workspace allowances</strong><br><small><code>ListOrganizationMachines</code> &amp; <code>SetMachineWorkspaceAllowance</code></small></td>
+            <td>Sees all org machines &amp; allowances; allow/withdraw <em>[Pending D8]</em></td>
+            <td>Sees all org machines &amp; allowances; allow/withdraw <em>[Pending D8]</em></td>
+            <td>Sees ONLY machines allowed in joined workspaces (both machines &amp; allowances filtered before pagination/budget)</td>
+            <td>Org Members see joined-workspace machines only &amp; cannot mutate; Org Owners/Managers retain org-wide machine visibility &amp; <code>D8</code> withdrawal orthogonally</td>
+            <td>Allows machines per <em>[Pending D8]</em> (Option A requires org <code>AllowMachine</code> too); Org Owners/Managers retain org-wide visibility &amp; withdrawal orthogonally</td>
+          </tr>
+          <tr>
+            <td><strong>Org audit, machine revocation, parked <code>UnprovenCall</code> &amp; deferred reattach</strong></td>
+            <td><strong>Yes</strong> (Org Owner only; <code>RecordOwnerDecision</code> &amp; deferred <code>AuthorizeSessionReattachment</code> require joining workspace first)</td>
+            <td><strong>No</strong> (<code>ReadOrganizationAudit</code>, parked <code>UnprovenCall</code>, and Owner-only paths stay Owner-only)</td>
+            <td><strong>No</strong></td>
+            <td>Only if also Org Owner</td>
+            <td>Only if also Org Owner</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="open-choices">3. Three Owner Decisions Needed Before Resuming <code>DEL-04</code> Coding</h2>
+    <p>These three boundary lines are genuine one-way security &amp; access choices that need your pick before we reconcile the canonical <code>DEL-04</code> records and lift the <code>D6</code> coding hold (note: default Ask-to-Join TTL 14 days, 500-char note bound, and allowing Managers to approve a requested role are proposed operational defaults documented in the spec):</p>
+
+    <ex-compare id="wc-open-choices" label="Three open Org &amp; Workspace Data &amp; Access choices (D8, D9, D10)" data-width="canvas">
+      <section id="wc-d8" label="D8 · Machine Allowances (Hardware Trust)" icon="hard-drives">
+        <section data-compare-row="question"><p><strong>Question</strong></p><p>Suppose an Org Member is promoted to Workspace Manager of a workspace. Should they be able to attach ANY company Mac/VM to that workspace (allowing workspace members to spawn sessions on it under <code>D7</code>), or does attaching hardware require org-level machine trust?</p></section>
+        <section data-compare-row="recommended"><p><strong>Option A (Recommended)</strong></p><p><strong>Org-level hardware trust + emergency kill-switch:</strong> Adding a machine to a workspace requires BOTH org <code>AllowMachine</code> (Org Owner / Org Manager) AND active Workspace Manager; Org Owner / Org Manager can also <strong>withdraw</strong> a machine from any workspace as an emergency kill-switch without joining.</p></section>
+        <section data-compare-row="alternative"><p><strong>Option B (Workspace-local)</strong></p><p><strong>Any Workspace Manager can attach/detach any org machine:</strong> Simpler for small teams, but lets a Workspace Manager of a scratch workspace grant members remote session execution on another person&rsquo;s Mac.</p></section>
+        <section data-compare-row="tradeoff"><p><strong>Tradeoff</strong></p><p>Option A keeps physical machine execution boundaries safe across multi-person orgs; Option B trades hardware isolation for less Org Manager involvement.</p></section>
+      </section>
+      <section id="wc-d9" label="D9 · Unjoined Org Manager Settings Scope" icon="gear">
+        <section data-compare-row="question"><p><strong>Question</strong></p><p>Which workspace settings may an unjoined Org Manager change without becoming a member of that workspace?</p></section>
+        <section data-compare-row="recommended"><p><strong>Option A (Recommended)</strong></p><p><strong>Directory &amp; Lifecycle Metadata Only:</strong> Rename workspace, edit description, archive/unarchive workspace (terminating pending Ask-to-Join requests cleanly), and submit Ask-to-Join &mdash; NEVER read private content or alter member roster/bots/collaborations without joining (org machine withdrawal stays independent under <code>D8</code>).</p></section>
+        <section data-compare-row="alternative"><p><strong>Option B (Broader Admin)</strong></p><p><strong>Metadata + Roster &amp; Bots without joining:</strong> Lets unjoined Org Managers manage members and bots directly, explicitly relaxing the zero-unjoined-access privacy rule in <code>DA-R2</code>.</p></section>
+        <section data-compare-row="tradeoff"><p><strong>Tradeoff</strong></p><p>Option A preserves clean privacy &amp; audit separation between org-level operations and private workspace membership.</p></section>
+      </section>
+      <section id="wc-d10" label="D10 · Session Hard-Removal Inside a Workspace (D7)" icon="users">
+        <section data-compare-row="question"><p><strong>Question</strong></p><p>Under <code>D7</code>, every active Workspace Member can start, approve, and (as future RPCs ship) steer workspace agents. Who should be allowed to hard-remove/terminate another member&rsquo;s live session (<code>RemoveSession</code>)?</p></section>
+        <section data-compare-row="recommended"><p><strong>Option A (Recommended)</strong></p><p><strong>Session&rsquo;s durable Person creator OR active joined Workspace Manager:</strong> Every member collaborates freely on workspace agents, while destructive teardown stays scoped to the session&rsquo;s own creator or a joined Workspace Manager (legacy <code>Operator</code>-created rows require an active Workspace Manager; zero unjoined admin override).</p></section>
+        <section data-compare-row="alternative"><p><strong>Option B (Full Peer Destruction)</strong></p><p><strong>Any active Workspace Member can hard-remove any live workspace session:</strong> Maximum peer symmetry, with higher risk of accidental termination of a teammate&rsquo;s active run.</p></section>
+        <section data-compare-row="tradeoff"><p><strong>Tradeoff</strong></p><p>Option A fulfills <code>D7</code> full active-actor influence while preventing accidental cross-member teardown and keeping unjoined privacy airtight.</p></section>
+      </section>
+    </ex-compare>
+
+    <p><a href="data-and-access-spec.html"><strong>Read the Complete Technical Spec, SQL DDL, Wire Contracts &amp; Dual-Host Verification Plan &rarr;</strong></a></p>
+  </ex-document>
+</body>
+</html>

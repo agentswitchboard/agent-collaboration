@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The link between gateway and daemon, with commands designed in</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>The link between gateway and daemon, with commands designed in</h1>
+<p><a href="../2026-11-session-stream/m3-whole.html#part-2">Part ② of M3, whole</a></p>
+
+<ex-callout title="Provisional design, 6 December" tone="risk">
+  <p>Converging; not ready to build from. Your decisions of 6 December are in. M4's scope waits on D22 to D27 (which TUI commands join M4); building also waits on D46 (a stop when the disk cannot write), your yes on five homes, the compiled app with real agents on two Macs, and Central pieces not designed yet. Reviewed independently throughout 6 December; each pass and its verdict are in the work log.</p>
+</ex-callout>
+<p>Written on 6 December 2026. Each section says what is required, what is proposed, and what remains to be proven. How the design got here is in the last section.</p>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>One tokio-quiche connection carries live text down, pages of history on request, and commands up. Order and limits come from the transport's own tools, with no credits, and five small state machines decide what happens. All of it is proposed: none of it is yet shown in a model or on real sockets.</p>
+</ex-callout>
+
+<h2 id="asked">What you asked for</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Requirement</th><th>Your words</th></tr></thead>
+<tbody>
+<tr><td>tokio-quiche is settled, with BBR v2 (the link's congestion control); no fork, public interfaces only.</td><td>"Let's settle on that and then move forward." (6 Dec) "Yes, no fork." (5 Dec)</td></tr>
+<tr><td>No credits; a mix of pushed live text and pulled pages.</td><td>"So no credits." "A mix is what we want, I think." (6 Dec)</td></tr>
+<tr><td>State machines, testable with Hegel (a generated-case test tool).</td><td>"But well designed, and a state machine, testable with Hegel and Hegel state machines." (6 Dec)</td></tr>
+<tr><td>Driving shapes the transport now.</td><td>"Without driving I don't see hardening works. It impacts transport; it's a huge point of change in the transport requirements." (6 Dec)</td></tr>
+<tr><td>Reliable, ordered, and responsive when you switch.</td><td>"reliability, ordering, switching from the TUI and being responsive" (6 Dec)</td></tr>
+<tr><td>More than sessions will use it.</td><td>"Daemon and gateway will have multiple applications; one of them is sessions." (4 Dec)</td></tr>
+<tr><td>It feels local.</td><td>The test is on the M3 page: <a href="../2026-11-session-stream/m3-whole.html#fast">what "feels local" means as a test</a>.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="streams">What travels on the connection</h2>
+<p><strong>You asked:</strong> "Daemon and gateway will have multiple applications; one of them is sessions." (4 Dec)</p>
+<ex-mermaid id="p2-streams" label="One tokio-quiche connection, four kinds of stream" data-width="canvas"><script type="text/plain">
+flowchart TB
+  daemonEnd["Daemon<br/>the session's Mac"]
+  subgraph oneConnection["One connection"]
+    direction TB
+    controlStream["Control<br/>one per connection<br/>hello · a switch · endings"]
+    followStream["Live follow<br/>one per followed session<br/>pushed down"]
+    pageStream["Page<br/>one per request<br/>pulled down"]
+    commandStream["Command<br/>one per command<br/>goes up"]
+  end
+  gatewayEnd["Gateway · your Mac<br/>opens the streams<br/>keeps a copy of open sessions"]
+  daemonEnd --- controlStream --- gatewayEnd
+  daemonEnd --- followStream --- gatewayEnd
+  daemonEnd --- pageStream --- gatewayEnd
+  daemonEnd --- commandStream --- gatewayEnd
+  class daemonEnd slot3
+  class controlStream slot1
+  class followStream slot2
+  class pageStream slot4
+  class commandStream slot6
+  class gatewayEnd slot5
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Stream</th><th>How many</th><th>Which way the data goes</th><th>When it is built</th></tr></thead>
+<tbody>
+<tr><td>Control</td><td>One, opened first</td><td>Hello and a switch go up; endings come back</td><td>M3</td></tr>
+<tr><td>Live follow</td><td>One per session being followed</td><td>Pushed down to your Mac</td><td>M3</td></tr>
+<tr><td>Page</td><td>One per request</td><td>Asked for up; the page comes down</td><td>M3</td></tr>
+<tr><td>Command</td><td>One per command</td><td>The command goes up; its outcome comes down</td><td>Built in Driving; designed now</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Proposed.</strong> The gateway opens the streams, and each carries a tag naming its application; sessions is the first. Listing sessions is not on this link: Central lists them, over your signed-in connection.</p>
+<details>
+  <summary>The exact numbers and settings</summary>
+  <ul>
+    <li>The first message on the control stream carries the wire version and the connection number.</li>
+    <li>quiche hands out 32 stream numbers at the start. Gemini proposes keeping 1 for control, 2 for follows, 4 for commands and 9 for pages, with 16 spare; the share for follows (2) matches the script run below, to be checked again in the compiled app.</li>
+    <li>Rank 1 streams get quiche's most urgent setting (urgency 0). The settings for ranks 2 and 3 are not yet chosen.</li>
+  </ul>
+</details>
+<p><strong>Proposed (the Lead's choice).</strong> Search and inspect (<a href="../2026-11-session-stream/m3-part-1-sessions-and-storage.html#reads">part ①</a>) are finite calls like a page: each goes on its own stream of the page kind, counted in the same limits as pages. A newer search cancels the older one.</p>
+
+<h3 id="copy">The copy on your Mac</h3>
+<p>The gateway keeps a bounded copy of the sessions open on your screen: the pages it has checked and the live text so far. It comes only from the Router, nothing else writes it, and it is thrown away when the app closes. The shim answers the screen from it.</p>
+
+<h3 id="pages-and-messages">Pages and whole messages</h3>
+<p>The Router and the link page in items, bounded in bytes. The screen needs whole messages. The shim asks the gateway for item pages until the messages it will hand over are complete, and only then answers the screen; one very large message can take more than one item page.</p>
+<p>Live follows and whole messages are both bounded: the number of follows, the bytes kept in the copy, and how large one assembled message may get; what happens past the bound is still to set.</p>
+
+<h3 id="cancel">Cancelling</h3>
+<p>Cancelling a read stops its stream: your Mac frees the read's room, and the daemon cancels the Router read behind it. A lost link does not cancel a read; the read is tried again on the next connection. A command the session's Mac has already taken cannot be called back by stopping its stream.</p>
+
+<h2 id="order">Who goes first</h2>
+<p><strong>You asked:</strong> "reliability, ordering, switching from the TUI and being responsive" (6 Dec)</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Rank</th><th>What it carries</th><th>Its turn (proposed)</th></tr></thead>
+<tbody>
+<tr><td><strong>1</strong> · Control and urgent commands</td><td>Hello, a switch, endings, and urgent commands such as an interrupt</td><td>First, whenever it can be sent</td></tr>
+<tr><td><strong>2</strong> · The session on your screen</td><td>Its live text, its page, and a prompt you send</td><td>Live text and the page take turns: after four turns of live text, a waiting page gets the next turn it can use (a starting value; what is measured is whether the page on screen and live text both keep moving, not a packet ratio)</td></tr>
+<tr><td><strong>3</strong> · Everything else</td><td>Other sessions' live text and pages</td><td>When ranks 1 and 2 have nothing ready, taking turns</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every request also says which session is on the screen now, with a number that only goes up, and the daemon takes the newest. So a switch takes effect from whichever message arrives first, even a background request for another tab.</p>
+<details>
+  <summary>Read in the source: what the turns do and do not promise</summary>
+  <ul>
+    <li>"Four to one" counts turns the daemon offers, not bytes, packets or what is painted. When the network allows only 8 KiB at a moment, a page's turn moves at most 8 KiB.</li>
+    <li>A rank that is blocked is skipped, not waited on. How much urgent work may go in one turn, and how much progress the background gets while the screen's session is always busy, are still to be set.</li>
+    <li>The reserve below is meant to be counted against how much the receiving Mac will accept, not the network's moment-to-moment speed. quiche does not show that first number through a public call; the design does not need to read that number: the reserve follows from the limits (how many streams, 64 KiB each, abandoned ones closed for reading at once). Shown as counts in a link run; no time bound yet.</li>
+  </ul>
+</details>
+
+<h2 id="commands">Commands on the link</h2>
+<p><strong>You asked:</strong> "Without driving I don't see hardening works. It impacts transport." (6 Dec)</p>
+<ex-mermaid id="p2-command-path" label="A prompt sent, and a prompt sent just before the link drops"><script type="text/plain">
+sequenceDiagram
+  participant Y as You
+  participant G as Gateway
+  participant D as Daemon
+  participant R as Router
+  Y->>G: send prompt (request id)
+  G->>D: command, on its own stream
+  D->>R: command
+  R->>R: record it, then give it to the agent
+  R-->>D: outcome
+  D-->>G: outcome
+  G-->>Y: outcome shown
+  Note over Y,R: Second path: the link drops after sending
+  Y->>G: send prompt (request id)
+  G->>D: command
+  Note over G,D: link drops, no outcome arrives
+  Note over G: never sends it again on its own
+  G->>D: on return, ask what happened
+  D->>R: look up its record
+  R-->>D: on record, not admitted,<br/>or cannot tell yet
+  D-->>G: outcome
+  G-->>Y: told which outcome
+</script></ex-mermaid>
+<p><strong>Proposed.</strong> A command takes effect at most once, and you are told its outcome, including "unknown".</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Outcome</th><th>In plain words</th></tr></thead>
+<tbody>
+<tr><td>Accepted and waiting</td><td>The session's Mac has it and it has not started yet. This is not the end: the gateway keeps following it.</td></tr>
+<tr><td>Placed, not yet known to have run</td><td>The Router placed it in the history; the agent's first output is not saved yet.</td></tr>
+<tr><td>Done</td><td>It ran, and you are told the turn it started.</td></tr>
+<tr><td>Refused</td><td>It was not taken, and you are told why.</td></tr>
+<tr><td>Failed</td><td>It was taken and did not succeed, and you are told why.</td></tr>
+<tr><td>May have happened</td><td>The Router handed the request on and stopped before saving its result.</td></tr>
+<tr><td>Not admitted</td><td>The Router read its log to the end, found no receipt of any kind, retired anything still on the way and wrote that down, so the request can never be admitted later. Sending again is a new request you make.</td></tr>
+<tr><td>Cannot tell yet</td><td>The log cannot be read or recording is behind; nothing is concluded. Ask again.</td></tr>
+<tr><td>Unreachable</td><td>No answer; the screen shows unknown.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Asked what happened, the Router gives one of four answers: on record (admitted, shown as sent or queued, or refused with the reason), not admitted, cannot tell yet, or unreachable.</p>
+<p>What a command carries:</p>
+<ul>
+  <li>its own id, made by the shim when the call arrives;</li>
+  <li>the session it is for: which Mac, which session, and which history of it (the same address form is proposed here);</li>
+  <li>who sent it, and a fingerprint of its content;</li>
+  <li>exactly what it is aimed at: a new turn, or this named turn (or, for Enter, whatever the session is doing when it arrives: send now, your D20);</li>
+  <li>its place in the order of this session's commands;</li>
+  <li>when it stops being valid.</li>
+</ul>
+<p>An answer to an approval does not use this link; it goes to Central as you (your decision of 23 November). Central handles sign-in, which sessions you may read, which Mac has each, and approvals; session text never passes through it.</p>
+<ex-callout title="Where commands are designed" tone="note">
+  <p>Commands are designed on the <a href="../2026-11-session-stream/m4-driving.html">M4 page</a>; this page owns the wire shape.</p>
+</ex-callout>
+
+<h2 id="machines">Five state machines</h2>
+<p><strong>You asked:</strong> "But well designed, and a state machine, testable with Hegel and Hegel state machines." (6 Dec)</p>
+<p>M3 builds four machines and fully specifies the fifth (commands); the fifth is built in M4. M3 proves that no command is accepted.</p>
+
+<h3 id="connection-machine">Connection machine (gateway)</h3>
+<ex-mermaid id="p2-connection-machine" label="Connection machine"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Down" as DownAgain
+  [*] --> Down
+  Down --> Connecting: destination known
+  Connecting --> Connected: authenticated
+  Connecting --> DownAgain: refused or timed out
+  Connected --> Lost: closed, idle or stuck
+  Lost --> DownAgain: old one closed
+  DownAgain --> Connecting: next number
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>State</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td>Down</td><td>Nothing. Drawn twice so the picture reads top to bottom; it is one state.</td></tr>
+<tr><td>Connecting</td><td>One connection being dialled</td></tr>
+<tr><td>Connected</td><td>The current connection's number; only data naming that number is let through</td></tr>
+<tr><td>Lost</td><td>The old connection while it closes; nothing from it is let through</td></tr>
+</tbody>
+</table>
+</div>
+<p>"Stuck" means six abandoned page streams still not gone after the release time, or a follow that gets no first frame.</p>
+
+<h3 id="ticket">Who may read and drive: the ticket</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Who</th><th>What it does with the ticket</th></tr></thead>
+<tbody>
+<tr><td>Central</td><td>Signs a short-lived ticket for you on that Mac, listing the workspaces you may read or drive there.</td></tr>
+<tr><td>The gateway</td><td>Only carries it; it is not trusted.</td></tr>
+<tr><td>The daemon and the Router</td><td>Check it locally, with no call to Central per read.</td></tr>
+<tr><td>A revocation</td><td>Pushed by Central; it ends that person's follows.</td></tr>
+</tbody>
+</table>
+</div>
+<p>This is your D43: workspace membership and permissions from day one (read in M3, drive in M4).</p>
+
+<h3 id="follow-machine">Follow machine (gateway, one per live follow)</h3>
+<ex-mermaid id="p2-follow-machine" label="Follow machine"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Live" as LiveAgain
+  state "Waiting" as WaitingAgain
+  [*] --> Opening
+  Opening --> Live: first frame
+  Opening --> Waiting: silent or lost
+  Opening --> Ended: refused or time limit
+  Live --> Repairing: gap found
+  Live --> Waiting: link lost
+  Live --> Ended: ending frame
+  Repairing --> LiveAgain: stretch read again
+  Repairing --> Ended: cannot repair
+  Repairing --> WaitingAgain: link lost
+  Waiting --> Opening: connected again
+  Ended --> [*]
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>State</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td>Opening</td><td>The request, "fresh" or "after the reader's position"; and the time limit for opening</td></tr>
+<tr><td>Live</td><td>The reader's position: which session, which history of it, and the last event the screen has actually applied (as the shim reports it). On the wire this also names which attachment of the session it is, and pages and live text each carry their own version. Also the events handed on and not yet confirmed, and, for each open item, which part, which version of it, and the text it starts from.</td></tr>
+<tr><td>Repairing</td><td>The last good event; later events are held up to the bound</td></tr>
+<tr><td>Waiting</td><td>The reader's position</td></tr>
+<tr><td>Ended</td><td>Continue, start again or stop, passed to the TUI</td></tr>
+</tbody>
+</table>
+</div>
+<p>Live and Waiting are each drawn twice; each is one state. A follow resumes from what the screen has applied, not from what the gateway handed over.</p>
+<p>The follow resumes from the last point our plugin saw the screen's store holding. If that is in doubt (a lost report or a reconnect), the shim starts again from a fresh first page. (Proposed. Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="m3-part-3-shim-and-plugins.html#applied">see part 3</a>.)</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>After a loss</th><th>What happened</th><th>What the screen does</th><th>What you see</th></tr></thead>
+<tbody>
+<tr><td><strong>It continues</strong></td><td>No report was lost and the position is confirmed.</td><td>Live text resumes right after that position.</td><td>Text keeps arriving; nothing else changes.</td></tr>
+<tr><td><strong>A fresh start</strong></td><td>A reconnect, a lost report, or unknown coverage.</td><td>A fresh first page at the newest point is confirmed; older pages the screen had loaded are dropped and read again when you scroll to them.</td><td>A notice that the view was refreshed.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Not promised in M3: keeping your scroll position, or a jump to the start, across such a refresh; when a refresh interrupts a jump or drops loaded history, our plugin says "history refreshed; jump again" (<a href="m3-part-3-shim-and-plugins.html#applied">part 3</a>).</p>
+
+<h3 id="page-machine">Page machine (gateway, one per page request)</h3>
+<ex-mermaid id="p2-page-machine" label="Page machine"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Asked" as AskedAgain
+  state "Handing over" as HandingOver
+  [*] --> Asked
+  Asked --> Reading: place and room free
+  Asked --> Gone: cancel
+  Asked --> Failed: time limit
+  Reading --> HandingOver: whole and checked
+  Reading --> Failed: failure
+  Reading --> Abandoning: cancel
+  Reading --> AskedAgain: link lost
+  HandingOver --> Shown: screen applied it
+  HandingOver --> Abandoning: cancel, stopped whole
+  Abandoning --> Gone: stream finished
+  Shown --> [*]
+  Failed --> [*]
+  Gone --> [*]
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>State</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td>Asked</td><td>The request only; it waits for one of the three reading places and for room. Drawn twice; a request sent back here by a lost link is the same request, read again on the next connection.</td></tr>
+<tr><td>Reading</td><td>One stream and the room set aside; at most 3 pages are read at a time</td></tr>
+<tr><td>Handing over</td><td>The whole, checked page going to the screen's socket. A cancel here cannot take back what is already in the socket.</td></tr>
+<tr><td>Shown</td><td>The screen has applied the page</td></tr>
+<tr><td>Failed</td><td>The reason, handed to the screen</td></tr>
+<tr><td>Abandoning</td><td>A stopped stream whose room is already freed; at most 6 at a time</td></tr>
+<tr><td>Gone</td><td>Nothing</td></tr>
+</tbody>
+</table>
+</div>
+<p>A new request can start while cancelled ones are still being released, when a reading place, a place for a cancelled stream and a stream number from the transport are all free. Freeing the room on your Mac does not yet give the stream number back. If six are still not gone after the release time, the connection is treated as lost. A lost link ends the attempt, not the request.</p>
+<details>
+  <summary>The exact numbers (proposed by Gemini)</summary>
+  <ul>
+    <li>Release time for an abandoned stream: 2 s.</li>
+    <li>A follow's attempt to get its first frame: 5 s; opening a follow in all, across reconnects: 30 s.</li>
+    <li>A page request in all, across reconnects: 30 s.</li>
+  </ul>
+</details>
+
+<h3 id="offer-machine">Offer machine (daemon, one per connection)</h3>
+<ex-mermaid id="p2-offer-machine" label="One turn of the daemon's offer machine, as a loop of four steps"><script type="text/plain">
+flowchart TB
+  wakeUp(["Woken by a packet, new data<br/>from the Router, a switch,<br/>or a timer"])
+  stepStopped["1 · stopped streams<br/>cancel their Router reads"]
+  stepUrgent["2 · rank 1<br/>control and urgent commands"]
+  stepScreen["3 · the session on the screen<br/>live text; after four turns<br/>one piece of its page"]
+  stepRest["4 · everything else<br/>in turn"]
+  waitAgain(["Wait to be woken again"])
+  wakeUp --> stepStopped --> stepUrgent --> stepScreen --> stepRest --> waitAgain
+  wakeUp <-.-|next turn| waitAgain
+  class wakeUp,waitAgain slot5
+  class stepStopped,stepUrgent slot1
+  class stepScreen slot2
+  class stepRest slot4
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Between turns it holds</th></tr></thead>
+<tbody>
+<tr><td>The latest switch number and the session on the screen</td></tr>
+<tr><td>How many turns in a row live text has had</td></tr>
+<tr><td>Which streams are stopped and not yet handled</td></tr>
+<tr><td>What is ready in each rank, and which Router reads are open</td></tr>
+</tbody>
+</table>
+</div>
+<p>The offer machine is the only code in the daemon that writes to the connection. A page piece or a background piece is at most 16 KiB; the limits keep room for control and live text; the offer machine counts nothing.</p>
+
+<h3 id="command-machine">Command machine (gateway, one per command)</h3>
+<p>Fully specified in M3 and built in M4. M3 proves that no command is accepted.</p>
+<ex-mermaid id="p2-command-machine" label="Command machine"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Waiting to send" as WaitingToSend
+  state "Awaiting receipt" as AwaitingReceipt
+  state "Accepted, waiting" as AcceptedWaiting
+  state "Asking what happened" as Asking
+  [*] --> WaitingToSend
+  WaitingToSend --> Sending: its turn
+  Sending --> AwaitingReceipt: all sent
+  AwaitingReceipt --> AcceptedWaiting: accepted
+  AwaitingReceipt --> Ended: done, refused or failed
+  AcceptedWaiting --> Ended: done or failed
+  Sending --> Uncertain: link lost
+  AwaitingReceipt --> Uncertain: link lost
+  AcceptedWaiting --> Uncertain: link lost
+  Uncertain --> Asking: link back
+  Asking --> Uncertain: link lost
+  Asking --> Ended: an ending
+  Ended --> [*]
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>State</th><th>Holds</th></tr></thead>
+<tbody>
+<tr><td>Waiting to send</td><td>The command with its id, made by the shim when the call arrives; nothing has left your Mac</td></tr>
+<tr><td>Sending</td><td>The command's own stream, partly sent</td></tr>
+<tr><td>Awaiting receipt</td><td>The whole command sent; waiting for its outcome</td></tr>
+<tr><td>Accepted, waiting</td><td>The session's Mac has it and it has not started yet</td></tr>
+<tr><td>Uncertain</td><td>The id of a command that had started to leave when the link dropped. It is never sent again on its own; the screen asks what happened by its request id.</td></tr>
+<tr><td>Asking what happened</td><td>A question on the next connection: what happened to this id. If the link drops again, back to Uncertain, and it asks again later.</td></tr>
+<tr><td>Ended</td><td>Done, refused or failed, shown to you</td></tr>
+</tbody>
+</table>
+</div>
+<ex-callout title="How asking ends" tone="note">
+  <p>Asking settles the request; only its sender, with permission to drive, can ask. <strong>On record:</strong> ends, shown with its state (admitted, or refused with the reason). <strong>Not admitted:</strong> the Router writes that down first, so the request can never be admitted later; ends as not sent. <strong>Cannot tell yet:</strong> asks again later. <strong>Unreachable:</strong> back to Uncertain, shown as unknown.</p>
+</ex-callout>
+<p>Each of the five is pure: events in, decisions out, the clock passed in; that is what lets Hegel drive them with generated events in any order.</p>
+
+<h2 id="limits">The limits</h2>
+<p><strong>You asked:</strong> "So no credits." (6 Dec)</p>
+<ex-mermaid id="p2-window-down" label="Down to your Mac: how the connection's 1 MiB window is divided"><script type="text/plain">
+flowchart TB
+  subgraph downWindow["Down · window 1 MiB"]
+    halfDown["512 KiB<br/>the half quiche<br/>may not have<br/>given back yet"]
+    unreadDown["384 KiB at most<br/>unread at once<br/>six streams<br/>of 64 KiB"]
+    reserveDown["128 KiB<br/>left for control<br/>and live text<br/>once renewals<br/>settle"]
+  end
+  halfDown --- unreadDown --- reserveDown
+  class halfDown slot5
+  class unreadDown slot2
+  class reserveDown slot1
+</script></ex-mermaid>
+<ex-mermaid id="p2-window-up" label="Up to the session's Mac: how the connection's 1 MiB window is divided"><script type="text/plain">
+flowchart TB
+  subgraph upWindow["Up · window 1 MiB"]
+    halfUp["512 KiB<br/>the half quiche<br/>may not have<br/>given back yet"]
+    unreadUp["256 KiB at most<br/>unread at once<br/>four upward<br/>streams<br/>of 64 KiB"]
+    reserveUp["128 KiB<br/>left for rank 1<br/>once renewals<br/>settle"]
+    spareUp["128 KiB<br/>spare"]
+  end
+  halfUp --- unreadUp --- reserveUp --- spareUp
+  class halfUp slot5
+  class unreadUp slot6
+  class reserveUp slot1
+  class spareUp slot3
+</script></ex-mermaid>
+<p><strong>Proposed, until the real-socket runs confirm them.</strong> Each direction has a fixed window of 1 MiB. Everything unread at once fits in half of it with a reserve to spare, because quiche sends a new allowance only once less than half is left.</p>
+<ul>
+  <li>Down: three pages, control and two follows make six streams. A script run (<a href="m3-part-3-shim-and-plugins.html#tabs">part ③</a>) showed that background tabs refresh when you switch to them, so one live follow is enough, plus one closing: two at most, which fits in 1 MiB. To be checked again in the compiled app.</li>
+  <li>Up: at most four upward streams unread at once, with room to spare.</li>
+  <li>At least 128 KiB is left for control and live text once renewals have settled, even with all six streams unread; 256 to 320 KiB when only pages are unread. It follows from the limits, not from a counter. Proposed candidate (status below).</li>
+  <li>Limits that adapt to the path are your direction for later; they belong to Hardening, and M3's are fixed.</li>
+  <li>A large prompt in M4 goes up in pieces of at most 16 KiB inside these same windows; the windows do not grow, and the time it takes is asked about, not capped (<a href="../2026-11-session-stream/m4-driving.html#large-prompts">M4 page</a>).</li>
+</ul>
+<p>This is a sum of unread bytes, not of all memory, and it does not yet allow for the other Mac being late to give room back or to finish a stream. Closing a stream being released frees our own buffers at once, and its allowance comes back once the library renews; search and inspect requests count among the six.</p>
+<p><strong>The reserve's status.</strong> Counts only, on an overloaded Mac, not timings. At 1 MiB, control and live text kept arriving in 6 of 6 runs when abandoned page streams closed right away, but stalled in 4 of 5 when closing was delayed (1.5 and 2 MiB passed 5 of 5, but exceed the 3 MiB gateway budget). A ready page got a turn within 4 live offers in 10 of 10 runs.</p>
+<p>The room comes back once the library has accounted the bytes and renewed, so not instantly. Still open: a time bound, two Macs, native memory, many abandon-and-renew cycles in a row.</p>
+<details>
+<summary>Every count</summary>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What was observed (this Mac, overloaded; counts only)</th><th>Control and live text kept arriving</th></tr></thead>
+<tbody>
+<tr><td>A window covering the stalled pages</td><td>120 of 120 cells</td></tr>
+<tr><td>A small shared window</td><td>0 of 60 cells</td></tr>
+<tr><td>After earlier traffic: 1 MiB, abandoned streams stopped at once</td><td>6 of 6</td></tr>
+<tr><td>The same, with a delayed stop</td><td>3 of 6</td></tr>
+<tr><td>A later run: 1 MiB with a delayed stop</td><td>Silent in 4 of 5</td></tr>
+<tr><td>The same later run: 1.5 MiB and 2 MiB</td><td>5 of 5 each</td></tr>
+<tr><td>A ready page getting a turn after at most 4 live offers</td><td>10 of 10</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<details>
+  <summary>The full table of limits</summary>
+  <div class="ex-table-scroll" data-width="canvas">
+  <table>
+  <thead><tr><th>Limit</th><th>Value</th><th>Where</th></tr></thead>
+  <tbody>
+  <tr><td>Window per stream, at start and at most</td><td>64 KiB, never grows</td><td>Both directions</td></tr>
+  <tr><td>Window per connection, at start and at most</td><td>1 MiB, never grows</td><td>Both directions; down is set by the gateway, up by the daemon's settings</td></tr>
+  <tr><td>Left for control and live text</td><td>At least 128 KiB</td><td>Follows from the limits once renewals have settled; not a counter</td></tr>
+  <tr><td>Written per turn</td><td>Pieces of at most 16 KiB</td><td>Down: a page. Up: an upload, so an interrupt is not stuck behind a paste</td></tr>
+  <tr><td>Page streams reading</td><td>At most 3</td><td>Down</td></tr>
+  <tr><td>Page streams being abandoned</td><td>At most 6; if six are still not gone after the release time, the connection is treated as lost</td><td>Down</td></tr>
+  <tr><td>Live follows</td><td>At most 2: one live, one closing (a script run; to be checked again in the compiled app)</td><td>Down</td></tr>
+  <tr><td>Upward streams unread at once</td><td>At most 4</td><td>Up</td></tr>
+  <tr><td>Largest frame</td><td>An item up to 384 KiB, in a frame up to 512 KiB, plus a small envelope</td><td>Both directions</td></tr>
+  <tr><td>Gateway memory</td><td>The link's own memory plus the copy of open sessions</td><td>Your Mac</td></tr>
+  </tbody>
+  </table>
+  </div>
+  <p>Frames, exactly (proposed by Gemini): an item up to 384 KiB; the Router's frame up to 512 KiB; an envelope up to 4 KiB; so a frame on the link is up to 516 KiB, plus a 4-byte length in front. Anything larger is refused before memory is set aside for it. A page is shown only after a checked ending: its ending frame, then a clean finish with nothing after it. A live follow shows each whole, checked event as it arrives; if it is cut off, the gap that remains is repaired. A frame larger than a stream's 64 KiB window is read in parts as it arrives.</p>
+  <p>Memory, exactly (proposed by Gemini): the link's own tracked memory is 3 MiB on the gateway and 4.5 MiB on the daemon (with commands), counting asked requests, page assembly, one live frame, the queue to the screen, one reusable decode buffer and the windows. What the processes really use is measured separately.</p>
+</details>
+<ex-callout title="Gap" tone="risk">
+  <p>The size of the copy on your Mac is not set yet. It counts in the gateway's memory limit, so that limit grows by whatever bound the copy gets.</p>
+</ex-callout>
+
+<h2 id="proof">How it will be proven</h2>
+<p><strong>You asked:</strong> "Let's settle on that and then move forward." (6 Dec, of tokio-quiche)</p>
+<ex-mermaid id="p2-proof-layers" label="Four layers of proof, from the machines alone at the bottom to two Macs at the top"><script type="text/plain">
+flowchart TB
+  twoMacs["Two Macs<br/>the real TUI, gateway,<br/>daemon and Router"]
+  realSockets["Real sockets<br/>stock tokio-quiche<br/>a fast path and<br/>a slowed one"]
+  simulatedNet["A simulated network<br/>delay, reordering, cuts"]
+  machinesAlone["The machines alone<br/>generated events<br/>in any order"]
+  twoMacs --- realSockets --- simulatedNet --- machinesAlone
+  class twoMacs slot5
+  class realSockets slot3
+  class simulatedNet slot2
+  class machinesAlone slot1
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Layer</th><th>A wrong build looks like this there</th></tr></thead>
+<tbody>
+<tr><td>The machines alone (Hegel)</td><td>It hands on half a page after a loss, keeps an abandoned request's room so a new request waits, or sends a command again after a drop.</td></tr>
+<tr><td>A simulated network</td><td>It resumes a follow from what the gateway handed over, so an event the screen never applied goes missing after the network heals.</td></tr>
+<tr><td>Real sockets, stock tokio-quiche</td><td>History fills the window so a control message waits behind a stalled page, freed room is read only when the daemon next sends something, or on the slowed path a page does not get its turn.</td></tr>
+<tr><td>Two Macs</td><td>The other Mac is slower than this one by more than the "feels local" test allows, or the daemon offers the old session's text before the new one's.</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+  <summary>What is timed, exactly</summary>
+  <p>The pace at which live text is really sent is measured on its own, apart from how often it is saved to disk. When the screen applies the text is compared between this Mac and the other Mac on one clock, or on two clocks whose difference is known within a bound. 363 pieces a second is a stress case, not the normal pace. The end point is when the screen has applied the text.</p>
+</details>
+<ex-callout title="Running now" tone="note" icon="test-tube">
+  <p>Partial single-Mac runs are done (counts only, on a loaded Mac; see <a href="#limits">the limits</a>). The Hegel model of the machines, the full real-socket runs, a time bound and two Macs are still open.</p>
+</ex-callout>
+
+<h2 id="settled-open">What is settled, what is open</h2>
+<p><strong>You asked:</strong> "We should have a fleshed out design." (6 Dec)</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+<tbody>
+<tr><td>How quiche and tokio-quiche give back room and read (three facts in the full table)</td><td>Settled by source</td><td>Gemini; the Lead opened it</td><td>The real-socket runs show the design works with them</td></tr>
+<tr><td>The take-turns rule, the two limits on page streams, the upward sizes, the command outcomes</td><td>Proposed</td><td>Gemini, from the reviewer's findings</td><td>The Hegel model, then the real-socket runs</td></tr>
+<tr><td>How many live follows the link must allow</td><td>A script run (part ③): background tabs refresh on switch; one live follow plus one closing, two at most, fits in 1 MiB</td><td>The Lead; an Opus helper (a helper's test)</td><td>Check again in the compiled app (<a href="m3-part-3-shim-and-plugins.html#tabs">part ③</a>)</td></tr>
+<tr><td>The commands' design, the copy's size</td><td>Commands: designed on the <a href="../2026-11-session-stream/m4-driving.html">M4 page</a>; this page owns the wire shape. The copy's size: open</td><td>The reviewer (Sol), Gemini</td><td>The copy's size: a design not yet written</td></tr>
+<tr><td>What the shim can observe of the TUI applying a page: the gate for resuming</td><td>Observation tested at store level: our plugin sees what the screen's store holds, typically 1.4 ms after a page and at worst about 60 ms under load, and disagreed with the store 0 times in 400. Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="m3-part-3-shim-and-plugins.html#applied">see part 3</a>. Open: the drawn frame</td><td>Sol; an Opus helper (a helper's test)</td><td>The test in <a href="m3-part-3-shim-and-plugins.html#applied">part ③</a></td></tr>
+<tr><td>The review</td><td>Blocked on five points</td><td>The reviewer (Sol); Gemini checked the findings hold</td><td>All five still wait on contracts across the parts and on proof</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+  <summary>The full table</summary>
+  <div class="ex-table-scroll" data-width="canvas">
+  <table>
+  <thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+  <tbody>
+  <tr><td>quiche gives a new connection allowance only once less than half the window is left</td><td>Settled by source</td><td>Gemini; the Lead opened it</td><td>Settled</td></tr>
+  <tr><td>quiche hands out new stream numbers only when half are used and the daemon has collected the finished streams</td><td>Settled by source</td><td>Gemini; the Lead opened it; the reviewer added the second condition</td><td>Settled</td></tr>
+  <tr><td>tokio-quiche reads on its own only when a packet arrives, so freed room must be drained on the write step</td><td>Settled by source</td><td>Gemini; the Lead opened it</td><td>The real-socket runs show the drain works</td></tr>
+  <tr><td>Ranks and send room work the same in both directions</td><td>Checked by a helper (Lead to verify)</td><td>Gemini</td><td>The Lead opening the source</td></tr>
+  <tr><td>The upward window is set by the daemon's settings</td><td>Checked by a helper (Lead to verify)</td><td>Gemini</td><td>The Lead opening the source</td></tr>
+  <tr><td>Whether the reserve holds without a counter</td><td>Shown as counts in a link run (6 of 6 with abandoned streams closed at once; 3 of 6 without)</td><td>Sol's link run; the Lead recomputed the counts</td><td>A time bound; two Macs; hours of page turnover</td></tr>
+  <tr><td>The take-turns rule (four to one)</td><td>Proposed</td><td>The reviewer found the problem; Gemini proposed the rule</td><td>The Hegel model and the slowed real-socket run</td></tr>
+  <tr><td>How much urgent work per turn; progress for the background</td><td>Open</td><td>The reviewer (Sol)</td><td>A rule written, then the Hegel model</td></tr>
+  <tr><td>The two limits on page streams (3 reading, 6 abandoned)</td><td>Proposed</td><td>The reviewer found the problem; Gemini proposed the policy</td><td>The Hegel model and the real-socket runs</td></tr>
+  <tr><td>A bound when even one abandoned stream is never released</td><td>Open</td><td>The reviewer (Sol)</td><td>A rule written, then the real-socket runs</td></tr>
+  <tr><td>The upward sizes (1 MiB window, four streams)</td><td>Proposed</td><td>Gemini; the Lead set them</td><td>The real-socket runs</td></tr>
+  <tr><td>The command outcomes</td><td>Proposed</td><td>Gemini</td><td>The Hegel model of the command machine</td></tr>
+  <tr><td>What the commands still need</td><td>Designed on the <a href="../2026-11-session-stream/m4-driving.html">M4 page</a>; this page owns the wire shape</td><td>The reviewer (Sol)</td><td>The proof, with Driving</td></tr>
+  <tr><td>How many live follows the link must allow</td><td>A script run (part ③): background tabs refresh on switch; one live follow plus one closing, two at most, fits in 1 MiB</td><td>The Lead; an Opus helper (a helper's test)</td><td>Check again in the compiled app (<a href="m3-part-3-shim-and-plugins.html#tabs">part ③</a>)</td></tr>
+  <tr><td>Which stream carries search and inspect</td><td>Proposed: finite calls like a page, each on its own stream of the page kind, in the same limits; a newer search cancels the older one</td><td>Gemini; the Lead chose</td><td>The real-socket runs</td></tr>
+  <tr><td>The size of the copy on your Mac</td><td>Open</td><td>The Lead</td><td>A bound chosen and counted in the gateway's memory</td></tr>
+  <tr><td>What the shim can observe of the TUI applying a page</td><td>Observation tested at store level: our plugin sees what the screen's store holds, typically 1.4 ms after a page and at worst about 60 ms under load, and disagreed with the store 0 times in 400. Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="m3-part-3-shim-and-plugins.html#applied">see part 3</a>. Open: the drawn frame</td><td>Sol; an Opus helper (a helper's test)</td><td>The test in <a href="m3-part-3-shim-and-plugins.html#applied">part ③</a></td></tr>
+  <tr><td>The gateway's total memory for pages being assembled (several 4 MiB assemblies at once)</td><td>Open; the proposed limit is chosen after measurement</td><td>Sol</td><td>Measure, then choose the limit</td></tr>
+  <tr><td>Prompts larger than one frame, such as images</td><td>Decided by you: in pieces, built in M4 (D18). What fits is the Lead's proposal (gateway R50), not reviewed by you yet; read in source, nothing run</td><td>Gemini; Sol</td><td>Each agent's size bound measured; the memory reservations measured</td></tr>
+  <tr><td>Where the daemon's code lives</td><td>Decided by you: the TUI's repository (<a href="program-design.html#D12">D12</a>)</td><td>You</td><td>Nothing more</td></tr>
+  <tr><td>The real-socket runs</td><td>Partial single-Mac runs done (counts only, <a href="#limits">the limits</a>); the full runs, two Macs and a time bound are open</td><td>Counts only, on a loaded Mac</td><td>The runs on stock tokio-quiche, fast and slowed path</td></tr>
+  <tr><td>The Hegel model of the machines</td><td>Open</td><td>Running now</td><td>The model passing with generated events</td></tr>
+  <tr><td>Delay on two real Macs</td><td>Open</td><td>Not run yet</td><td>The two-Mac run against the "feels local" test</td></tr>
+  <tr><td>The review</td><td>Blocked on five points</td><td>The reviewer (Sol); Gemini checked the findings hold</td><td>All five still wait on contracts across the parts and on proof</td></tr>
+  </tbody>
+  </table>
+  </div>
+</details>
+
+<h2 id="yours">Your decisions, and what is still open</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>You decided</th><th>Your answer</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td>A prompt larger than one frame, such as an image. (<a href="decisions.html#D18">D18</a>)</td><td>In pieces, built in M4, with a limit "based on a heuristic or relation, not some arbitrary 20 MiB."</td><td>The Lead's proposal (gateway R50), not reviewed by you yet: a prompt fits only when the TUI can produce it, the agent accepts it, memory and disk are reserved before the body is accepted, and, if it is queued, the waiting list has room. Pieces are at most 16 KiB, the windows do not grow, and a slow upload asks first (<a href="../2026-11-session-stream/m4-driving.html#large-prompts">M4 page</a>).</td></tr>
+<tr><td>Where the daemon's code lives (<a href="program-design.html#D12">D12</a>)</td><td>"In the TUI's repository. I think this is what I initiated with the prior TUI code and PRs."</td><td>The daemon and the link code it shares with the gateway live in the TUI's repository, beside the gateway, built and released from there.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Still open, and where:</strong> which TUI commands join M4 (D22 to D27; <a href="m4-tui-commands.html#choices">the TUI commands page</a>); a stop when the disk cannot write (D46; <a href="../2026-11-session-stream/m4-driving.html#yours-disk-stop">the M4 page</a>); your yes on five proposed homes (<a href="../2026-11-session-stream/m3-m4-deliverables.html#yours">the deliverables page</a>).</p>
+
+<h2 id="builders">Builders' note: what exists today</h2>
+<p>The draft gateway on a branch uses quinn with one stream per call; no daemon exists, and nothing on this page is built.</p>
+<details>
+  <summary>How we got here</summary>
+  <ul>
+    <li>This morning's link design (<a href="program-design.html">Program design</a>) had four machines and no commands. The independent review blocked it on five points; Gemini checked that the findings hold.</li>
+    <li>The page used to always yield to live text, which could starve it; it now takes turns (review F2).</li>
+    <li>A follow used to resume from what the gateway handed over; it now resumes from what the screen applied (review F3).</li>
+    <li>Page streams had one limit of three, so cancels could block a new request; there are now two limits (review F4).</li>
+    <li>A request said only whether its own session was on the screen; it now names the session on the screen (review F6).</li>
+    <li>The frame sizes and a clean finish are now stated exactly (review F10).</li>
+    <li>The gateway opens every stream, so there is one way to cancel and one way to end (<a href="program-design.html#D13">D13</a>).</li>
+    <li>Commands, their machine and the upward limits are new, because driving shapes the transport.</li>
+  </ul>
+</details>
+</ex-document>
+</body>
+</html>

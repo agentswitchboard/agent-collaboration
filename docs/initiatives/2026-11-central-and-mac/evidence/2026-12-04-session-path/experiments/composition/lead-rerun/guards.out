@@ -1,0 +1,11 @@
+all,pass,exact_guarded_model
+Log,expected-failure,log_overlap_or_gap
+Live,expected-failure,live_overlap_or_gap
+Action,expected-failure,effect_or_original_outcome
+Attachment,expected-failure,late_attachment_changed_view
+Page,expected-failure,late_reset_page_changed_store
+Focus,expected-failure,delayed_focus_reversed_latest_intent
+Window,expected-failure,shared_device_window_exceeded
+Device,expected-failure,laptop_waited_on_phone
+Deadline,expected-failure,unbounded_pending_step
+Projection,expected-failure,staged_history_was_presented_as_fresh_live

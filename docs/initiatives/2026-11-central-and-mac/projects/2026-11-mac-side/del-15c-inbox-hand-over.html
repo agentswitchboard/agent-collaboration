@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Handing a kept message to its session: the inbox's last step</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D40">Back to the records</a></p>
+<h1 id="top">Handing a kept message to its session: the inbox's last step</h1>
+<p><strong>In one sentence:</strong> the Mac's inbox can keep a message and tell central it has it, but nothing, on main or on pull request 307, ever gives that message to the agent it is for; this page designs that step from what you already decided, and brings you the two choices it cannot make for you.</p>
+<p>Written by the Mac Lead on 22 November 2026, 22:20 Eastern. Nothing here is built. It is the Mac's program design for your rules R17 to R19 of the link and Mac core (K3) and for the Mac's half of the message contract the Central Lead proposed to me. The evidence behind every "today" statement was read by an independent reader and is in my worktree at <code>tmp/2026-11-22-inbox-handover-evidence/evidence.md</code>; I read the contract and the ported store myself.</p>
+
+<ex-callout id="review" title="Not ready for you yet: its independent review found thirteen things to fix (22:31 Eastern, 22 November)" tone="risk">
+<p>Do not choose D40 or D41 from this page as it stands. The review is right on each of these, and the page is being revised with the Central Lead before the choices come back to you, narrower:</p>
+<ul>
+<li><strong>Some cards below present a Lead's reading as your decision.</strong> Your words and what was built on them are being separated, card by card.</li>
+<li><strong>D40's list of facts is incomplete.</strong> It lacks the facts that make "one notice per session per mark" hold across a restart (a claim per session and mark, with its exact members), the identity admitted at arrival, and both receipts as separate debts. An option cannot be costed before the facts are whole.</li>
+<li><strong>D41's third option is not real today.</strong> I wrote that Codex can be asked afterwards whether a turn started. The writer on main does not provide that, and adding it later "without changing the row" is not shown. The choice is between the first two, for a write that is truly ambiguous.</li>
+<li><strong>The second expiry check, "write completed" for each agent program, the readiness answers, and who owns each interface</strong> are not exact enough to build from.</li>
+</ul>
+<p>What still stands: nothing on main or on pull request 307 hands a kept message to its agent, and the outbox, keeping, acknowledging and refusing do not wait on this page. The review is in my worktree at <code>tmp/2026-11-22-del-15c-design-review/review.md</code>.</p>
+</ex-callout>
+
+<ex-callout title="The short account" tone="tldr">
+<p><strong>Today:</strong> main has no path at all from a stored message to a session. The old one was deleted with the old Mac message stores. What survives are the three writers that can put one line of text into a Codex, Claude or Cursor session. Pull request 307 kept messages and acknowledged them, and left the hand-over as an empty socket: its Host passed "none" for the thing that writes.</p>
+<p><strong>The design:</strong> on each minute mark, for each session that has waiting messages and can take one, the Router takes those rows from "waiting" to "writing" in one guarded step, writes <strong>one short notice</strong> into the session, and records what happened. The agent reads the full text from its own inbox. No session is ever started for a message.</p>
+<p><strong>Two choices are yours:</strong> the shape of the inbox row, which the ported table cannot hold (<a href="#D40">D40</a>), and what happens when the Router dies in the middle of a write, where "exactly once" cannot be kept for every agent program (<a href="#D41">D41</a>).</p>
+</ex-callout>
+
+<h2 id="decided">What you already decided, which this page only applies</h2>
+<ex-card id="c-router-job" title="After the inbox, the agent is the Router's job" tone="decision" tag="Owner selected · 15 Nov" pick>
+<p>"no, it goes to b's inbox"; and in your link and Mac core design: "What happens with the agent after that is the Router's job, and it hands messages to an agent in per-minute batches." (U8)</p>
+</ex-card>
+<ex-card id="c-minute" title="One batch per session per minute" tone="decision" tag="Owner selected · 15 Nov" pick>
+<p>"lets set this up to batch but set the batching to every one minute for now"; approvals stay immediate. Your rule R18: a Router hands a session its waiting messages together at most once per minute mark.</p>
+</ex-card>
+<ex-card id="c-notice" title="A short notice; the text is read from the Mac's own inbox" tone="decision" tag="Owner selected · 20 Nov" pick>
+<p>"why central isnt this why we have inbox??" The agent gets a short notice and reads the full text from the inbox on its own Mac, not from central.</p>
+</ex-card>
+<ex-card id="c-never-start" title="A message never starts a session; an idle open one may start a turn" tone="decision" tag="Owner selected · 20 Nov" pick>
+<p>You chose "Never start a session for a message", and then that any session that is open and idle may begin a turn for it. A session that is saved but not open waits (your R19).</p>
+</ex-card>
+<ex-card id="c-seen" title="Seen means the Router's write completed" tone="decision" tag="Owner selected · 20 Nov" pick>
+<p>"C. The Router's completed write is enough"; "for now simple is better until we need otherwise". Delivered (the Mac has it) and seen (it was written into the session) are kept apart, and both are reported to central on the minute flush.</p>
+</ex-card>
+<ex-card id="c-expiry" title="A waiting message expires at arrival plus the time central says is left" tone="decision" tag="Owner selected · 21 Nov" pick>
+<p>Central sends each offer with the time left, at most 15 minutes. The Router stores the expiry when it saves the message and starts no write at or after it.</p>
+</ex-card>
+<ex-card id="c-terminal" title="A terminal session is adopted for messaging only" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"yes, but they have no authority cuz they have no tokens"; "no approval is needed, it's just for messaging for now".</p>
+</ex-card>
+
+<h2 id="today">What exists today</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Where</th><th scope="col">What it does</th><th scope="col">What it does not do</th></tr></thead>
+<tbody>
+<tr><td>Main</td><td>Three writers that put one line of text into a session: Codex over the app server (start a turn, or steer a running one), a terminal Claude over its peer socket, Claude and Cursor under ACP (prompt or steer). A router that picks among them and reports whether a session is running, can be woken, is not running or cannot be reached</td><td>No stored message, no inbox, no sender of messages. The only callers of the writers are tests. The message tools are retired from the catalogue</td></tr>
+<tr><td>Pull request 307</td><td>Keeps each offered message under central's message id, refuses for good a session it cannot find or finds twice, acknowledges, offers its acknowledgements again after a reconnect. A worker that would hand rows over one at a time</td><td>The Host gives that worker nothing to write with. No group per session, no minute mark, no expiry, no claim before the write. It clears the text at hand-over, which would leave nothing to read</td></tr>
+<tr><td>The port (part A, in review)</td><td>307's inbox store, as built: kept or refused, one receipt pending or confirmed, the text until hand-over</td><td>The same gaps. It stores no expiry, no "writing", no time seen, no second receipt, and nothing by session</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="life">One message's life on the receiving Mac</h2>
+<p>This is the state machine the Central Lead proposed for my side in the message contract. I adopt it as it stands; it is one declared machine, in code, with every state against every event.</p>
+<ex-mermaid id="life-pic" label="The life of one direct message in the inbox. Four endings; only 'seen', 'refused' and 'not seen' owe central a final receipt" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Waiting: saved with its expiry, "delivered" owed
+  Waiting --> Refused: no such session, two such sessions, or closed for good
+  Waiting --> Writing: its session can take it, and it has not expired
+  Waiting --> NotSeen: it expired while waiting
+  Writing --> Seen: the write completed
+  Writing --> Waiting: certain that nothing was written
+  Writing --> Unknown: cannot tell, or the Router restarted
+  Seen --> [*]
+  Refused --> [*]
+  NotSeen --> [*]
+  Unknown --> [*]
+</script></ex-mermaid>
+<p><strong>The one guarded step.</strong> "Writing" is saved before any write starts, and only if the Router's clock is before the row's expiry in that same step. Whoever takes the step is the only one who may write that row. The expiry is checked once more at the instant the notice is handed to the session. A state and the receipt it owes are saved in one write, so a crash cannot leave "seen" with no receipt owed.</p>
+
+<h2 id="handover">The hand-over, on the minute mark</h2>
+<ex-mermaid id="handover-pic" label="What happens at each minute mark, for each session with waiting messages" data-width="canvas"><script type="text/plain">
+flowchart TB
+  mark["Minute mark on the shared clock<br/>the same mark the outbox leaves on"]
+  group["For each session: its waiting rows, oldest first"]
+  ready{"Can this session take a notice now?"}
+  wait["They stay waiting<br/>the reason is kept for the sender's status"]
+  claim["One guarded step: those rows go to 'writing'<br/>expired rows are left out and end as 'not seen'"]
+  write["ONE short notice written into the session<br/>how many, from whom, how to read them"]
+  ok["Completed: every row 'seen', with the time<br/>'seen' receipts owed, sent on the next flush"]
+  none["Certain nothing was written: back to 'waiting'"]
+  unk["Cannot tell: see D41"]
+  mark --> group --> ready
+  ready -- "no" --> wait
+  ready -- "yes" --> claim --> write
+  write --> ok
+  write --> none
+  write --> unk
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">The session is</th><th scope="col">What the Router does at the mark</th><th scope="col">What the sender reads meanwhile</th></tr></thead>
+<tbody>
+<tr><td>Open and idle</td><td>Writes the notice, which starts a turn</td><td>Delivered, then seen</td></tr>
+<tr><td>Open and in a turn</td><td>Steers the running turn if that agent program supports it; otherwise the rows wait for a later mark</td><td>Delivered, waiting: busy</td></tr>
+<tr><td>Open, waiting on a person (an approval or a question)</td><td>Waits</td><td>Delivered, waiting on a person</td></tr>
+<tr><td>Open, needs sign-in</td><td>Waits</td><td>Delivered, needs sign-in</td></tr>
+<tr><td>Saved, not open</td><td>Waits. Never opened for a message</td><td>Delivered, session not open; "not seen" at expiry</td></tr>
+<tr><td>Closed for good</td><td>The rows end as refused</td><td>Refused: session closed</td></tr>
+<tr><td>Not found, or found twice, when the message arrives</td><td>Kept as refused at arrival; never written</td><td>Refused, with the reason</td></tr>
+<tr><td>Could not be looked up (a read failed)</td><td>Nothing is decided; the offer is not acknowledged and central offers it again on reconnect</td><td>Sent</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>At most once a minute, across a restart.</strong> Each row records the mark at which it was taken to "writing". A session that already has a row taken at this mark gets no second notice at this mark, whatever woke the Router. A session that opens between marks is served at the next mark, not at once.</p>
+
+<h2 id="writers">What "the write completed" means for each agent program</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Agent program</th><th scope="col">The write</th><th scope="col">Completed when</th><th scope="col">Can the Router find out after a crash whether it happened?</th></tr></thead>
+<tbody>
+<tr><td>Codex (app server)</td><td>Start a turn with the notice, or steer the running turn</td><td>Codex answers with the turn's id</td><td>Partly: a start carries an id of ours that Codex can be asked about; a steer cannot be asked about</td></tr>
+<tr><td>Claude and Cursor under ACP</td><td>A prompt, or a steer</td><td>The agent program answers the request</td><td>No</td></tr>
+<tr><td>Claude in a terminal (adopted)</td><td>One frame on its peer socket</td><td>Both lines were written to the socket; the terminal does not answer</td><td>No. The frame carries no id the terminal would recognise a second time</td></tr>
+</tbody>
+</table>
+</div>
+<p>The Router does not write these itself. The message custody service asks one interface, "write this notice into this session", and each agent program's existing writer on main answers it with one of three facts: completed, certain nothing was written, cannot tell. The three writers are reused, not rebuilt.</p>
+
+<h2>D40 · Your choice: the inbox row</h2>
+<p data-design-record="D40"></p>
+
+<p>What the contract and your decisions need the Router to remember about each message, and what the ported table holds.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Fact</th><th scope="col">Needed for</th><th scope="col">In the table ported from 307</th></tr></thead>
+<tbody>
+<tr><td>Central's message id</td><td>The key; a repeated offer changes nothing</td><td>Yes</td></tr>
+<tr><td>When it arrived</td><td>Clean-up at 60 days counts from here</td><td>Yes</td></tr>
+<tr><td>When it expires</td><td>No write starts at or after it (your decision of 21 November)</td><td>No</td></tr>
+<tr><td>The session it is for</td><td>Grouping per session; only that session may read it</td><td>Only inside the stored message</td></tr>
+<tr><td>Sender and text</td><td>The agent reads it from its inbox after the notice</td><td>Yes, but cleared at hand-over</td></tr>
+<tr><td>State: waiting, writing, seen, refused, not seen, unknown</td><td>The one guarded step; what a restart finds</td><td>Only kept or refused</td></tr>
+<tr><td>The mark at which it was taken to "writing"</td><td>At most one notice per session per mark, across a restart</td><td>No</td></tr>
+<tr><td>When it was seen</td><td>The "seen" receipt carries it</td><td>No</td></tr>
+<tr><td>Which receipts central has not answered</td><td>"Delivered" once, then at most one final receipt, each repeated until answered</td><td>One receipt only</td></tr>
+</tbody>
+</table>
+</div>
+<ex-mermaid id="row-pic" label="Where the new facts live under each option" data-width="canvas"><script type="text/plain">
+flowchart TB
+  a["A · The inbox table is written again with a column for each fact<br/>one table, one row per message"]
+  b["B · 307's table is kept as it is<br/>the new facts go inside its one 'delivery state' text column"]
+  c["C · 307's table is kept, and a second table holds the hand-over<br/>two rows per message, joined by message id"]
+</script></ex-mermaid>
+<ex-choice id="inbox-row" title="How does the Mac's inbox hold what the hand-over needs?">
+<ex-option id="rewrite" title="**A · Write the inbox table again, with a column for each fact** (recommended)">
+<template slot="summary">
+The inbox table becomes the row in the table above: message id, arrived, expires, session, the message, state, the mark it was taken at, seen at, receipts owed. The other two core tables (machine identity, outbox) stay exactly as 307 built them.
+
+- **Gain:** the guarded step is one checked statement on real columns ("waiting, not expired, for this session"). A restart reads states, not text. It is the row the Central Lead's contract already draws for my side.
+- **Cost:** the inbox migration and the inbox store ported tonight are written again before they ever reach main; the store's tests move with them. The text is no longer cleared at hand-over; it is kept until the 60-day clean-up.
+- **Who pays:** the Mac line, once, now. Nothing has shipped and no database with the old shape exists anywhere, so there is nothing to migrate.
+- **Values are checked in Rust**, as your rule says: no rules in the table beyond keys and not-null.
+</template>
+</ex-option>
+<ex-option id="json" title="**B · Keep 307's table; put the new facts inside its state column**">
+<template slot="summary">
+The table keeps its five columns. Expiry, state, mark, seen time and receipts owed are fields of the text value already stored in "delivery state", checked in Rust when read.
+
+- **Gain:** no change to the table as 307 built it.
+- **Cost:** the guarded step cannot be a statement on columns; the store reads the row, checks it in Rust and writes it back inside a transaction. Finding "waiting rows for this session" reads every row. The inbox is small, so this is slow to reason about rather than slow to run.
+- **Who pays:** whoever next has to answer "what is in the inbox" from the database, and every later rule that needs to select on one of these facts.
+</template>
+</ex-option>
+<ex-option id="second-table" title="**C · Keep 307's table; add a second table for the hand-over**">
+<template slot="summary">
+Custody stays in 307's table. A new table, one row per message, holds expiry, session, state, mark, seen time and the final receipt.
+
+- **Gain:** 307's table and its store are untouched.
+- **Cost:** one message has two rows that must change together, and the text's clearing rule in the first table contradicts the reading rule in the second. Two tables for one thing with one lifetime.
+- **Who pays:** the Mac line at every change to a message's life.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>I recommend A.</strong> One message has one life; one row with real columns says so, and the port has not reached main, so writing the table again costs a night and nothing later. B keeps a table shape whose reason (it is what 307 had) ends at the cut-over.</p>
+<p><strong>What waits on D40:</strong> the part of the message custody port that stores "seen", "not seen" and "unknown", and all of the hand-over. <strong>What does not wait:</strong> the outbox on the minute mark, keeping and acknowledging a message, refusing for good, and the state machine and its model, which are being built now against the store as ported.</p>
+
+<h2 id="D41">D41 · Your choice: when the Router cannot tell whether a notice was written</h2>
+<p>Your rule R17 says an agent receives each message exactly once, even if the Router restarts. Between saving "writing" and saving "seen" the Router is writing into another program. If it dies there, or the write neither succeeds nor clearly fails, two of the three agent programs give it no way to find out afterwards whether the notice arrived. In that one gap the Router has to pick which way to be wrong.</p>
+<ex-mermaid id="gap-pic" label="The gap: the row says 'writing', and the Router cannot learn what the session received" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant D as Inbox row
+  participant S as Session
+  R->>D: waiting to writing (saved)
+  R->>S: the notice
+  Note over R,S: the Router dies here, or the write returns nothing clear
+  R->>D: after restart: the row still says "writing"
+  Note over R,D: was the notice received? Codex can sometimes say. ACP and a terminal cannot.
+</script></ex-mermaid>
+<ex-choice id="unknown-write" title="A row is found in 'writing' and the Router cannot tell: what does it do?">
+<ex-option id="ending" title="**A · It is an ending: never write it again** (recommended)">
+<template slot="summary">
+The row becomes "unknown" and stays there. No second notice, no final receipt. The text stays readable in the session's inbox. The sender's status stays at "delivered, seen not confirmed".
+
+- **Gain:** an agent is never told twice about the same message, on any agent program, with no extra machinery. It is what the Central Lead's contract proposes for my side, and it follows your "the Router's completed write is enough; simple is better".
+- **Cost:** in that gap, and only there, a notice can be missed: the message is in the inbox, and the agent finds it only if it looks. R17 becomes "at most once as a notice, and always readable", not "exactly once".
+- **Who pays:** the receiving agent, rarely (a Router crash inside a write), and the sender, who reads "seen not confirmed" for that message for good.
+</template>
+</ex-option>
+<ex-option id="retry" title="**B · Write it again**">
+<template slot="summary">
+The row goes back to "waiting" and is written at the next mark.
+
+- **Gain:** no notice is ever missed.
+- **Cost:** in that gap an agent can be told twice. For a notice that starts a turn, that is a second turn about the same message.
+- **Who pays:** the receiving agent and whoever pays for its turns.
+</template>
+</ex-option>
+<ex-option id="per-program" title="**C · Ask where the agent program can answer; otherwise as A**">
+<template slot="summary">
+For a Codex turn started with an id of ours, the Router asks Codex whether that turn exists and settles the row as seen or as waiting. For a steer, for ACP and for a terminal it does as in A.
+
+- **Gain:** exactly once for the one case that can be checked.
+- **Cost:** a reconciling read per agent program that has one, a second code path and its tests, and behaviour that differs by agent program.
+- **Who pays:** the Mac line, to build and keep it; it can be added later without changing the row.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>I recommend A now.</strong> It is the only one that holds for all three agent programs without new machinery, and C can be added on top later for Codex without changing anything stored. If you choose A, your R17 is reworded with your words beside it; I do not reword it myself.</p>
+<p><strong>What waits on D41:</strong> only what the Router does with a row found in "writing". Everything before it in this page is the same under A, B and C.</p>
+
+<h2 id="mine">Calls I made, so you can overrule them</h2>
+<ul>
+<li><strong>The notice is one line per mark,</strong> for example: how many new messages, from which sessions, and the one command that reads them. The exact words are written with the read command and shown to you before they ship. No message text is in the notice.</li>
+<li><strong>The hand-over uses the outbox's minute mark,</strong> on the shared clock from the welcome, with no extra spread. Your three seconds either side is about when frames reach central; a notice goes nowhere near central.</li>
+<li><strong>A row in "writing" or "unknown" stays readable after its expiry;</strong> a row that was never written does not. Hiding the text would break a notice that did arrive. This is the Central Lead's proposal, which I accept.</li>
+<li><strong>Text is kept until the 60-day clean-up, counted from arrival,</strong> not cleared at hand-over as 307 did, because the agent reads it after the notice.</li>
+</ul>
+
+<h2 id="structure">Where it lives</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Thing</th><th scope="col">Owner</th><th scope="col">Crate</th></tr></thead>
+<tbody>
+<tr><td>The inbox row and its guarded step</td><td>The core store</td><td><code>switchboard-machine-core-store</code> (exists on a branch)</td></tr>
+<tr><td>The message's state machine, the grouping per session, the mark, receipts owed</td><td>Message custody</td><td><code>switchboard-message-custody</code> (in build)</td></tr>
+<tr><td>"Can this session take a notice now, and why not"</td><td>Asked by custody through one small interface; answered by the session controller</td><td>the interface in custody; the answer wired in the Host</td></tr>
+<tr><td>"Write this notice into this session": completed, nothing written, cannot tell</td><td>Asked by custody through one small interface; answered by each agent program's writer that main already has</td><td>the interface in custody; the writers stay where they are</td></tr>
+<tr><td>Reading the inbox</td><td>The interface, for the addressed session only</td><td>with the interface's deliverable</td></tr>
+</tbody>
+</table>
+</div>
+<p>Custody depends on neither the Host nor any agent program. The Host only connects the two interfaces to their answers.</p>
+
+<h2 id="proof">How it will be shown to work</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Check</th><th scope="col">What is done and seen</th><th scope="col">The wrong build it catches</th></tr></thead>
+<tbody>
+<tr><td>The state machine alone</td><td>Generated orders of arrival, repeated offers, marks, readiness changes, write results, expiry and restart, against an independent model written from the diagram above</td><td>A row written twice; a write started at or after expiry; "seen" with no receipt owed; an ending overwritten</td></tr>
+<tr><td>One notice per session per mark</td><td>Three messages for one session and two for another arrive inside one minute; the writer double counts notices. Then the Router is restarted at the mark</td><td>One notice per message; a second notice at the same mark after a restart</td></tr>
+<tr><td>Never starts a session</td><td>A message for a saved, unopened session: the writer is never called; at expiry the row is "not seen" and the sender reads "session not open"</td><td>A build that opens the session to deliver</td></tr>
+<tr><td>The gap of D41</td><td>The Router is stopped between "writing" and the write's answer, for each agent program's writer double</td><td>Under A: a second notice. Under B: a lost one</td></tr>
+<tr><td>The text is still there</td><td>After "seen", after a restart, the addressed session reads the body; another session cannot</td><td>307's clearing at hand-over; a read by the wrong session</td></tr>
+<tr><td>A real session</td><td>On a debug Router enrolled against staging: a message sent from one Mac produces one notice in an idle Claude session on Haiku on another, the session reads the body from its inbox, and the sender reads "seen"</td><td>Anything the doubles hide</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every state machine test uses the injected clock; none waits on the wall clock. The last row is the only one that needs two Macs and is not run until the port's earlier parts are on main.</p>
+
+<h2 id="open">Not designed here</h2>
+<ul>
+<li><strong>How a terminal session with no token reads its inbox.</strong> It can be sent a notice. Reading needs the Router to know which session is asking, and a terminal session has nothing to prove that with. It needs the interface where a session proves which session it is, which the Central Lead moved up tonight. Until then an adopted terminal session can be notified and cannot read through the tools; I have not chosen a stand-in.</li>
+<li><strong>What the delivery hint (auto, queue, steer) does on the Mac.</strong> The contract leaves it to me. In this design every hint behaves as "auto": write if idle, steer if busy and supported, else wait. A hint never starts a session and never puts a message where the expiry check cannot reach it.</li>
+<li><strong>Outcomes to a sender</strong> (your "batched by session and token efficient") ride the same notice path as a second kind of line. Their grammar is designed with the notice's words, not here.</li>
+</ul>
+</ex-document>
+</body>
+</html>

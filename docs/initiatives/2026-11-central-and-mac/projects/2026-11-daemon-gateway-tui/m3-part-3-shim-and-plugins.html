@@ -1,0 +1,648 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gateway to the TUI: the shim, the plugins, and how they talk</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../2026-11-session-stream/m3-whole.html#part-3">Part ③ of M3, whole</a></p>
+<h1>Gateway to the TUI: the shim, the plugins, and how they talk</h1>
+<p>Written on 6 December 2026. Each section says what is required, what is proposed, and what remains to be proven. What exists today is only in the last section, as a note for builders.</p>
+
+<ex-callout title="Provisional design, 6 December" tone="risk">
+  <p>Converging; not ready to build from. Your decisions of 6 December are in. M4's scope waits on D22 to D27 (which TUI commands join M4); building also waits on D46 (a stop when the disk cannot write), your yes on five homes, the compiled app with real agents on two Macs, and Central pieces not designed yet. Reviewed independently throughout 6 December; each pass and its verdict are in the work log.</p>
+</ex-callout>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>The OpenCode screen stays as it is and talks to our shim as if it were an OpenCode server; the shim runs in the same program and keeps the screen's stream healthy when the link to the other Mac is lost. The shim answers pages of messages and live text from the gateway's copy of the open sessions, and the session list and approvals from Central. Two small plugins of ours add what OpenCode lacks: a line saying how the link to the other Mac is doing, and search inside sessions.</p>
+</ex-callout>
+
+<h2 id="asked">What you asked for</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Requirement</th><th>Your words</th></tr></thead>
+<tbody>
+<tr><td>The OpenCode TUI is unchanged; plugins are the only addition.</td><td>"Yes TUI (only plugins for effect RPC is extra)." (5 Dec)</td></tr>
+<tr><td>The shim is solid and its types come from Rust.</td><td>"The shim in OpenCode needs to be solid and suit our needs. We create the types for the shim from Rust using Rust specta to TS and JSON schema; JSON schema can be zod." (2 Dec)</td></tr>
+<tr><td>A dropped link is shown and caught up; the screen itself need not drop.</td><td>"We have to use OpenCode plugins or other extensions to show [a dropped link], and we catch up, and design that well." "Why does OpenCode's client need to drop? We control the shim now." (4 Dec)</td></tr>
+<tr><td>The OpenCode boundary sits close to OpenCode.</td><td>"I asked for a shim because I thought it's better to have the OpenCode boundary close to OpenCode." (4 Dec)</td></tr>
+<tr><td>Scrolling up brings history, switching feels local, sessions can be searched.</td><td>Requirements 2, 3 and 8 on the <a href="../2026-11-session-stream/m3-whole.html#requirements">M3 page</a>.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="picture">The picture</h2>
+<ex-mermaid id="part3-picture" label="One program on your Mac: screen, plugins and shim"><script type="text/plain">
+flowchart TB
+  subgraph app["One program on your Mac (the TUI app)"]
+    direction TB
+    screen["OpenCode screen<br/>unchanged"]
+    plugins["Our two plugins<br/>link status · search"]
+    shim["Shim<br/>answers as an OpenCode server"]
+    screen -->|its own calls and one event stream| shim
+    plugins -->|plugin channel| shim
+  end
+  gateway["Gateway<br/>a bounded copy of the open sessions<br/>and the link"]
+  central["Central"]
+  other["The other Mac<br/>daemon · Router"]
+  shim -->|private socket · types generated from Rust| gateway
+  shim -.->|sign in · list sessions · approvals| central
+  gateway -->|one connection| other
+  class screen slot6
+  class plugins slot4
+  class shim slot1
+  class gateway slot5
+  class central slot2
+  class other slot3
+</script></ex-mermaid>
+<p>The screen and the shim are in one program. Losing the link to the other Mac does not end the screen's stream; the plugins show the link's state. Central handles sign-in, which sessions you may read, which Mac has each, and approvals; session text never passes through it.</p>
+
+<h2 id="tested">What we tested in script runs of the unchanged TUI</h2>
+<p>A helper ran the unchanged TUI against a made-up server. Not yet run: the compiled app, a second Mac.</p>
+<ex-callout title="What (tested) means on this page" tone="note">
+  <p>Tested in a script run of the unchanged TUI against a made-up server; not yet the compiled app, and to be checked again there on two Macs.</p>
+</ex-callout>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>What happened</th><th>What the shim does about it</th></tr></thead>
+<tbody>
+<tr><td>A first page while text is still arriving</td><td>Text was lost, or doubled. The TUI never says it has applied a page.</td><td>Waits for our plugin's answer to a marker that the page is in the store, then sends what is newer; if the plugin is not answering, pauses and reloads from a new page (<a href="#promise-fresh">below</a>).</td></tr>
+<tr><td>An older page while something in it changes</td><td>An update before the page was dropped, so a tool stayed "running"; added text doubled. "A step started" for a message not yet loaded made a stray empty row, and the page's real copy was then thrown away.</td><td>The same pause; never "a step started" for a message the screen has not loaded.</td></tr>
+<tr><td>Added text, which carries no position</td><td>Added blindly to the last text part: a repeat doubles, a gap is lost. The only correction replaces the last text part.</td><td>Sends an addition only when sure; otherwise the whole text so far.</td></tr>
+<tr><td>A page that cuts a message</td><td>The TUI keeps the cut copy; a later page with the whole message is ignored.</td><td>Every page ends on a whole message.</td></tr>
+<tr><td>Short pages</td><td>Fine while the page says more exists. An empty page that says more exists stops the loading and leaves a group cut.</td><td>Never an empty page that says more exists.</td></tr>
+<tr><td>A tab you switch back to</td><td>It fetches nothing by itself; stale rows stay. When our plugin marks it stale, the switch fetches it again.</td><td>Tells our plugin when a session changed (<a href="#tabs">below</a>).</td></tr>
+<tr><td>Our plugins in our build</td><td>They load, show a status line, make a call, follow an event and add a menu and slash command (a script run, not the compiled app). A plugin that imports the host's <code>effect</code> library fails to load in our build.</td><td>Our plugins are written without it (<a href="#plugins-load">below</a>).</td></tr>
+<tr><td>Landing in the middle of a session</td><td>No way to show a deep message without everything newer loaded; nothing can scroll the transcript by program. A first page bigger than asked is accepted, and then the TUI's own "jump to message" lands on the hit.</td><td>Shows the hit in our plugin's own page (<a href="#search">below</a>).</td></tr>
+<tr><td>Can our plugin tell the shim what the screen holds?</td><td>Yes: it reads the TUI's own store and reports within about 60 ms at worst; in 400 checks it never disagreed with the store.</td><td>Treats a page or event as applied only when confirmed by our plugin's answer to a marker (<a href="#applied">below</a>).</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+<summary>The event names, and where the raw outputs are</summary>
+<ul>
+  <li>Added text is <code>session.text.delta</code>; the correction that replaces the last text part is <code>session.text.ended</code> with the full text; "a step started" is <code>session.step.started</code>.</li>
+  <li>The TUI loads older pages with <code>cursor.next</code>; <code>completeGroupBoundary</code> keeps loading while the top row is a cut group.</li>
+  <li>The plugin marks a tab stale with <code>data.session.message.invalidate(id)</code>; adding <code>sync(id)</code> refreshes it at once. A <code>session.model.selected</code> event also refetches one message, with side effects.</li>
+  <li>Plugin palette commands need <code>mode: "global"</code>; toasts need a <code>location</code> (<code>tui.toast.show</code>).</li>
+  <li>A helper's test, raw outputs kept: <code>agentswitchboard-tui/tmp/2026-12-06-probes/REPORT.md</code> and its <code>p1</code> to <code>p10</code> outputs. The Lead opened <code>p1d.out</code>, and it matches. Bun 1.4.4 on one Mac, OpenTUI's test renderer, not a real terminal.</li>
+</ul>
+</details>
+
+<h2 id="owners">Who owns what</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Part</th><th>It owns</th><th>It never does</th></tr></thead>
+<tbody>
+<tr><td><strong>OpenCode screen</strong></td><td>Drawing; its own store of the sessions it has open.</td><td>Get changed by us.</td></tr>
+<tr><td><strong>Shim</strong></td><td>Turning the Router's items into OpenCode's whole messages and events. Remembering what it has sent the screen for each unfinished message. Holding a session's live events while a page for it is on its way to the screen.</td><td>Keep session history of its own: it reads the gateway's copy.</td></tr>
+<tr><td><strong>Plugins</strong></td><td>The link status line. The search command and its results.</td><td>Hold session data.</td></tr>
+<tr><td><strong>Gateway</strong></td><td>A bounded copy of the sessions open on the screen (the pages it has checked and the live text so far), the link, and which session is on the screen.</td><td>Know anything about OpenCode. Write session data: the copy comes only from the Router and is thrown away when the app closes.</td></tr>
+<tr><td><strong>Central</strong></td><td>Sign-in, which sessions you may read, which Mac has each, and approvals.</td><td>Carry session text.</td></tr>
+</tbody>
+</table>
+</div>
+<p>These are your three boundaries of 5 December: the link, the session's copy on the device, and the OpenCode shim and plugin. The gateway's copy is that "copy on the device", and the one exception for speed in your one-way rule; its memory counts in the gateway's limit (<a href="m3-part-2-the-link.html#limits">part ②</a>).</p>
+
+<h3 id="contracts">What crosses each boundary</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Between</th><th>What crosses</th><th>Types</th></tr></thead>
+<tbody>
+<tr><td>Screen and shim</td><td>OpenCode's own calls and its one event stream.</td><td>OpenCode's, unchanged.</td></tr>
+<tr><td>Plugins and shim</td><td>The link's state; search words and hits; opening a session at a place.</td><td>Generated from Rust; the plugin channel's binding is to be proven.</td></tr>
+<tr><td>Shim and gateway (private socket)</td><td>Pages of items, live text, search, which session is on the screen, and the last event the screen has actually applied.</td><td>Generated from Rust.</td></tr>
+<tr><td>Shim and Central (the app's connection)</td><td>Sign-in, the session list, approvals.</td><td>Central's.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A reader's place in a session is always: which session, which history of it, and the last event the screen has actually applied. On the wire this also names which attachment of the session it is, and pages and live text each carry their own version. Catching up starts from there.</p>
+
+<h2 id="asks">What the screen asks, and what answers it</h2>
+<ex-mermaid id="part3-asks" label="Opening a session, live text, and scrolling up"><script type="text/plain">
+sequenceDiagram
+  participant You
+  participant Screen
+  participant Shim
+  participant Gateway
+  You->>Screen: open a session
+  Screen->>Shim: up to 20 newest messages
+  loop until those messages are whole
+    Shim->>Gateway: a page of items
+    Gateway-->>Shim: items
+  end
+  Shim-->>Screen: up to 20 messages
+  Gateway->>Shim: live text
+  Shim->>Screen: text added
+  You->>Screen: scroll to the top
+  Screen->>Shim: up to 20 older
+  loop until those messages are whole
+    Shim->>Gateway: an older page of items
+    Gateway-->>Shim: items
+  end
+  Shim-->>Screen: up to 20 older messages
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What the screen does</th><th>What it asks the shim</th><th>What the shim does</th></tr></thead>
+<tbody>
+<tr><td>Lists sessions</td><td>The session list, optionally filtered by words in the title</td><td>Answers from the list Central gives the app: the sessions you may read and which Mac has each.</td></tr>
+<tr><td>Opens or switches to a session</td><td>Up to 20 newest messages, plus what is waiting for approval</td><td>Asks the gateway for pages of items until those messages are whole; tells the gateway this session is now on the screen. In M3 it lists no waiting approval to the screen (<a href="#approvals">below</a>).</td></tr>
+<tr><td>Scrolls to the top</td><td>Up to 20 older messages, starting from where the last page ended</td><td>The same, for older items.</td></tr>
+<tr><td>Fills in a group of rows cut off at the top</td><td>More older pages, on its own</td><td>The same as scrolling.</td></tr>
+<tr><td>Jumps to the first message</td><td>Pages of up to 200 until the start</td><td>The same, page after page; you can leave at any time and the request is dropped.</td></tr>
+<tr><td>Shows text as it is written</td><td>Nothing: it listens on one event stream</td><td>Sends the new text in order, under the rules below.</td></tr>
+<tr><td>Searches inside sessions</td><td>Nothing built in</td><td>Our search plugin (<a href="#search">below</a>).</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+<summary>Read in the source</summary>
+<ul>
+  <li>First fetch of up to 20, newest first, replacing the list: <code>client/src/solid/data.ts:1880-1916</code>.</li>
+  <li>Up to 20 older per scroll, 200 when going to the start, each from where the last page ended: <code>client/src/solid/data.ts:1924-1988</code>; "First message" at <code>tui/src/routes/session/index.tsx:1015-1020</code>.</li>
+  <li>Extra older pages while the oldest row is a cut-off group: <code>tui/src/routes/session/rows.ts:32-44</code>.</li>
+  <li>Session list with a title filter from the "Switch session" dialog: <code>tui/src/component/dialog-session-list.tsx:41-77</code>.</li>
+  <li>Pending approvals fetched with the session: <code>tui/src/routes/session/index.tsx:336-353</code>.</li>
+</ul>
+</details>
+
+<h2 id="promises">Four promises the shim keeps to the screen</h2>
+<p>These are what make the unchanged screen correct. All four are proposed; the open tests are listed at the end.</p>
+<ex-grid id="promise-cards" cols="2" data-width="canvas">
+  <ex-card id="promise-whole" title="A page holds whole messages" tone="planned" icon="package">
+    <p><strong>Why:</strong> the Router and the link page in items, bounded in bytes. The screen needs whole messages, and no message split across two pages.</p>
+    <p><strong>How:</strong> the shim asks the gateway for item pages until the messages it will hand over are complete, and only then answers the screen. One very large message can take more than one item page.</p>
+    <footer>Example: a message of text and two tool calls is three Router items, perhaps on two item pages. The shim waits for all three before handing it over.</footer>
+  </ex-card>
+  <ex-card id="promise-fresh" title="A page does not undo what the screen already shows" tone="planned" icon="clock">
+    <p><strong>Why:</strong> the screen replaces its list with the page it fetched, and applies events that arrive meanwhile straight away. A page built a moment earlier would wipe them out.</p>
+    <p><strong>How:</strong> the TUI never says it has applied a page (tested), but our plugin can (<a href="#applied">below</a>). So the shim, which answers both the page and the event stream for the screen, waits until the page is confirmed by our plugin's answer to a marker, then sends what is newer. Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="#applied">see below</a>.</p>
+    <p><strong>Fallback:</strong> if our plugin is missing, the shim pauses that session's events (proposed 30 ms; the TUI applies events in 10 ms batches), hands over the page with the text so far in the same step, then sends only events newer than the page (<a href="#page-and-events">how it was measured</a>).</p>
+    <footer>Example: the page holds "Hello wor". "ld" arrives before our plugin confirms the page. The shim holds "ld" and sends it after the answer.</footer>
+  </ex-card>
+  <ex-card id="promise-order" title="Text is added only where it belongs" tone="planned" icon="chat-circle">
+    <p><strong>Why:</strong> OpenCode's "text added" carries no position; the screen adds it to the end of the message's last text part.</p>
+    <p><strong>How:</strong> the shim knows, for each unfinished message, which part and how much text the screen has. It sends only the next text, and only when it belongs at the end of that last part. Anything else is sent as the whole message again, never by marking it finished early.</p>
+    <p><strong>Tested:</strong> the TUI adds text to the last text part of a message, blindly: a repeat doubles, a gap is lost. So the shim sends an addition only for the last part and only when it knows the screen's text equals what it sent; after every page, after any reconnect, and whenever unsure, it sends the whole text so far, which replaces and can be repeated safely.</p>
+    <footer>Example: the screen has "Hello wor". After a gap the gateway has "Hello world, and". The shim sends "ld, and".</footer>
+  </ex-card>
+  <ex-card id="promise-open" title="Losing the link does not break the screen's stream" tone="planned" icon="plug">
+    <p><strong>Why:</strong> if its stream went quiet or closed, the screen would cover itself with "Connection lost" for a problem that is really on the link.</p>
+    <p><strong>How:</strong> the shim keeps the screen's own stream healthy while the link to the other Mac is lost, and our plugin shows the link's state. If that local stream itself fails, the screen reconnects to the shim and reloads, as OpenCode already does.</p>
+    <footer>Example: the other Mac goes away. The screen keeps its rows and our line says Reconnecting; no overlay covers the screen.</footer>
+  </ex-card>
+</ex-grid>
+<h3 id="applied">How the shim knows the screen has it</h3>
+<ex-mermaid id="part3-applied" label="A page landing: the shim stops that session's events, says the load begins, waits until our plugin has hold of that exact load, answers, then sends a marker; our plugin says yes only if that load finished and the screen matches exactly; then newer events go"><script type="text/plain">
+sequenceDiagram
+  participant T as TUI
+  participant S as Shim
+  participant P as Our plugin
+  T->>S: asks for a page
+  Note over S: stops this session's events<br/>one load at a time
+  S->>P: load k begins
+  P->>S: I have hold of load k
+  S->>T: the page
+  S->>P: marker for load k
+  Note over S,P: it names every row<br/>and where to continue
+  Note over P: load k finished?<br/>screen matches exactly?
+  P->>S: yes
+  Note over S: sends the newer events
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>When</th><th>The design</th></tr></thead>
+<tbody>
+<tr><td>A page request arrives</td><td>That session's events stop; one load at a time.</td></tr>
+<tr><td>Page tokens</td><td>The shim hands out its own page tokens, each good for one load.</td></tr>
+<tr><td>Before the shim answers</td><td>It says the load begins, and waits for our plugin to say it has hold of that exact load.</td></tr>
+<tr><td>After it answers</td><td>A marker names the load, every row the screen should now hold, and the place to continue from.</td></tr>
+<tr><td>Our plugin's answer</td><td>Yes only if that load finished and the screen matches exactly; only then are newer events sent.</td></tr>
+<tr><td>A request the shim has given up on</td><td>Retired, so it cannot put old content back.</td></tr>
+<tr><td>No yes in time</td><td>A visible refresh from a new page.</td></tr>
+<tr><td>Every older page</td><td>Every older page the shim hands over adds at least one whole new message, or says the history has ended; so a load that failed shows as no progress.</td></tr>
+<tr><td>Holding live text</td><td>Live text for a session waits until every page body that could change the list has been confirmed or retired.</td></tr>
+<tr><td>Two fields the TUI does not promise</td><td>Two of the things our plugin watches (that a load is running, and whether more history exists) are fields the TUI shows but does not promise: the plugin checks for them at start, and if they are missing only a full refresh is used and scrolling back would need another way or a decision from you.</td></tr>
+<tr><td>What "confirmed through N" means</td><td>The screen's store was seen holding that state, not that each change was painted. After a reconnect the screen is re-confirmed from a fresh page before live text resumes.</td></tr>
+<tr><td>Live text, after each batch</td><td>The marker names the exact rows the batch touched and the last event applied. The shim moves forward only on a yes, one place at a time; a no, a gap, or a late or duplicate answer stops it there, and the screen is repaired.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The unchanged TUI never tells its server what it applied, so the shim asks our plugin. "Confirmed" covers messages, status and pending requests; session details and tool files are still to be added to the check.</p>
+<p>Four things this rests on are not promised by the TUI; each is pinned, checked on every TUI update, and fails to "refreshing" rather than guessing.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Status</th><th>Where it stands</th></tr></thead>
+<tbody>
+<tr><td><strong>A page joining live text</strong></td><td>In 30 scripted trials the history load and refresh each landed correctly, with both live changes present once; the two wrong designs failed all 20 trials each.</td></tr>
+<tr><td><strong>Resuming live text, and a reconnect</strong></td><td>The new check rejected all 30 wrong-list trials, and a fresh witnessed page on reconnect kept the text exact in all 20 trials, unlike replaying the missed change; the compiled app and real link remain to be checked.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>After a loss</th><th>What happened</th><th>What the screen does</th><th>What you see</th></tr></thead>
+<tbody>
+<tr><td><strong>It continues</strong></td><td>No report was lost and the position is confirmed.</td><td>Live text resumes right after that position.</td><td>Text keeps arriving; nothing else changes.</td></tr>
+<tr><td><strong>A fresh start</strong></td><td>A reconnect, a lost report, or unknown coverage.</td><td>A fresh first page at the newest point is confirmed; older pages the screen had loaded are dropped and read again when you scroll to them.</td><td>A notice that the view was refreshed.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Not promised in M3: keeping your scroll position, or a jump to the start, across such a refresh; when a refresh interrupts a jump or drops loaded history, our plugin says "history refreshed; jump again".</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What the scripts showed</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>A history load and a refresh racing each other</td><td>30 of 30; the two wrong designs 0 of 20 each</td></tr>
+<tr><td>An aborted history load</td><td>30 of 30</td></tr>
+<tr><td>A reconnect</td><td>20 of 20</td></tr>
+<tr><td>The complete-state check</td><td>Right 30 of 30, where the earlier check said yes with nothing applied</td></tr>
+<tr><td>A three-page history load, confirmed as one load</td><td>50 of 50</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+<summary>Every probe, round by round</summary>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What the scripts showed</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>A first page at three delays, an identical page, an empty page, an older page</td><td>100 of 100 for each kind</td></tr>
+<tr><td>The older-page rule, in four separate cases</td><td>Right 50 of 50 each</td></tr>
+<tr><td>The answer check of round 8</td><td>Right in 14 of 14, where the old one was wrong in 4</td></tr>
+<tr><td>The resume rule</td><td>Right 30 of 30; the deliberately wrong version 16 of 30</td></tr>
+<tr><td>A page: all of the history</td><td>30 of 30</td></tr>
+<tr><td>A page: the wrong build (events not stopped)</td><td>Answered "no" 100 of 100</td></tr>
+<tr><td>A first page with no added wait</td><td>100 of 100</td></tr>
+<tr><td>The "begins" notice arriving late</td><td>100 of 100</td></tr>
+<tr><td>A load that was already finished</td><td>Declined 100 of 100</td></tr>
+<tr><td>An older page: success / error / aborted</td><td>Yes 50 of 50 / no 50 of 50 / no 20 of 20</td></tr>
+<tr><td>An older page that added nothing and failed</td><td>Wrongly yes 50 of 50 (the reason for the new rule on older pages)</td></tr>
+<tr><td>A load given up on, answered with the newer content, or cut off</td><td>Old content never shown, 20 of 20 each</td></tr>
+<tr><td>A page the shim gave up on, answered with old content</td><td>Old text came back 20 of 20</td></tr>
+<tr><td>The same, answered with current content</td><td>Old text came back 0 of 20</td></tr>
+<tr><td>Live text: right batches</td><td>340 of 340 answered yes</td></tr>
+<tr><td>Live text: wrong batches</td><td>40 of 40 answered no; late, duplicate and old answers rejected</td></tr>
+<tr><td>Live text: a tab off screen</td><td>20 of 20</td></tr>
+<tr><td>The plugin seeing the store after a page, quiet</td><td>Typically 1.4 ms, worst 3.7 ms</td></tr>
+<tr><td>The plugin seeing the store after an event, quiet</td><td>Typically 12.1 ms, worst 13.6 ms</td></tr>
+<tr><td>The same, with an event every 1 ms</td><td>About 39 ms, worst 57.7 ms</td></tr>
+<tr><td>Reports that disagreed with the store</td><td>0 of 400</td></tr>
+<tr><td>A tab off screen</td><td>Still seen</td></tr>
+<tr><td>Cost at 600 messages</td><td>None measurable</td></tr>
+<tr><td>Earlier marker: correct batches confirmed</td><td>360 of 360</td></tr>
+<tr><td>Earlier marker: a wrong expectation confirmed</td><td>0 of 80 answers on 40 wrong cases (answered at once and after a wait; checking only ids, part kinds and the last text's length)</td></tr>
+<tr><td>Marker: typical time to the answer</td><td>16 to 29 ms</td></tr>
+<tr><td>Earlier marker: a page, with the wait</td><td>50 of 50</td></tr>
+<tr><td>Marker through the plugin's separate event reader</td><td>0 of 360: it runs ahead of the store and must not be used</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<p>Store level, script runs, one Mac, not the compiled app (a helper's tests; the Lead opened the raw outputs).</p>
+<ex-callout title="What is and is not shown yet" tone="risk">
+  <ul>
+    <li>Not yet shown: a reconnect during a history load; a body that escapes an abort and overlaps live edits; a change to an older item across pages; the compiled app; a second Mac.</li>
+    <li>The limit: the fields for older pages are ones the TUI shows but does not promise; if they go away, scrolling back would need another way or a decision from you.</li>
+    <li>If the plugin is missing or goes quiet, the shim does not move its position, shows that it is refreshing, and reloads from a new page.</li>
+    <li>A refresh that shrinks what the screen holds starts again from a new page; it never rewinds a number.</li>
+  </ul>
+  <p><strong>If no such answer can be made to work in the compiled app, M3's reconnect cannot be accepted</strong> (Sol).</p>
+</ex-callout>
+
+<h3 id="keys">Our plugin and your keys</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Key</th><th>What our plugin does (the design)</th><th>What the TUI still does</th></tr></thead>
+<tbody>
+<tr><td><strong>Enter</strong></td><td>Nothing: you decided send now (<a href="decisions.html#D20">D20</a>), which needs nothing from our plugin.</td><td>Its own send goes ahead; the Router acts on whatever the session is doing.</td></tr>
+<tr><td><strong>Escape in a running session</strong>, composer in its normal state</td><td>Counts your two presses and names the turn by the Router's own id for it; both presses must name the same turn.</td><td>Nothing: its own interrupt is not sent.</td></tr>
+<tr><td><strong>Everything else</strong>, including Escape anywhere else</td><td>Nothing</td><td>Everything, untouched.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Key</th><th>Where it stands</th></tr></thead>
+<tbody>
+<tr><td><strong>Enter</strong></td><td>Decided: send now (your D20); nothing to prove for our plugin.</td></tr>
+<tr><td><strong>Escape</strong></td><td>In the unchanged TUI script, all 200 double presses sent one stop naming the simulated running turn; the tested switch, reconnect, pending, focus and stale-turn cases behaved as intended, but the real Router must still prove a late stop cannot stop the next turn. Seven probe rounds ran on 6 December in the unchanged TUI; the compiled app and a second Mac are not yet run.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Escape: also in the design</th><th>What the scripts showed</th></tr></thead>
+<tbody>
+<tr><td>After a reconnect the shim tells our plugin which turn is running; until then a stop is refused.</td><td>Refused until told the turn, then works.</td></tr>
+<tr><td>A stop that has been sent and not yet answered is not sent again; you see "stopping…".</td><td>Not repeated.</td></tr>
+<tr><td>The interrupt key is read from your key settings.</td><td>A re-bound key honoured.</td></tr>
+<tr><td>A stop whose answer has not come back shows "stopping… (not confirmed)" and is never shown as stopped or refused.</td><td>Not yet shown.</td></tr>
+<tr><td>A key you have disabled is honoured.</td><td>Not yet shown.</td></tr>
+<tr><td>Both presses must name the same turn.</td><td>200 of 200 one stop naming the running turn, none from the TUI; a turn that ended and a new one that started between the presses: no stop; a stale turn: refused and shown; focus leaving and returning, or a dialog opening: the count restarts.</td></tr>
+</tbody>
+</table>
+</div>
+<p>An earlier version that checked focus on a timer got this wrong once; the design uses the TUI's own focus event. Not shown: the real Router refusing a late stop, the compiled app, a second Mac.</p>
+<p>What each key then asks the Router is on the <a href="../2026-11-session-stream/m4-driving.html#enter">M4 page</a> (Enter is send now, your <a href="decisions.html#D20">D20</a>).</p>
+
+<h3 id="page-and-events">The fallback: a short pause</h3>
+<ex-mermaid id="part3-page-pause" label="The shim pauses a session's events, waits a moment, hands over the page with the text so far, then sends only what is newer"><script type="text/plain">
+sequenceDiagram
+  participant Shim
+  participant TUI
+  Shim->>Shim: stop this session's events
+  Shim->>Shim: wait a moment
+  Shim->>TUI: page, with the text so far
+  Shim->>TUI: only what is newer
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Measured: when the event was written</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>0 to 2 ms before the page</td><td>Text doubled, 40 of 40</td></tr>
+<tr><td>5 to 30 ms before the page</td><td>Right, 100 of 100</td></tr>
+<tr><td>The page first, the event after</td><td>Right, 270 of 270, with pages up to 19 MB and a busy stream</td></tr>
+</tbody>
+</table>
+</div>
+<p>One Mac, a script run, not the compiled app (a helper's test, raw outputs kept).</p>
+<p>The pause rests on timing inside one process on one Mac; it is not a guarantee, which is why it is only the fallback. It is used only if the plugin is missing; then the shim also reloads from a new page.</p>
+
+<h3 id="hard-rules">Four hard rules for the shim</h3>
+<ul>
+  <li><strong>A page ends on a whole message.</strong> A cut message stays cut; the TUI never merges (tested).</li>
+  <li><strong>Never an empty page that says more exists, and every older page adds a whole new message or ends the history.</strong> An empty page with more stops the TUI and leaves a group cut (tested); an older page that adds nothing can hide a failed load (tested).</li>
+  <li><strong>Never "a step started" for a message the screen has not loaded.</strong> It makes a stray empty row that no page can repair (tested).</li>
+  <li><strong>A page request the shim has given up on must not be able to put old content back</strong> (in a script it did, 20 of 20, until the shim answered it with current content).</li>
+</ul>
+
+<h3 id="tabs">A tab you switch back to</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>What happens</th><th>What the screen does</th></tr></thead>
+<tbody>
+<tr><td>You switch back to a tab</td><td>Fetches nothing by itself</td></tr>
+<tr><td>The gateway says that session changed</td><td>Our plugin marks it stale</td></tr>
+<tr><td>You switch back to a stale tab</td><td>Fetches it again</td></tr>
+<tr><td>Our plugin refreshes it in the background</td><td>Fetches it without waiting for the switch</td></tr>
+</tbody>
+</table>
+</div>
+<p>Tested in a script run of the unchanged TUI; not yet the compiled app. The cost: a refresh puts that tab back at its newest page; older pages already loaded are dropped.</p>
+<details>
+<summary>The exact rules</summary>
+<ul>
+  <li><strong>Holding events.</strong> The shim waits until the page is confirmed by our plugin's answer to a marker, then sends only events newer than the page. If the plugin is missing, it pauses the session's events (proposed 30 ms) before building the page and hands over the page with the text so far. It never guesses.</li>
+  <li><strong>Abandoned requests.</strong> The answer to a page request the screen has cancelled or overtaken is not used.</li>
+  <li><strong>Assembling messages.</strong> What the shim holds while it assembles one large message is bounded; the bound is not set yet. Live follows and whole messages are both bounded: the number of follows, the bytes kept in the copy, and how large one assembled message may get; what happens past the bound is still to set.</li>
+  <li><strong>Adding text.</strong> The shim sends only the next text, and only for the last text part, when the text the screen has matches what the shim sent. Revised text, text for an earlier part, or a correction after an interruption goes through a supported way of replacing the whole message. Starts, ends and tool calls reach the screen in the Router's order. What waits for approval comes from Central; how the two agree when a session opens and while it changes is proposed (two clocks: what the log saw, what Central says now; see the <a href="../2026-11-session-stream/m4-driving.html#approvals">M4 page</a>); Central's list of approvals for one session is still missing (<a href="#approvals">below</a>).</li>
+  <li><strong>The local stream.</strong> The shim keeps sending keepalives on it while the link is lost.</li>
+</ul>
+</details>
+<details>
+<summary>Read in the source</summary>
+<ul>
+  <li>A first fetch replaces the list and does not hold back events that arrive during it: <code>client/src/solid/data.ts:1880-1916</code>; events for a message the screen does not know are dropped: <code>client/src/solid/data.ts:544-553</code>.</li>
+  <li>"Text added" (<code>session.text.delta</code>) has no offset and is appended to the last text part: <code>schema/src/session-event.ts:407-543</code>, <code>client/src/solid/data.ts:562-567</code>, <code>:1092-1101</code>.</li>
+  <li>The screen's stream is cut after 45 s with no bytes: <code>client/src/solid/connection.ts:35</code>, <code>:83-89</code>. When it closes it reconnects, and after one second the screen shows "Connection lost": <code>client/src/solid/connection.ts:150-190</code>, <code>tui/src/app.tsx:1380-1399</code>, <code>tui/src/component/reconnecting.tsx:31-35</code>.</li>
+</ul>
+</details>
+
+<h3 id="two-failures">Two different failures</h3>
+<ex-mermaid id="part3-two-failures" label="The link is lost, or the local stream fails"><script type="text/plain">
+sequenceDiagram
+  participant Screen
+  participant Shim
+  participant Gateway
+  Gateway-->>Shim: link to the other Mac lost
+  Shim-->>Screen: keepalives: stream stays open
+  Shim-->>Screen: status line: Reconnecting
+  Note over Screen,Gateway: separately: the local stream itself fails
+  Screen->>Screen: shows Connection lost
+  Screen->>Shim: reconnects
+  Shim-->>Screen: connected
+  Screen->>Shim: reloads its session
+</script></ex-mermaid>
+<p>A lost link is ours to show and catch up. For a failed local stream, OpenCode has its own recovery; we prove it works with our shim.</p>
+
+<h2 id="link-status">The link status plugin</h2>
+<ex-mermaid id="part3-link-status" label="What the link status line says"><script type="text/plain">
+stateDiagram-v2
+  direction TB
+  state "Catching up" as CatchingUp
+  [*] --> Reconnecting: app opens
+  Reconnecting --> CatchingUp: connected
+  CatchingUp --> Connected: up to date
+  Connected --> Reconnecting: link lost
+  CatchingUp --> Reconnecting: link lost
+  Reconnecting --> Lost: time limit or not admitted
+  Lost --> Reconnecting: retry
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>State</th><th>What you see</th></tr></thead>
+<tbody>
+<tr><td><strong>Reconnecting</strong></td><td>The gateway is dialling, when the app opens or after the link is lost. What is on the screen is as of the moment shown.</td></tr>
+<tr><td><strong>Catching up</strong></td><td>The link is back and the open sessions are being brought up to date.</td></tr>
+<tr><td><strong>Connected</strong></td><td>Nothing, or a quiet mark.</td></tr>
+<tr><td><strong>Lost</strong></td><td>Dialling has failed for longer than a set time, or you were not admitted. It says why if known: the other Mac is unreachable, or you are not admitted.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The line sits in OpenCode's own status places below the prompt and on the home screen; the shim feeds it over OpenCode's plugin channel. While the link is away the screen keeps the rows it has, marked as of when. On return the shim brings them up to date from the last event the screen applied; history that no longer matches is replaced as a whole, not patched.</p>
+<p>Status lines come from our plugin's footer slot (tested). Brief notices sent by the shim must carry the screen's location, or the TUI ignores them (tested).</p>
+<details>
+<summary>Read in the source</summary>
+<ul>
+  <li>Status places a plugin may add to, including <code>prompt.footer.status</code> and <code>home.footer.status</code>: <code>plugin/src/tui/context.ts:191-202</code>.</li>
+  <li>OpenCode calls its plugin channel "effect RPC": contracts in <code>schema/src/rpc.ts</code>, the route <code>POST /api/rpc/:rpcID/:method</code> in <code>protocol/src/groups/rpc.ts:12-28</code>, events as <code>rpc.&lt;id&gt;.&lt;name&gt;</code> in <code>client/src/rpc-runtime.ts:55-60</code>; the built-in goal plugin is the model: <code>tui/src/feature-plugins/prompt/goal.tsx:14-41</code>.</li>
+</ul>
+</details>
+
+<h3 id="plugins-load">Our plugins load</h3>
+<p>What our plugin is needed for: in M3, confirming what the screen holds, search, and the approvals line; in M4, also the stop key.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Fact</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td>A plugin is a folder with a <code>tui</code> entry</td><td>Each plugin of ours ships as a folder</td></tr>
+<tr><td>Plugin calls to the shim</td><td>The one kind of write the shim accepts in M3</td></tr>
+<tr><td>Menu commands</td><td>Must be registered as global, or the menu cannot reach them</td></tr>
+</tbody>
+</table>
+</div>
+<p>Tested in a script run; not yet the compiled app. The shim lists our plugin to the TUI, so the TUI's config does not change.</p>
+<ex-callout title="The catch" tone="risk">
+  <p>In our build a plugin cannot import the host's <code>effect</code> library. Proposed: our plugins are written without it, with contracts generated from the Rust types as JSON schema (your requirement that the shim's types come from Rust). The other way is to change our build to share it; noted, not chosen.</p>
+</ex-callout>
+
+<h2 id="search">Search</h2>
+<ex-mermaid id="part3-search" label="Searching inside sessions and landing on a hit"><script type="text/plain">
+sequenceDiagram
+  participant You
+  participant Plugin as Search plugin
+  participant Shim
+  participant Gateway
+  participant Router
+  You->>Plugin: type words
+  Plugin->>Shim: search
+  Shim->>Gateway: search
+  Gateway->>Router: search, across the link
+  Router-->>Gateway: hits
+  Note over Router: each hit: session,<br/>its place, a line of text
+  Gateway-->>Shim: hits
+  Shim-->>Plugin: hits
+  Note over You,Plugin: typing more cancels the older search
+  You->>Plugin: pick one
+  Plugin->>Shim: the page around that place
+  Shim->>Gateway: the page around that place
+  Gateway->>Router: the page around that place
+  Router-->>Gateway: page
+  Gateway-->>Shim: page
+  Shim-->>Plugin: hit and nearby messages
+  Note over You,Plugin: shown in our plugin's own page
+</script></ex-mermaid>
+<ul>
+  <li>OpenCode can filter sessions by title, and cannot search inside them. So that search is ours: a command in the palette (and a slash command) opens a list that fills as you type. Typing more cancels the older search.</li>
+  <li>The shim answers the title filter in OpenCode's own session switcher from Central's list, so both ways of finding a session work.</li>
+  <li>Which text is searchable you decided on 6 December: messages plus what each tool was asked (<a href="../2026-11-session-stream/m3-whole.html#yours">M3, whole</a>).</li>
+</ul>
+<p>Nothing can scroll the TUI's transcript by program, and it cannot show a message without everything newer than it loaded (tested, and read in source). Proposed:</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th></th><th>Proposed behaviour</th></tr></thead>
+<tbody>
+<tr><td><strong>Where results show</strong></td><td>Our plugin's own page</td></tr>
+<tr><td><strong>What a hit shows</strong></td><td>The hit with the messages around it, read with "a page around a place", in the plugin's page</td></tr>
+<tr><td><strong>"Open in the transcript"</strong></td><td>Loads from the newest message down to the hit when that fits the limit; then you use the TUI's own "jump to message". Otherwise it says the hit is too deep to open there.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The TUI itself is slow with 10,000 messages loaded (each addition of text takes about 9 to 10 ms), so "open in the transcript" is offered only up to a bound (proposed: 600 messages from the newest); deeper hits open in the plugin's own page.</p>
+<ex-callout title="The honest limit" tone="risk">
+  <p>A one-key jump inside the main transcript needs a change to OpenCode's own source, which you ruled out. If you want it, that is a proposal to make upstream.</p>
+</ex-callout>
+<details>
+<summary>Read in the source</summary>
+<ul>
+  <li>The session list's <code>search</code> matches titles only: <code>schema/src/session.ts:78</code>, <code>core/src/session/store.ts:162</code>, <code>:307-318</code>.</li>
+  <li>"Jump to message" only filters messages already loaded: <code>tui/src/routes/session/dialog-timeline.tsx:16-41</code>. No message-search route in <code>protocol/src/groups/*</code>.</li>
+  <li>Going back to a message not yet loaded fetches one page at a time: <code>tui/src/routes/session/index.tsx:885-887</code>.</li>
+  <li>A plugin command can go in the palette and take a slash name (<code>plugin/src/tui/context.ts:407-433</code>) and open a list with its own search (<code>:380-405</code>).</li>
+</ul>
+</details>
+
+<h2 id="approvals">Approvals and questions on this screen</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th></th><th>In M3</th></tr></thead>
+<tbody>
+<tr><td><strong>A session is waiting on an approval</strong></td><td>The shim does not list it to the TUI: the unchanged TUI has no read-only form of its approval prompt (any listed permission disables the composer and offers buttons). Our plugin shows a status line: "waiting for an approval; answer it in Central". How the session's own record of a waiting approval and Central's list of approvals are kept in step, when a session opens and while it changes, is proposed (two clocks: what the log saw, what Central says now; see the <a href="../2026-11-session-stream/m4-driving.html#approvals">M4 page</a>); Central's list of approvals for one session is still missing. From M4 the TUI's own prompt is used (<a href="../2026-11-session-stream/m4-driving.html#approvals">M4 · Driving</a>).</td></tr>
+<tr><td><strong>An agent asks a question</strong></td><td>In M3 a waiting question is also shown by our plugin's status line, not by the TUI's own question prompt (it too takes over the composer).</td></tr>
+<tr><td><strong>Answering from this screen</strong></td><td>Belongs to driving. The answer goes to Central as you, not over the link (your decision of 23 November).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="writes">What the TUI's write routes do in M3</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Write route</th><th>What the shim answers</th><th>What the TUI shows</th></tr></thead>
+<tbody>
+<tr><td>Every write from the TUI itself</td><td>Refused</td><td>Its own brief notice</td></tr>
+<tr><td>Our plugins' calls to the shim</td><td>Accepted: the one kind of write in M3</td><td>What the plugin shows</td></tr>
+</tbody>
+</table>
+</div>
+<p>M4 turns them on (<a href="../2026-11-session-stream/m4-driving.html">M4 · Driving</a>).</p>
+<p>Next to a waiting approval only one plugin place stays visible (the one above the composer). For M3 this does not matter (no approval prompt is listed); M4 uses it.</p>
+<p>Central handles sign-in, which sessions you may read, which Mac has each, and approvals; session text never passes through it. Where driving sits is on the <a href="../2026-11-session-stream/m3-whole.html#cut">M3 page</a>.</p>
+<details>
+<summary>Read in the source</summary>
+<ul>
+  <li>Pending approvals: <code>GET /api/session/:id/permission</code> and the <code>permission.asked</code> event (<code>client/src/solid/data.ts:1343-1351</code>); the prompt replaces the composer (<code>tui/src/routes/session/index.tsx:1622-1629</code>).</li>
+  <li>Agent questions are forms: <code>schema/src/form.ts:173-175</code>.</li>
+</ul>
+</details>
+
+<h2 id="settled-open">What is settled, what is open</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+<tbody>
+<tr><td>How OpenCode behaves: its plugin system, how it asks for pages, how it adds text, what it does when its stream closes, and that it has no search inside sessions</td><td>Settled by source</td><td>An Opus helper; the Lead opened the decisive lines</td><td>Nothing more</td></tr>
+<tr><td>The gateway holds a bounded copy of the open sessions; Central gives the session list and approvals</td><td>Proposed</td><td>The Lead</td><td>Review of this page with parts ② and ④</td></tr>
+<tr><td>Our plugins load, retained tabs refresh, pages must be whole messages; our plugin sees what the screen holds</td><td>Tested in a script run of the unchanged TUI; not yet the compiled app. Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="#applied">see above</a>. Open: the drawn frame</td><td>An Opus helper; the Lead opened raw outputs; Sol read the probe scripts</td><td>The compiled app, below</td></tr>
+<tr><td>Enter and Escape through our plugin (<a href="#keys">above</a>)</td><td>Enter: you decided send now (<a href="decisions.html#D20">D20</a>): the TUI's own Enter, needing nothing from our plugin. Escape: In the unchanged TUI script, all 200 double presses sent one stop naming the simulated running turn; the tested switch, reconnect, pending, focus and stale-turn cases behaved as intended, but the real Router must still prove a late stop cannot stop the next turn. Seven probe rounds ran on 6 December in the unchanged TUI; the compiled app and a second Mac are not yet run.</td><td>An Opus helper (a script run); Sol read the probe scripts</td><td>The compiled app, after the open points close (<a href="../2026-11-session-stream/m4-driving.html#settled">M4 page</a>)</td></tr>
+<tr><td>Landing on a search hit</td><td>Source settled: the screen cannot scroll to it. Our plugin's page tested in a script run</td><td>An Opus helper; Sol; Gemini</td><td>The same in the compiled app</td></tr>
+<tr><td>The compiled app; a second Mac under load; the drawn frame</td><td><strong>Open</strong></td><td>An Opus helper</td><td>Run each, listed in full below</td></tr>
+<tr><td>Corrections, very large messages, agent questions, and the whole page against the real screen</td><td><strong>Open</strong>: tests</td><td>An Opus helper; Sol; Gemini</td><td>Tests against the real screen, listed in full below</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+<summary>Every question in full</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>State</th><th>Who looked</th><th>What would settle it</th></tr></thead>
+<tbody>
+<tr><td>Does OpenCode have a plugin system that needs no change to its source: status places, brief notices, commands in the palette, a searchable list, whole pages, and a typed channel to its server?</td><td>Settled by source: the system exists. That it works in our build is the next row.</td><td>An Opus helper's survey of OpenCode's source; the Lead opened the decisive lines</td><td>Nothing more</td></tr>
+<tr><td>How does the screen ask for messages?</td><td>Settled by source: up to 20 at a time, newest first, and up to 20 older per scroll; a first fetch replaces its list</td><td>An Opus helper; the Lead opened the lines</td><td>Nothing more</td></tr>
+<tr><td>Does "text added" carry a position?</td><td>Settled by source: no, it is added to the end of the last text part</td><td>An Opus helper; the Lead opened the lines</td><td>Nothing more</td></tr>
+<tr><td>What happens when its own event stream closes?</td><td>Settled by source: the screen covers itself with "Connection lost" after one second and reloads on return</td><td>An Opus helper; the Lead opened the lines</td><td>Nothing more</td></tr>
+<tr><td>Is there a route that searches inside sessions?</td><td>Settled by source: no; the session list has a title filter</td><td>An Opus helper; the Lead opened the lines</td><td>Nothing more</td></tr>
+<tr><td>Who holds the copy on your Mac, and who lists sessions?</td><td>Proposed: the gateway holds a bounded copy of the open sessions; Central lists sessions and handles approvals</td><td>The Lead, deciding between pages</td><td>Review of this page with parts ② and ④</td></tr>
+<tr><td><strong>Do our plugins load in our build and talk over the plugin channel with types generated from Rust?</strong></td><td>Tested in a script run of the unchanged TUI; not yet the compiled app: they load, if written without the host's <code>effect</code> library (<a href="#plugins-load">above</a>)</td><td>An Opus helper</td><td>The compiled app, below</td></tr>
+<tr><td><strong>How does the shim know the screen has applied a page,</strong> so it can send the events it held? OpenCode sends no acknowledgement.</td><td>Observation tested at store level in a script run: the TUI gives no signal, and our plugin sees what the store holds (<a href="#applied">above</a>). Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="#applied">see above</a>. <strong>Open</strong>: a second Mac under load, the drawn frame.</td><td>Sol; an Opus helper</td><td>Those three runs, below.</td></tr>
+<tr><td><strong>Correcting text that differs</strong> from what the screen has (revised text, text for an earlier part, a replay after a crash). The screen has no "replace" for unfinished text.</td><td><strong>Open</strong>: a test</td><td>An Opus helper; Sol</td><td>Find the supported way to replace a whole message, and show it.</td></tr>
+<tr><td><strong>How much the shim holds</strong> while it assembles a very large message or holds events.</td><td><strong>Open</strong>: bounded, bound not set</td><td>Sol (a helper's finding)</td><td>A test on a session with a very large message.</td></tr>
+<tr><td><strong>How does a session open in a tab but not on the screen stay current?</strong></td><td>Tested in a script run of the unchanged TUI; not yet the compiled app: our plugin marks it stale and the switch fetches it again (<a href="#tabs">above</a>)</td><td>An Opus helper</td><td>The same in the compiled app</td></tr>
+<tr><td><strong>Landing on a search hit deep in history.</strong></td><td>Source settled: the screen cannot scroll to it. Our plugin's page tested in a script run; opening it in the transcript only when it fits (<a href="#search">above</a>)</td><td>An Opus helper; Sol; Gemini</td><td>The same in the compiled app</td></tr>
+<tr><td><strong>Agent questions</strong> shown as OpenCode's question prompt.</td><td><strong>Open</strong>: a test</td><td>Sol (a helper's finding)</td><td>Show one question from each agent in the real prompt.</td></tr>
+<tr><td><strong>A page must end on a whole message</strong></td><td>Tested in a script run of the unchanged TUI; not yet the compiled app</td><td>An Opus helper</td><td>The same in the compiled app</td></tr>
+<tr><td><strong>Enter and Escape through our plugin</strong> (<a href="#keys">above</a>)</td><td>Enter: you decided send now (<a href="decisions.html#D20">D20</a>): the TUI's own Enter, needing nothing from our plugin. Escape: In the unchanged TUI script, all 200 double presses sent one stop naming the simulated running turn; the tested switch, reconnect, pending, focus and stale-turn cases behaved as intended, but the real Router must still prove a late stop cannot stop the next turn. Seven probe rounds ran on 6 December in the unchanged TUI; the compiled app and a second Mac are not yet run.</td><td>An Opus helper (a script run); Sol read the probe scripts</td><td>The compiled app, after the open points close (<a href="../2026-11-session-stream/m4-driving.html#settled">M4 page</a>)</td></tr>
+<tr><td><strong>The compiled app</strong>: plugins and the shim in the real build</td><td><strong>Open</strong></td><td>An Opus helper</td><td>Run the compiled app with our plugin loaded</td></tr>
+<tr><td><strong>Timing on a second Mac under load</strong></td><td><strong>Open</strong></td><td>An Opus helper</td><td>Run the page and event timing tests on the spare Mac, under load</td></tr>
+<tr><td><strong>The drawn frame</strong>, not only the store</td><td><strong>Open</strong></td><td>An Opus helper</td><td>Time when the screen draws, not only when the store changes</td></tr>
+<tr><td><strong>The whole of this page against the real, unchanged screen.</strong> The source survey is reading, not a working plugin or shim.</td><td><strong>Open</strong>: an acceptance test</td><td>Sol</td><td>Open, scroll, switch, search, lose and regain the link, with the real screen.</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+
+<h2 id="yours">Your decisions, and what is still open</h2>
+<p>Nothing on this page is still open. You decided what Enter means (send now, <a href="decisions.html#D20">D20</a>) and which text is searchable (<a href="../2026-11-session-stream/specification.html#D31">D31</a>). The search limit above is for you to know, not to decide, unless you want an upstream proposal.</p>
+<p><strong>Still open, and where:</strong> which TUI commands join M4 (D22 to D27; <a href="m4-tui-commands.html#choices">the TUI commands page</a>); a stop when the disk cannot write (D46; <a href="../2026-11-session-stream/m4-driving.html#yours-disk-stop">the M4 page</a>); your yes on five proposed homes (<a href="../2026-11-session-stream/m3-m4-deliverables.html#yours">the deliverables page</a>).</p>
+
+<h2 id="builders-note">Builders' note: what exists today</h2>
+<details>
+<summary>Not part of the requirements; none of it shaped the design</summary>
+<ul>
+  <li>The shim loads a session's whole history when it opens and answers pages from memory.</li>
+  <li>It shows one session per launch.</li>
+  <li>Our app switches plugins off (<code>render-attachment.ts:22-56</code> sets <code>plugins: []</code>) and stubs OpenCode's plugin runtime in a way that may not share one copy with a plugin (<code>build.ts:11-20</code>).</li>
+  <li>It answers nothing but reads.</li>
+  <li>It ignores the title filter.</li>
+  <li>It already sends keepalives on the screen's stream.</li>
+  <li>Its brief notices carry no screen location, so the TUI never shows them (a helper's test).</li>
+  <li>The private socket to the gateway exists (owner-only, checked by user id).</li>
+</ul>
+<p>All of this changes to the design above.</p>
+</details>
+<details>
+<summary>How we got here</summary>
+<ul>
+  <li>The rule that a page holds whole messages answers the review's finding that pages and messages did not line up.</li>
+  <li>An earlier draft of this page promised more than the shim can keep: that the screen's connection could not fail at all. Two checks on 6 December (Sol and Gemini) showed the local stream can still fail, so the promise now covers the link only, and a failed local stream uses OpenCode's own recovery.</li>
+  <li>The same checks found this page and parts ② and ④ disagreed on who holds the copy on your Mac and who lists sessions; the Lead settled both as above.</li>
+</ul>
+</details>
+</ex-document>
+</body>
+</html>

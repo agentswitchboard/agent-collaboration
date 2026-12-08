@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Approvals and questions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>Approvals and questions</h1>
+    <p>One feature on this page: an agent session stops to ask permission, or to ask a question, and someone answers. It shows how that works today on one Mac, what you already decided when you approved the session-control design, what central has to hold, and the three things that still need you. Written by hand on 19 November 2026. This is deliverable C7 (central) and T3 (the Mac side) on the plan; both come after the first two-Mac message proof. This page is the overview and your decisions. The full design set, which settles every failure case listed near the end, is written before anything is built. Revised the same day after a Sol review.</p>
+
+    <ex-callout title="The feature in one paragraph" tone="tldr">
+      <p>When an agent wants to do something that needs permission, its turn waits. The Router on its Mac tells central. Central keeps the one record of that request and shows it where it should be seen. For a delegate that is the session that started it and any client watching it; you see it once the parent passes it on. For any other session it is you, in the CLI on any Mac (the UI comes later), and a client attached to it. The first answer wins; central decides which was first. Central sends the answer back to the Mac that holds the waiting turn, and the agent carries on or is refused. A question from an agent works the same way, with an answer instead of a yes or no.</p>
+    </ex-callout>
+
+    <h2 id="today">What happens today, on one Mac</h2>
+    <ex-mermaid id="today-flow" label="Today: everything is on the Mac that runs the session"><script type="text/plain">
+flowchart TB
+  a[Agent asks. Turn waits] --> b[Router records it locally]
+  b --> c[In this Mac's list. WORKS]
+  c --> d[Answered on this Mac]
+  d --> e[Turn continues. WORKS]
+  e --> f[From another Mac: MISSING]
+</script></ex-mermaid>
+    <p>If the approver is an agent, it also gets a notice. From the other Mac or your phone you cannot see or answer the request. A Router restart loses the waiting turn and marks the request cancelled, by design.</p>
+    <ul>
+      <li><strong>The request, the list and the answer all live in the old message store on that Mac.</strong> That store is the one the Mac deletion removes last.</li>
+      <li><strong>Two things are kept.</strong> A lasting record of the request and how it ended. And, in memory only, the waiting turn itself. If the Router restarts, the waiting turn is lost; the record is marked cancelled.</li>
+      <li><strong>The list is local to that Mac.</strong> A client attached to the session has its own way to see and answer a request.</li>
+      <li><strong>Questions</strong> (an agent asking for a choice or a value) are carried the same way for Cursor sessions, and for any provider that asks through the same form; whether Claude actually sends that form has not been checked. When a Codex session the Router manages asks a question, the Router reports it as unsupported and tries to interrupt the turn.</li>
+      <li><strong>Time limits today.</strong> A managed approval waits five minutes. A question has no time limit.</li>
+    </ul>
+
+    <h2 id="decided">What you have already decided</h2>
+    <p>Most of this was settled when you approved the session-control design on 13 to 15 November. It is repeated here so the page stands alone.</p>
+    <ex-markdown id="decided-table" label="Decided"><script type="text/markdown">
+| What | Your words, or the approved page |
+| --- | --- |
+| The approval list lives in central, because an approval can be answered from any client | "the reason approval list is purely central is becaues approval can be in any client" (19 Nov) |
+| Questions from an agent live in central with approvals | You selected A on question 1 of the Decisions page (19 Nov) |
+| A delegate's approval goes to whoever started it and to clients watching it; the parent can pass it on to central, which adds central's people and removes nobody | "if something is a delegate their approvals are set to their parent ... if they cant they should be able to forward to central" |
+| For a session that is not a delegate, by default: central, your CLI (your UI later), and a client attached to it. A Router setting can name an agent as well | "central, my ui, and cli"; "yeah b or the cli client right? if there is one directly attached" |
+| A client attached from this Mac can decide; one attached from another Mac can once session sign-in exists | Approved specification, R21 |
+| It shows at every one of its destinations at once and the first answer wins | "It shows at every place at once; the first answer wins" (approved requirements) |
+| Central decides which answer was first; a later answer is told who already decided; every destination is told how it ended | "Exactly one decision counts, decided by central; later answers get alreadyDecided { by }" (approved specification, R9) |
+| The Mac keeps only the waiting turn, in memory | "The Mac's broker keeps only the agent's waiting request in memory" (approved specification) |
+| If central cannot be reached, the request stays waiting and the agent is told | Approved specification, "Where an approval goes" |
+| Stopping the turn or closing the session cancels the request. An unanswered request times out | Approved specification. No length of time was set |
+| Approvals are sent to central at once, not held for the minute | "ok all messages 1 minute for now. approvals immediate." |
+| The whole approval system, central and Mac side, is this Lead's; a delegate sends its approvals to its parent | "all the approval system is yours. delegates wilol send approvals to parent" (19 Nov) |
+</script></ex-markdown>
+    <ex-callout title="One consequence worth saying out loud" tone="note">
+      <p>Because central decides which answer counts, an approval cannot be answered while central is unreachable, even by someone sitting at the Mac that asked. The turn waits until central is back, or is stopped. This follows from what you approved; it is one more reason the central you run yourself has to be dependable.</p>
+    </ex-callout>
+
+    <h2 id="target">The design</h2>
+    <ex-mermaid id="target-sequence" label="A delegate's approval, passed on by its parent, then answered by two at once"><script type="text/plain">
+sequenceDiagram
+  participant S as Delegate session on Mac 1
+  participant R as Router on Mac 1
+  participant C as Central
+  participant P as Parent session
+  participant Y as You, in the CLI on any Mac
+  S->>R: may I run this? (the turn waits)
+  R->>C: new request, with its id; destinations: the parent, and any attached client (not drawn)
+  C->>C: save the one record
+  C-->>P: shown to the parent
+  P->>C: pass it on
+  C->>C: add central's people as a destination
+  C-->>Y: now in your approval list
+  Y->>C: allow
+  P->>C: deny, a moment later
+  C->>C: first answer wins: allow
+  C-->>P: already decided, by you
+  C->>R: the answer: allow
+  R->>S: carry on
+  R-->>C: handed to the waiting turn
+</script></ex-mermaid>
+    <p>A session that is not a delegate skips the two "pass it on" steps: by default its request is in your list from the start. The Router setting can change that default.</p>
+    <ul>
+      <li><strong>The Router gives the request its id</strong> and sends it to central the moment the agent asks, over the link, without waiting for the minute.</li>
+      <li><strong>Central holds the record.</strong> Who asked, what for, the choices offered, where it should be seen, and how it ended.</li>
+      <li><strong>Showing it.</strong> A destination that is an agent session gets a one-line notice, like a message. Like a message, the notice never opens a closed session; it waits. You see a request by listing approvals in the CLI. A client attached to the session sees it through that attachment. Each of them is also told how it ended.</li>
+      <li><strong>Passing it on.</strong> A parent that cannot or should not decide passes the request on to central's people; that adds you as a destination and removes nobody. The parent is told it was passed on, as the approved design says.</li>
+      <li><strong>How your answer reaches central.</strong> You answer as a signed-in person. That needs a signed-in way into central for approvals, which does not exist yet: today only the admin commands have one, and the Mac link deliberately refuses a person. It is a dependency on the Sign-in Lead and is named in the contracts below. Signed out, the CLI answers "sign in required" and sends nothing.</li>
+      <li><strong>The answer goes back to the Mac that holds the waiting turn.</strong> If that Router has restarted in the meantime the turn is gone: the Router tells central on reconnect, and central cancels the requests from the Router's earlier run that are still waiting at that moment, as "requester gone". A request that already has a winning answer keeps it.</li>
+      <li><strong>A question is the same record with a different body:</strong> fields to fill in instead of choices, and an answer, a decline or a cancel as its ending. Same destinations, same first-answer rule, same time limit.</li>
+    </ul>
+
+    <h3 id="states">The states of a request</h3>
+    <p>As with messages and schedule runs, this is written as a state machine in central's engine: one function takes the current state and what just happened, and answers with the new state and what to do. It touches no database or network, so every move is tested.</p>
+    <ex-mermaid id="states-diagram" label="An approval or question in central"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Waiting: the Router reports a new request
+  Waiting --> Waiting: a destination is added (passed on)
+  Waiting --> Decided: the first valid answer arrives
+  Waiting --> Cancelled: turn stopped, session closed, or the Router restarted
+  Waiting --> TimedOut: the time limit passes
+  Decided --> [*]
+  Cancelled --> [*]
+  TimedOut --> [*]
+</script></ex-mermaid>
+    <ex-markdown id="states-table" label="States"><script type="text/markdown">
+| State | Meaning | What the waiting agent gets |
+| --- | --- | --- |
+| Waiting | No answer yet. The approved design names two forms of this, "pending" and "forwarded" (passed on). Both stay visible to clients exactly as approved; this page draws them as one box because the same moves apply to both | Nothing yet |
+| Decided | One answer won. The record keeps the choice and who made it. For a question: answered or declined | The choice. Only an allowing choice lets the action run |
+| Cancelled | The turn or session ended, or the Router that held the turn restarted | Nothing; it is no longer waiting |
+| Timed out | Nobody answered in time | A refusal that says it timed out |
+</script></ex-markdown>
+
+    <h3 id="entities">What central stores</h3>
+    <ex-mermaid id="entities-diagram" label="Approvals in central (as in option A of decision 2)"><script type="text/plain">
+erDiagram
+  REQUEST ||--o{ DESTINATION : "is shown to"
+  REQUEST {
+    uuid request_id PK
+    text kind
+    uuid machine_id
+    text session_id
+    uuid router_run_id
+    text title
+    text body
+    text state
+    text ending
+    text decided_by
+    text created_at
+    text expires_at
+    text ended_at
+  }
+  DESTINATION {
+    uuid destination_id PK
+    uuid request_id FK
+    text destination
+    text added_by
+    text added_at
+  }
+</script></ex-mermaid>
+    <ex-markdown id="entities-table" label="The fields"><script type="text/markdown">
+| Field | What it is |
+| --- | --- |
+| Request id | A UUIDv7 made by the Router that holds the waiting turn. Two reports with the same id are the same request |
+| Kind | `approval` or `question` |
+| Machine id, session id | The session that is waiting: its session address |
+| Router run id | Which run of that Router holds the waiting turn. When the Router reconnects with a new run id, every Waiting request from an older run is cancelled |
+| Title and body | What is being asked. For an approval: the choices, each with its effect (allow, decline, stop) and how long it lasts (once, this session, always). For a question: the fields |
+| State, ending, decided by | As in the table above. "Decided by" is a session, an attached client or a signed-in person |
+| Destination | One row per place the request is shown: the parent session, a named agent, central's people, an attached client |
+| Dates | Created, expires, ended. How long an ended row is kept is a proposal in the table further down |
+</script></ex-markdown>
+
+    <h2 id="decisions">What needs you: nothing</h2>
+    <p>You answered all three on 19 November. The table after them lists smaller proposals I made myself; overturn any of them.</p>
+
+    <h3 id="decision-1">How long an unanswered request waits: you decided</h3>
+    <p>The approved design says an unanswered approval times out, and sets no length. Today a managed approval waits five minutes and a question waits without limit. While it waits, the agent's turn is stopped. The clock would start when central saves the request, and central's clock decides: an answer central accepts before the limit wins even if it reaches the Mac after it. Example: at 9:00 an agent on Mac 2 asks to push a branch; you are at work until evening.</p>
+    <ex-callout title="You decided on 19 November: one hour" tone="decision">
+      <p>You selected "B. One hour". An unanswered approval or question ends as timed out after one hour, and the agent is refused with that reason so it can try something else or report back. The Lead had recommended twelve hours. You also asked "Is approval always blocking? How it works in different harnesses?"; the answer is in the section "Is an approval always blocking?" just below.</p>
+    </ex-callout>
+
+    <h3 id="decision-2">The new tables in central: you approved them</h3>
+    <ex-callout title="You decided on 19 November: one request table and a destinations table" tone="decision">
+      <p>You selected "A. One request table for both kinds, plus a destinations table", and wrote: "We should have a kind column then. Remember my rule only enumerated in code not SQLite checks. Only Boolean is checks". So <code>approval_requests</code> has a <code>kind</code> column (approval or question). Its allowed values, and those of <code>state</code> and <code>ending</code>, are a Rust enum checked on every write and every read, with no CHECK constraint in the table. A stored value the code does not know is rejected, not guessed at.</p>
+    </ex-callout>
+
+    <h3 id="decision-3">Questions from Codex sessions: you decided to build it</h3>
+    <ex-callout title="You decided on 19 November: build it with approvals" tone="decision">
+      <p>You selected "B. Build it as part of the approvals work" and asked "It's a current our code shortcoming?". Yes. Codex can ask the user for input, and the Router's Codex adapter handles only its three approval prompts: any other prompt is treated as unsupported and the Router tries to interrupt the turn. The code that would turn an answer back into Codex's form exists but nothing calls it. The fix is in the Codex adapter, which is the Mac Lead's code, so it goes into contract 3 with them.</p>
+    </ex-callout>
+
+    <h3 id="blocking">Is an approval always blocking?</h3>
+    <p>Yes, for the one action that asked. In every provider the agent stops at that action and its turn waits; nothing else in that turn proceeds until the answer arrives or the wait ends.</p>
+    <ex-markdown id="blocking-table" label="How each provider asks, and what waits"><script type="text/markdown">
+| Provider | How it asks | What waits | When it never asks |
+| --- | --- | --- | --- |
+| Codex | An approval request for a command or a file change | That tool call, and so the turn | An approval policy that does not ask |
+| Claude and Cursor through ACP | A permission request with the choices offered | That tool call, and so the turn | A mode that allows it already |
+| Claude through its SDK, if it moves there | A permission callback the Router must answer | The same | The same |
+</script></ex-markdown>
+    <p>A session only asks when its mode makes it ask. A session set to act without asking never raises an approval at all (and full access stays refused for Router sessions until you can prove a request is yours). In the draft, central expires a pending request after one hour. The Router's reply is for the exact callback if it is still live. What follows depends on the provider. Loss, stop and restart are separate cases in contract 3, to confirm with the Mac Lead.</p>
+
+    <h2 id="lead-calls">Smaller proposals from the Lead (overturn any)</h2>
+    <ex-markdown id="lead-table" label="Lead proposals"><script type="text/markdown">
+| Proposal | Why |
+| --- | --- |
+| Who may answer: only a destination of that request. A person must be signed in to central; a session must be on an enrolled Router. Nobody may answer their own request | The approved rule "not a destination" and today's "approver is requester" refusal |
+| Until session tokens exist, a session's answer is vouched for by its Router, as messages are. This does not let a client attached from another Mac decide; that still waits for session sign-in, as approved | The same limit you accepted for messages on the Decisions page |
+| An "always allow" choice is recorded and passed back to the provider, as today, and still needs the answerer to confirm they mean "always". Central stores no standing permissions. What "always" then covers on that Mac is the provider's doing and is not yet checked; the design set has to state it before this is built | Today the Router records the choice and requires that confirmation |
+| An ended request, with its title, choices and answer, is kept 60 days and can be read by its destinations during that time | Your 60 days was for the message inbox; applying it here is my proposal |
+| Everyone sees only requests where they are a destination. For you that is every non-delegate session's request by default, and a delegate's once its parent passes it on | The approved rule that a delegate's request goes to its parent first |
+| A notice to a parent whose session is closed waits, as messages do. The request can still be answered by any other destination. If nobody can see it, it runs to the time limit; it is not sent to you by itself | Sending it to you unasked would change the approved parent-first rule |
+| The waiting agent is told when central cannot be reached, once, and the request is sent when the link returns, if the turn is still waiting | The approved "leaves it pending and tells the agent" |
+| The request record carries the title and the choices, not the full command output or file contents | The list is read across the organisation |
+| No approval or question data is copied from the old Mac store | Your ruling that there is no data migration; every old request is already ended or cancelled by a Router restart |
+</script></ex-markdown>
+
+    <h2 id="contract">Contract 3, with session control (Mac Lead): proposed, not yet agreed</h2>
+    <p>Session control owns the waiting turn, which session is a delegate, and which clients are attached. The Interaction service, which is this lane's, owns getting the request answered. The table is my proposal for the doorway between them on the Mac. It is not agreed, and the review found it too thin in one place: it must name the exact waiting turn, not just the session, and stopping a turn and applying an answer must go through one guarded step so the two cannot cross. The approved session-control design gave some of this work (who a request fans out to, the Router setting) to session control before you moved the approval system to this lane; the two Leads settle that boundary in this contract.</p>
+    <ex-markdown id="contract-table" label="What session control and the Interaction service ask of each other"><script type="text/markdown">
+| Who asks | What | The answer |
+| --- | --- | --- |
+| Session control | This exact waiting turn needs an approval (or has a question): here are the title and the choices or fields | A request id at once. Central gives every request one ending. The waiting turn is handed that ending at most once, and not at all if the turn has already stopped |
+| Session control | That turn was stopped, or the session closed | The request is cancelled in central if it is still waiting there; if an answer had already won, the record keeps it and the turn simply never receives it |
+| The Interaction service | Is this turn still waiting? (asked before applying an answer that arrives late) | Yes, or gone |
+| The Interaction service | Who started this session, and is a client attached to it? | The parent session, if it is a delegate; the attached clients |
+</script></ex-markdown>
+    <p>Two more things this needs from other lanes. From the schema Lead: the <code>SessionInteractions</code> port, the doorway from the tool layer (list what I may decide, decide, pass on, list questions, answer). It is not on main yet. From the Sign-in Lead: a signed-in way for a person's answer to reach central. Pull request 314 removed the old store. Creation on the affected Codex routes no longer records an approver there.</p>
+
+    <h2 id="still-open">What the full design set must settle before building</h2>
+    <p>These are not decisions for you. They are the failure cases the review walked, each with the outcome the design has to guarantee and prove.</p>
+    <ex-markdown id="failures-table" label="Failure cases the design set owes"><script type="text/markdown">
+| What goes wrong | What must be true |
+| --- | --- |
+| Central records the winning answer, but the waiting turn is gone | The answer and who gave it stay on the record. It is never applied to a later turn, even in the same session. A reader can tell "approved" from "the agent received the answer" |
+| The answer reaches the turn, but the Mac's report of that is lost | The report is sent again; the turn takes the answer at most once. If a crash erased the evidence, the record says "not known whether it was received" |
+| The Router restarts after sending a request and before central saved it | If central saved it and it is still waiting, it ends as "requester gone". If central never saved it, a late report from the Router's earlier run can never become a live request |
+| Central restarts in the middle of deciding | Before the save there is no winner; after it, the winner and the answer owed to the Mac both survive. The answer may be sent to the Mac more than once; the waiting turn takes it at most once |
+| The same request is reported twice | One record, one set of notices. Changed contents under the same id is refused |
+| An answer is on its way when the time limit passes | Central's clock decides, with one exact rule for the boundary |
+| The link is down when a turn is stopped | The stop still cancels the request when the link returns, in the right order with anything sent before it |
+</script></ex-markdown>
+
+    <h2 id="proof">How we will know it works</h2>
+    <ul>
+      <li>On two Macs: a session on Mac 2 asks for approval. You list approvals on Mac 1, allow it, and the session on Mac 2 carries on. The same with a question and an answer.</li>
+      <li>A delegate asks. The request is in its parent's list and not in yours. The parent passes it on; it then appears in your list and the parent can still answer.</li>
+      <li>After that, the parent and you both answer at nearly the same moment. One wins; the other is told who decided; the agent gets exactly one answer; every destination sees how it ended.</li>
+      <li>Signed out, your CLI answers "sign in required" and nothing is sent.</li>
+      <li>The turn is stopped while waiting: the request shows as cancelled everywhere, and a late answer changes nothing.</li>
+      <li>Mac 2's Router is killed while a request waits and is started again: central marks the request cancelled, "requester gone". An answer that had already won stays on the record.</li>
+      <li>Central is unreachable when the agent asks: the agent is told, the request appears once central is back, and it can then be answered.</li>
+      <li>Nobody answers: at the time limit the agent is refused with "timed out".</li>
+      <li>Someone who is not a destination tries to answer and is refused. All of this on local central and on Cloudflare.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

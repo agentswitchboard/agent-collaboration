@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session design: the plan</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">The session stream</a> · <a href="event-log.html">The event log</a> · <a href="../2026-11-daemon-gateway-tui/transport-paths.html">The investigation</a> · <a href="../2026-11-daemon-gateway-tui/morning-2026-12-05.html">Morning page</a></p>
+<h1>The session design: the plan</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<p>A draft for the owner by the M3 and M4 design Lead, 08:02 on 5 December 2026, updated 09:23, after three rounds of tests by helpers from a different model family, each rerun by me. It turns what the investigation found into the shape of M3, following your model of the store: a committed path, a hot path, and the text so far saved every X. <strong>Nothing here is decided.</strong></p>
+<ex-mermaid id="d-shape" label="The parts of the session system. Green: run in the real pinned client. Amber: run on a test fixture or a simulated link. Rose: an idea with no test. Blue: not ours, unchanged"><script type="text/plain">
+flowchart LR
+  subgraph mac["On the machine"]
+    direction TB
+    cm["Committed path<br/>save, number, then send"]
+    ht["Hot path<br/>live text, no number"]
+    sd["Side rows<br/>text so far, every X"]
+    ac["Action record<br/>one outcome per id"]
+    rq["A prompt before<br/>it has a place"]
+    da["Daemon<br/>per device: focus,<br/>places, budget"]
+    cm --- ht --- sd --- ac --- rq --- da
+  end
+  subgraph link["One direct QUIC connection"]
+    direction TB
+    ct["Requests and interest<br/>what you did,<br/>what is in view"]
+    lv["The session in view<br/>lasting changes in order,<br/>then live text"]
+    pg["History pages<br/>under one byte budget"]
+    ct --- lv --- pg
+  end
+  subgraph dev["On the device"]
+    direction TB
+    gw["Gateway<br/>one connection per machine"]
+    st["Device store<br/>ranges, holes, places"]
+    sh["Shim<br/>answers every read<br/>from the store"]
+    idn["Ids computed from<br/>the record, settled rows"]
+    pl["Our plugin<br/>waiting, stale, unknown"]
+    oc["OpenCode's client<br/>unchanged, pinned"]
+    gw --- st --- sh --- idn --- pl --- oc
+  end
+  mac --- link --- dev
+  class cm,ht,sd,ac,da slot2
+  class ct,lv,pg slot2
+  class gw,st,sh,idn,pl slot6
+  class rq slot5
+  class oc slot1
+</script></ex-mermaid>
+
+<ex-callout title="The answer" tone="tldr">
+<p>The investigation points to one design for M3 and M4. The Router saves lasting facts in a numbered log and then sends them; live text goes straight to the device; the text so far is saved every X. The device holds a copy and the shim answers OpenCode's client from it. What you do on a device is a request with an id, never a write. Most parts were tested on a test fixture or a simulated link. Three rounds of tests this morning, in the real client and on test stores, changed seven parts of it; they are marked below.</p>
+</ex-callout>
+
+<p><strong>This page is the plan.</strong> Test tables, the result under each part, and older research that came before the direction was set are on a separate page: <a href="session-design-research-record.html">the research record</a>.</p>
+
+<ex-callout title="What this page leans on, and what is not verified" tone="risk">
+<p>I reran none of these tests myself. The marks below are the previous Lead's own record of what it reran. No test used the real Router, a real phone or Central, and none compared the same steps with Rex or local Claude Code. Helpers from a different model family audited the claims under this page and ran two rounds of tests. I reran their fifteen test cells and recomputed the storage and timing tables from the raw rows. One cell failed once at start-up and passed twice after.</p>
+</ex-callout>
+
+<h2 id="shape">How to read the shape</h2>
+<p>Read it right to left for data and left to right for requests. The Router is the only writer of a session. Every amber part worked in its test and has not met the real Router. The rose part has no test: what the Router keeps for a prompt between the moment it is queued and the moment it gets a place.</p>
+
+<h2 id="item">One item, from start to finish</h2>
+<ex-mermaid id="d-item" label="Your model of the store on one item: what is saved, when, and what is sent"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant S as Log, view, side rows
+  participant D as Device
+  A->>R: an item starts
+  R->>S: save: item opened, number 5
+  R->>D: 5 · item opened
+  A->>R: text, in many pieces
+  R-->>D: live text, version 1, 2, 3 … no number
+  R->>S: every X: the text so far, one side row, rewritten
+  A->>R: the item ends
+  R->>S: one save: item finished whole, number 6 · view updated · side row removed
+  R->>D: 6 · item finished, whole
+  Note over D: the finished item replaces the live text
+</script></ex-mermaid>
+<p>Lasting facts are saved when they happen and are sent after the save. Live text does not wait for a save, except that the first piece waits for its item to be opened. The side row is rewritten on a timer and removed in the same save that finishes the item, which is why it has to live in the same file as the log.</p>
+<ex-markdown id="t-classes" label="What must arrive and what may be lost on the way, by kind of content. From the report's proposal; the schema is not decided"><script type="text/markdown">
+| Kind | Must arrive, and is saved | May be dropped on the way | How a loss is repaired |
+|---|---|---|---|
+| Text of a part | That it started; its full text when it ends | Every live piece in between | A later piece that carries the whole text so far; the finished item always wins |
+| A tool call | That it was called, with what; its result | Progress output in between | A re-read of that call |
+| A permission or a question | The request, and the one answer that counted | Nothing | Read again on every return |
+| Your prompt, interrupt or answer | That the Router took it, once, and what it did | Nothing | Read the outcome back by its id |
+| Running or idle | The newest value | Older values | Read again on return |
+</script></ex-markdown>
+
+<h3 id="live-form">How a live piece has to be carried</h3>
+<ex-mermaid id="d-live" label="What the shim does with each live piece before OpenCode's client sees it. Tested at 08:31 in the real client, nine faults, two ways of sending"><script type="text/plain">
+flowchart TB
+  l0["A live piece arrives at the shim"]
+  l1["Is its parent row on the client yet?"]
+  l2["Whole characters, none cut in half?"]
+  l3["Is the part still open, and is this piece newer?"]
+  l4["Does it only extend the last text part?"]
+  h["Hold it"]
+  d["Drop it"]
+  a["Hand the client the added text"]
+  p["Answer the item again<br/>from the device's store"]
+  l0 --> l1
+  l1 -- "no" --> h
+  l1 -- "yes" --> l2
+  l2 -- "no" --> h
+  l2 -- "yes" --> l3
+  l3 -- "no" --> d
+  l3 -- "yes" --> l4
+  l4 -- "yes" --> a
+  l4 -- "no" --> p
+  class l0 slot4
+  class l1,l2,l3,l4 slot2
+  class h,d slot1
+  class a,p slot6
+</script></ex-mermaid>
+
+<p>Without the checks in the picture, every fault put wrong text on the screen: a missing character, a doubled one, a broken glyph, text added to a finished part. One more rule came out of it: the shim may only record a piece as shown after the client has painted it. Recorded before, it withheld a piece the client still needed after a restart.</p>
+
+<h3 id="tick">One tick for many sessions</h3>
+
+<p>One save per tick covers every open item in every session. A lasting save cannot jump ahead of a tick that has already started, so the only protection is a tick that is small by construction: bounded by bytes or time, not by a count of items. Skipped ticks need a floor, or nothing gets saved under load. And the thing to watch is how old each item's saved text is, because the timer does not bound it. I had proposed "skip a tick when the writer is busy"; the test shows that is unsafe as stated.</p>
+
+<h2 id="kill">The Router is killed in the middle of an item</h2>
+<ex-mermaid id="d-kill" label="What your model changes: an interrupted item keeps the last saved text, marked incomplete"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant S as Log, view, side rows
+  participant D as Device
+  R->>S: save: item opened, number 5
+  R-->>D: live text, up to version 12
+  R->>S: side row: text so far, version 9
+  Note over R,A: the Router is killed
+  Note over R: the Router starts again
+  R->>S: save: item interrupted, number 6, with the text of version 9
+  D->>R: I have number 5 of this record, and live text version 12
+  R->>D: 6 · interrupted, with the last saved text, marked incomplete
+  Note over D: the device drops to the saved text, marked incomplete
+  R->>A: later, on load: the agent replays what it kept
+  R->>S: a replay may fill an interrupted item it can be matched to
+</script></ex-mermaid>
+<p>Two facts from tests sit under this picture. With saves every 100 ms, 460 of 621 bytes of an unfinished item came back after a kill; with none, 0 of 621. And a timer does not bound the loss: 9 of 720 interval saves landed late. So a saved side row means "the last saved text, incomplete". It can be older than what the Router last saw, and older than what a device showed.</p>
+<p>The device may hold newer text than the Router saved, as in this picture. Tested at 08:19 on a test store with real kills: a device that had shown 621 bytes and one that had shown 300 both ended on the same 460 saved bytes, marked incomplete. Letting the first keep its newer text left the two showing different things at the same place. So the tested rule is that the saved text replaces what a device showed, and one device visibly loses its last 161 bytes. Whether that is acceptable is yours.</p>
+<p>A late interval save cannot bring text back. With a check, inside the save, that the item is still open, it was refused in all three storage layouts; without it a stale row appeared beside a finished item. Matching an agent's replay to the right interrupted item is untested.</p>
+
+<h2 id="pipeline">The store is a pipeline, with compression in it</h2>
+<ex-mermaid id="d-pipeline" label="Your instruction of 2 December: design the store as a pipeline with zstd in it from the start. The side rows are this morning's addition"><script type="text/plain">
+flowchart TB
+  live["LIVE<br/>open items<br/>memory, and side rows<br/>every X"]
+  rows[("ROWS<br/>numbered events,<br/>plain JSON, in SQLite")]
+  sealed[("SEALED FRAMES<br/>whole ended turns,<br/>zstd, one file a session")]
+  ship["SHIPPED<br/>the same frames,<br/>off the machine, later"]
+  idx[("ALWAYS IN SQLITE<br/>the view · the search ·<br/>where each frame is")]
+  live -->|"an item finishes:<br/>one save"| rows
+  rows -->|"the turn ended and<br/>the session is quiet"| sealed
+  sealed --> ship
+  rows -.-> idx
+  sealed -.-> idx
+  class live slot5
+  class rows slot3
+  class sealed slot4
+  class ship slot1
+  class idx slot2
+</script></ex-mermaid>
+<p>This part was designed and tested on 2 December and I am carrying it unchanged: a reader gets the same events whether they are rows or sealed; sealing happens in the background, never as part of a save, and only for turns that have ended. The <a href="event-log.html#pipeline">event log page</a> has the steps and the kill tests. Your model adds the side rows at the left; they are removed in the save that finishes the item, so they never reach a frame.</p>
+
+<h2 id="vouch">Who can vouch for what</h2>
+<ex-mermaid id="d-vouch" label="Each part can vouch only for its own fact. One number cannot stand for all of them"><script type="text/plain">
+flowchart TB
+  r["ROUTER<br/>where the record stands<br/>which record this is"]
+  d["DAEMON<br/>per device: what is in view,<br/>what was sent"]
+  g["GATEWAY<br/>the ranges it holds,<br/>the holes, what it applied"]
+  s["SHIM<br/>what it handed<br/>to the client"]
+  c["CLIENT<br/>what it applied or painted:<br/>nobody can say today"]
+  r --> d --> g --> s --> c
+  class r slot2
+  class d slot2
+  class g slot2
+  class s slot2
+  class c slot5
+</script></ex-mermaid>
+<p>When the tested pieces were run together, one "applied up to N" had been doing three jobs, and replays overlapped what was already applied. The fix was three places: one in the numbered log, one in the text of the item being written, and one in each page being fetched. A device also has to know which record it follows, so that a restored or replaced history is refused.</p>
+<p>Identity and order are separate. A Router-made id says which item this is. The item's place in the record says where it sits. With one writer per session, the event number is the only clock needed to order the record. It does not prove that a place is lasting, or that the record is still the same one.</p>
+<p>Tested at 08:05 in the real pinned client: an old id cut five rows out of a replaced record that kept the same item and place. Tying the id, or the action, to the record it came from refused it. So an id says which row; it does not prove the row is still current. The same held for a revert in two steps: when the record was replaced between staging and committing, the commit cut 5 of 20 rows unless it checked the record again.</p>
+
+<h2 id="link">What crosses the link, and in what order</h2>
+<ex-mermaid id="d-rank" label="One connection between a device and a machine. What is sent first when there is not room for everything"><script type="text/plain">
+flowchart TB
+  k1["1 · Your requests, and what became of them"]
+  k2["1 · What is in view on the device,<br/>and what it has applied"]
+  k3["2 · The session in view:<br/>lasting changes in order, then live text"]
+  k4["3 · The page you are waiting for"]
+  k5["4 · Other sessions: their state only"]
+  k6["5 · Pages ahead of your scroll,<br/>under one byte budget"]
+  k1 --> k2 --> k3 --> k4 --> k5 --> k6
+  class k1,k2 slot6
+  class k3,k4 slot2
+  class k5,k6 slot4
+</script></ex-mermaid>
+<p>The device drives: it says what is in view, and the machine sends that first. This is your demand intent, with the lanes named by what a person is doing.</p>
+<p><strong>Your direction, stated twice on 5 December:</strong> "we locked into QUIC priorities with quiche-tokio, and our own system, and with BBR v2 quiche provides", and "our heuristics and QUIC and quiche-tokio priorities and dynamic priorities". So the link is planned as three parts:</p>
+<ex-mermaid id="d-link-parts" label="The three parts, named as in your research note of 4 December, and the five demand lanes"><script type="text/plain">
+flowchart TB
+  dm["DEMAND MANAGER · ours<br/>turns what the device says is in view<br/>into a lane for every stream"]
+  ac["ADMISSION CONTROLLER · ours<br/>a credit per stream and a shared limit for background<br/>decides how much is handed over"]
+  qt["QUIC TRANSPORT · quiche through tokio-quiche<br/>orders streams by lane, re-ranks at once<br/>when a lane changes · BBR v2 sets the pace"]
+  ln["LANES, highest first<br/>control · focused · visible · background · bulk"]
+  dm --> ac --> qt
+  dm --> ln
+  class dm,ac slot6
+  class qt slot1
+  class ln slot4
+</script></ex-mermaid>
+<p>Your note's verdict: "use native QUIC priorities for demand lanes. Keep a lightweight admission controller in the daemon, rather than a second full stream scheduler." History and live text travel on separate streams, so a lane change can move live text ahead.</p>
+<p>What this leaves to design: how the credit and the shared limit are sized to the link (your note: "sweep the window sizes rather than assuming"), and what our code does when a phone changes network, since tokio-quiche cannot move a connection and a fresh one is opened. Your note lists "bounded native priorities, quiche" as unmeasured; that exact arrangement is being tested now.</p>
+
+
+
+
+<p>History is held back by one budget of bytes that the device owns and reopens as it reports what it has staged. There are no grants to hand out, which avoids the credit ledgers of Agent Studio's bridge. This was tested on simulated links only, not on a real phone link that is losing packets. When a new connection replaced an old one, each was given a full budget until the device owned it.</p>
+
+<h2 id="device">The device holds a copy, and the shim answers from it</h2>
+<ex-mermaid id="d-fence" label="A page read by OpenCode's client. The wait on the machine happens before the shim answers, never while live text is held"><script type="text/plain">
+flowchart TB
+  f1["The client asks for a page"]
+  f0{"Is the page in<br/>the device's store?"}
+  fx["No: fetch it into the store<br/>live text keeps flowing"]
+  f2["The shim holds new live events<br/>for that screen"]
+  f4["The shim answers the page from the store<br/>and refuses a page from an older record"]
+  f6["The shim releases the held events,<br/>once, in order"]
+  f1 --> f0
+  f0 -- "yes" --> f2
+  f0 -- "no" --> fx --> f2
+  f2 --> f4 --> f6
+  class f1,f6 slot6
+  class f0,fx slot4
+  class f2,f4 slot2
+</script></ex-mermaid>
+<p>OpenCode's client loses or doubles text when a page read crosses live events. Answering from the device's store fixed it: live text paused 10 to 19 ms where it had paused for the whole 3 s of a slow page. That makes the store part of the design, not a speed-up. It is a copy the Router can always replace, written through as you said. A page the device lacks is fetched first or fails plainly; an empty answer makes the client believe it has reached the top. A late page from a replaced record brought five retired rows back onto one screen until the shim refused it.</p>
+<p>The client must never see its local connection drop. When the test killed that connection, the client kept its 20 rows and the draft while it was down, then re-read by itself on return: it kept 21 rows when handed the full window and shrank to 6 when handed a short one.</p>
+<p>Three things stay apart on the device: the picture it holds, proof that the picture is current, and permission to act on it. Unguarded key presses reached the test machine against old state.</p>
+
+<h2 id="requests">What you do is a request, with an id</h2>
+<ex-mermaid id="d-request" label="One request, in the order things are saved, and what can truthfully be said if the Router dies in each stretch"><script type="text/plain">
+flowchart TB
+  z0["You press Enter<br/>the device makes an id<br/>and shows the row as pending"]
+  z1["Before the Router saves 'dispatching'<br/>NOT SENT, if the Router can say so<br/>send once more only with the same request"]
+  z2["After 'dispatching', before the outcome is saved<br/>MAY HAVE HAPPENED<br/>ask, never send again"]
+  z3["After the outcome is saved<br/>SETTLED<br/>the saved outcome is read back by id"]
+  z0 --> z1 --> z2 --> z3
+  class z0 slot4
+  class z1 slot6
+  class z2 slot2
+  class z3 slot6
+</script></ex-mermaid>
+<p>A prompt, an interrupt or an answer says what it was aimed at. The Router checks it against the session as it is now, admits or refuses it, and saves the outcome by its id. In a test with real kills, sending again blindly ran the action twice; asking for its status never did.</p>
+<h3 id="queued">A prompt has a life before it has a place</h3>
+
+<p>A queued prompt is accepted before it has a place in the transcript; it gets one when it is delivered. So "placed when first seen" cannot mean "when it was queued". The Router needs a receipt per request that follows it from queued to placed to outcome. I had proposed saving the device's id on the item itself; a queued prompt may have no item yet.</p>
+
+
+<h2 id="m3-m4">Why M3 shapes M4</h2>
+<ex-mermaid id="d-m3m4" label="What the M3 record has to carry, and what in M4 depends on each"><script type="text/plain">
+flowchart LR
+  a1["A turn has an id"] --> b1["An interrupt names the turn<br/>it was meant for"]
+  a2["An item has an id<br/>and a fixed place"] --> b2["A revert cuts<br/>by place, not by clock"]
+  a3["An event has a number,<br/>in a named record"] --> b3["A device continues<br/>after a Router restart"]
+  a4["Live text has a version;<br/>the text so far is saved"] --> b4["An interrupted item shows<br/>text as last seen"]
+  a5["A request has an id<br/>and a saved outcome"] --> b5["A retry asks for the outcome<br/>before it sends again"]
+  class a1,a2,a3,a4,a5 slot2
+  class b1,b2,b3,b4,b5 slot3
+</script></ex-mermaid>
+<p>The milestone map has M3 serve a watch from memory and M4 add disk and commands. If M3's places die at a restart, M4 has nothing stable to name. So these five identities belong in the M3 design, even where the saving is built later. A first read-only delivery from memory can still be safe, if its places are marked as good for one run only and are refused wherever a lasting place is required.</p>
+
+<h2 id="open">What is open, and what would turn it into data</h2>
+<ex-mermaid id="d-open" label="The gaps, grouped by what it takes to close them"><script type="text/plain">
+flowchart TB
+  n["DONE THIS MORNING, ON TEST STORES AND THE REAL CLIENT<br/>ids, queued prompts, replaced records,<br/>storage cost, restarts, live text, ticks"]
+  q["NEEDS A QUIET MACHINE<br/>the size of X<br/>the slow end of a save"]
+  r["NEEDS THE REAL ROUTER<br/>kill it at the save<br/>Cursor and Codex under a kill"]
+  p["NEEDS YOU<br/>a real phone with the Router<br/>the same steps in Rex and local Claude Code<br/>real session sizes"]
+  n --> q --> r --> p
+  class n slot6
+  class q slot2
+  class r slot2
+  class p slot5
+</script></ex-mermaid>
+<p>Also open: how big a gap a returning device may replay before it gets a fresh window; which of its own text a device shows after a Router restart; what may be held on a device while the link is down; the QUIC library and the controller; and networks with no direct path. How T3 Code and Orca save text in progress has not been traced.</p>
+</ex-document>
+</body>
+</html>

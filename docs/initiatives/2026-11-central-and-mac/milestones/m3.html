@@ -1,0 +1,1029 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M3 · Sessions Read, Storage, Search &amp; Two-Mac TUI MVP (D127) — Central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="demistify-reader-page" content="ex-milestone-overview:M3"></head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <h1>M3 · Sessions Read, Storage, Search &amp; Two-Mac TUI MVP (D127) — Central and the Mac</h1><div><p><strong>Outcome &amp; Checkable Proof of Done (<code>initiative/D104</code>, <code>initiative/D127</code>):</strong> On two Macs on your network, turns from Claude (ACP), Cursor, and Antigravity save live to SQLite (with batched streaming text and search index), stream fast like local into the unchanged OpenCode TUI on the second Mac (list, open, live text, scroll back, switch, search), and read straight back after a Router restart without starting the agent. Reserves wire and SQLite hooks for M4 commands, canonical <code>D124</code> <code>SessionRef</code>, and multi-app daemon framing; live two-Mac serving stays strictly gated on M2 admission + <code>approvals/DEL-08</code> (<code>D104</code>). <strong>Who can read remotely:</strong> Workspace membership and <code>read_sessions</code> apply from day one (<a href="../projects/2026-11-session-stream/decisions.html#D43">Session Stream D43</a>). Both <code>sessions/DEL-22</code> (Person ListSessions) and <code>sessions/DEL-23</code> (Central short-lived signed person session-access ticket) are now authored, registered, and mapped in M3 core (with independent Sol-reviewed implementation plans <code>ready</code>); the older organization-owner proposal is historical. Note: <code>approvals/DEL-16</code> is registered in M2b for Part 1 <code>D119</code> (<code>session_admission</code> + <code>session_full_access</code>); the approved M3 per-session Person approval listing (<code>sessionId</code> on <code>RequestSummary</code> + optional <code>session_id</code> filter on <code>ListPersonApprovals</code>) is now registered as <strong><code>approvals/DEL-17</code></strong> (mapped in M3 core and wired into <code>daemon-gateway-tui/DEL-02</code>’s typed <code>blockedBy</code> list). <strong>M3 Verification Standards Gate (<a href="../verification-standard.md">Verification Standard</a>, audited 2026-12-07):</strong> Before closing M3, M3 Lead must (1) bootstrap <code>agentswitchboard-tui</code> repo scaffolding in a separate pure rules/skills/CI PR (<code>AGENTS.md</code>, base-branch <code>REVIEW.md</code>, <code>AUTOMATIONS.md</code>, <code>.agents/skills/{verify-tui,review-tui}/</code>, <code>.claude/skills/</code> symlinks, <code>.github/workflows/</code>); (2) bind Tier&nbsp;5 lasting journeys (<code>V1, V2, V10–V19, V32, V33, V38</code>) into <code>verify-tui</code> &amp; <code>verify-codex-router</code>, add <code>lasting</code>/<code>temporary</code> lifetimes on <code>session-stream</code> <code>V12–V15</code>, and name concrete test targets on <code>daemon-gateway-tui</code> <code>V5</code>/<code>V6</code>; (3) enforce <code>ReachTracker</code> (Router PR <code>#535</code>) + <code>hegel-review H1–H12</code> on <code>V22</code>, <code>V30</code>, <code>V5</code>, <code>V16</code>; (4) add explicit wrong-build falsifiers on <code>session-stream</code> <code>V11–V15</code> &amp; <code>daemon-gateway-tui</code> <code>V2</code>; and (5) keep pure rules/skills/docs PRs split from product code PRs. See <a href="../projects/2026-11-session-stream/m3-whole.html"><strong>M3, Whole</strong></a>.</p><p><strong>Decision evidence:</strong> <a href="../decisions.html#initiative/D127">Approved milestone cut (D127)</a> · <a href="../decisions-2026-12-01-owner-review.html#initiative/D104">Live-serving gate (D104)</a> · <a href="../decisions-directory.html?milestone=M3">Decisions for M3</a>.</p><p><a href="../milestones.html#M3">Earlier milestone detail and evidence</a> · <a href="../milestones-directory.html">All milestones</a></p></div>
+<nav class="ex-project-links" aria-label="Related initiative directories">
+<a href="../index.html"><i class="ph ph-rocket" aria-hidden="true"></i><span>Initiative Overview</span></a>
+<a href="../projects-directory.html?milestone=M3"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects Directory</span></a>
+<a href="../milestones-directory.html"><i class="ph ph-flag" aria-hidden="true"></i><span>Milestones Directory</span></a>
+<a href="../decisions-directory.html?milestone=M3"><i class="ph ph-scales" aria-hidden="true"></i><span>Decisions Directory</span></a>
+<a href="../work-log-directory.html?milestone=M3"><i class="ph ph-clock" aria-hidden="true"></i><span>Work Log Directory</span></a>
+</nav><div id="delivery-progress" class="ex-project-overview-status">
+<strong>Core deliveries</strong>
+<div class="ex-badge-row"><ex-progress compact label="Core deliveries accepted" value="1" max="15"></ex-progress></div>
+<strong>Status key</strong>
+<div class="ex-badge-row"><ex-badge tone="planned">Not started</ex-badge> <ex-badge tone="note">In progress</ex-badge> <ex-badge tone="risk">Blocked</ex-badge> <ex-badge tone="done">Done</ex-badge> <ex-badge>Later</ex-badge></div>
+</div>
+<ex-tabs label="Milestone overview" data-width="canvas">
+<section label="Diagrams" icon="stack"><h2 id="delivery-graph">Deliverables by project</h2><p>Select a deliverable to inspect its work and evidence. Rounded nodes are prerequisites outside this milestone.</p><ex-mermaid id="delivery-diagram" label="Sessions Read, Storage, Search &amp; Two-Mac TUI MVP (D127, D128) delivery dependencies"><template>
+flowchart LR
+subgraph project_sessions["Sessions in central"]
+delivery_sessions_2f_DEL_2d_22["DEL-22 · A signed-in person lists readable&lt;br/>sessions from Central with&lt;br/>workspace/allowance scoping and title&lt;br/>filter"]
+class delivery_sessions_2f_DEL_2d_22 risk
+delivery_sessions_2f_DEL_2d_23["DEL-23 · Central-signed&lt;br/>workspace-capability tickets and&lt;br/>durable-cut D92 revocation sync for Router&lt;br/>and daemon"]
+class delivery_sessions_2f_DEL_2d_23 risk
+end
+subgraph project_session_2d_stream["The session stream"]
+delivery_session_2d_stream_2f_DEL_2d_11["DEL-11 · A · The typed item: what a client&lt;br/>reads about a turn, a tool call and its&lt;br/>result"]
+class delivery_session_2d_stream_2f_DEL_2d_11 done
+delivery_session_2d_stream_2f_DEL_2d_12["DEL-12 · B · Each agent fills the item, and&lt;br/>memory keeps every item at its place"]
+class delivery_session_2d_stream_2f_DEL_2d_12 planned
+delivery_session_2d_stream_2f_DEL_2d_13["DEL-13 · C · The session log: every event&lt;br/>saved once, with the view and the search&lt;br/>derived from it"]
+class delivery_session_2d_stream_2f_DEL_2d_13 planned
+delivery_session_2d_stream_2f_DEL_2d_14["DEL-14 · D · The read calls: inspect, page,&lt;br/>follow, search, and continuing from an&lt;br/>exact position"]
+class delivery_session_2d_stream_2f_DEL_2d_14 risk
+end
+subgraph project_daemon_2d_gateway_2d_tui["Daemon, Gateway, and TUI"]
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_01["DEL-01 · Stage 1 · TUI cutover and local&lt;br/>gateway consuming Router published schema&lt;br/>and recorded turns"]
+class delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_01 risk
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_03["DEL-03 · The link itself: the wire, the&lt;br/>four state machines built in M3 （the fifth,&lt;br/>for commands, specified now and built in&lt;br/>M4） and the tokio-quiche adapters, proven&lt;br/>on real sockets with a scripted source; M3&lt;br/>accepts no command"]
+class delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_03 planned
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_07["DEL-07 · The shim asks the gateway for each&lt;br/>page the screen asks for, from the&lt;br/>gateway's bounded copy, with search from&lt;br/>the TUI"]
+class delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_07 risk
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_08["DEL-08 · Introduction: your Mac's gateway&lt;br/>learns the session Mac's address and key&lt;br/>from Central and proves it reached the&lt;br/>right Mac"]
+class delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_08 risk
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02["DEL-02 · Stage 2 · the first live link: the&lt;br/>daemon carries a live watch and its pages&lt;br/>from the session's Router to the TUI on&lt;br/>another Mac"]
+class delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02 risk
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_04["DEL-04 · Switching sessions on the link:&lt;br/>the session on the screen comes first"]
+class delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_04 risk
+end
+subgraph project_mac_2d_cutover["The Mac cutover"]
+delivery_mac_2d_cutover_2f_DEL_2d_11["DEL-11 · The read slice: inspect, load and&lt;br/>watch a session through types-only crates"]
+class delivery_mac_2d_cutover_2f_DEL_2d_11 current
+delivery_mac_2d_cutover_2f_DEL_2d_15["DEL-15 · The read slice serving: serve&lt;br/>inspect, load and watch on /mcp/session&lt;br/>after M2 admission"]
+class delivery_mac_2d_cutover_2f_DEL_2d_15 risk
+end
+subgraph project_approvals["Approvals"]
+delivery_approvals_2f_DEL_2d_17["DEL-17 · Per-session Person approval&lt;br/>listing （sessionId on RequestSummary and&lt;br/>optional session_id filter on&lt;br/>ListPersonApprovals）"]
+class delivery_approvals_2f_DEL_2d_17 risk
+end
+delivery_sessions_2f_DEL_2d_01(["DEL-01 · Central's half of sessions"])
+class delivery_sessions_2f_DEL_2d_01 risk
+delivery_sessions_2f_DEL_2d_16(["DEL-16 · A · One register call, both sides:&lt;br/>central registers a session, and the Mac&lt;br/>registers and ends it on its existing link"])
+class delivery_sessions_2f_DEL_2d_16 risk
+delivery_workspace_2d_collaboration_2f_DEL_2d_04(["DEL-04 · Human workspace membership&lt;br/>（workspace_members） and person ∩ workspace&lt;br/>enforcement （M2b）"])
+class delivery_workspace_2d_collaboration_2f_DEL_2d_04 risk
+delivery_sessions_2f_DEL_2d_03(["DEL-03 · The switch to live-session&lt;br/>admission"])
+class delivery_sessions_2f_DEL_2d_03 risk
+delivery_approvals_2f_DEL_2d_08(["DEL-08 · The whole system accepted, on each&lt;br/>host"])
+class delivery_approvals_2f_DEL_2d_08 risk
+delivery_mac_2d_foundation_2f_DEL_2d_08(["DEL-08 · The interface tells a watcher&lt;br/>where the kept history ends, and says what&lt;br/>its records are"])
+class delivery_mac_2d_foundation_2f_DEL_2d_08 done
+delivery_sessions_2f_DEL_2d_01 --> delivery_sessions_2f_DEL_2d_22
+delivery_sessions_2f_DEL_2d_16 --> delivery_sessions_2f_DEL_2d_22
+delivery_workspace_2d_collaboration_2f_DEL_2d_04 --> delivery_sessions_2f_DEL_2d_22
+delivery_sessions_2f_DEL_2d_01 --> delivery_sessions_2f_DEL_2d_23
+delivery_sessions_2f_DEL_2d_16 --> delivery_sessions_2f_DEL_2d_23
+delivery_workspace_2d_collaboration_2f_DEL_2d_04 --> delivery_sessions_2f_DEL_2d_23
+delivery_session_2d_stream_2f_DEL_2d_11 --> delivery_session_2d_stream_2f_DEL_2d_12
+delivery_session_2d_stream_2f_DEL_2d_11 --> delivery_session_2d_stream_2f_DEL_2d_13
+delivery_session_2d_stream_2f_DEL_2d_12 --> delivery_session_2d_stream_2f_DEL_2d_14
+delivery_session_2d_stream_2f_DEL_2d_13 --> delivery_session_2d_stream_2f_DEL_2d_14
+delivery_mac_2d_cutover_2f_DEL_2d_11 --> delivery_session_2d_stream_2f_DEL_2d_14
+delivery_sessions_2f_DEL_2d_03 --> delivery_session_2d_stream_2f_DEL_2d_14
+delivery_approvals_2f_DEL_2d_08 --> delivery_session_2d_stream_2f_DEL_2d_14
+delivery_session_2d_stream_2f_DEL_2d_11 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_01
+delivery_session_2d_stream_2f_DEL_2d_12 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_01
+delivery_mac_2d_cutover_2f_DEL_2d_11 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_01
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_01 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_07
+delivery_mac_2d_cutover_2f_DEL_2d_11 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_07
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_03 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_08
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_01 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_03 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_07 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_08 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_session_2d_stream_2f_DEL_2d_14 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_mac_2d_cutover_2f_DEL_2d_15 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_sessions_2f_DEL_2d_03 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_approvals_2f_DEL_2d_08 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_approvals_2f_DEL_2d_17 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_04
+delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_07 --> delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_04
+delivery_mac_2d_foundation_2f_DEL_2d_08 --> delivery_mac_2d_cutover_2f_DEL_2d_11
+delivery_mac_2d_cutover_2f_DEL_2d_11 --> delivery_mac_2d_cutover_2f_DEL_2d_15
+delivery_session_2d_stream_2f_DEL_2d_14 --> delivery_mac_2d_cutover_2f_DEL_2d_15
+delivery_sessions_2f_DEL_2d_03 --> delivery_mac_2d_cutover_2f_DEL_2d_15
+delivery_approvals_2f_DEL_2d_08 --> delivery_mac_2d_cutover_2f_DEL_2d_15
+delivery_approvals_2f_DEL_2d_08 --> delivery_approvals_2f_DEL_2d_17
+classDef done fill:var(--tone-added-surface),stroke:var(--tone-added)
+classDef current fill:var(--tone-note-surface),stroke:var(--accent)
+classDef risk fill:var(--tone-risk-surface),stroke:var(--tone-risk)
+classDef planned fill:var(--surface-content),stroke:var(--ink-soft)
+</template></ex-mermaid></section>
+<section label="Deliverables Directory" icon="package"><h2 id="deliverables">Deliverables directory</h2><section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-sessions/overview.html">Sessions in central</a></strong> <span>(0/2)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-22</code> <a href="../projects/2026-11-sessions/index.html#DEL-22">A signed-in person lists readable sessions from Central with workspace/allowance scoping and title filter</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: sessions/DEL-01, sessions/DEL-16, workspace-collaboration/DEL-04.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-23</code> <a href="../projects/2026-11-sessions/index.html#DEL-23">Central-signed workspace-capability tickets and durable-cut D92 revocation sync for Router and daemon</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: sessions/DEL-01, sessions/DEL-16, workspace-collaboration/DEL-04.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-session-stream/overview.html">The session stream</a></strong> <span>(1/4)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><code>DEL-11</code> <a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss11">A · The typed item: what a client reads about a turn, a tool call and its result</a></th></tr>
+<tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><code>DEL-12</code> <a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss12">B · Each agent fills the item, and memory keeps every item at its place</a></th></tr>
+<tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><code>DEL-13</code> <a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss13">C · The session log: every event saved once, with the view and the search derived from it</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-14</code> <a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss14">D · The read calls: inspect, page, follow, search, and continuing from an exact position</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: session-stream/DEL-12, session-stream/DEL-13, mac-cutover/DEL-11, sessions/DEL-03, approvals/DEL-08.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-daemon-gateway-tui/overview.html">Daemon, Gateway, and TUI</a></strong> <span>(0/6)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-01</code> <a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g01">Stage 1 · TUI cutover and local gateway consuming Router published schema and recorded turns</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: session-stream/DEL-12, mac-cutover/DEL-11.</small></th></tr>
+<tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><code>DEL-03</code> <a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g03">The link itself: the wire, the four state machines built in M3 (the fifth, for commands, specified now and built in M4) and the tokio-quiche adapters, proven on real sockets with a scripted source; M3 accepts no command</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-07</code> <a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g07">The shim asks the gateway for each page the screen asks for, from the gateway&#39;s bounded copy, with search from the TUI</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: daemon-gateway-tui/DEL-01, mac-cutover/DEL-11.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-08</code> <a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g08">Introduction: your Mac&#39;s gateway learns the session Mac&#39;s address and key from Central and proves it reached the right Mac</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: daemon-gateway-tui/DEL-03.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-02</code> <a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g02">Stage 2 · the first live link: the daemon carries a live watch and its pages from the session&#39;s Router to the TUI on another Mac</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: daemon-gateway-tui/DEL-01, daemon-gateway-tui/DEL-03, daemon-gateway-tui/DEL-07, daemon-gateway-tui/DEL-08, session-stream/DEL-14, mac-cutover/DEL-15, sessions/DEL-03, approvals/DEL-08, approvals/DEL-17.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-04</code> <a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g04">Switching sessions on the link: the session on the screen comes first</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: daemon-gateway-tui/DEL-02, daemon-gateway-tui/DEL-07.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-mac-cutover/overview.html">The Mac cutover</a></strong> <span>(0/2)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><code>DEL-11</code> <a href="../projects/2026-11-mac-cutover/index.html#DEL-11">The read slice: inspect, load and watch a session through types-only crates</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-15</code> <a href="../projects/2026-11-mac-cutover/index.html#DEL-15">The read slice serving: serve inspect, load and watch on /mcp/session after M2 admission</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: mac-cutover/DEL-11, session-stream/DEL-14, sessions/DEL-03, approvals/DEL-08.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-approvals/overview.html">Approvals</a></strong> <span>(0/1)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-17</code> <a href="../projects/2026-11-approvals/index.html#DEL-17">Per-session Person approval listing (sessionId on RequestSummary and optional session_id filter on ListPersonApprovals)</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: approvals/DEL-08.</small></th></tr></tbody>
+</table></div>
+</section></section>
+</ex-tabs>
+
+<h2 id="pending-decisions">Pending decisions</h2>
+<div class="ex-table-scroll ex-reader-table" id="pending-decisions-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-scales" aria-hidden="true"></i><span>Decision</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The session stream</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-session-stream/step-a-the-typed-item.html#D13">session-stream/D13 · How a tool&#39;s action is typed</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by mac-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The session stream</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-session-stream/step-a-the-typed-item.html#D14">session-stream/D14 · What a client gets for a kind it does not know</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by mac-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The session stream</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-session-stream/step-a-the-typed-item.html#D15">session-stream/D15 · Where an item sits</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by mac-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The session stream</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-session-stream/specification.html#D24">session-stream/D24 · What makes a kept view in doubt</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-design-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The session stream</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-session-stream/program-design.html#D25">session-stream/D25 · Where each part of the item is made</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-m4-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The session stream</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-session-stream/specification.html#D29">session-stream/D29 · How streaming text reaches a reader</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-design-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The session stream</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-session-stream/decisions.html#D39">session-stream/D39 · What &quot;saved&quot; means under D28 and D38</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-m4-lead</ex-badge><ex-badge icon="flag">M3</ex-badge><ex-badge icon="flag">M4</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The session stream</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-part-1-sessions-and-storage.html#D47">session-stream/D47 · What is cut when a message&#39;s text or an item&#39;s metadata would exceed the item limit</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead · m3-m4-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/program-design.html#D1">daemon-gateway-tui/D1 · Where the item becomes the screen&#39;s rows</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-m4-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/program-design.html#D3">daemon-gateway-tui/D3 · Stock tokio-quiche, its BBR v2 controller, public interfaces only</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/program-design.html#D9">daemon-gateway-tui/D9 · Reconnecting after the link is lost</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-m4-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/specification.html#D10">daemon-gateway-tui/D10 · The first link sends no history nobody asked for</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/specification.html#D11">daemon-gateway-tui/D11 · Where a page of history comes from</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-m4-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/program-design.html#D13">daemon-gateway-tui/D13 · How a request travels on the connection</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-m4-lead</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/program-design.html#D14">daemon-gateway-tui/D14 · Where order is decided</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="user">Recommended by m3-m4-lead</ex-badge><ex-badge icon="flag">M3</ex-badge><ex-badge icon="flag">M4</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/program-design.html#D15">daemon-gateway-tui/D15 · Fixed windows, with history kept under half the connection&#39;s window</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/program-design.html#D16">daemon-gateway-tui/D16 · The link&#39;s logic is pure state machines; four built in M3, the fifth (commands) specified now and built in M4</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M3</ex-badge><ex-badge icon="flag">M4</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/verification.html#D17">daemon-gateway-tui/D17 · Under the simulated network the transport is a stand-in</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/decisions.html#D21">daemon-gateway-tui/D21 · A required refresh does not promise to keep the scroll position</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The Mac cutover</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-mac-cutover/index.html#D29">mac-cutover/D29 · The Mac side builds its types first, from the owner&#39;s entities</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M3</ex-badge></div></th></tr></tbody>
+</table></div>
+<nav class="ex-project-links" aria-label="Related decisions">
+<a href="../decisions-directory.html?milestone=M3"><i class="ph ph-scales" aria-hidden="true"></i><span>Open Decisions Directory</span></a>
+</nav>
+<h2 id="work-logs">Work logs</h2>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-clock" aria-hidden="true"></i><span>Work log</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-clock" aria-hidden="true"></i><span>Date</span></span></th></tr></thead>
+<tbody><tr><th scope="row"><a href="../projects/2026-11-session-stream/work-log-2026-12-06.html">M3/M4 design · 6 December work log</a><div class="ex-badge-row"><ex-badge icon="user">Filed by m3-m4-lead</ex-badge><ex-badge icon="kanban">The session stream</ex-badge><ex-badge icon="kanban">Daemon, Gateway, and TUI</ex-badge><ex-badge icon="flag">M3</ex-badge><ex-badge icon="flag">M4</ex-badge></div></th><td><time datetime="2026-12-06">2026-12-06</time></td></tr></tbody>
+</table></div>
+<nav class="ex-project-links" aria-label="Related work logs">
+<a href="../work-log-directory.html?milestone=M3"><i class="ph ph-clock" aria-hidden="true"></i><span>Open Work Log Directory</span></a>
+</nav>
+<div hidden><ex-overview-details id="delivery_sessions_2f_DEL_2d_22" label="DEL-22 · A signed-in person lists readable sessions from Central with workspace/allowance scoping and title filter"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-01, sessions/DEL-16, workspace-collaboration/DEL-04.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-01">DEL-01 · Central&#39;s half of sessions</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-workspace-collaboration/program-design.html#architecture">DEL-04 · Human workspace membership (workspace_members) and person ∩ workspace enforcement (M2b)</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Add D123 ReadSessions/DriveSessions permissions, additive session title + attachment-scoped title_seq migration, and authenticated restart/move-safe title projection from Router to Central</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Serve ListPersonSessions over Person Link intersecting active workspace_members (ReadSessions) and active login_machine_allowances with title filter, full-frame byte-bounded keyset pagination, and zero unauthorized leak</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Prove person_session_list_parity_and_revocation on both Tokio and Cloudflare workerd real Person WS sockets</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Tokio and Cloudflare workerd prove ListPersonSessions scoping, title ordering, and byte-bounded keyset paging</th><td>Record an outcome for this check. <a href="../projects/2026-11-sessions/index.html#V21">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-22">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_sessions_2f_DEL_2d_23" label="DEL-23 · Central-signed workspace-capability tickets and durable-cut D92 revocation sync for Router and daemon"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-01, sessions/DEL-16, workspace-collaboration/DEL-04.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-01">DEL-01 · Central&#39;s half of sessions</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-workspace-collaboration/program-design.html#architecture">DEL-04 · Human workspace membership (workspace_members) and person ∩ workspace enforcement (M2b)</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Define multi-fence WorkspaceCapabilityTicketClaims (org/person revisions, workspace_auth_epoch, allowance_generation, &lt;= 160 workspaces, inert M3 sessions), zero-fetch Ed25519 verifier, and revocation sync/push protocol frames</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Issue intersected tickets and commit workspace_auth_epoch + central_revocation_log atomically across membership, join, allowance, and floor mutations with durable high-water-mark RevocationSyncReady catch-up on Tokio and Cloudflare</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Wire Router Machine Link and Daemon person+machine SubscribeTicketAuthority receivers into fail-closed RevocationGate and prove workspace_capability_ticket_fences_and_reconnect_sync on Tokio and Cloudflare workerd</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Tokio and Cloudflare workerd prove offline Ed25519 ticket verification, multi-fence revocation, and durable-cut reconnect sync</th><td>Record an outcome for this check. <a href="../projects/2026-11-sessions/index.html#V22">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-23">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_session_2d_stream_2f_DEL_2d_11" label="DEL-11 · A · The typed item: what a client reads about a turn, a tool call and its result"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-session-stream/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The session stream</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="7" max="7"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Item types with the body split by owner</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Tool action and tool state types</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Fallback by the version a client asked for</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Written examples for the first-day cases</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">A bounded-text type that carries its cut marker and full size (a plain string cannot say it was cut), with the caps of D47: message and thinking text 320 KiB (first 256, last 64), a title 1 KiB, a shell command 16 KiB, each path 4 KiB with &quot;and N more&quot;; a cut diff keeps its size; before version 1 is published (R32)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">The item joins the read slice export at one revision</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">`sender` on the user body and `request_id` on events, both empty in M3 (R50; V28&#39;s type cases)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Written examples read back to the values written beside them</th><td>Verified at PR #537 (merged 1a28d28ae, 10/10 CI GREEN): Independent Sol Verifier 01a2506a and Fresh Sol Reviewer 01a25079 PASS; BoundedText ({text, cut, fullBytes?}), FileDiff::Cut, ToolCall.omittedLocations, OversizedNotice, and session-read-contract-v1-r2 JSON Schema export verified end-to-end. <a href="../projects/2026-11-session-stream/../../evidence/2026-12-07-ss-del11/ss-del11-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-session-stream/verification.html#V11">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The consumer rebuilds its client from the export</th><td>Verified through real SessionProjection and dedicated switchboard-session-read-version crate (R004 Host assembly-only compliant): client read-version fallback returns honest fallback items for older versions without dropping records. <a href="../projects/2026-11-session-stream/../../evidence/2026-12-07-ss-del11/ss-del11-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-session-stream/verification.html#V12">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The format carries its version, and who sent it</th><td>Verified reserved M3 empty seams: UserBody::Message.sender and SessionEventRecord.request_id (plus formatVersion bounded to u32::MAX at session-read-contract-v1-r2) round-trip cleanly with zero Specta dependency. <a href="../projects/2026-11-session-stream/../../evidence/2026-12-07-ss-del11/ss-del11-verifier-report.md">Read evidence</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss11">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_session_2d_stream_2f_DEL_2d_12" label="DEL-12 · B · Each agent fills the item, and memory keeps every item at its place"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-session-stream/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The session stream</span></a>
+</nav>
+<ex-badge tone="planned">Not started</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss11">DEL-11 · A · The typed item: what a client reads about a turn, a tool call and its result</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Every item cut to the size limits and fitting one frame (R32)</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">ACP adapter carries tool input output change and files</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Item ids from the agent where safe</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Memory keeps each item at its first place under its group</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">A real turn on the debug Router read through the types</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">A tool call that finishes late stays where it started</th><td>Record an outcome for this check. <a href="../projects/2026-11-session-stream/verification.html#V13">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">A real turn shows its command and its output</th><td>Record an outcome for this check. <a href="../projects/2026-11-session-stream/verification.html#V14">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Ids across a load</th><td>Record an outcome for this check. <a href="../projects/2026-11-session-stream/verification.html#V15">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Every item fits one frame, and every cut says so</th><td>Record an outcome for this check. <a href="../projects/2026-11-session-stream/verification.html#V19">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss12">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_session_2d_stream_2f_DEL_2d_13" label="DEL-13 · C · The session log: every event saved once, with the view and the search derived from it"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-session-stream/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The session stream</span></a>
+</nav>
+<ex-badge tone="planned">Not started</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss11">DEL-11 · A · The typed item: what a client reads about a turn, a tool call and its result</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="8"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">The event log&#39;s tables, the view and the search drawn with the owner in the program design</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">One save holds the event, its view row and its search entry</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Save cost measured on the real database with real items from every agent kind (A12)</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">A restart closes open turns and items as interrupted</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">A load refills from the first interrupted turn; when the replay does not line up, nothing is refilled and those turns stay interrupted (A13, R40)</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Every event names its format version and body encoding</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Search over finished items, by whose words they were</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Text in progress saved in the log&#39;s in-progress row at the cadence in A14, with how old it gets measured, not promised (R46)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="8"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Kill at every step of a save</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Search stays true</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Store trouble</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Approvals in the log</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The format carries its version, and who sent it</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The saved copy of live text</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">A real power cut (M3: storage)</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The draft journal on the product</th><td>Record an outcome for this check.</td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss13">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_session_2d_stream_2f_DEL_2d_14" label="DEL-14 · D · The read calls: inspect, page, follow, search, and continuing from an exact position"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-session-stream/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The session stream</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: session-stream/DEL-12, session-stream/DEL-13, mac-cutover/DEL-11, sessions/DEL-03, approvals/DEL-08.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss12">DEL-12 · B · Each agent fills the item, and memory keeps every item at its place</a></th></tr>
+<tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss13">DEL-13 · C · The session log: every event saved once, with the view and the search derived from it</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-cutover/index.html#DEL-11">DEL-11 · The read slice: inspect, load and watch a session through types-only crates</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-03">DEL-03 · The switch to live-session admission</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-08">DEL-08 · The whole system accepted, on each host</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Live text sent as it is written, batched, and the whole text so far after a page or a reconnect (R37)</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">A reader continues from an exact position: a saved history is honoured after a Router restart; a run held only in memory or a replaced history answers &quot;start again&quot;; a position ahead is refused (R38)</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">A slow reader is cut off, not waited for</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Direct watcher proves a real live turn through switchboard-session-ports (HTTP /mcp/session serving runs in mac-cutover/DEL-15; live TUI + daemon journey runs in daemon-gateway-tui/DEL-02)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Pages against a live writer</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Live text reaches a reader</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Search stays true</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Approvals in the log</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Inspect and endings</th><td>Record an outcome for this check.</td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss14">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_01" label="DEL-01 · Stage 1 · TUI cutover and local gateway consuming Router published schema and recorded turns"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-daemon-gateway-tui/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Daemon, Gateway, and TUI</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: session-stream/DEL-12, mac-cutover/DEL-11.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss11">DEL-11 · A · The typed item: what a client reads about a turn, a tool call and its result</a></th></tr>
+<tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss12">DEL-12 · B · Each agent fills the item, and memory keeps every item at its place</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-cutover/index.html#DEL-11">DEL-11 · The read slice: inspect, load and watch a session through types-only crates</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="8"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Cut agentswitchboard-tui over from draft PR #4 sample fixtures to the Stage 1 Router-published read-slice schema export and recorded Claude, Cursor, and Antigravity turns (before Stage 2 endpoint serving)</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Serve the recorded turns through the TUI local gateway socket while tolerating sparse sequence gaps and preserving nested tool payloads untouched</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Replay the recorded turns through the local gateway, verifying cancellation and the frame limit; the QUIC test peer moves to DEL-03, on tokio-quiche, and the draft&#39;s quinn proof is not extended</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">The minimal fixture page-read route on the local gateway, for V10: a page read on the gateway&#39;s source interface and socket, answered by the replay source from recorded turns</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Build the shim&#39;s publication gate: stop a session&#39;s events, hand over whole-message pages with the text so far, send a marker, release newer events only on our plugin&#39;s confirmation, and send additions only where they belong</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Write our effect-free plugins, listed by the shim, with types generated from Rust: the marker answer, the link status line, stale-tab marks and the M3 approval status line</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Keep the screen&#39;s own stream alive while the link is down, refuse every TUI write in M3 except our plugins&#39; calls, and keep one stable id per row on every screen</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Turn probes 1 to 7, P9 and P14 into lasting tests against the real shim, and run our plugins in the compiled app</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="6"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Recorded real turns draw correctly through the local gateway</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Every item kind lands on the right OpenCode part</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V3">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The gateway carries items whole and closes cleanly</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V4">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The real TUI against recorded turns: pages racing live text, whole messages, corrections, stale tabs</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Our plugins in the compiled app</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The marker and the confirmation</th><td>Record an outcome for this check.</td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g01">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_03" label="DEL-03 · The link itself: the wire, the four state machines built in M3 (the fifth, for commands, specified now and built in M4) and the tokio-quiche adapters, proven on real sockets with a scripted source; M3 accepts no command"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-daemon-gateway-tui/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Daemon, Gateway, and TUI</span></a>
+</nav>
+<ex-badge tone="planned">Not started</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Write the types-only link wire crate in the TUI&#39;s repository (D12): every message with its named endings, the classes, the fixed limits, an application tag on every stream and a reserved command stream kind, with each item carried as bytes it never opens, so the crate needs nothing from the Router</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Write the connection, follow, page and offer machines as pure code with the clock passed in, including applying a switch, re-ranking and resuming from confirmed positions, each with its Hegel state-machine test, and prove that no command is accepted in M3</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Write the gateway and daemon adapters on stock tokio-quiche with BBR v2: fixed windows, one stream per request, search and inspect as page-kind calls, control and live drained every turn, a wake of their own, connection room for control kept apart, and a fence on reconnect</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run the machines and adapters against each other on a simulated network with delay, reordering and partition</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Build the signed real-socket link test pair with a scripted source, including round 22&#39;s wrong builds; this deliverable neither extends nor deletes the draft&#39;s quinn proof peer, which DEL-02 retires</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The four machines built in M3 hold their promises under any order of events, and no command is accepted</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V5">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Delay, reordering and a cut network lose nothing and repeat nothing</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V6">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">On real sockets a stalled or abandoned page never blocks control or live text</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V8">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Real sockets: a stalled page without the local wake, and a reconnect without the fence</th><td>Record an outcome for this check.</td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g03">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_07" label="DEL-07 · The shim asks the gateway for each page the screen asks for, from the gateway&#39;s bounded copy, with search from the TUI"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-daemon-gateway-tui/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Daemon, Gateway, and TUI</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: daemon-gateway-tui/DEL-01, mac-cutover/DEL-11.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g01">DEL-01 · Stage 1 · TUI cutover and local gateway consuming Router published schema and recorded turns</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-cutover/index.html#DEL-11">DEL-11 · The read slice: inspect, load and watch a session through types-only crates</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Replace DEL-01&#39;s minimal fixture page-read route with the bounded multi-session cache and Router search</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Make the shim answer each of the screen&#39;s page requests by asking the gateway, with short pages, cursors and cancel, and stop loading the whole history at open</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Keep the gateway&#39;s bounded, derived copy of open sessions, assemble whole messages from item pages within the bound, refuse what cannot fit, and merge late and unloaded changes</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Our search command and page: results as you type, a hit in its context, and &quot;open in the transcript&quot; within the 600-message bound</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Extend the Stage 1 TUI journey to count page requests, read the gateway&#39;s memory counters and read the rows drawn</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The screen&#39;s own page requests become page requests on the link, answered from the gateway&#39;s copy</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V7">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Search from the TUI on a scripted source</th><td>Record an outcome for this check.</td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g07">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_08" label="DEL-08 · Introduction: your Mac&#39;s gateway learns the session Mac&#39;s address and key from Central and proves it reached the right Mac"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-daemon-gateway-tui/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Daemon, Gateway, and TUI</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: daemon-gateway-tui/DEL-03.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g03">DEL-03 · The link itself: the wire, the four state machines built in M3 (the fifth, for commands, specified now and built in M4) and the tokio-quiche adapters, proven on real sockets with a scripted source; M3 accepts no command</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Dial only the address and key Central gives for that machine, from the directory sessions DEL-22 adds</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Have the daemon prove it holds that key before any read, and verify Central&#39;s signed workspace ticket (signature, machine, expiry, local revocation, the session&#39;s workspace) before forwarding</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run the introduction on two Macs with a wrong key and a stale address</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Introduction on two Macs</th><td>Record an outcome for this check.</td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g08">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_02" label="DEL-02 · Stage 2 · the first live link: the daemon carries a live watch and its pages from the session&#39;s Router to the TUI on another Mac"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-daemon-gateway-tui/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Daemon, Gateway, and TUI</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: daemon-gateway-tui/DEL-01, daemon-gateway-tui/DEL-03, daemon-gateway-tui/DEL-07, daemon-gateway-tui/DEL-08, session-stream/DEL-14, mac-cutover/DEL-15, sessions/DEL-03, approvals/DEL-08, approvals/DEL-17.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g01">DEL-01 · Stage 1 · TUI cutover and local gateway consuming Router published schema and recorded turns</a></th></tr>
+<tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g03">DEL-03 · The link itself: the wire, the four state machines built in M3 (the fifth, for commands, specified now and built in M4) and the tokio-quiche adapters, proven on real sockets with a scripted source; M3 accepts no command</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g07">DEL-07 · The shim asks the gateway for each page the screen asks for, from the gateway&#39;s bounded copy, with search from the TUI</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g08">DEL-08 · Introduction: your Mac&#39;s gateway learns the session Mac&#39;s address and key from Central and proves it reached the right Mac</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss14">DEL-14 · D · The read calls: inspect, page, follow, search, and continuing from an exact position</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-cutover/index.html#DEL-15">DEL-15 · The read slice serving: serve inspect, load and watch on /mcp/session after M2 admission</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-03">DEL-03 · The switch to live-session admission</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-08">DEL-08 · The whole system accepted, on each host</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-17">DEL-17 · Per-session Person approval listing (sessionId on RequestSummary and optional session_id filter on ListPersonApprovals)</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="6"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Build the daemon in the TUI&#39;s repository (D12), taking the Router&#39;s session shapes, read-call types and ticket verification at a pinned revision; how it is released and installed on the session&#39;s Mac, and where the signing rule for its binaries is stated, is to be designed (D12 = the TUI&#39;s repository); accept the gateway&#39;s connection for its machine, verify Central&#39;s signed workspace ticket locally, end follows on a pushed revocation, and bridge each follow and page request to the Router&#39;s session reads, one cancellable read per request</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Connect the gateway&#39;s source interface to the link (DEL-03) and render live turns through the honest endings: continue, start again, stop, and lost</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Answer the TUI&#39;s session list and title filter from Central&#39;s list (sessions DEL-22), never over the link</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Time opening, scrolling and live text to the screen&#39;s store on two compared clocks, against the same actions on this Mac</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Retire the quinn proof peer (agentstudio-gateway-proof) and its fixture check (verify-quinn-fixture) once the compiled journey shows its three observations on the new link (D3): nothing committed early; the same rows kept on the same renderer after the link is lost; a wrong peer reads nothing and adds no row</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run the first live journey on two Macs on the final build with Claude (through ACP), Cursor and Antigravity: Router, daemon, gateway and the real TUI</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The first live link: a live turn on another Mac, in the real TUI</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V2">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g02">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_daemon_2d_gateway_2d_tui_2f_DEL_2d_04" label="DEL-04 · Switching sessions on the link: the session on the screen comes first"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-daemon-gateway-tui/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Daemon, Gateway, and TUI</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: daemon-gateway-tui/DEL-02, daemon-gateway-tui/DEL-07.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g02">DEL-02 · Stage 2 · the first live link: the daemon carries a live watch and its pages from the session&#39;s Router to the TUI on another Mac</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g07">DEL-07 · The shim asks the gateway for each page the screen asks for, from the gateway&#39;s bounded copy, with search from the TUI</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Let the shim serve the sessions of one machine, not one session per launch, and tell the gateway which is on the screen</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Carry the switch from the shim through the gateway to the link (the daemon&#39;s re-ranking is built in DEL-03)</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Mark a tab stale through our plugin when its session changes, so it reloads when you return</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run the switching journey on two Macs and time each switch to the screen&#39;s store against the same switch on this Mac</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Switching session puts the new session first</th><td>Record an outcome for this check. <a href="../projects/2026-11-daemon-gateway-tui/verification.html#V9">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-daemon-gateway-tui/../2026-11-session-stream/m3-m4-deliverables.html#d-g04">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_mac_2d_cutover_2f_DEL_2d_11" label="DEL-11 · The read slice: inspect, load and watch a session through types-only crates"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-mac-cutover/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The Mac cutover</span></a>
+</nav>
+<ex-badge tone="note">In progress</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-foundation/../2026-11-mac-side/del-08-observation-cut.html#DEL-08">DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="1" max="7"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Prove private load requests and positions with operation IDs</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Add IDs to decisions, turns, items, and calls; page reads</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Inspect request and result ready saved not loaded or unavailable</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Admit load requests with caller-held operation IDs</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Watch request records positions and end as closed types</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Schema and serialized examples published from the Rust types</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Compare three crates with an isolated consumer build</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The private identifier, load request and position types read and write exactly, and depend on nothing with logic</th><td>Record an outcome for this check. <a href="../projects/2026-11-mac-cutover/index.html#V12">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-mac-cutover/index.html#DEL-11">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_mac_2d_cutover_2f_DEL_2d_15" label="DEL-15 · The read slice serving: serve inspect, load and watch on /mcp/session after M2 admission"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-mac-cutover/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The Mac cutover</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: mac-cutover/DEL-11, session-stream/DEL-14, sessions/DEL-03, approvals/DEL-08.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-cutover/index.html#DEL-11">DEL-11 · The read slice: inspect, load and watch a session through types-only crates</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-session-stream/m3-m4-deliverables.html#d-ss14">DEL-14 · D · The read calls: inspect, page, follow, search, and continuing from an exact position</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-03">DEL-03 · The switch to live-session admission</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-08">DEL-08 · The whole system accepted, on each host</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Serve new session shapes on /mcp/session under M2 admission; refuse the three-part form everywhere (proved via direct admitted /mcp/session caller; live TUI + daemon journey runs in daemon-gateway-tui/DEL-02)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">An admitted direct /mcp/session caller opens and watches a freshly registered session through the new types</th><td>Record an outcome for this check. <a href="../projects/2026-11-mac-cutover/index.html#V10">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-mac-cutover/index.html#DEL-15">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_approvals_2f_DEL_2d_17" label="DEL-17 · Per-session Person approval listing (sessionId on RequestSummary and optional session_id filter on ListPersonApprovals)"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-approvals/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Approvals</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: approvals/DEL-08.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-08">DEL-08 · The whole system accepted, on each host</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Expose sessionId on RequestSummary and add optional session_id filter on ListPersonApprovals for M3 per-session approval views</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Provenance fields, governance-table separation, and RecordOwnerDecision one-tap commit verified</th><td>Record an outcome for this check. <a href="../projects/2026-11-approvals/index.html#V12">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-approvals/index.html#DEL-17">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_sessions_2f_DEL_2d_01" label="DEL-01 · Central&#39;s half of sessions"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Confirm assumption sessions/A17 before acceptance.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-18">DEL-18 · Central&#39;s half of the message contract</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-03">DEL-03 · Machine login, with the typed close code</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add actor tables and indexes beside the old table</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Make the session state machine the sole writer</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Expose state as a read function</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Create a repository of checked statements</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="2" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Central actor tables, sole-writer reducer, read function, and checked repository</th><td>Verified and accepted on candidate cd0659f220316dc1373e07f8cbeb9d8cf53343c5 on 30 November 2026: Central actor tables and indexes, sole-writer session state machine, read function, and checked-statement repository hold. <a href="../projects/2026-11-sessions/../../work-logs/2026-11-30-prod-cutover-and-m2-kickoff.html#receipt-sessions-del-01">Read evidence</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">What each query reads, on both hosts</th><td>Verified and accepted on candidate cd0659f220316dc1373e07f8cbeb9d8cf53343c5 on 30 November 2026 (see 2026-11-30 work log). <a href="../projects/2026-11-sessions/../../work-logs/2026-11-30-prod-cutover-and-m2-kickoff.html#receipt-sessions-del-01">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V2">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-01">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_sessions_2f_DEL_2d_16" label="DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-01.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-01">DEL-01 · Central&#39;s half of sessions</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">DEL-04 · K4 · One link driver, admitted and renewed</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="7" max="7"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement Central single-call register, end (no-op on unseen address per D103 Option B), and ended-since transaction keyed by session address (no operation id or attempt, D57, F9 single-tx Unconfirmed -&gt; Confirmed)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Retire legacy Create/Bind link calls and tests (including session_calls.rs Create/Bind) under D57</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Send Mac register, end, and ended-since over the existing link (link-calls/DEL-04)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add forward migrations (0017 before wakes 0018 per wakes/D1, plus 0025 and 0027 per initiative/D111) keying actor_machine_sessions by stable central_session_id (UUIDv7) with mutable current host attachment columns (current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation) and Owner-authorized AuthorizeSessionReattachmentRpc + ReattachSessionRpc (rotating secret_hash and fencing prior hosts without killing portable identity), all core launch columns strictly NOT NULL (D103 Option B), one-way secret_hash + SecretBindingState::Unconfirmed|Confirmed enum (D95), keeping access_actor_identities until DEL-03 (D96), creating workspace_collaborations early (D97), and zero tombstone table (D98 Option A, D103 Option B)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement R50 + initiative/D110 dedicated chmod 0600 credentials.sqlite (owning machine_identity + universal session_credentials for Claude, Cursor, Antigravity ACP, and Codex; zero secrets in provider-operations.sqlite or machine_local.sqlite) backed by async DataKeyCustody injection (Keychain/VM KMS), crate-private sealed_envelope, v1 byte-identical EnrollmentRowSealer, typed SessionSecretSealer (MustExist/fail-closed), and D95 CrashRecovery rotation of Unconfirmed secrets</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Require explicit workspace_id on register with typed actionable refusals, honor D79 (no default_workspace_id in Central or Welcome per D98 Option A), and enforce live Workspace W allowance checks + AllowanceEvent::WorkspaceWithdrawn (D85, D98)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Enforce delegate workspace inheritance and bilateral W &lt;-&gt; W2 override checks on actor_delegates (D86)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Central D57 session lifecycle on both hosts, against an independently written description</th><td>Verified on PR #523 (293bba907, v0.1.181) across Tokio and Cloudflare hosts: single-call D57 register/end/ended-since, CrashRecovery rotation, and workspace allowance/delegate checks pass. Note: Mac ReattachSession claim caller remains a tracked follow-up. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Register, end, and ended-since on a real link (D57)</th><td>Verified on PR #523 (293bba907) over the live machine link with no legacy Create/Bind retries. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V3">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Nothing starts without central, and nothing is reachable before it is opened</th><td>Verified on PR #523 (293bba907) and v0.1.180 cutover readiness: dedicated chmod 0600 credentials.sqlite, fail-closed start without Central, and Hop 1 per-session MCP bearer pickup. <a href="../projects/2026-11-sessions/../2026-11-staging/v0.1.180-cutover-readiness.md">Read evidence</a> <a href="../projects/2026-11-sessions/index.html#V14">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Portable actor_machine_sessions migrations (0017/0027), credentials.sqlite (D110), ReattachSession (D111), and SessionSecretSealer fail-closed checks</th><td>Verified on PR #523 (293bba907): explicit workspace_id refusal, live Workspace W allowance enforcement, and delegate workspace inheritance. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/index.html#V16">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-16">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_workspace_2d_collaboration_2f_DEL_2d_04" label="DEL-04 · Human workspace membership (workspace_members) and person ∩ workspace enforcement (M2b)"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-workspace-collaboration/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Multi-workspace collaboration and bot subtypes</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-16, people-without-relay/DEL-21.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-21">DEL-21 · ListOrganizationMachines and SetMachineWorkspaceAllowance person-link RPCs and CLI</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="5" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add Central migration 0028 (workspace_members with WorkspaceRole-&gt;WorkspacePermission resolver per D123 and membership_generation, workspace_member_events, shared durable Central action approval envelope for workspace_join per D119, reattach incarnation column) and strict Rust codecs (R4, M3)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add FleetPermission::JoinAnyWorkspace, fail-closed mixed-version Sign-in activation order, and migrate Owner-only witnesses off DecideApproval (R5, R6, M4)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement closed WorkspaceMembershipRpc payloads/cursors (Person WS + CLI + Specta), fresh-create enrollment with committed_write_reply, archived/target/last-manager guards, and caller-bound Left lost-reply replay (R6, R7, R8, M5)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Enforce active workspace_members &amp; membership_generation across List/LookupOrganizationWorkspace, ListOrganizationMachines allowance projection, WorkspaceCollaborationRpc, WorkspaceBotRpc, SetMachineWorkspaceAllowance, AuthorizeSessionReattachment/ReattachSession, and CreateSession grant registration (R5, R8, M6)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Enforce machine_session provenance, retire unused unproven_call (D120), route workspace_join on the shared durable action envelope (D119), enforce WorkspacePermission checks (D123), 100-row pre-pagination, dual replay &amp; RecordOwnerDecision NotFound equivalence + dual-host V3–V6 proofs on Tokio and Workerd (R5, R9, M7, V3–V6)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Create atomicity, mixed-version safety, applying-time CreateSession/reattach incarnation fencing, and manager races</th><td>Verified at head 133259393 (merged 2c897f45d, PR #530, 10/10 CI Gate): Independent Sol Verifier 01a24ea3 VERIFIED, Fresh Sol Reviewer 01a24ec9 APPROVED (0 open findings), 13/13 approval guard mutations proven, plus joint live Switchboard &lt;-&gt; Central 44/44 B2e Chromium pass (22 Node + 22 Cloudflare workerd). <a href="../projects/2026-11-workspace-collaboration/../../evidence/2026-12-07-del04/del04-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-workspace-collaboration/verification.html#V3">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">100-row approval pagination, dual replay &amp; RecordOwnerDecision equivalence, provenance corruption, and bot read isolation</th><td>Verified at head 133259393 (merged 2c897f45d, PR #530): 100-row pre-pagination, machine_session provenance, D120 unproven_call retirement, D119 shared durable workspace_join envelope, D123 WorkspacePermission resolver, and dual replay / RecordOwnerDecision NotFound equivalence pass on Tokio and Workerd. <a href="../projects/2026-11-workspace-collaboration/../../evidence/2026-12-07-del04/del04-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-workspace-collaboration/verification.html#V4">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Directory &amp; machine allowance scoping, closed WorkspaceMembershipRpc payloads, wrong-workspace cursors, and Specta parity</th><td>Verified at head 133259393 (merged 2c897f45d, PR #530): Person WS, compiled CLI (closed MembersPage JSON &amp; workspace-scoped --after cursor), and Specta parity pass on Tokio and Workerd. <a href="../projects/2026-11-workspace-collaboration/../../evidence/2026-12-07-del04/del04-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-workspace-collaboration/verification.html#V5">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Production-history 0027-&gt;0028 upgrade, corrupt decoding, target/archived/2FA/re-add/Left-replay &amp; 24h boundaries</th><td>Verified at head 133259393 (merged 2c897f45d, PR #530): synthetic 0001..=0027 -&gt; 0028 upgrade, corruption/exhaustion decoder rejection across governance/approvals/sessions, and Workerd 10/10 parity pass. <a href="../projects/2026-11-workspace-collaboration/../../evidence/2026-12-07-del04/del04-verifier-report.md">Read evidence</a> <a href="../projects/2026-11-workspace-collaboration/verification.html#V6">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-workspace-collaboration/program-design.html#architecture">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_sessions_2f_DEL_2d_03" label="DEL-03 · The switch to live-session admission"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-01, sessions/DEL-16.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-01">DEL-01 · Central&#39;s half of sessions</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Admit session requests using a secret</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Check for a live session before send, wake, and schedule</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Remove the record on first use and when named</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Migrate ~60 callers (fleet-workspace-access, fleet-mail, central_request_targets) off access_actor_identities and DROP TABLE access_actor_identities (D83/D96)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The switch, and the journey between two Macs</th><td>Verified on PR #523 (293bba907, after PR #513 d245648f2 mig 0025 DROP TABLE access_actor_identities): live-session secret admission, send/wake/schedule checks, and cross-Mac message journey pass. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23f2d-61a4-7b60-9d1d-083a18e95a45">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V5">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-03">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_approvals_2f_DEL_2d_08" label="DEL-08 · The whole system accepted, on each host"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-approvals/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Approvals</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: approvals/DEL-06, approvals/DEL-14, approvals/DEL-15, staging/DEL-03, people-without-relay/DEL-09, approvals/DEL-12, sessions/DEL-16.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-06">DEL-06 · Destinations, sessions answering, passing on, and notices</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-14">DEL-14 · Workspace and machine provenance on approval_requests, governance-table separation, and RecordOwnerDecision one-tap approval</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/program-design.html#DEL-15">DEL-15 · Mac parent-session approval tools and ApprovalNotice demux</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-03">DEL-03 · Both pairs accepted together, through the real sign-in</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-09">DEL-09 · A person answers on their own websocket</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#DEL-12">DEL-12 · The approval core on the Mac</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Assemble the candidate in acceptance staging</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run the journey on the Cloudflare pair</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run the journey on the second Mac pair</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Assert the Router&#39;s interfaces are not served elsewhere</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The whole system through its real interfaces, on each host</th><td>Record an outcome for this check. <a href="../projects/2026-11-approvals/index.html#V7">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-approvals/index.html#DEL-08">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_mac_2d_foundation_2f_DEL_2d_08" label="DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-mac-foundation/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The Mac&#39;s session store and events</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="9" max="9"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Declare watch call order as a service state machine</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Snapshot end control record after the last kept record</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Control records outside the record and byte limits</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Return a gap for foreign or future stream positions</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Refuse stale epochs with a gap before records</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Service and the Router&#39;s interface deadlines use the injected clock</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Record event and notification shapes published for the hub path</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">In repository callers handle the marker</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Hand real run shapes and daemon rules to terminal clients</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The end of history is marked once, in the right place, and the shape is true</th><td>An independent Verifier ran a real Claude session on a signed debug Router. At 52b91ff5e: 29 kept records, one marker at 29, then 30 to 41 live; a guarded continuation; both limit cases through the command-line tool; a made-up Host run and a position ahead of anything issued each refused with one bare record; a debug Host restart; a session not loaded since the restart returning only the marker. At 3e9364008: one assistant item started, updated twenty times and completed, after the marker. All records validated against the published shape. The commits after 3e9364008 change one test fixture and merge main. The checks on 0e80971a0, whose content the merge commit a03a5ed39 carries, were green. Cursor was not run live. The check run on a03a5ed39 on main failed one test in another crate that fails now and then. <a href="../projects/2026-11-mac-foundation/../2026-11-mac-side/index.html#DEL-08">Read evidence</a> <a href="../projects/2026-11-mac-foundation/index.html#V7">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-mac-foundation/../2026-11-mac-side/del-08-observation-cut.html#DEL-08">Open deliverable</a></footer>
+</div></ex-overview-details></div>
+
+    <h2 id="parallel-execution-waves">Parallel Execution Waves</h2>
+    <p>All <strong>10/10</strong> <code>session-stream</code> and <code>daemon-gateway-tui</code> M3 implementation plans passed independent Sol review (<code>ready</code>, 35/35 verification checks clear at the plan level). Execution runs in four parallel waves across <code>codex-router</code> and <code>agentswitchboard-tui</code>, with cross-project Central/Mac seams marked explicitly.</p>
+    <ex-mermaid id="m3-parallel-waves" data-width="canvas">
+flowchart LR
+  subgraph W1["Wave 1 · Parallel (2 Repos)"]
+    S11["ss/DEL-11 · ACTIVE\ncodex-router.session-m3"]
+    G03["gw/DEL-03 · READY\ntokio-quiche link\nagentswitchboard-tui"]
+  end
+
+  subgraph W2["Wave 2 · Parallel After ss/DEL-11"]
+    S12["ss/DEL-12\nACP Projections &amp; Hub\ncodex-router worktree A"]
+    S13["ss/DEL-13 (Steps 1–7)\nSQLite Session Log\ncodex-router worktree B"]
+    G01["gw/DEL-01\nTUI Cutover &amp; Local Gateway\n(also needs mc/DEL-11)"]
+  end
+
+  subgraph W3["Wave 3 · Parallel After Wave 2 + Seams"]
+    G07["gw/DEL-07\nBounded Cache &amp; TUI Search\n(needs G01 + mc/DEL-11)"]
+    S14["ss/DEL-14\nRouter Read Service M20\n(needs S12 + S13 + mc/DEL-11;\nM2b/D43 live gate)"]
+    G08["gw/DEL-08\nCentral Intro &amp; Daemon Auth\n(needs G03 + sessions/DEL-22/23\n+ mc/DEL-15 verifier)"]
+  end
+
+  subgraph W4["Wave 4 · Two-Mac Live Integration"]
+    G02["gw/DEL-02\nStage 2 First Live Link\n+ Z10 Quinn Retirement\n(needs D12 launcher + approvals/DEL-17)"]
+    G04["gw/DEL-04\nMulti-Session Switching\n&amp; Stale Tabs"]
+  end
+
+  S11 --> S12
+  S11 --> S13
+  S11 --> G01
+  S12 --> G01
+  S12 --> S14
+  S13 --> S14
+  G01 --> G07
+  G03 --> G08
+  G01 --> G02
+  G03 --> G02
+  G07 --> G02
+  G08 --> G02
+  S14 --> G02
+  G02 --> G04
+  G07 --> G04
+    </ex-mermaid>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,48 @@
+/* The project map already provides every deliverable and its details. */
+ex-project-overview > div > section:first-child > ex-grid {
+  display: none;
+}
+
+/* The column header names the measure, and the exact fraction fits beside a small ring. */
+#projects-table ex-progress {
+  display: inline-grid;
+  grid-template-columns: var(--space-6) max-content;
+}
+
+#projects-table .ex-progress-dial {
+  display: contents;
+}
+
+#projects-table .ex-progress-gauge {
+  position: static;
+  grid-column: 1;
+  grid-row: 1;
+  width: var(--space-6);
+  height: var(--space-6);
+}
+
+#projects-table .ex-progress-gauge circle {
+  stroke-width: 14;
+}
+
+#projects-table .ex-progress-count {
+  grid-column: 2;
+  text-align: start;
+}
+
+#projects-table .ex-progress-label {
+  display: none;
+}
+
+/* Keep group frames neutral and clearly separated so only status-linked nodes carry status color. */
+#projects-pic g.subgraph > rect {
+  fill: var(--surface-content) !important;
+  fill-opacity: 0.5 !important;
+  stroke: var(--ink-muted, var(--rule)) !important;
+  stroke-width: 1.5px !important;
+}
+
+#projects-pic g.subgraph > text {
+  fill: var(--ink) !important;
+  font-weight: 600 !important;
+}

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Requirements · Approvals &amp; Questions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Approvals &amp; Questions</a> &rsaquo; <strong>Requirements</strong> &middot; <a href="specification.html">Specification</a> &middot; <a href="program-design.html">Program design</a> &middot; <a href="verification.html#del-15">Verification</a></p>
+
+    <h1>Requirements — Approvals &amp; Questions (<code>N1</code>–<code>N4</code>)</h1>
+    <p class="lead">One authoritative record on Central for every waiting agent permission, question, or unproven call &mdash; routed to a parent session first (or straight to a human when required), and separated cleanly from standing tool-portal policy.</p>
+
+    <ex-callout tone="tldr" title="Core boundary: shared inbox, separate authorities">
+      <p><strong>Switchboard Tool Portal</strong> (<code>switchboard-public</code> / <code>agent-vm</code>) evaluates <strong>standing policy before dispatch</strong> and can admit a call without asking; protected calls are proven not dispatched until an exact-invocation receipt arrives. <strong>Router Approvals</strong> (this project) records and routes <strong>one answer to an already-raised waiting request</strong> and never turns a one-time answer into a standing Central grant. Both can share the browser <code>/approvals</code> inbox projection, never the same decision writer or execution authority.</p>
+    </ex-callout>
+
+    <h2 id="needs">1. Owner Needs (<code>N1</code>–<code>N4</code>)</h2>
+    <p>Core needs <a href="index.html#N1"><code>N1</code></a>–<a href="index.html#N4"><code>N4</code></a> define the end-to-end approval system (transient sign-in <code>429/5xx</code> resilience moved out per <a href="releases-and-milestones-review.html"><code>D43</code></a> to <a href="../2026-11-link-calls/requirements.html#U14"><code>link-calls/U14</code></a>):</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Need</th>
+            <th scope="col">User outcome</th>
+            <th scope="col">Owning deliverables</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="index.html#N1"><code>N1</code></a></td>
+            <td><strong>One authoritative list in Central:</strong> a permission prompt or question raised on any Mac is visible and answerable once from any authorized client.</td>
+            <td><code>DEL-01</code>–<code>DEL-04</code>, <code>DEL-12</code>, <code>DEL-08</code></td>
+          </tr>
+          <tr>
+            <td><a href="index.html#N2"><code>N2</code></a></td>
+            <td><strong>Unproven calls park for a human:</strong> a Router call without valid session or person proof never runs silently; it parks for an explicit human Allow or Decline.</td>
+            <td><code>DEL-01</code>–<code>DEL-04</code>, <code>DEL-12</code></td>
+          </tr>
+          <tr>
+            <td><a href="index.html#N3"><code>N3</code></a></td>
+            <td><strong>Whole system, not a partial slice:</strong> lifecycle, Central store, machine link, Person WS, Mac custody, parent escalation, questions, and attached clients work end to end.</td>
+            <td><code>DEL-01</code>–<code>DEL-15</code>, <code>DEL-08</code></td>
+          </tr>
+          <tr>
+            <td><a href="index.html#N4"><code>N4</code></a></td>
+            <td><strong>Parent session first, pass on up to human:</strong> a delegate&rsquo;s request goes to its parent session first, who can decide allowed transient options or call <code>approval_pass_on</code> up the chain into human <code>/approvals</code>.</td>
+            <td><code>DEL-06</code> (Central), <strong><code>DEL-15</code> (Mac MCP/CLI + notice delivery)</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="auto-approval">2. What &ldquo;Auto-Approval&rdquo; Means (Four Distinct Mechanisms)</h2>
+    <p>Four completely different mechanisms are often lumped together as &ldquo;auto-approval.&rdquo; Keeping them separate prevents accidental privilege escalation:</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Mechanism</th>
+            <th scope="col">Where it runs</th>
+            <th scope="col">What it can auto-admit</th>
+            <th scope="col">What it CANNOT do</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. Provider <code>mode: auto</code></strong></td>
+            <td>Managed ACP provider (Claude / Cursor / Codex)</td>
+            <td>Selects the provider&rsquo;s advertised auto mode (and Router work-roots hook on explicit auto create).</td>
+            <td>Not a Central rule; does not bypass Central once a provider callback is raised.</td>
+          </tr>
+          <tr>
+            <td><strong>2. Mac pre-Raise local allow-once</strong><br/><small><code>permission_answer_without_person.rs</code></small></td>
+            <td>Mac ACP client runtime <em>before</em> raising to Central (both branches require a live turn and unique <code>AllowOnce</code> option)</td>
+            <td>Answers allow-once locally for: (a) <strong>Router&rsquo;s own injected MCP tools</strong> (<code>D84</code>, returns first before any folder check; matched by catalog/shape through a provider hook, pinned production override is Antigravity, not authenticated MCP server identity); OR (b) <strong>only in <code>mode: auto</code> with configured roots</strong>, file operations inside approved working/scratch/work-root folders (plus 18 syntax-free file utilities in scratch/work roots; <code>D1 R18</code>).</td>
+            <td>Cannot answer arbitrary shell commands, out-of-folder writes, persistent grants, or any request already raised to Central; uncarryable callbacks are locally refused rather than raised.</td>
+          </tr>
+          <tr>
+            <td><strong>3. Provider-side option lifetimes</strong><br/><small><code>OptionLifetime</code></small></td>
+            <td>Provider process after an offered option is chosen</td>
+            <td>Schema represents <code>thisRequest</code>, <code>thisTurn</code>, <code>thisSession</code>, <code>keptUntilChanged</code>, and <code>notVerified</code>. In wired translators today, ACP maps <code>allow_once</code>/<code>reject_once</code> &rarr; <code>thisRequest</code> and <code>allow_always</code>/<code>reject_always</code> (including Codex <code>acceptForSession</code>) &rarr; <code>notVerified</code> (unknown persistence, NOT &ldquo;writes a rules file&rdquo;).</td>
+            <td>Parent sessions choosing <code>keptUntilChanged</code> or <code>notVerified</code> are refused with <code>PersonRequired</code> (no automatic pass-on). Signed-in Persons decide runtime approvals with <code>approval:decide</code> (no fresh 2FA per <code>initiative/D16</code>). Central stores zero standing grants (<code>D17</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>4. Switchboard Tool Portal &amp; Agent VM policies</strong><br/><small><code>switchboard-public</code> / <code>agent-vm</code></small></td>
+            <td>Separate pre-dispatch systems (MCP profile evaluator, configured CLI validator, Google account policy/consent, hosted/standalone tokens, Agent VM controller)</td>
+            <td>MCP profile checks explicit/trusted allow <em>before</em> ask selectors; configured CLI applies <code>deny &gt; requiresApproval &gt; withoutApproval</code>; Google policy applies account/app <code>deny|ask|allow</code> ceilings + OAuth consent.</td>
+            <td>Separate systems from Router Central Approvals: a one-time approval receipt never expands a ceiling or becomes a standing rule, and no shared Portal browser inbox is live yet.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="ceremonies">3. Three Separate User Ceremonies</h2>
+    <ex-grid cols="3" data-width="canvas">
+      <ex-card title="1. Answer one waiting request" tone="done" icon="shield-check" tag="This project">
+        <p>Parent session (Mac MCP/CLI) or human Owner (<code>/approvals</code> / Person WS) decides one waiting request before its <strong>1-hour</strong> deadline, or parent escalates via <code>approval_pass_on</code>.</p>
+      </ex-card>
+      <ex-card title="2. Change standing policy" tone="note" icon="shield-check" tag="Tool Portal">
+        <p>Org operator edits Tool Portal <code>withoutApproval</code> / <code>requiresApproval</code> selectors or Google account policy ceilings. Evaluated <em>before</em> any tool call runs.</p>
+      </ex-card>
+      <ex-card title="3. Grant account consent" tone="planned" icon="key" tag="OAuth Broker">
+        <p>Account holder completes server-rendered <code>oauth-approval-ui</code> scope/account confirmation with CSRF binding. Calling a lifecycle tool never replaces consent.</p>
+      </ex-card>
+    </ex-grid>
+
+    <h2 id="del15-journey">4. What <code>DEL-15</code> Specifically Adds Now</h2>
+    <p>Central&rsquo;s store, 1-hour expiry, 60-day erasure, Machine Link family, parent RPCs, provenance, and Mac custody core are already merged on <code>origin/main @ 6766fecb1</code> (<code>DEL-01</code>–<code>DEL-06</code>, <code>DEL-12</code>, <code>DEL-14</code>). <strong><code>DEL-15</code> closes the Mac-side parent loop</strong> without adding new Central migrations, new standing-policy engines, or breaking browser wire changes:</p>
+    <ol>
+      <li><strong>Parent session wakes and acts on the Mac:</strong> Central pushes an ID-only <code>MacCall::ApprovalNotice</code> &rarr; Mac delivers it to the live parent (or coalesces up to 64 busy notices + an <code>overflowed</code> pagination flag) &rarr; parent calls <code>approval_list</code> / <code>approval_read</code> / <code>approval_decide</code> / <code>approval_pass_on</code> over <code>/mcp/coordination</code> or <code>agent-collaboration approval</code> with fail-closed Hop 1 bearer proof.</li>
+    </ol>
+    <p><em>Note:</em> Sign-in transient <code>429/5xx</code> edge outage hardening (formerly <code>N5</code>) now lives in its connection/sign-in home at <a href="../2026-11-link-calls/requirements.html#U14"><code>link-calls/DEL-14</code></a>.</p>
+    <p><strong>Separate future tracks (not inside <code>DEL-15</code>):</strong> non-router interactive session Workspace-Join Approval (<a href="../../decisions.html#D118-source"><code>initiative/D118</code></a> MVP2), Switchboard browser live M2 adapter wiring, and MCP Tool Portal challenge cards sharing the <code>/approvals</code> inbox.</p>
+
+    <p><strong>Next:</strong> read <a href="specification.html">Specification</a> for every approval type, all four state machines &amp; transition diagrams, and observable rules, then <a href="program-design.html">Program design</a> for wire protocols, storage tables, schemas, and MCP Portal extensibility seams.</p>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Today: where the code is</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Today: where the code is</h1>
+    <p>Superseded on 20 November 2026. Kept for the record. <a href="../overview.html">Start from the overview.</a></p>
+    <p>Written 19 November 2026 by the Lead for central and the Mac cleanup. Code claims below were read from the code on that day, at the commits listed at the end. Builder holds, pull-request and worktree counts are reported separately and say so.</p>
+
+    <ex-callout title="The short answer" tone="tldr">
+      <p>Three layers were being built at once: central, the Mac Router, and the tools agents call. Each layer needs the one below it finished first. No page said what lives where, so each lane added new things beside the old ones.</p>
+      <p>Proposed: stop the parallel building, finish central first, then clean the Mac by deleting before building, then move the tools. One lane owns each piece, and lanes meet only at written contracts.</p>
+    </ex-callout>
+
+    <h2 id="lanes">Who owns what</h2>
+    <p>You set three of these lanes on 19 November: the MCP Lead on session control and delegates, sign-in and machine login with the Sign-in Lead, and approvals with this Lead. The rest of the picture (the auth server, the schema agent's box, the wording of each row) is the Lead's reading. Lines that cross between lanes are contracts, written down before anything is built on them. A Sol review found a third and fourth contract are needed; they are on the <a href="plan.html#contracts">Plan page</a>.</p>
+
+    <ex-mermaid id="lane-map" label="Lanes and the two contracts"><script type="text/plain">
+flowchart TB
+  subgraph mine[This Lead]
+    central[Central: boards, mail,<br/>wakes, schedules,<br/>approvals]
+    mac[Mac cleanup<br/>and core database]
+    link[The link between<br/>Mac and central]
+  end
+  subgraph mcp[Mac Lead]
+    sessions[Session control<br/>and delegates]
+  end
+  subgraph signin[Sign-in Lead]
+    auth[Sign-in, machine login,<br/>auth server]
+  end
+  subgraph schema[Schema agent]
+    shapes[Schema consolidation,<br/>shim cleanup]
+  end
+  auth -- "contract 1: admission<br/>and token renewal<br/>on the link" --> link
+  sessions -- "contract 2: a delegate's<br/>approval goes<br/>to its parent" --> central
+  class central,mac,link slot1
+  class sessions slot2
+  class auth slot3
+  class shapes slot4
+</script></ex-mermaid>
+
+    <ex-markdown id="lane-table" label="Lane table"><script type="text/markdown">
+| Lane | Owns | Does not touch |
+| --- | --- | --- |
+| This Lead | Finishing central, deleting the old Mac storage, the Mac core database, the link, and all of approvals (central and Mac side) | Session control, delegates, sign-in |
+| Mac Lead | Session control and delegates; wrapping up and merging; cleaning up sessions | Approvals, the central-facing tools |
+| Sign-in Lead | Sign-in, machine login, the auth server | Central's rules and tables outside login |
+| Schema agent | Schema consolidation and shim cleanup | Kept out of this plan at your request |
+</script></ex-markdown>
+
+    <ex-grid cols="2" data-width="canvas">
+      <ex-card id="contract-signin" title="Contract 1: with the Sign-in Lead" tone="planned" icon="plug" tag="To write">
+        <p>How a Mac is admitted to the link: the signed machine token, the live enrollment check, and renewing the token on the open connection. The link branch has code for all three. Still open from his side: whether a machine's refresh token is tied to its Secure Enclave key, which belongs with the one-id-per-Mac decision.</p>
+      </ex-card>
+      <ex-card id="contract-mcp" title="Contract 2: with the Mac Lead" tone="planned" icon="plug" tag="Later">
+        <p>The shape of an approval request a delegate raises and its parent answers. He is told only when approvals are ready for delegates to use.</p>
+      </ex-card>
+    </ex-grid>
+
+    <h2 id="layers">What exists against what you decided</h2>
+    <p>Each layer can be cleaned only when the layer above stops using it, and built on only when the layer below is done. That is why the order below is one line and not three lanes in parallel.</p>
+
+    <ex-mermaid id="layer-map" label="Three layers: decided, on main, in flight"><script type="text/plain">
+flowchart TB
+  tools[Tools on main: read<br/>and write the old<br/>Mac tables] --> macnow[Mac on main:<br/>8 storage crates,<br/>about 97 tables]
+  macnow --> centralnow[Central on main:<br/>new core and engine<br/>merged, old central<br/>still present]
+  toolsgoal[Tools decided: session<br/>control local,<br/>coordination and<br/>workspace on central] --> macgoal[Mac decided:<br/>4 databases only]
+  macgoal --> centralgoal[Central decided:<br/>boards, mail, wakes,<br/>schedules, approvals,<br/>machines]
+  class tools,macnow,centralnow slot5
+  class toolsgoal,macgoal,centralgoal slot6
+</script></ex-mermaid>
+
+    <ex-markdown id="layer-table" label="Layer table"><script type="text/markdown">
+| Layer | You decided | On main today | Unmerged work |
+| --- | --- | --- | --- |
+| Tools (MCP and CLI) | From the MCP Lead's approved design, not a direct quote: three MCP addresses with a CLI twin; session control is local; coordination and workspace go to central | Tools still read and write the old Mac tables | A design for moving 15 tools to central was approved on 17 Nov; its build is stopped |
+| Mac Router | Four databases: model proxy, provider sessions, a core database (identity, outbox, inbox), UI preferences | 8 storage crates and about 97 application tables: about 44 old board (counted across five database files), 12 old automation, 15 delivery, 18 model proxy, 8 other | A branch added a ninth database with 3 unprefixed tables and deleted nothing; stopped |
+| Central | Boards, mail, wakes, schedules, approvals, machines and sign-in; workspace stores hold data only | New core and the timed-work engine are merged. The old central is still there. Tables are unprefixed | Rip-out ready; link branch holds most of the rest; crate split on a third branch |
+</script></ex-markdown>
+
+    <h2 id="central-left">What is left in central</h2>
+    <p>A researcher classified 43 capabilities against your decision record across main and the three central branches. "Built and tested" below means the code and a behaviour test for it exist in that branch; no test was run. The Lead opened the evidence for the rows marked "checked". The three branches are: the rip-out (#301), the link (#300), and the crate split (FleetRuntime, no PR).</p>
+
+    <ex-grid cols="3" data-width="canvas">
+      <ex-stat value="17" label="Capabilities built and tested on every branch" note="Boards, statuses, notice cadence, engine, request log, sign-in tables"></ex-stat>
+      <ex-stat value="11" label="Built and tested only on the link branch" note="Not on main; that branch still carries the old central"></ex-stat>
+      <ex-stat value="7" label="Missing or contradicting your words on the link branch" note="Wakes, schedules, approvals, jiff, one schema rule, old central and Turso, session tokens (parked)"></ex-stat>
+    </ex-grid>
+    <p>The remaining 8 of the 43 are partly built or were not checked: the sender outcome push, sender identity, the Mac's receiving side, the Mac outbox, the Mac's machine id, the cutover, replacement tests, and the staging load target.</p>
+
+    <h3 id="central-land">Built, waiting to land (link branch only)</h3>
+    <ex-markdown id="central-land-table" label="Built on the link branch"><script type="text/markdown">
+| Capability | Your words | State |
+| --- | --- | --- |
+| Table prefixes | "all tables should have namespace" | 17 central and 19 workspace tables prefixed |
+| One machine id, no endpoint in an address | "why is it machine id and service id why not just one" | Done in new central and the link. The Mac still has the old ids |
+| Link admission and token renewal | Fleet-access contract | Token verified, live enrollment read, renewal on the open link |
+| Batch of writes, immediate commands and reads | "flushing is an important piece of this" | Batch of up to 64, each answered separately |
+| Message pushed at once, resent only on reconnect | "it goes to b's inbox"; "a is fine" | Done on the central side |
+| Message deadline | "why is this not aligned to the 5 minutes system" | Central stops delivering 15 minutes after the send. The cancel is recorded on a later 5-minute mark, after a 2-minute allowance for a late ack, and the sending session is then sent the outcome |
+| Sender can read a message's status | "it should be able to pull the status" | Done |
+| Notices dropped after 24 hours | "for notifications we can drop them after 24h" | Done; the cutoff is rounded up to a 5-minute mark |
+| Required descriptions on areas and projects | "Not empty by default require description" | Done |
+| Anyone can take the project lead | "Anyone can take it for now" | Done; main still refuses |
+| Self-hosted central command | "a launchable self-hosted Tokio central is core" (26 Oct); the command's shape is the previous Lead's | Command starts the new host |
+</script></ex-markdown>
+
+    <h3 id="central-build">Still to build or fix</h3>
+    <ex-markdown id="central-build-table" label="Missing or wrong"><script type="text/markdown">
+| Capability | Your words | What the code does today | Checked |
+| --- | --- | --- | --- |
+| Wakes | Four states: Active, Paused, Cancelled, Finished. One slot per session, creator recorded. Retry once, then retired | Three states: Active, Done, Disabled. Several wakes per session, no creator stored, no retry tied to the machine being connected | Lead read the type and the table |
+| Schedules | Your automation design moves to central, with a run log. Expiry is a required input that may be "none". Three retries | A reduced schedule table with a forced expiry. Definitions, thread bindings and the run log are still only on the Mac. No three-retry rule | Lead read the table |
+| Approvals | "Approvals live in central"; first answer wins; any client can answer | Nothing in central. Only machine sign-in approvals exist | Researcher searched all four branches |
+| Receiving on the Mac | "it goes to b's inbox" | Two branches differ. On the central link branch (#300) the Router's driver receives a delivered message and ignores it. On the Mac-side branch (#307) the Router saves it to its inbox, acks, and drops repeats, with tests passing (1,191 passed, 0 failed, per the builder). Neither hands the message to the agent yet | Lead read the #300 line; #307 is the builder's report |
+| Time library | "jiff is recommended, use 1" | Schedules use croner with chrono; the engine uses chrono; jiff 1 is not used anywhere | Researcher and reviewer |
+| Uniqueness as separate indexes | "no checks or anything that make sqlite have to drop for migration" | Two machine-login uniqueness rules are still written inline in the table | Researcher |
+| Sender identity | Central is the only judge | The machine is taken from the signed link, but the session name inside it comes from the request. Fully closing this needs session tokens, which you parked | Researcher |
+| Old central and Turso | Rip-out items 10 and 12 | Gone on the rip-out and crate-split branches. Still on main and on the link branch | Researcher |
+</script></ex-markdown>
+
+    <ex-callout title="Risk: the two central branches collide" tone="risk">
+      <p>The crate split moves the engine into a new crate, copying the code as it is on main. The link branch adds new behaviour in the old location and still carries the old central. Whichever lands second must redo the other's work.</p>
+      <p>Which goes first is your choice, because you approved the crate split as stacked directly on the rip-out. The two orders and their costs are question 2 on the <a href="decisions.html#q2">Decisions page</a>. The Lead recommends behaviour first: moving files after behaviour lands is mechanical; carrying behaviour onto moved files is where it gets lost.</p>
+    </ex-callout>
+
+    <h2 id="stages">Stages and deliverables</h2>
+    <p>Each stage ends with something you can check. Building is by Opus; checking and review by Sol 6.2 high.</p>
+
+    <ex-mermaid id="stage-flow" label="Order of the stages"><script type="text/plain">
+flowchart TB
+  s1[1 Clear the ground] --> s2[2 Central is<br/>one clean thing]
+  s2 --> s3[3 Central is complete]
+  s3 --> s4[4 Mac: delete first,<br/>then core database]
+  s4 --> s5[5 Three proofs: message,<br/>boards, remote<br/>session start]
+  s5 --> s6[6 Tools and Mac side<br/>of approvals]
+  s6 --> s7[7 Switch production]
+  class s1,s2,s3 slot1
+  class s4,s5 slot2
+  class s6,s7 slot3
+</script></ex-mermaid>
+
+    <p>The numbered deliverables, their order, what each needs first and who does them are on the <a href="plan.html#order">Plan page</a>. That page holds the one numbered list; this page does not repeat it.</p>
+
+    <h2 id="stopped">What is stopped and what is cruft</h2>
+    <ex-markdown id="cruft-table" label="Cruft"><script type="text/markdown">
+| Thing | Why it goes | When |
+| --- | --- | --- |
+| Mac `automation-storage` (12 tables), `message-board-storage` (44 tables in five database files), the old-board tables in `interaction-storage`, the replication crates | "no more per-project databases on Macs, and no project replication"; central does automation and boards | Stage 4, M1. Delete first: main releases nothing until the retrofit lands, so tools may go dark on main |
+| The Mac-side link branch as built (#307) | Built from a seam note with no design; adds a ninth database beside the old ones | Its good parts (outbox, tests) are reused in M2 |
+| About 12 pull requests from before the 12 Nov redesign | Their design was superseded | Stage 1, after a check of each |
+| 24 worktrees whose branch has a merged pull request; 48 with no pull request (Lead's count from git and GitHub on 19 Nov) | Residue | Stage 1; destructive removals go through the Station Chief |
+</script></ex-markdown>
+
+    <h2 id="open">Open with you</h2>
+    <ex-callout title="Answered on 19 November" tone="decision">
+      <p>You confirmed the first proof: "Yes that a good proof then board but you can sequence the work. Starting session remotely too." So the proofs are a message between two Macs, then boards through central, and a session started on one Mac from the other.</p>
+    </ex-callout>
+    <p>One question is open, on the <a href="decisions.html#open">Decisions page</a>: where provider questions live. The order of work and who does it is on the <a href="plan.html">Plan page</a>.</p>
+
+    <h2 id="unverified">What this page does not establish</h2>
+    <ul>
+      <li>No test was run for this page. "Built and tested" means the behaviour test exists in that branch.</li>
+      <li>The Mac inventory is done; the deletion steps on the Plan page come from it. Which of the 139 central-facing tools return, change or retire is not decided.</li>
+      <li>Staging and Cloudflare deployment state were not checked.</li>
+      <li>The link branch moved while this was written; the old builders were still pushing until asked to stop.</li>
+    </ul>
+    <details>
+      <summary>Commits read</summary>
+      <ul>
+        <li>main <code>62833154e</code></li>
+        <li>rip-out, #301 <code>3741e0274</code></li>
+        <li>crate split, FleetRuntime <code>d82ee7381</code></li>
+        <li>link, #300 <code>6dab02283</code> (inventory) and <code>4fac8ebc6</code> (Lead's checks)</li>
+        <li>Your decision record: <code>docs/specs/2026-11-12-workspace-storage/owner-decisions.md</code> in the <code>feat-sqlx-do-clean</code> worktree, 386 lines</li>
+      </ul>
+    </details>
+  </ex-document>
+</body>
+</html>

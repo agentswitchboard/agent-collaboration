@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The Mac's session store and events · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="../2026-11-mac-side/del-01-store-and-events.html">DEL-01 store &amp; events</a> · <a href="../2026-11-mac-side/del-08-observation-cut.html">DEL-08 observation cut</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>The Mac's session store and events · Verification design</h1>
+    <p><strong>Milestone:</strong> M0 · Foundation &amp; Reviewed Map · <strong>Retroactive 5-Tier Verification Uplift (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> the session store (<code>switchboard-session-store</code>) and session event hub (<code>switchboard-session-events</code>) enforce strict crate boundaries and reopen <code>provider-operations.sqlite</code> without migration drift, and every <code>events_observe</code> watcher receives kept history, exactly one <code>snapshotEnd</code> marker at the true cutoff, and live events — or one bare <code>resyncRequired</code> gap whenever the Host run identity, epoch, or sequence no longer matches.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Already proved &amp; shipped (M0 baseline — 2/2 accepted):</strong> Both deliverables are accepted on <code>codex-router</code>: <code>DEL-01</code> (store and events crate extraction, <code>R38</code>/<code>V5</code>, accepted at <code>91d824757</code>) and <code>DEL-08</code> (<code>events_observe</code> history-cutoff marker and published shapes, <code>R40</code>/<code>V7</code>, accepted at <code>a03a5ed39</code>). Permanent checks already prove crate dependency refusals, module-cycle ratchet enforcement, SQLx offline queries, migration-free reopen of the <code>c172f363b</code> fixture database, declared watch-call state transitions, published JSON/TS shapes, and single-Mac debug Router Claude Haiku + Codex Luna runs.</p>
+      <p><strong>Retroactive 5-Tier Verification Uplift Plan (Planned — Not Yet Executed):</strong> Close M0 property and concurrency debt by adding (1) a Tier 2 pure Rust <code>Hegel</code> state-machine PBT over the <code>events_observe</code> watch call machine against an independent transition/output oracle with structural compound rules and red/restore guard probes, (2) a Tier 3 <strong>SQLite crash/reopen + history-cutoff race <code>Hegel</code> stateful integration PBT</strong> over real <code>switchboard-session-store</code> and <code>switchboard-session-events</code> on Tokio with injected clock, and (3) a Tier 5 lasting cold-start <code>verify-codex-router</code> journey driving <code>events_observe</code> <code>snapshotEnd</code> and Host-restart <code>serviceEpoch</code> gap refusal.</p>
+      <p><strong>Explicit N/A boundaries &amp; limits:</strong> Tier 1 <code>@vitest/browser</code>, Tier 3 <code>Turmoil</code> network sim, and Tier 4 <code>Bombadil</code>/two-Mac staging are <strong><code>N/A</code></strong> because this project owns process-local Mac Rust crates (network-hop watching and terminal UI belong to M3 <code>daemon-gateway-tui</code> / <code>agentswitchboard-tui</code>). Callers that omit <code>serviceEpoch</code> remain an explicit unverified limit across Host restarts (<code>V7</code> case 8).</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>mac-foundation</code> owns two process-local Rust crates on the Mac (<code>switchboard-session-store</code> and <code>switchboard-session-events</code>) plus the local <code>events_observe</code> watch boundary. All five tiers are declared below with explicit <code>N/A</code> justifications where browser or network-hop surfaces do not exist here.</p>
+
+    <ex-mermaid id="mf-tiers-diagram" data-width="canvas" label="Five-tier verification map for the Mac's session store and events"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust &amp; Arch Checks<br/>workspace-architecture-check, cycle ratchet,<br/>SQLx offline, JSON/TS lossless codec (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel)<br/>events_observe state machine vs independent<br/>output/end-reason oracle + compound rules"]
+  t3["Tier 3: SQLite &amp; Hub Integration PBT<br/>Hegel over real SQLite + Tokio + injected clock:<br/>crash/reopen, eviction, slow readers (Turmoil: N/A)"]
+  t4["Tier 4: Single-Mac Debug Router E2E<br/>Claude Haiku saved-mode restart/load/attach,<br/>Codex Luna create, live events_observe (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>Owning SQLite reopen, Provider binding restart,<br/>Q5(a) + needed events_observe cutoff journey"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Architecture</td>
+            <td>Rust <code>cargo test</code>, <code>workspace-architecture-check</code>, module-cycle ratchet, <code>prepare-sqlx.ts --check</code>, JSON Schema &amp; TS codegen checks.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — pure Rust Mac store and event-hub crates with no browser UI.</em></td>
+            <td>Closed dependency lists (4 synthetic refused graphs), module-cycle non-growth, SQLx offline query binding, lossless large-sequence JSON/TS decoding (<code>R40</code>), exact 1-byte / exact-limit / oversize-first-record edge cases, and Codex watch pass-through invariance.</td>
+            <td><strong>Observed:</strong> Shipped and accepted in <code>DEL-01</code> (<code>91d824757</code>) and <code>DEL-08</code> (<code>a03a5ed39</code>).</td>
+            <td><ex-badge tone="done">Proved (M0)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> over the declared <code>events_observe</code> watch-call state machine</td>
+            <td>Exercises all state/arrival transitions against a separately written output and end-reason oracle (zero production helper imports): exact-fit record/byte limits, live arrival before kept drain finishes, double-finish signals, post-marker kept arrival, post-end arrival, stale epoch, foreign <code>serviceEpoch</code>, and future sequence refusal.</td>
+            <td><strong>Partial:</strong> Existing library transition test and static comparison table shipped in <code>DEL-08</code> (<code>V7</code> case 6), but not yet upgraded to <code>hegeltest</code> with structural compound generators, coverage floors, and automated red/restore guard probes.</td>
+            <td><ex-badge tone="note">Partial (Hegel uplift planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br>Integration PBT (Unclean Crash Recovery &amp; Hub Races)</td>
+            <td>Rust <code>hegeltest</code> over real <code>switchboard-session-store</code> (<code>provider-operations.sqlite</code>) in an <strong>owned store process terminated uncleanly without normal close (<code>SIGKILL</code>)</strong> + <code>switchboard-session-events</code> on Tokio with injected clock.<br><em><code>Turmoil</code> network sim: <strong>N/A</strong> — process-local SQLite store and in-process event hub; network-hop watching is owned by M3 <code>daemon-gateway-tui</code>.</em></td>
+            <td>Randomized interleavings of record appends, in-place item updates, ring-buffer evictions/truncations, <strong>unclean store-process termination (<code>SIGKILL</code>, bypassing normal close) at deterministic checkpoints BOTH before transaction commit AND after a confirmed commit</strong> followed by reopening the exact same SQLite database file under a new Host run ID (<code>serviceEpoch</code>) — asserting uncommitted writes are absent on pre-commit kill while confirmed commits remain intact field-for-field on post-commit kill (<code>R38</code>) — alongside concurrent <code>events_observe</code> attaches, slow-reader notification stalls past clock deadlines, and continuations carrying current, stale-run, stale-epoch, or absent run IDs (<code>R40</code>).</td>
+            <td><strong>Unbuilt (Planned):</strong> Directed migration-free reopen (<code>c172f363b</code>) and stand-in hub order tests exist, but no randomized unclean <code>SIGKILL</code> crash-recovery + history-cutoff race Hegel integration suite exists yet.</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real-Entry Single-Mac E2E</td>
+            <td>Single-Mac debug Router multi-process proof (<code>saved-mode-restart.ts</code> + real Claude Haiku &amp; Codex Luna sessions).<br><em><code>Bombadil</code> browser UI PBT &amp; two-Mac staging: <strong>N/A</strong> — process-local Mac storage/hub boundary; terminal client UI belongs to M3 TUI.</em></td>
+            <td>Real debug Host stop/restart on the exact same <code>provider-operations.sqlite</code> inode under a new Host run ID, saved session listing before Load, Load + attach replaying marked pre-restart history once followed by a new live prompt, Codex Luna create readback by operation ID (<code>V5</code> cases 6–8), and live <code>events_observe</code> marker + prompt verification (<code>V7</code> case 14).</td>
+            <td><strong>Observed:</strong> Executed and accepted on single-Mac debug Router for <code>DEL-01</code> (<code>91d824757</code>) and <code>DEL-08</code> (<code>a03a5ed39</code>).</td>
+            <td><ex-badge tone="done">Proved (M0)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>Maps <code>Owning SQLite reopen</code>, <code>Provider binding uncertainty across Host restart</code>, and <code>Local-polling Q5(a)</code> (with <code>Q5(b)</code> real native observer blocked), plus a needed lasting cold-start <code>events_observe</code> history-cutoff &amp; Host-restart run-ID gap journey.</td>
+            <td><strong>Partial:</strong> Reopen and restart journeys exist; dedicated cold-start <code>events_observe</code> <code>snapshotEnd</code> + run-ID gap journey is not yet registered in <code>verify-codex-router</code>.</td>
+            <td><ex-badge tone="note">Partial (events_observe journey needed)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Tier 2 &amp; Tier 3 Hegel + Guard Sensitivity)</summary>
+      <ul>
+        <li><strong>Concrete generators:</strong> (a) Watch-machine generator producing sequences of attach snapshots (<code>0..N</code> kept records including oversize replacements and restart markers), exact-fit byte/record limits (including 1-byte limit), live-event arrivals before/during/after kept drain, duplicate kept-finish signals, post-marker kept arrivals, and post-end arrivals; (b) Store/hub integration generator interleaving SQLite writes, item updates, ring-buffer evictions, <strong>unclean store-process <code>SIGKILL</code> termination (bypassing normal SQLite close) at deterministic pre-commit AND post-commit checkpoints</strong> followed by same-file reopen under a new <code>serviceEpoch</code>, concurrent watchers, slow-reader notification stalls past injected clock deadlines, and continuation requests with current, stale-run, stale-epoch, future-sequence, or omitted run identity.</li>
+        <li><strong>Independent reference oracle:</strong> A separately authored pure Rust watch-protocol &amp; SQLite-history model with <strong>zero production hub or store helper imports</strong>. It computes exact expected notification prefixes, result lists, marker positions, gap triggers, and exact post-crash durable rows (uncommitted write absent after pre-commit kill; confirmed write intact field-for-field after post-commit kill); any mismatch fails with the shrunk sequence.</li>
+        <li><strong>Structural compound rules (PR #40 F1 discipline):</strong> Exact-fit boundaries (<code>kept_count == record_limit</code>, <code>kept_bytes == byte_limit</code>), simultaneous publish-at-attach vs future-sequence continuation, pre-commit <code>SIGKILL</code> vs post-commit <code>SIGKILL</code> on the same owned store file, and slow-reader stall crossing an injected clock deadline are synthesized <em>structurally</em> by composite generator actions rather than discarded via <code>assume()</code>.</li>
+        <li><strong>Run-level coverage floors:</strong> Minimum <code>250</code> pure Tier 2 sequences and <code>50</code> Tier 3 real-SQLite+hub sequences per campaign, enforcing non-zero campaign hits on every transition of the declared watch-call machine, every refusal branch (foreign <code>serviceEpoch</code>, stale epoch, future sequence), mid-stream gaps, exact-fit markers, oversize replacements, <strong>pre-commit unclean <code>SIGKILL</code> + reopen</strong>, and <strong>post-commit unclean <code>SIGKILL</code> + reopen</strong>.</li>
+        <li><strong>Behavioral red/restore sensitivity probes:</strong> Mutate in isolated scratch: (1) marker-at-exact-fit branch, (2) bare-gap-before-marker refusal on foreign <code>serviceEpoch</code>, (3) control-record exemption from byte limits, (4) module-cycle/dependency guard, and (5) broken write/commit durability (e.g., partial/uncommitted row surviving a pre-commit <code>SIGKILL</code> or confirmed commit lost after post-commit <code>SIGKILL</code> + reopen); confirm each named test/property goes red and restores green.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N2</code>, <code>N5</code>), rule (<code>R38</code>, <code>R40</code>), and planned check (<code>V5</code>, <code>V7</code>) from <code>mac-foundation/design.ts</code> is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule &amp; Need</th>
+            <th scope="col">Planned Check</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R38</strong> (serves <strong>N5</strong>; governed by <code>D16</code>, <code>D23</code>)<br>The session store and the session events are crates named for their jobs (<code>switchboard-session-store</code>, <code>switchboard-session-events</code>) with closed crate boundaries and migration-free reopen</td>
+            <td><strong>V5</strong> (cases 1–8)</td>
+            <td>T1, T3, T4, T5</td>
+            <td>Closed workspace crate dependency list, baseline module-cycle ratchet, committed SQLx descriptions, pre-move vs post-move test bodies and per-feature test scheduling (allowing only documented relocation path edits), and pinned <code>c172f363b</code> 5-migration SQLite fixture values.</td>
+            <td>(1) Every pre-move test name exists under its new crate with none newly ignored, AND pre-move vs post-move <strong>test bodies and effective per-feature test scheduling match</strong> (only documented relocation path edits) with all assertions passing; (2) copy of <code>c172f363b</code> <code>provider-operations.sqlite</code> opens with zero migrations applied, identical migration history, and field-for-field equal request and saved-session records (with and without reopen settings); (3) <code>workspace-architecture-check</code> passes workspace and refuses 4 synthetic bad graphs; (4) module-cycle ratchet passes after baseline relocation; (5) <code>prepare-sqlx.ts --check</code> passes; (6–8) debug Router restart on same SQLite inode lists saved Claude Haiku session, replays marked pre-restart history once + live prompt after Load, and reads back Codex Luna create by operation ID; plus planned Tier 3 unclean <code>SIGKILL</code> pre-commit &amp; post-commit crash recovery.</td>
+            <td>Drop a test module; <strong>drop an assertion or alter effective per-feature test scheduling under an unchanged test name</strong> (fails body/scheduling comparison); alter a migration or default saved reopen settings on read; add an edge to a registered or unregistered crate; pull a third store module into the cycle; leave SQLx prep pointing at old crate; open a different SQLite file on restart, misroute Codex writes, or lose a confirmed commit / leak an uncommitted write across <code>SIGKILL</code> + reopen: each corresponding case fails red.</td>
+            <td><ex-badge tone="note">Proved (M0) · Tier 3 unclean crash PBT planned</ex-badge> Accepted in <code>DEL-01</code> (<code>91d824757</code>). Uplift: add Tier 3 randomized <code>SIGKILL</code> pre-commit/post-commit SQLite crash-recovery Hegel suite. Limit: does not test upgrading from an incomplete intermediate migration; Codex events do not pass through this hub yet.</td>
+          </tr>
+          <tr>
+            <td><strong>R40</strong> (serves <strong>N2</strong>; governed by <code>D24</code>, <code>D25</code>)<br>A watcher is told where history ends (<code>snapshotEnd</code>), refused with a bare gap on foreign run/old epoch/future sequence, governed by a declared state machine, and published with exact shapes</td>
+            <td><strong>V7</strong> (cases 1–14)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Separately written watch-call output &amp; end-reason table (zero production helper imports), published JSON Schema + bidirectional kind-list check, injected clock deadline spec, and Phase 2 handoff trace rules.</td>
+            <td>(1) Notifications deliver kept records oldest-first, single <code>snapshotEnd</code> at last kept position, then live record, <strong>AND equal the returned <code>result</code> list</strong>; (2) marker sent on exact record/byte fit and 1-record empty+live limit, omitted when kept records remain, and an oversize first record produces <strong>no progress AND no marker</strong>; (3) multi-call continuation delivers each kept record once (coalesced item update yields latest only, no false gap); (4) empty/at-head sessions emit marker first at start/caller position; (5) stale epoch &amp; future sequence return one bare <code>resyncRequired</code>; mid-stream restart/lag/kept-restart end call with gap and no trailing marker even at 1-byte limit; (6–7) state machine &amp; driver path match separate table and suppress late-kept/post-end/duplicate-finish arrivals; (8) foreign <code>serviceEpoch</code> returns bare gap while current succeeds, and shared follower continuation carries <strong>run identity (<code>serviceEpoch</code>), <code>epoch</code>, AND <code>afterSequence: 0</code></strong>; (9) oversize replacement keeps its sequence followed by marker at that number, <strong>and M0 <code>V7</code> hands over those two exact Router traces plus their expected terminal-client mappings</strong> (gap + no end-of-snapshot for oversize trace; one end-of-snapshot for multi-call trace per <code>mac-foundation/index.html:139</code> — executing and proving the consumer's actual terminal-client mapping itself is a separate <strong>Phase 2 consumer</strong> check); (10) stalled reader receives strict notification prefix while result stays whole; (11) real serialized variants, <strong>exact <code>snapshotEnd</code> marker JSON in BOTH result and notification across all three position cases</strong>, and lossless large-position TS types pass while unlisted/missing/bad-nested fail; (12) all 3 deadlines obey injected clock; (13) Codex watch unchanged; (14) live debug Router Claude Haiku prompt updates under one item ID with matching marker position.</td>
+            <td><strong>Result-only corruption</strong> (notifications right while returned <code>result</code> is stale/mismatched); <strong>progress or marker on an oversize-first record</strong>; <strong>epoch-less continuation</strong> from shared follower; <strong>wrong replacement/marker JSON (in result or notification)</strong>; losing marker at exact fit; counting control records against byte limit; sending live before marker or marker after gap; accepting future sequence or foreign <code>serviceEpoch</code>; refusing all calls with run identity; dropping sequence on oversize replacement; using real Tokio wall clock instead of injected clock; inventing marker on Codex path: each corresponding M0 <code>V7</code> case/property fails red. <em>(Phase 2 consumer red, outside M0 <code>V7</code>: a consumer terminal client mapping the handed-over oversize or multi-call trace to the wrong terminal state fails the Phase 2 consumer check red.)</em></td>
+            <td><ex-badge tone="note">Proved (M0) · Phase 2 consumer &amp; Tier 2/3/5 uplift planned</ex-badge> Accepted in <code>DEL-08</code> (<code>a03a5ed39</code>); M0 <code>V7</code> case 9 proves handing over the two exact Router traces and expected terminal-client mappings (<code>mac-foundation/index.html:139</code>), while verifying the consumer's actual terminal-client mapping remains a <strong>Phase 2 consumer</strong> check. Uplift: Hegel pure/integration race suites + cold-start <code>verify-codex-router</code> journey. <strong>Explicit unverified limit (<code>V7</code> case 8):</strong> callers omitting <code>serviceEpoch</code> remain unprotected across Host restarts; sending one session's position for another session is caller error.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped directly to <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Owning SQLite reopen</strong></td>
+            <td><code>owned-runtime.ts "$RUNTIME_PLAN" --check</code> + <code>reopen.json</code> + <code>interaction-readback.ts --help</code></td>
+            <td>Closes Host A, starts Host B on the exact same root/binary/SQLite store, and verifies identical public and SQLite terminal records, creation instants, and global revision.</td>
+            <td><code>stop.json</code> + <code>process-inventory.ts</code> recorded-PID settlement &amp; <code>configurationGuardPassed: true</code>.</td>
+            <td><ex-badge tone="done">Observed locally</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Provider binding uncertainty across Host restart</strong></td>
+            <td><code>cargo run --locked -p codex-router-debug-hosts --features runtime-test-support --bin provider-only-debug-host -- --help</code></td>
+            <td>Graceful and abrupt Host restarts on same directory: new binding generation &amp; epoch, new socket inodes without manual unlink, unchanged historical Unknown operation, and idle delivery after restart.</td>
+            <td>Exact recorded provider/Host PID/group settlement; orphan survival fails crash-safety claim.</td>
+            <td><ex-badge tone="done">Runnable (local provider-only)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Local-polling Q5(a)</strong> (and <strong>Q5(b)</strong>)</td>
+            <td><code>references/local-polling-startup.md</code> · <code>worker-startup.ts</code> &amp; <code>startup-observation.ts</code></td>
+            <td>Q5(a) exercises signed provider-only Host + strict ACP fixture startup/idle window. <strong>Q5(b)</strong> (real native observer connection) remains explicitly blocked by native-auth boundary.</td>
+            <td>Exact owned fixture/Host cleanup.</td>
+            <td><ex-badge tone="note">Q5(a) observed; Q5(b) blocked</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong><code>events_observe</code> history-cutoff &amp; Host-restart gap</strong> <em>(needed)</em></td>
+            <td><em>Needed:</em> cold-start script with <code>--help</code> driving <code>saved-mode-restart.ts</code> + <code>events_observe</code>; readiness via <code>owned-runtime.ts --check</code></td>
+            <td>Cold-start verification of kept history → single <code>snapshotEnd</code> → live prompt item on Claude Haiku, followed by Host restart on the same SQLite inode proving stale <code>serviceEpoch</code> receives one bare <code>resyncRequired</code> gap while fresh continuation succeeds (<code>R38</code>, <code>R40</code>).</td>
+            <td>Stops owned debug Host &amp; synthetic session only; verifies Codex home guard untouched.</td>
+            <td><ex-badge>Needed · Lasting</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Upgrade <code>events_observe</code> watch-call state-machine tests to Rust <code>hegeltest</code> with independent output/end-reason oracle, structural compound limit/gap rules, transition coverage floors, and red/restore guard probes</td>
+            <td>Tier 2</td>
+            <td><code>R40</code>, <code>V7</code> (case 6–7)</td>
+            <td>Lasting</td>
+            <td>Mac Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build unclean <code>SIGKILL</code> crash-recovery (pre-commit &amp; post-commit checkpoints on an owned store process) + history-cutoff race <code>hegeltest</code> integration suite on real <code>switchboard-session-store</code> &amp; <code>switchboard-session-events</code> + Tokio injected clock</td>
+            <td>Tier 3</td>
+            <td><code>R38</code>, <code>R40</code> · <code>V5</code>, <code>V7</code></td>
+            <td>Lasting</td>
+            <td>Mac Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Promote <code>events_observe</code> <code>snapshotEnd</code> + Host-restart <code>serviceEpoch</code> gap refusal into a cold-start lasting <code>verify-codex-router</code> journey script</td>
+            <td>Tier 5</td>
+            <td><code>R38</code>, <code>R40</code> · <code>V5</code>, <code>V7</code></td>
+            <td>Lasting</td>
+            <td>Verifier + Mac Lead / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Callers omitting <code>serviceEpoch</code> across Host restarts (<code>V7</code> case 8)</td>
+            <td><code>serviceEpoch</code> is optional so existing callers are not rejected immediately; callers omitting it stay unprotected if a restarted Host reuses sequence numbers.</td>
+            <td>Phase 2 daemon / M3 clients (must send <code>serviceEpoch</code>); documented limit here</td>
+          </tr>
+          <tr>
+            <td>Cross-session position misuse</td>
+            <td>Sending session A's sequence/epoch position against session B is caller error and is not detected by the hub.</td>
+            <td>Caller contract / M3 <code>session-stream</code> &amp; <code>daemon-gateway-tui</code></td>
+          </tr>
+          <tr>
+            <td>SQLite crash/reopen + event-hub race PBT not yet executed</td>
+            <td>M0 acceptance relied on directed fixture reopen and stand-in hub tests rather than randomized interleavings over real SQLite + hub.</td>
+            <td>Mac Lead (<code>codex-router</code> Pillar 3 uplift)</td>
+          </tr>
+          <tr>
+            <td>Local-polling <code>Q5(b)</code> real native observer connection</td>
+            <td>Blocked by the native-auth boundary in <code>verify-codex-router</code>; only <code>Q5(a)</code> fixture worker startup/idle is observed locally.</td>
+            <td>Mac Cutover / M3 Leads</td>
+          </tr>
+          <tr>
+            <td>Codex events through the session event hub &amp; network-hop watching</td>
+            <td>Codex does not traverse this hub in M0 (<code>V7</code> case 13 asserts pass-through unchanged); network-hop QUIC/socket watching belongs to M3 <code>session-stream</code> &amp; <code>daemon-gateway-tui</code>.</td>
+            <td>M3 Leads (<code>harness-contract</code>, <code>session-stream</code>, <code>daemon-gateway-tui</code>)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "2 · Central's half of the link", "href": "index.html", "icon": "plug" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ]
+}

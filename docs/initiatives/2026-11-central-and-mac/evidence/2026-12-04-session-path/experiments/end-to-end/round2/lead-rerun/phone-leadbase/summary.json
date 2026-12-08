@@ -1,0 +1,1435 @@
+{
+  "profile": {
+    "t": 71,
+    "at": 1796457274657.1,
+    "kind": "wire-profile",
+    "profile": "phone",
+    "seed": 29,
+    "delay": 150,
+    "rate": 262144,
+    "loss": 5,
+    "jitter": 30,
+    "load": [
+      18.77587890625,
+      7.5302734375,
+      5.6318359375
+    ]
+  },
+  "completed": true,
+  "handshake": {
+    "t": 390,
+    "at": 1796457274975.5,
+    "at_us": 1796457274975085,
+    "kind": "wire-handshake",
+    "net_ms": 315.629416,
+    "load": [
+      18.77587890625,
+      7.5302734375,
+      5.6318359375
+    ]
+  },
+  "open": {
+    "at": 1796457277435.5,
+    "milliseconds": 1704.300048828125,
+    "load": [
+      22.23681640625,
+      8.43408203125,
+      5.9619140625
+    ],
+    "quic": {
+      "rtt": 306.500228,
+      "cwnd": 12000,
+      "lost": 0,
+      "sampledAt": 1796457276977.297
+    },
+    "fromProcessEntry": 2849.8740234375,
+    "network": {
+      "from": 1796457275731.2,
+      "until": 1796457277435.5,
+      "operations": [
+        {
+          "op": "page",
+          "id": 1,
+          "bytes": 38208,
+          "rtt": 1682.7976250000002,
+          "sessionID": "ses_probeA0001",
+          "load": [
+            22.23681640625,
+            8.43408203125,
+            5.9619140625
+          ]
+        }
+      ],
+      "quicBefore": {
+        "at_us": 1796457275476589,
+        "congestion_events": 0,
+        "cwnd": 12000,
+        "kind": "quic-stats",
+        "lost_bytes": 0,
+        "lost_packets": 0,
+        "rtt_ms": 309.610208,
+        "udp_rx_bytes": 2969,
+        "udp_rx_datagrams": 4,
+        "udp_tx_bytes": 3959,
+        "udp_tx_datagrams": 7
+      },
+      "quicAfter": {
+        "at_us": 1796457276977297,
+        "congestion_events": 0,
+        "cwnd": 12000,
+        "kind": "quic-stats",
+        "lost_bytes": 0,
+        "lost_packets": 0,
+        "rtt_ms": 306.500228,
+        "udp_rx_bytes": 29898,
+        "udp_rx_datagrams": 24,
+        "udp_tx_bytes": 5898,
+        "udp_tx_datagrams": 22
+      },
+      "sampledBytes": {
+        "tx": 1939,
+        "rx": 26929
+      }
+    }
+  },
+  "live": {
+    "n": 8,
+    "median": 196.40869140625,
+    "p95": 358.67578125,
+    "minimum": 157.164794921875,
+    "max": 358.67578125,
+    "first": {
+      "at": 1796457277498.9,
+      "milliseconds": 55.83837890625,
+      "load": [
+        22.23681640625,
+        8.43408203125,
+        5.9619140625
+      ],
+      "quic": {
+        "rtt": 303.219017,
+        "cwnd": 12000,
+        "lost": 0,
+        "sampledAt": 1796457277476.955
+      }
+    },
+    "settled": {
+      "at": 1796457279652.5,
+      "milliseconds": 2209.44384765625,
+      "load": [
+        22.23681640625,
+        8.43408203125,
+        5.9619140625
+      ],
+      "quic": {
+        "rtt": 291.480992,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457279476.978
+      }
+    },
+    "network": {
+      "from": 1796457277443.0635,
+      "until": 1796457279652.5,
+      "operations": [],
+      "quicBefore": {
+        "at_us": 1796457276977297,
+        "congestion_events": 0,
+        "cwnd": 12000,
+        "kind": "quic-stats",
+        "lost_bytes": 0,
+        "lost_packets": 0,
+        "rtt_ms": 306.500228,
+        "udp_rx_bytes": 29898,
+        "udp_rx_datagrams": 24,
+        "udp_tx_bytes": 5898,
+        "udp_tx_datagrams": 22
+      },
+      "quicAfter": {
+        "at_us": 1796457279476978,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 291.480992,
+        "udp_rx_bytes": 90237,
+        "udp_rx_datagrams": 74,
+        "udp_tx_bytes": 9815,
+        "udp_tx_datagrams": 55
+      },
+      "sampledBytes": {
+        "tx": 3917,
+        "rx": 60339
+      }
+    },
+    "samples": [
+      {
+        "marker": "LX0008",
+        "sent": 1796457277668.2336,
+        "paint": 1796457277964.5,
+        "age": 296.266357421875,
+        "load": [
+          22.23681640625,
+          8.43408203125,
+          5.9619140625
+        ]
+      },
+      {
+        "marker": "LX0009",
+        "sent": 1796457277919.4912,
+        "paint": 1796457278115.9,
+        "age": 196.40869140625,
+        "load": [
+          22.23681640625,
+          8.43408203125,
+          5.9619140625
+        ]
+      },
+      {
+        "marker": "LX0010",
+        "sent": 1796457278171.7776,
+        "paint": 1796457278421.1,
+        "age": 249.322509765625,
+        "load": [
+          22.23681640625,
+          8.43408203125,
+          5.9619140625
+        ]
+      },
+      {
+        "marker": "LX0011",
+        "sent": 1796457278423.8242,
+        "paint": 1796457278782.5,
+        "age": 358.67578125,
+        "load": [
+          22.23681640625,
+          8.43408203125,
+          5.9619140625
+        ]
+      },
+      {
+        "marker": "LX0012",
+        "sent": 1796457278675.735,
+        "paint": 1796457278832.9,
+        "age": 157.164794921875,
+        "load": [
+          22.23681640625,
+          8.43408203125,
+          5.9619140625
+        ]
+      },
+      {
+        "marker": "LX0013",
+        "sent": 1796457278926.932,
+        "paint": 1796457279089.8,
+        "age": 162.8681640625,
+        "load": [
+          22.23681640625,
+          8.43408203125,
+          5.9619140625
+        ]
+      },
+      {
+        "marker": "LX0014",
+        "sent": 1796457279179.1914,
+        "paint": 1796457279401.2,
+        "age": 222.008544921875,
+        "load": [
+          22.23681640625,
+          8.43408203125,
+          5.9619140625
+        ]
+      },
+      {
+        "marker": "LX0015",
+        "sent": 1796457279430.053,
+        "paint": 1796457279606.9,
+        "age": 176.846923828125,
+        "load": [
+          22.23681640625,
+          8.43408203125,
+          5.9619140625
+        ]
+      }
+    ]
+  },
+  "cut": {
+    "waiting": {
+      "at": 1796457283740.2,
+      "milliseconds": 1069.405029296875,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 298.968846,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457283477.983
+      }
+    },
+    "noResponse": {
+      "at": 1796457287712.2,
+      "milliseconds": 5041.3720703125,
+      "load": [
+        26.26123046875,
+        9.765625,
+        6.4638671875
+      ],
+      "quic": {
+        "rtt": 298.968846,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457287479.181
+      }
+    },
+    "guard": {
+      "t": 13165,
+      "at": 1796457287750.4,
+      "kind": "plugin-held-enter",
+      "health": "stale"
+    },
+    "network": {
+      "from": 1796457282670.815,
+      "until": 1796457292670.815,
+      "operations": [
+        {
+          "op": "probe",
+          "id": 7,
+          "bytes": 0,
+          "timeout": 2600,
+          "sessionID": "ses_probeA0001",
+          "load": [
+            26.26123046875,
+            9.765625,
+            6.4638671875
+          ]
+        },
+        {
+          "op": "probe",
+          "id": 8,
+          "bytes": 0,
+          "timeout": 2600,
+          "sessionID": "ses_probeA0001",
+          "load": [
+            26.26123046875,
+            9.765625,
+            6.4638671875
+          ]
+        },
+        {
+          "op": "probe",
+          "id": 9,
+          "bytes": 0,
+          "timeout": 2600,
+          "sessionID": "ses_probeA0001",
+          "load": [
+            25.359375,
+            9.85205078125,
+            6.513671875
+          ]
+        }
+      ],
+      "quicBefore": {
+        "at_us": 1796457282476721,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 298.968846,
+        "udp_rx_bytes": 132484,
+        "udp_rx_datagrams": 111,
+        "udp_tx_bytes": 10935,
+        "udp_tx_datagrams": 79
+      },
+      "quicAfter": {
+        "at_us": 1796457292479059,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 298.968846,
+        "udp_rx_bytes": 133773,
+        "udp_rx_datagrams": 114,
+        "udp_tx_bytes": 11779,
+        "udp_tx_datagrams": 92
+      },
+      "sampledBytes": {
+        "tx": 844,
+        "rx": 1289
+      }
+    },
+    "relay": {
+      "up": 11,
+      "down": 40
+    }
+  },
+  "recovery": {
+    "first": {
+      "at": 1796457293851.3,
+      "milliseconds": 1180.48388671875,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ],
+      "quic": {
+        "rtt": 302.742469,
+        "cwnd": 2904,
+        "lost": 15,
+        "sampledAt": 1796457293476.45
+      }
+    },
+    "settled": {
+      "at": 1796457295018.1,
+      "milliseconds": 2347.26318359375,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ],
+      "quic": {
+        "rtt": 298.865344,
+        "cwnd": 2904,
+        "lost": 15,
+        "sampledAt": 1796457294977.154
+      }
+    },
+    "network": {
+      "from": 1796457290020.815,
+      "until": 1796457295018.1,
+      "operations": [
+        {
+          "op": "probe",
+          "id": 10,
+          "bytes": 238,
+          "rtt": 2170.863583,
+          "sessionID": "ses_probeA0001",
+          "load": [
+            25.359375,
+            9.85205078125,
+            6.513671875
+          ]
+        },
+        {
+          "op": "page",
+          "id": 11,
+          "bytes": 38972,
+          "rtt": 1117.343417,
+          "sessionID": "ses_probeA0001",
+          "load": [
+            25.359375,
+            9.85205078125,
+            6.513671875
+          ]
+        }
+      ],
+      "quicBefore": {
+        "at_us": 1796457289978464,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 298.968846,
+        "udp_rx_bytes": 133773,
+        "udp_rx_datagrams": 114,
+        "udp_tx_bytes": 11606,
+        "udp_tx_datagrams": 90
+      },
+      "quicAfter": {
+        "at_us": 1796457294977154,
+        "congestion_events": 2,
+        "cwnd": 2904,
+        "kind": "quic-stats",
+        "lost_bytes": 811,
+        "lost_packets": 15,
+        "rtt_ms": 298.865344,
+        "udp_rx_bytes": 190129,
+        "udp_rx_datagrams": 156,
+        "udp_tx_bytes": 13209,
+        "udp_tx_datagrams": 122
+      },
+      "sampledBytes": {
+        "tx": 1603,
+        "rx": 56356
+      }
+    },
+    "matchedProofAfterReturn": 1162.18505859375,
+    "cutSeq": 71,
+    "held": 49,
+    "covered": 45
+  },
+  "confirmed": {
+    "t": 20549,
+    "at": 1796457295134.7,
+    "kind": "journey-confirmed",
+    "profile": "phone",
+    "arm": "baseline",
+    "duration": 2200,
+    "warmExtra": 0,
+    "draft": "CUT-DRAFT-RETAINED",
+    "seq": 75,
+    "exactTail": "LX0019 LX0020 LX0021 LX0022 LX0023 LX0024 LX0025 LX0026 LX0027 LX0028 LX0029 LX0030 LX0031 LX0032 LX0033 LX0034 LX0035 LX0036 LX0037 LX0038 LX0039 LX0040 LX0041 LX0042 LX0043 LX0044 LX0045 LX0046 LX0047 LX0048 LX0049 LX0050 LX0051 LX0052 LX0053 LX0054 LX0055 LX0056 LX0057 LX0058 LX0059 LX0060 LX0061 LX0062 LX0063 LX0064 LX0065 LX0066 LX0067 LX0068 ",
+    "exact": true,
+    "lastStats": {
+      "at_us": 1796457294977154,
+      "congestion_events": 2,
+      "cwnd": 2904,
+      "kind": "quic-stats",
+      "lost_bytes": 811,
+      "lost_packets": 15,
+      "rtt_ms": 298.865344,
+      "udp_rx_bytes": 190129,
+      "udp_rx_datagrams": 156,
+      "udp_tx_bytes": 13209,
+      "udp_tx_datagrams": 122
+    },
+    "load": [
+      25.359375,
+      9.85205078125,
+      6.513671875
+    ]
+  },
+  "relay": {
+    "first_pkt_us": 1796457274678754,
+    "blackout_start_us": 1796457282670977,
+    "blackout_end_us": 1796457292670977,
+    "delay_ms": 150,
+    "loss_pct": 0,
+    "rate_bps": 262144,
+    "queue_bytes": 65536,
+    "seed": 29,
+    "recv_to_send": {
+      "pkts_in": 122,
+      "bytes_in": 13209,
+      "drop_loss": 4,
+      "drop_queue": 0,
+      "drop_blackout": 11,
+      "drop_tail": 0,
+      "burst_runs": 1,
+      "burst_cut": 0,
+      "pkts_out": 107,
+      "bytes_out": 12299,
+      "send_errors": 0,
+      "overshoot_us_p50": 52,
+      "overshoot_us_p99": 40669,
+      "overshoot_us_max": 45667,
+      "per_sec_pkts": [
+        7,
+        9,
+        16,
+        14,
+        6,
+        7,
+        14,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        7,
+        16,
+        7
+      ],
+      "per_sec_bytes_in": [
+        3959,
+        384,
+        4740,
+        540,
+        225,
+        426,
+        530,
+        196,
+        0,
+        202,
+        66,
+        136,
+        0,
+        66,
+        136,
+        0,
+        173,
+        0,
+        627,
+        569,
+        234
+      ]
+    },
+    "send_to_recv": {
+      "pkts_in": 202,
+      "bytes_in": 207259,
+      "drop_loss": 4,
+      "drop_queue": 0,
+      "drop_blackout": 40,
+      "drop_tail": 0,
+      "burst_runs": 1,
+      "burst_cut": 0,
+      "pkts_out": 156,
+      "bytes_out": 190129,
+      "send_errors": 0,
+      "overshoot_us_p50": 62,
+      "overshoot_us_p99": 34767,
+      "overshoot_us_max": 42262,
+      "per_sec_pkts": [
+        4,
+        19,
+        26,
+        22,
+        4,
+        7,
+        28,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        8,
+        27,
+        9
+      ],
+      "per_sec_bytes_in": [
+        4391,
+        27121,
+        31960,
+        29062,
+        1045,
+        2454,
+        39195,
+        1548,
+        1372,
+        1373,
+        1373,
+        1373,
+        1373,
+        1372,
+        1374,
+        1381,
+        1382,
+        1380,
+        9403,
+        37749,
+        9578
+      ]
+    }
+  },
+  "relayLoss": {
+    "upstream": 4,
+    "downstream": 4,
+    "queueUp": 0,
+    "queueDown": 0
+  },
+  "quicClosed": [],
+  "finalStats": {
+    "at_us": 1796457294977154,
+    "congestion_events": 2,
+    "cwnd": 2904,
+    "kind": "quic-stats",
+    "lost_bytes": 811,
+    "lost_packets": 15,
+    "rtt_ms": 298.865344,
+    "udp_rx_bytes": 190129,
+    "udp_rx_datagrams": 156,
+    "udp_tx_bytes": 13209,
+    "udp_tx_datagrams": 122
+  },
+  "fences": [
+    {
+      "t": 2839,
+      "at": 1796457277424.4,
+      "kind": "page-fence-release",
+      "sessionID": "ses_probeA0001",
+      "held_ms": 9.070124999999734
+    },
+    {
+      "t": 7171,
+      "at": 1796457281756.1,
+      "kind": "page-fence-release",
+      "sessionID": "ses_probeA0001",
+      "cursor": "msg_100_a_0081",
+      "held_ms": 15.372707999999875
+    },
+    {
+      "t": 20384,
+      "at": 1796457294969.9,
+      "kind": "page-fence-release",
+      "sessionID": "ses_probeA0001",
+      "held_ms": 15.003042000000278
+    },
+    {
+      "t": 20466,
+      "at": 1796457295051.2,
+      "kind": "page-fence-release",
+      "sessionID": "ses_probeB0001",
+      "held_ms": 21.44929200000115
+    }
+  ],
+  "older": [
+    {
+      "t": 7166,
+      "at": 1796457281751.7,
+      "kind": "local-page",
+      "sessionID": "ses_probeA0001",
+      "cursor": "msg_100_a_0081",
+      "rows": 20,
+      "seq": 22,
+      "held_ms": 10.983499999999367,
+      "queued": 0
+    }
+  ],
+  "wireOperations": [
+    {
+      "t": 2830,
+      "at": 1796457277415.2,
+      "kind": "wire-result",
+      "id": 1,
+      "op": "page",
+      "net_ms": 1682.7976250000002,
+      "bytes": 38208,
+      "load": [
+        22.23681640625,
+        8.43408203125,
+        5.9619140625
+      ]
+    },
+    {
+      "t": 3991,
+      "at": 1796457278577,
+      "kind": "wire-result",
+      "id": 2,
+      "op": "page",
+      "net_ms": 1129.006459,
+      "bytes": 38209,
+      "load": [
+        22.23681640625,
+        8.43408203125,
+        5.9619140625
+      ]
+    },
+    {
+      "t": 5400,
+      "at": 1796457279985.7,
+      "kind": "wire-result",
+      "id": 3,
+      "op": "prompt",
+      "net_ms": 286.465084,
+      "bytes": 224,
+      "load": [
+        22.23681640625,
+        8.43408203125,
+        5.9619140625
+      ]
+    },
+    {
+      "t": 5904,
+      "at": 1796457280489.8,
+      "kind": "wire-result",
+      "id": 4,
+      "op": "interrupt",
+      "net_ms": 306.025375,
+      "bytes": 122,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ]
+    },
+    {
+      "t": 7155,
+      "at": 1796457281740.7,
+      "kind": "wire-result",
+      "id": 5,
+      "op": "page",
+      "net_ms": 969.1325840000001,
+      "bytes": 38310,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ]
+    },
+    {
+      "t": 7908,
+      "at": 1796457282493.5,
+      "kind": "wire-result",
+      "id": 6,
+      "op": "begin-fixture",
+      "net_ms": 336.703167,
+      "bytes": 72,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ]
+    },
+    {
+      "t": 11716,
+      "at": 1796457286301.4,
+      "kind": "wire-timeout",
+      "id": 7,
+      "op": "probe",
+      "timeout": 2600,
+      "load": [
+        26.26123046875,
+        9.765625,
+        6.4638671875
+      ]
+    },
+    {
+      "t": 14325,
+      "at": 1796457288910.2,
+      "kind": "wire-timeout",
+      "id": 8,
+      "op": "probe",
+      "timeout": 2600,
+      "load": [
+        26.26123046875,
+        9.765625,
+        6.4638671875
+      ]
+    },
+    {
+      "t": 17004,
+      "at": 1796457291589.8,
+      "kind": "wire-timeout",
+      "id": 9,
+      "op": "probe",
+      "timeout": 2600,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ]
+    },
+    {
+      "t": 19247,
+      "at": 1796457293833,
+      "kind": "wire-result",
+      "id": 10,
+      "op": "probe",
+      "net_ms": 2170.863583,
+      "bytes": 238,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ]
+    },
+    {
+      "t": 20369,
+      "at": 1796457294954.7,
+      "kind": "wire-result",
+      "id": 11,
+      "op": "page",
+      "net_ms": 1117.343417,
+      "bytes": 38972,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ]
+    }
+  ],
+  "prompt": {
+    "first": {
+      "at": 1796457279712.9,
+      "milliseconds": 30.77734375,
+      "load": [
+        22.23681640625,
+        8.43408203125,
+        5.9619140625
+      ],
+      "quic": {
+        "rtt": 291.480992,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457279476.978
+      }
+    },
+    "settled": {
+      "at": 1796457279985.8,
+      "milliseconds": 303.739501953125,
+      "load": [
+        22.23681640625,
+        8.43408203125,
+        5.9619140625
+      ],
+      "quic": {
+        "rtt": 288.728873,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457279976.578
+      }
+    },
+    "stability": null,
+    "network": {
+      "from": 1796457279682.0715,
+      "until": 1796457279985.8,
+      "operations": [
+        {
+          "op": "prompt",
+          "id": 3,
+          "bytes": 224,
+          "rtt": 286.465084,
+          "sessionID": "ses_probeA0001",
+          "load": [
+            22.23681640625,
+            8.43408203125,
+            5.9619140625
+          ]
+        }
+      ],
+      "quicBefore": {
+        "at_us": 1796457279476978,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 291.480992,
+        "udp_rx_bytes": 90237,
+        "udp_rx_datagrams": 74,
+        "udp_tx_bytes": 9815,
+        "udp_tx_datagrams": 55
+      },
+      "quicAfter": {
+        "at_us": 1796457279976578,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 288.728873,
+        "udp_rx_bytes": 91673,
+        "udp_rx_datagrams": 77,
+        "udp_tx_bytes": 10036,
+        "udp_tx_datagrams": 58
+      },
+      "sampledBytes": {
+        "tx": 221,
+        "rx": 1436
+      }
+    }
+  },
+  "interrupt": {
+    "first": {
+      "at": 1796457280234.8,
+      "milliseconds": 87.864501953125,
+      "load": [
+        22.23681640625,
+        8.43408203125,
+        5.9619140625
+      ],
+      "quic": {
+        "rtt": 288.728873,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457279976.578
+      }
+    },
+    "settled": {
+      "at": 1796457280534.4,
+      "milliseconds": 387.490966796875,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 288.728873,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457280478.733
+      }
+    },
+    "stability": null,
+    "network": {
+      "from": 1796457280146.9385,
+      "until": 1796457280534.4,
+      "operations": [
+        {
+          "op": "interrupt",
+          "id": 4,
+          "bytes": 122,
+          "rtt": 306.025375,
+          "sessionID": "ses_probeA0001",
+          "load": [
+            25.5009765625,
+            9.33984375,
+            6.2958984375
+          ]
+        }
+      ],
+      "quicBefore": {
+        "at_us": 1796457279976578,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 288.728873,
+        "udp_rx_bytes": 91673,
+        "udp_rx_datagrams": 77,
+        "udp_tx_bytes": 10036,
+        "udp_tx_datagrams": 58
+      },
+      "quicAfter": {
+        "at_us": 1796457280478733,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 288.728873,
+        "udp_rx_bytes": 92597,
+        "udp_rx_datagrams": 80,
+        "udp_tx_bytes": 10242,
+        "udp_tx_datagrams": 62
+      },
+      "sampledBytes": {
+        "tx": 206,
+        "rx": 924
+      }
+    }
+  },
+  "scroll-1": {
+    "first": {
+      "at": 1796457280582.7,
+      "milliseconds": 33.1376953125,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 288.728873,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457280478.733
+      }
+    },
+    "settled": {
+      "at": 1796457280628.3,
+      "milliseconds": 78.6982421875,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 288.728873,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457280478.733
+      }
+    },
+    "stability": null,
+    "network": {
+      "from": 1796457280549.5476,
+      "until": 1796457280628.3,
+      "operations": [],
+      "quicBefore": {
+        "at_us": 1796457280478733,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 288.728873,
+        "udp_rx_bytes": 92597,
+        "udp_rx_datagrams": 80,
+        "udp_tx_bytes": 10242,
+        "udp_tx_datagrams": 62
+      },
+      "quicAfter": {
+        "at_us": 1796457280478733,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 288.728873,
+        "udp_rx_bytes": 92597,
+        "udp_rx_datagrams": 80,
+        "udp_tx_bytes": 10242,
+        "udp_tx_datagrams": 62
+      },
+      "sampledBytes": null
+    }
+  },
+  "scroll-2": {
+    "first": {
+      "at": 1796457280671.4,
+      "milliseconds": 33.216796875,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 288.728873,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457280478.733
+      }
+    },
+    "settled": {
+      "at": 1796457280717.1,
+      "milliseconds": 78.94677734375,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 288.728873,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457280478.733
+      }
+    },
+    "stability": null,
+    "network": {
+      "from": 1796457280638.1438,
+      "until": 1796457280717.1,
+      "operations": [],
+      "quicBefore": {
+        "at_us": 1796457280478733,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 288.728873,
+        "udp_rx_bytes": 92597,
+        "udp_rx_datagrams": 80,
+        "udp_tx_bytes": 10242,
+        "udp_tx_datagrams": 62
+      },
+      "quicAfter": {
+        "at_us": 1796457280478733,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 288.728873,
+        "udp_rx_bytes": 92597,
+        "udp_rx_datagrams": 80,
+        "udp_tx_bytes": 10242,
+        "udp_tx_datagrams": 62
+      },
+      "sampledBytes": null
+    }
+  },
+  "scroll-3": {
+    "first": {
+      "at": 1796457280758.1,
+      "milliseconds": 32.7109375,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 288.728873,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457280478.733
+      }
+    },
+    "settled": {
+      "at": 1796457281783.6,
+      "milliseconds": 1058.19140625,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 289.19048200000003,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457281477.3
+      }
+    },
+    "stability": null,
+    "network": {
+      "from": 1796457280725.408,
+      "until": 1796457281783.6,
+      "operations": [
+        {
+          "op": "page",
+          "id": 5,
+          "bytes": 38310,
+          "rtt": 969.1325840000001,
+          "cursor": "msg_100_a_0081",
+          "sessionID": "ses_probeA0001",
+          "load": [
+            25.5009765625,
+            9.33984375,
+            6.2958984375
+          ]
+        }
+      ],
+      "quicBefore": {
+        "at_us": 1796457280478733,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 288.728873,
+        "udp_rx_bytes": 92597,
+        "udp_rx_datagrams": 80,
+        "udp_tx_bytes": 10242,
+        "udp_tx_datagrams": 62
+      },
+      "quicAfter": {
+        "at_us": 1796457281477300,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 289.19048200000003,
+        "udp_rx_bytes": 124974,
+        "udp_rx_datagrams": 104,
+        "udp_tx_bytes": 10706,
+        "udp_tx_datagrams": 74
+      },
+      "sampledBytes": {
+        "tx": 464,
+        "rx": 32377
+      }
+    }
+  },
+  "end": {
+    "first": {
+      "at": 1796457281885.2,
+      "milliseconds": 97.223388671875,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 289.19048200000003,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457281477.3
+      }
+    },
+    "settled": {
+      "at": 1796457281885.2,
+      "milliseconds": 97.223388671875,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 289.19048200000003,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457281477.3
+      }
+    },
+    "stability": {
+      "at": 1796457282152.1,
+      "milliseconds": 364.115478515625,
+      "load": [
+        25.5009765625,
+        9.33984375,
+        6.2958984375
+      ],
+      "quic": {
+        "rtt": 296.406443,
+        "cwnd": 8400,
+        "lost": 4,
+        "sampledAt": 1796457281978.525
+      }
+    },
+    "network": {
+      "from": 1796457281787.9814,
+      "until": 1796457282152.1,
+      "operations": [],
+      "quicBefore": {
+        "at_us": 1796457281477300,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 289.19048200000003,
+        "udp_rx_bytes": 124974,
+        "udp_rx_datagrams": 104,
+        "udp_tx_bytes": 10706,
+        "udp_tx_datagrams": 74
+      },
+      "quicAfter": {
+        "at_us": 1796457281978525,
+        "congestion_events": 1,
+        "cwnd": 8400,
+        "kind": "quic-stats",
+        "lost_bytes": 32,
+        "lost_packets": 4,
+        "rtt_ms": 296.406443,
+        "udp_rx_bytes": 132225,
+        "udp_rx_datagrams": 110,
+        "udp_tx_bytes": 10839,
+        "udp_tx_datagrams": 78
+      },
+      "sampledBytes": {
+        "tx": 133,
+        "rx": 7251
+      }
+    }
+  },
+  "switch-b": {
+    "first": {
+      "at": 1796457295081.1,
+      "milliseconds": 59.039306640625,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ],
+      "quic": {
+        "rtt": 298.865344,
+        "cwnd": 2904,
+        "lost": 15,
+        "sampledAt": 1796457294977.154
+      }
+    },
+    "settled": {
+      "at": 1796457295085,
+      "milliseconds": 62.929443359375,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ],
+      "quic": {
+        "rtt": 298.865344,
+        "cwnd": 2904,
+        "lost": 15,
+        "sampledAt": 1796457294977.154
+      }
+    },
+    "stability": null,
+    "network": {
+      "from": 1796457295022.06,
+      "until": 1796457295085,
+      "operations": [],
+      "quicBefore": {
+        "at_us": 1796457294977154,
+        "congestion_events": 2,
+        "cwnd": 2904,
+        "kind": "quic-stats",
+        "lost_bytes": 811,
+        "lost_packets": 15,
+        "rtt_ms": 298.865344,
+        "udp_rx_bytes": 190129,
+        "udp_rx_datagrams": 156,
+        "udp_tx_bytes": 13209,
+        "udp_tx_datagrams": 122
+      },
+      "quicAfter": {
+        "at_us": 1796457294977154,
+        "congestion_events": 2,
+        "cwnd": 2904,
+        "kind": "quic-stats",
+        "lost_bytes": 811,
+        "lost_packets": 15,
+        "rtt_ms": 298.865344,
+        "udp_rx_bytes": 190129,
+        "udp_rx_datagrams": 156,
+        "udp_tx_bytes": 13209,
+        "udp_tx_datagrams": 122
+      },
+      "sampledBytes": null
+    }
+  },
+  "switch-a": {
+    "first": {
+      "at": 1796457295118.5,
+      "milliseconds": 28.871337890625,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ],
+      "quic": {
+        "rtt": 298.865344,
+        "cwnd": 2904,
+        "lost": 15,
+        "sampledAt": 1796457294977.154
+      }
+    },
+    "settled": {
+      "at": 1796457295127,
+      "milliseconds": 37.36865234375,
+      "load": [
+        25.359375,
+        9.85205078125,
+        6.513671875
+      ],
+      "quic": {
+        "rtt": 298.865344,
+        "cwnd": 2904,
+        "lost": 15,
+        "sampledAt": 1796457294977.154
+      }
+    },
+    "stability": null,
+    "network": {
+      "from": 1796457295089.5771,
+      "until": 1796457295127,
+      "operations": [],
+      "quicBefore": {
+        "at_us": 1796457294977154,
+        "congestion_events": 2,
+        "cwnd": 2904,
+        "kind": "quic-stats",
+        "lost_bytes": 811,
+        "lost_packets": 15,
+        "rtt_ms": 298.865344,
+        "udp_rx_bytes": 190129,
+        "udp_rx_datagrams": 156,
+        "udp_tx_bytes": 13209,
+        "udp_tx_datagrams": 122
+      },
+      "quicAfter": {
+        "at_us": 1796457294977154,
+        "congestion_events": 2,
+        "cwnd": 2904,
+        "kind": "quic-stats",
+        "lost_bytes": 811,
+        "lost_packets": 15,
+        "rtt_ms": 298.865344,
+        "udp_rx_bytes": 190129,
+        "udp_rx_datagrams": 156,
+        "udp_tx_bytes": 13209,
+        "udp_tx_datagrams": 122
+      },
+      "sampledBytes": null
+    }
+  }
+}

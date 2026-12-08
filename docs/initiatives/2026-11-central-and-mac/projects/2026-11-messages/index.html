@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Messages across the link: the records</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the project</a></p>
+    <h1>Messages across the link: the records</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <ul>
+    <li>No requirements page yet; this project comes after the projects numbered 1.</li>
+    <li>No specification page yet; this project comes after the projects numbered 1.</li>
+    <li>No program design page yet; this project comes after the projects numbered 1.</li>
+    <li>No verification design page yet; this project comes after the projects numbered 1.</li>
+  </ul>
+  <p>What this project has is on this page.</p>
+</ex-callout>
+    <p>Each record of this milestone, by id, in one or two sentences, with a link to the passage that explains it. The explanations are on the reviewed pages: <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-model.html">the model</a>, <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html">the contract</a> and <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/decisions.html">the decisions</a>. Written by the central Lead on 21 November 2026.</p>
+
+    <ex-callout title="Why this page exists, and what is owed" tone="note">
+      <p>The checker requires each record's passage to sit inside the milestone's own folder. The reviewed pages sit in the older design folder, so this page carries an anchor per record and points at them. Owed by the central Lead: move the three pages into this folder at their next revision, so each fact has one home and this page becomes their index.</p>
+    </ex-callout>
+
+    <h2 id="needs">What it is for</h2>
+    <h3>N1 · A sender learns what happened to its message</h3>
+<p data-design-record="N1"></p>
+
+    <p>A session that sends a direct message to a session on another Mac can learn whether it was delivered to that Mac and whether the session saw it, within a stated time. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-model.html#facts">The model: two facts, one owner each</a>.</p>
+
+    <h2 id="decisions">Decisions</h2>
+    <h3 id="D1">D1 · The inbox row carries its expiry</h3>
+<p data-design-record="messages/D1"></p>
+
+    <p>Owner, 21 November 2026: "your chose can be way simpler man.  when router sends to inbox it adds expriy column and ppulates it." <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-model.html#choice-time">The model: the inbox row carries its expiry</a>.</p>
+    <h3>D2 · Expiry is arrival plus the time central says is left</h3>
+<p data-design-record="D2"></p>
+
+    <p>Owner, 21 November 2026, choosing: "Arrival plus the time central says is left (proposed)". Central sends a duration, never a time of day. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-model.html#choice-time">The model: the fill rule</a>.</p>
+    <h3 id="D4">D4 · There is no sender cancel</h3>
+<p data-design-record="central-foundation/D18"></p>
+
+    <p>Owner, 21 November 2026: "tehres no cancelling planend at allf". <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-model.html#review">The model: the review table</a>.</p>
+    <h3>D5 · A row caught mid-write at expiry stays readable</h3>
+<p data-design-record="D5"></p>
+
+    <p>The central Lead's call, 21 November 2026, for the owner to overturn if he wants: after expiry, an inbox row being written to a session, or whose write outcome is unknown, is still readable, because it may already have reached the session. Only rows still waiting close as not seen. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html#mac">The contract: the Mac's half</a>.</p>
+
+    <h3 id="D6">D6 · The first proof runs before central creates sessions, as a transient deliverable</h3>
+<p data-design-record="messages/D6"></p>
+
+    <ex-callout title="Decided by the owner on 21 November 2026" tone="decision">
+      <p>"ok proof betwen is delvirable thst transient /  then yes". The first proof of one message between two Macs runs on the stopgap, column B below: central checks only that the receiving machine is enrolled, and that Mac's Router refuses a session it does not have. The stopgap is a transient deliverable. Central creating every session remains the end state and replaces the machine-only check; the owner the same day: "a sol agent can do it wheilwe dont block n it right /", so that work is designed in parallel and does not hold the proof.</p>
+    </ex-callout>
+    <p>How it came up: the first version of this passage asked who should say a session exists and recommended the Mac. That framing was wrong: it presented "central knows every session" as new machinery, when it is the design already agreed and the one the owner expects. It was rewritten at 15:24 EST the same day into the comparison below.</p>
+    <ex-callout title="What the owner expects, and what is built" tone="note">
+      <p>The owner, 21 November 2026: "is adi dcentral does authenitciaon ofseison during sesiosn creation". The Leads agreed on 20 November that central authorizes and creates a session first and the Mac then registers the harness's session id. That is the end state.</p>
+      <p><strong>Read on main on 21 November: it is not built.</strong> Central checks the machine's token when the link connects and renews. It does not create or check sessions. It records a session the first time a request naming it arrives over a machine's link (<code>fleet-workspace-access/src/workspace_actor_identity.rs:109-145</code>: look up, else create), and the link has no request for registering one (<code>central-link-protocol/src/link_request.rs:108-119</code>). Central refuses a message for a session it has no record of (<code>collaboration-central-core/src/central_request_targets.rs:10-17</code>). So a new session on the second Mac cannot receive its first message.</p>
+    </ex-callout>
+    <ex-mermaid id="d6-picture" label="The box 'On main today' is OBSERVED; 'The agreed end state' is PROPOSED. Who is checked on each hop"><script type="text/plain">
+flowchart LR
+  subgraph today[On main today]
+    direction TB
+    s1[A session] -- says who it is,<br/>believed --> r1[Router on the Mac]
+    r1 -- machine token,<br/>checked --> c1[Central]
+    c1 -- records the session<br/>at its first request --> c1
+  end
+  subgraph end_state[The agreed end state]
+    direction TB
+    s2[A session] -- known by its<br/>connection --> r2[Router on the Mac]
+    r2 -- machine token,<br/>checked --> c2[Central]
+    c2 -- creates the session,<br/>then the Mac registers it --> r2
+  end
+  class c1,c2 slot1
+  class r1,r2 slot2
+  class s1,s2 slot3
+</script></ex-mermaid>
+    <p>The question is only about the first proof of one message between two Macs, which is needed before the sessions work is built:</p>
+    <ex-markdown id="d6-options" label="The two ways the first proof could run. The owner chose B"><script type="text/markdown">
+| | A · The proof waits for central to create sessions | B · The proof runs on a stopgap |
+| --- | --- | --- |
+| What central checks before accepting a message | The session is one it created | Only that the receiving machine is enrolled |
+| A message to a session that does not exist | Refused by central at once | Reaches that Mac; its Router refuses at once with "no such session"; the sender is told Refused |
+| If that Mac is offline | Still refused at once | The message waits up to its 15 minutes and ends NotSeen; the sender is not told "no such session" |
+| What has to be built first | The sessions work: a create and an end request on the link, central's session records and their lifecycle, and the Mac's registration. Not designed in full, not started | Nothing beyond the receipt already in the message contract |
+| What is thrown away later | Nothing | Central's "machine only" check is replaced when central creates sessions. The Mac's refusal stays; it is needed in both |
+| What the proof then shows | The end state | The message path, and not that central knows its sessions. That would be named as unproven |
+</script></ex-markdown>
+    <p><strong>What the proof must say:</strong> that it shows the message path, and that "central knows its sessions" is not proven by it.</p>
+    <p><strong>Separate, and the Mac Lead's:</strong> on the Mac, a session names itself to the Router and is believed (<a href="../2026-11-mac-cutover/index.html#A7">the Mac side's A7</a>). Central creating sessions does not fix that hop.</p>
+
+    <h2 id="assumptions">Assumptions the work relies on</h2>
+    <h3>A1 · Each provider can say a message was written to a session</h3>
+<p data-design-record="A1"></p>
+
+    <p>Open. The Mac Lead reports on 21 November that a completed-write signal per message exists for the native Claude Code peer and not yet for Codex or ACP; it belongs in the Mac's provider interface. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html#mac">The contract: the Mac's half</a>.</p>
+    <h3>A2 · Central knows the receiving session before a message is addressed to it</h3>
+<p data-design-record="A2"></p>
+
+    <p>Open. Central creates every session before a message can be addressed to it. This is the agreed end state and is not built. Until it is, the first proof uses the transient check decided in D6. No rule of this milestone relies on it any more; it stays here so the sessions work has a record to confirm.</p>
+
+    <h2 id="rules">Rules</h2>
+    <h3>R1 · The inbox row expires at arrival plus the time left</h3>
+<p data-design-record="R1"></p>
+
+    <p>Central sends every offer with the time left, more than zero and at most 15 minutes, sampled at hand-off. The Router stores the expiry as its arrival time plus that duration. Governed by D1 and D2. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html#time">The contract: the time limit, exactly</a>.</p>
+    <h3>R3 · The Router saves first, then reports in receipts</h3>
+<p data-design-record="R3"></p>
+
+    <p>The Router saves an offered message before it answers, reports in receipt frames it repeats until answered, and moves a row from waiting to writing in one guarded step that rechecks the expiry. Governed by D5; relies on A1. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html#mac">The contract: the Mac's half</a>.</p>
+    <h3>R4 · No message is accepted for a session that does not exist</h3>
+<p data-design-record="R4"></p>
+
+    <p>For the first proof, central accepts a message when the receiving machine is enrolled, and the Mac's Router refuses at once with a typed answer; it holds only for a session that exists and is not running. That central check is transient: when central creates sessions, central refuses a session it did not create. Governed by <a href="../../decisions.html#D1">the project's D1</a> and by D6. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html#failures">The contract: when something goes wrong</a>.</p>
+
+    <h2 id="checks">Planned checks</h2>
+    <h3>V2 · One message between two Macs on real final code, on each host</h3>
+<p data-design-record="V2"></p>
+
+    <p><a href="../2026-11-first-message/index.html">The first-message milestone</a> designs it, with the session that does not exist as its rule R7.</p>
+
+    <h2 id="delivery">Deliverables</h2>
+    <h3 id="DEL-02">DEL-02 · The Mac's half of the message contract</h3>
+    <p>The inbox expiry column, the guarded hand-off to a session, receipt frames, and the refusal for an unknown session. Until the night of 21 November this said "built by the Mac Lead's milestone", which no Mac-side deliverable actually did; the Mac Lead has now taken the Mac's half of the first message as its own deliverable, to be designed once the decision on what names a session is made. It waits on DEL-01 for the wire types and on that decision. <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/message-contract.html#mac">The contract: the Mac's half</a>.</p>
+
+    <h2 id="from-first-message">From first-message</h2>
+    <h3>N1 · One proof, on real code, once</h3>
+<p data-design-record="N2"></p>
+
+<p>Your words: "proof needs to rkun on real code even if its a subseciotn of the system. we can t spend time verifing things multiple times." On 21 November you chose the direct-message path first, in its final shape, then one proof on staging. What follows from it is mine: the run uses the final code of the path, and a later change on the path voids the observations it touches (R6).</p>
+    <h3>N2 · Both hosts, the second inside the private network</h3>
+<p data-design-record="N3"></p>
+
+<p>Your words: "we gonna nee dot test tokio and cloduflare. lcoudare is how ill rkun thsi at home and eventukallyd eploy as product for work i nee dotkio" and "do we not have tailscale for local entwork?  we ahve to assume private network" Both hosts and the private network are your words. Running the identical journey against each, and putting central beside its sign-in in each pair, are how I apply them.</p>
+    <h3>N3 · Before central creates sessions</h3>
+<p data-design-record="N4"></p>
+
+<p>Your words on 21 November: "ok proof betwen is delvirable thst transient /  then yes". The first proof runs on the transient rule and does not wait for the sessions design.</p>
+    <h3>D4 · A receiving session needs no registration for this proof</h3>
+<p data-design-record="D7"></p>
+
+<p>The central Lead's call, following D3. The first proof page could not say how the receiving session becomes known to central. After the message unit it does not have to: central accepts a send when the receiving <em>machine</em> is enrolled, and that Mac's Router answers for the session, refusing one it does not have (read in the message unit's branch at <code>a0473442a</code>). This is the transient rule; it ends at the sessions switch, when central creates every session.</p>
+    <h3>D5 · The run claims only what the product can show; no reader is added for the proof</h3>
+<p data-design-record="D8"></p>
+
+<p>The central Lead's call, for you to overturn. Central has no request that returns its stored enrollment rows, counts the rows of one send, or counts the outcomes of one message; tests read those with direct SQL. Adding such readers only to make a proof look complete would be building machinery for the proof. So the run reads what a sender, a recipient and sign-in can really read, and the facts it cannot read stay with the permanent tests that already read them on both hosts (<a href="../2026-11-first-message/index.html#not-claimed">listed below</a>).</p>
+    <h3>D6 · The sessions are Claude and Cursor</h3>
+<p data-design-record="D9"></p>
+
+<p>The central Lead's call, on the Mac Lead's statement of 21 November: they are sessions the Router itself runs through its connection to the agent program, and both pass through the controller and its event stream, so the notice can be read in the session's own stream with a position. A managed Codex session has no session row on main and is not in the first proof.</p>
+    <h3>D7 · A restart is claimed only at a checkpoint that can be seen</h3>
+<p data-design-record="D10"></p>
+
+<p>The central Lead's call. Stopping idle processes proves nothing. Both restarts are conditional in the same way. The Router's is claimed only if the run can reach, and read, the point R8 names: a "seen" saved and its receipt still owed, with the session's stream covered across the restart. Central's on Tokio is claimed only if a due row can be seen pending before and settled after. Where the point cannot be witnessed, the run records that, the restart is not claimed, and it stays with the permanent recovery tests. The Mac's half is therefore asked to make that point readable, not to guarantee a real run can hit it.</p>
+    <h3>R1 · Every piece is the real one, and production is untouched</h3>
+<p data-design-record="R21"></p>
+
+<p>Central, sign-in and both Routers are built from recorded commits with no test code in them, shown by the build checks and not by assertion. Each process the run starts is tied to its own build, state folder, port and stored credentials, and only those processes are ever stopped. The production Router on each Mac keeps running and is never read, stopped or replaced.</p>
+    <h3>R2 · Each claim is read through the product</h3>
+<p data-design-record="R22"></p>
+
+<p>Every pass condition names what reads it: a request a sender or recipient can make, a reply sign-in receives, or a read the Router offers a person. No test-only observer, no direct database read, no log line. A fact with no such reader is not a pass condition.</p>
+    <h3>R3 · One send is followed end to end</h3>
+<p data-design-record="R23"></p>
+
+<p>Each send in the run has a body used nowhere else, and the page of the run says which session on which Mac sends, receives and replies. For a message that is shown, all of these are read and shown to be about the one message: the session's own send; the sender Router's saved outbox row and request id; central's answer with the message id, and the sender's own status of that request id; the recipient Router's saved inbox row with its stored expiry; the write of the notice into the session, completed, at a time; the notice in that session's event stream; and the session reading the unique body through its ordinary inbox tool. A queued write, an echo from the agent program and a completed write are three different things; only the completed write counts. The notice is counted over a stretch of the stream that is covered without a gap, across a restart too, and a gap in coverage fails the observation instead of passing it. The reply follows the same whole chain in reverse, its sender's "seen" included, and in addition its "in reply to" equals the first message's id as the addressed session reads it. No order of states is required beyond what the contract allows: "seen" may arrive before "delivered", and a state between two looks may be missed.</p>
+    <h3>R4 · The unseen message is not shown, and the expiry is what stopped it</h3>
+<p data-design-record="R24"></p>
+
+<p>The message is sent to a session its Mac has saved, that is not loaded and can be loaded again: not a missing one and not a closed one, which the Mac refuses. The recipient Router's inbox row is read waiting, with its arrival and its stored expiry. After that expiry the same session is loaded and reaches a state in which it could be shown a notice, and that it could is shown by an ordinary message delivered to it then. Over a covered stretch of its stream that spans the loading, no notice for the expired message is written; the Router records "not seen" with its reason; the session's inbox neither lists the expired message nor returns it by id. The leg ends only when the sender reads "not seen" with the same reason, which needs the Router to have sent its final receipt; central's mark alone never ends it. The sender's Router is also read to have received one outcome, with its own id, tied to the original message and request. Which outcome depends on what central recorded first: "not seen" when the receipt came before central's mark; "delivery not confirmed", in the form that says whether arrival had been recorded, when the mark came first. Both orders are correct and the run records which happened. How many outcomes central stores stays with the permanent tests. A status that only says the deadline has passed is worked out at the moment of reading and proves nothing here. What the run shows is the expiry's result and the absence of a notice over the covered stretch; the instant where a write has already begun stays with the permanent tests.</p>
+    <h3>R5 · A renewed link is shown to be in force</h3>
+<p data-design-record="R25"></p>
+
+<p>On one unbroken connection, three things are read without any secret: the end time the link started with (the earlier of the token's expiry plus sixty seconds and the grant's end), the renewal's reply with a strictly later end time, and central's clock. A fresh request that needs authority, the sender's own message status asked anew, is sent after the old end time by central's clock with a margin, before the new one, and central answers it with the status. A refusal, a heartbeat, a remembered answer or a reconnect does not count. This shows the renewed authority was in force at that moment; that the link ends exactly at the new time is a different check and is not claimed.</p>
+    <h3>R7 · A session that does not exist is refused by its Mac</h3>
+<p data-design-record="R27"></p>
+
+<p>A message is sent to a well-formed session id that does not exist on a Mac that is enrolled and connected. Central accepts it and gives it an id; the receiving Router saves it and refuses it as an unknown session, leaving no delivery pending once it has classified it (the contract lets the row be saved as waiting first) and writing no notice; the sender reads "refused, unknown session" for that id. This is a different result from central itself refusing a send to a machine that is not enrolled. And in the shown-message leg, the first send to the real recipient is made before that recipient has done anything that would make central record it, so the run would fail on a build that still required central to know the receiving session.</p>
+    <h3>R8 · A restart is tied to one receipt that was owed</h3>
+<p data-design-record="R28"></p>
+
+<p>Router B is stopped when one message's "seen" is durably saved on it and that exact receipt is still owed to central. After reopening the same state, the Router replays that exact Seen receipt on the new connection and retires it after a ReceiptResults frame on that connection with the replay's correlation ID, exactly one result per receipt sent, and Recorded at the replayed receipt's position. (The sentence is the reviewer's, in the contract's own terms: a shorter reply, or a different result at that position, would not do.) Then the sender reads "seen" for that id; the session holds one notice for it across the restart. If central already had the receipt, this shows it was kept, sent again and retired. Saying it was first applied after the restart needs the sender's status read before the stop as not yet "seen". If a real run cannot reach that point through ordinary reads, the restart is not claimed and stays with the permanent recovery tests.</p>
+    <h3>R6 · The same commits throughout, and a change voids the run</h3>
+<p data-design-record="R26"></p>
+
+<p>The commits of central, of the Routers and of sign-in are written down before the run. Both hosts run the same commit of central. A later change to anything on the path makes the affected observations void.</p>
+    <h3>V1 · Before the run: what is running is what was recorded</h3>
+<p data-design-record="V5"></p>
+    <h3>V2 · The journey on the Cloudflare pair</h3>
+<p data-design-record="V6"></p>
+    <h3>V3 · The journey on the second Mac's pair</h3>
+<p data-design-record="V7"></p>
+    <h3 id="DEL-05">DEL-01 · The journey on the Cloudflare pair</h3>
+<p>Not started. Waits on the staging pairs, the message unit, machine login, sign-in's device login and the Mac's half. The Mac's half has no deliverable id yet; until the Mac Lead writes it, the wait is recorded on <a href="#DEL-02">messages DEL-02</a>.</p>
+<ex-callout title="24 November 2026: two sends on staging, outside this journey" tone="risk">
+<p><strong>Nothing here counts toward this deliverable.</strong> No task is recorded as done and no check as passed.</p>
+<ul>
+<li><strong>Send 1 arrived.</strong> From Sunclaw to a Claude Code terminal session on the Sunbook: in the outbox at 11:34:22 UTC, accepted by central at 11:35, read in the inbox, and the sender read "Seen" at 11:36:06. No notice was written into a stream, so it does not show the notice.</li>
+<li><strong>Send 2 was refused.</strong> From Sunclaw to a Claude session that the Sunbook's debug Router runs: central accepted it at 14:30 UTC and the Sunbook's Router refused it. The sender read only "Refused by the recipient's Mac."</li>
+</ul>
+<p><strong>What needs fixing before this journey can be run:</strong></p>
+<ul>
+<li>A message to a session the Router runs must arrive. <strong>Cause found:</strong> the Mac counts that one session twice, once among the sessions it runs itself and once among Claude Code sessions in terminals, so it answers "two sessions match" and refuses. Confirmed by the sender's structured status (<code>ambiguousSession</code>), by the Router's own reads, and in the code. The fix and its test are not written yet.</li>
+<li>The sender must be told why a message was refused. Rule R7 says it reads "refused, unknown session". The reason reaches the sender's Router and is dropped when the status is printed.</li>
+</ul>
+<p>Every read, word for word: <a href="../2026-11-first-message/evidence/2026-11-24-first-crossings-on-staging.md">what crossed staging on 24 November</a>.</p>
+</ex-callout>
+<ex-callout title="25 November 2026: the notice on staging, at a3d2c3215" tone="note">
+<p><strong>Observed, and still outside this journey:</strong> no task is recorded as done and no check as passed. The run read only the notice and the sender's Seen, not the full chain this journey reads.</p>
+<p>Pull request 438, merged to main at <code>a3d2c3215</code>, gives the notice the behavior of your table of 19 November (<a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/messages.html#sender-told">what the sender is told</a>) in place of the idle-only "busy" rule added on 23 November. The runs went through staging central, with the sender on the Sunclaw debug Router and the recipient a Claude session (Haiku) run by the Sunbook debug Router.</p>
+<p><strong>The journey's own "passed" verdicts are not a qualified check.</strong> An independent review of the journey (pull request 441 at <code>7670b4046</code>) ran its checking code and found that both verdicts print "passed" when the only notice in the session predates the send: the journey does not tie a notice to the message it sent, can pass after losing sight of the recipient's stream, and stops watching at the end of the turn.</p>
+<p><strong>What the receipts show, read by the Mac Lead after the fact</strong> from the six raw receipts, including the two-Mac pair at <code>a3d2c3215</code>, with ids decoded to times. This is product evidence, not a pass of the journey:</p>
+<ul>
+<li>In every run the notice item was created after the message existed in central.</li>
+<li>The notice item's creation time equals the time the sender's Seen completed for the tested request, to within one millisecond.</li>
+<li>In the running-turn runs, the turn had started 2.5 to 2.8 seconds before the request was created, and the notice is inside that turn.</li>
+<li>One notice and no second turn, within the watched window only: the journey stopped watching one to two and a half minutes after the notice, and a later duplicate was not observed either way.</li>
+</ul>
+<p>Main's own hosted run on <code>a3d2c3215</code> passed all twelve jobs (run 45566497293). The journey that produced the receipts was first draft pull request 440, now closed because its branch put a private staging value into this public repository; the branch still exists, and removing it is your decision. Its replacement is draft pull request 441, not ready: the Verifier is fixing the three findings, and it goes back to the same reviewer.</p>
+<p><strong>Observed, not yet seen or ruled on by you: a notice steered into a running Claude turn cuts short the answer being written.</strong> This is not a defect verdict and not a decision. The Verifier ran the same held turn (a 20,000-line answer on Claude Haiku) three times without a notice and three times with one, at the merged commit; the Mac Lead read the timing summary in full.</p>
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Run</th><th scope="col">Answer length (characters)</th><th scope="col">How the turn ended</th></tr></thead><tbody>
+<tr><td>Without a notice, three runs</td><td>108,893 each time (complete)</td><td>Normally, after 160.5 to 161.2 seconds</td></tr>
+<tr><td>With a steered notice, three runs</td><td>91,121, 91,250 and 91,313 (about 84% of complete)</td><td>Normally, 13 to 37 seconds after the notice arrived; the stream kept updating after the notice, and a tool was used in two of the three</td></tr>
+</tbody></table></div>
+<p>So a long plain answer stops at about the point the notice arrives and, in this test, the rest of it is never written; the turn itself is not cancelled.</p>
+<p><strong>Second measurement: work made of tool calls carries on after a notice.</strong> Also observed and not ruled on by you. The held turn was twenty read-only file reads, each with a one-line report, on Claude Haiku, in a fresh session per run, with the sender on the second Mac; the Mac Lead checked the Verifier's receipts.</p>
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Run</th><th scope="col">Reads and reports done</th><th scope="col">How the turn ended</th></tr></thead><tbody>
+<tr><td>Without a notice, three runs</td><td>20 of 20</td><td>Normally, after 179 to 191 seconds</td></tr>
+<tr><td>With a steered notice, three runs</td><td>20 of 20; 6, 6 and 8 of the reads done after the notice, in the same turn</td><td>Normally, after 166 to 192 seconds</td></tr>
+</tbody></table></div>
+<p>So what a notice ends is a long plain answer being written at that moment, not work made of tool calls. Two runs were left out and the Mac Lead read both: a trial run with no notice, and a notice attempt where the second Mac's send was never confirmed, so no notice arrived. Neither hides a notice case. In the three notice runs the agent called no tool to read the message; two of the three called a tool-search tool once and went back to their task. The notice's text and what that search returned were not captured.</p>
+<p><strong>Why, from the source:</strong> the Router sends the notice as a steer with no priority of its own (<code>crates/acp-client-runtime/src/owner_wire.rs:506-512</code> on main, read by the Mac Lead). The Claude adapter then applies priority "now" unless a user interaction is pending. That is the Verifier's reading of the pinned version 0.81.0; the Mac Lead found no copy of 0.81.0 and confirmed the same logic only in 0.81.2.</p>
+<p>Not known: which priority the Router should ask for, and how Codex and Cursor behave. The Mac Lead told you twice that night the shortened answers were probably ordinary variation; he has withdrawn that and is telling you.</p><p><strong>Not observed, not proven:</strong> a harness that cannot steer (Cursor) on staging; Codex; a Router restart during delivery; the notice's text; anything the sender is told beyond Seen. The receipt to central still carries only Seen with a time, so "began a turn" or "joined the running turn", the refusal when a harness cannot steer, and the reasons for waiting cannot reach the sender yet. That is the next slice; it needs your design page first.</p>
+</ex-callout>
+    <h3 id="DEL-06">DEL-02 · The journey on the second Mac's pair</h3>
+<p>Not started. The same, after DEL-01.</p>
+    <h2 id="from-link-and-mac-core">From link-and-mac-core</h2>
+    <h3>U4 · K2 · Commands, reads and approvals are not held</h3>
+<p data-design-record="U4"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 142, 203): "creation of thread should be immediate. this is not for commands"; "approvals immediate"</p>
+<p>Commands, reads and approvals are not held; they go at once.</p>
+    <h3>U5 · K2 · Fifteen minutes, then the send is cancelled and the sender is told</h3>
+<p data-design-record="U5"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 358, 364, 376): "15 minutes you can't send in central or machine then tell the sender and cancel send"; "One 15 minutes, from when the agent sent it"; "posts should get 15min too in the outbox"</p>
+<p>If a message or post cannot be sent or delivered within 15 minutes of the agent sending it, the send is cancelled and the sender is told.</p>
+    <h3>U6 · K2 · An agent can ask what happened to anything it sent</h3>
+<p data-design-record="U6"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 207, 209): "it should be able to pull the status with a request if it wants to"; "show as pending or in outbox"</p>
+<p>An agent can ask what happened to anything it sent, and sees its own unsent writes marked "in outbox".</p>
+    <h3>U7 · K2 · Outcomes come back batched and short</h3>
+<p data-design-record="U7"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 202, 207): "the receipts back to session should be batched by session and be token efficient"; "outcomes and problems only"</p>
+<p>Outcomes come back to a session batched and short: problems and results, not chatter.</p>
+    <h3>U8 · K3 · Every delivered message goes into the recipient Router's inbox</h3>
+<p data-design-record="U8"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 297, 169, 112): "no, it goes to b's inbox"; "The recipient's Router batches each agent's messages per minute"; "if acp acks, why? just trust and move on"</p>
+<p>Every valid message central delivers goes into the recipient Router's inbox. The Router never asks central to send it again later. What happens with the agent after that is the Router's job, and it hands messages to an agent in per-minute batches.</p>
+    <h3>U9 · K2 · A message to a session on the same Mac still goes through central</h3>
+<p data-design-record="U9"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 198): "ok no shortcircuit then. but we need outbox"</p>
+<p>A message to a session on the same Mac still goes through central.</p>
+    <h3>R5 · A message or post is accepted into the outbox at once</h3>
+<p data-design-record="R5"></p>
+
+<p>A direct message or thread post is accepted into the outbox at once and answered "in outbox" with a receipt naming the next minute mark. (<a href="../2026-11-link-calls/moved-records.html#U3">U3</a>)</p>
+    <h3>R6 · Outbox writes leave only on minute marks</h3>
+<p data-design-record="R6"></p>
+
+<p>Outbox writes leave the Mac only on minute marks of the shared clock, within 3 seconds either side, all pending writes together. (<a href="../2026-11-link-calls/moved-records.html#U3">U3</a>)</p>
+    <h3>R7 · Everything else goes at once</h3>
+<p data-design-record="R7"></p>
+
+<p>Every other write, every read and every approval goes at once and is answered by central, or refused as "central unavailable" when nothing left the Mac. (<a href="#U4">U4</a>)</p>
+    <h3>R8 · A write is applied at most once</h3>
+<p data-design-record="R8"></p>
+
+<p>A write is applied at most once however often it is resubmitted or resent. The same request id with different content is refused as a conflict. (<a href="../2026-11-link-calls/moved-records.html#U3">U3</a>)</p>
+    <h3>R9 · Fifteen minutes in the outbox ends a write</h3>
+<p data-design-record="R9"></p>
+
+<p>A write still in the outbox 15 minutes after the agent sent it ends as "not sent". A write that left the Mac but has no answer at 15 minutes ends as "not confirmed: may have been delivered". (<a href="#U5">U5</a>)</p>
+    <h3>R10 · Central cancels an undelivered message at fifteen minutes</h3>
+<p data-design-record="R10"></p>
+
+<p>A direct message central holds undelivered 15 minutes after the agent sent it is cancelled, and the sending session is told. Central never delivers it after that. (<a href="#U5">U5</a>)</p>
+    <h3>R11 · A sender can ask the status of its own writes</h3>
+<p data-design-record="R11"></p>
+
+<p>A sender can ask the status of any write it made and gets one of: not found, in outbox, sent, accepted with the answer, refused with the reason, ended. Another session asking about that write is told not found. (<a href="#U6">U6</a>)</p>
+    <h3>R12 · A session's reads show its own unsent writes</h3>
+<p data-design-record="R12"></p>
+
+<p>A session's reads show its own unsent posts and messages, marked "in outbox". (<a href="#U6">U6</a>)</p>
+    <h3>R13 · Outcomes arrive at most once a minute, as one short entry</h3>
+<p data-design-record="R13"></p>
+
+<p>Outcomes reach a session at most once per minute mark as one short entry: how many were accepted, and each refusal or ending with its reason. (<a href="#U7">U7</a>)</p>
+    <h3>R14 · A same-Mac message takes the same path through central</h3>
+<p data-design-record="R14"></p>
+
+<p>A message to a session on the sender's own Mac takes the same path through central as any other. (<a href="#U9">U9</a>)</p>
+    <h3>R15 · The Router keeps a message durably before saying it has it</h3>
+<p data-design-record="R15"></p>
+
+<p>A Router that receives a valid message from central keeps it durably and only then tells central it has it. Central then shows the message delivered. (<a href="#U8">U8</a>)</p>
+    <h3>R16 · A Router never answers "send it again later"</h3>
+<p data-design-record="R16"></p>
+
+<p>A Router never answers "send it again later". Its only answers are "I have it" and a refusal for good (R4). (<a href="#U8">U8</a>)</p>
+    <h3>R17 · An agent receives each message exactly once</h3>
+<p data-design-record="R17"></p>
+
+<p>An agent receives each delivered message exactly once, even if central offers it again or the Router restarts. (<a href="#U8">U8</a>)</p>
+    <h3>R18 · Messages are handed to a session at most once a minute</h3>
+<p data-design-record="R18"></p>
+
+<p>A Router hands a session its waiting messages together at most once per minute mark. (<a href="#U8">U8</a>)</p>
+    <h3>R19 · A message for a session that is not running waits</h3>
+<p data-design-record="R19"></p>
+
+<p>A message for a session that exists but is not running stays with the Router until that session next runs. (<a href="#U8">U8</a>)</p>
+    <h3>R20 · Central re-offers only on reconnect</h3>
+<p data-design-record="R20"></p>
+
+<p>Central offers an unacknowledged message again only when that machine's Router reconnects, and then offers every one it still holds for that machine. (<a href="../2026-11-link-calls/moved-records.html#U10">U10</a>)</p>
+    <h3>V2 · Sending: the outbox</h3>
+<p data-design-record="V3"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>rule R5: A message or post is accepted into the outbox at once</td><td>The caller's answer arrives without waiting for central and carries the receipt</td></tr><tr><td>rule R6: Outbox writes leave only on minute marks</td><td>Over an hour of sends, every frame carrying outbox writes starts within 3 seconds of a minute mark</td></tr><tr><td>rule R7: Everything else goes at once</td><td>With central down, a command is refused at once and is not sent later</td></tr><tr><td>rule R8: A write is applied at most once</td><td>Resubmit and resend the same write through a dropped connection: central shows one effect</td></tr><tr><td>rule R9: Fifteen minutes in the outbox ends a write</td><td>With central unreachable for 16 minutes the write ends "not sent"; with the answer dropped it ends "not confirmed"</td></tr><tr><td>rule R10: Central cancels an undelivered message at fifteen minutes</td><td>With the recipient offline for 16 minutes the sender receives a cancelled outcome and the recipient never receives the message</td></tr><tr><td>rule R11: A sender can ask the status of its own writes</td><td>Each state is reachable and reported; a second session's query answers not found</td></tr><tr><td>rule R12: A session's reads show its own unsent writes</td><td>A post in the outbox appears in the poster's read of that thread, marked, and not in anyone else's</td></tr><tr><td>rule R13: Outcomes arrive at most once a minute, as one short entry</td><td>Ten sends in one minute produce one outcome entry</td></tr><tr><td>rule R14: A same-Mac message takes the same path through central</td><td>With central unreachable, a same-Mac send does not arrive</td></tr></tbody></table></div>
+    <h3>V3 · Receiving: the inbox</h3>
+<p data-design-record="V4"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>rule R15: The Router keeps a message durably before saying it has it</td><td>Kill the Router between receipt and its answer: after restart the message is either kept and acknowledged, or absent and offered again</td></tr><tr><td>rule R16: A Router never answers "send it again later"</td><td>No such answer exists on the wire</td></tr><tr><td>rule R17: An agent receives each message exactly once</td><td>Offer the same message three times across a restart: the session sees it once</td></tr><tr><td>rule R18: Messages are handed to a session at most once a minute</td><td>Five messages arriving in one minute reach the session as one hand-over</td></tr><tr><td>rule R19: A message for a session that is not running waits</td><td>Deliver to an idle session, then start it: the message arrives then</td></tr><tr><td>rule R20: Central re-offers only on reconnect</td><td>Drop an acknowledgement on a live connection: nothing is resent until the Router reconnects, then it is</td></tr></tbody></table></div>
+    <h3 id="DEL-03">DEL-02 · K2 · Sending: the outbox on the minute mark</h3>
+<ex-callout title="Built, with two departures from your decisions" tone="risk">
+<p><strong>Read from main on 24 November 2026</strong> (commit <code>5835d9a86</code>; source only, nothing run). Send and status on the real link, the outbox row and the outbox schedule as state machines, and "not sent means it never left" are on main.</p>
+<p><strong>What goes against what you decided, and what needs fixing:</strong></p>
+<ul>
+<li><strong>A slow answer can cost the next batch its minute.</strong> Your decision of 23 November allows several frames at one mark. The code sends one write frame at a time and waits for its answer before the next, so on a slow answer the next batch waits for a later mark. <strong>Fix:</strong> all eligible frames leave within the mark's window. Checked by the Lead in the code on 24 November (<code>custody_task.rs</code>: a new batch is prepared only when no write is in flight). It bites only when more than 64 messages wait at one mark and the first answer is slow.</li>
+<li><strong>The sender is not told at fifteen minutes.</strong> You said to cancel a send that did not make it and tell the sender. Central records the outcome; on the Mac it can only be read by asking for status, and nothing tells the sending session. <strong>Fix:</strong> the outcome reaches the sending session once. Checked by the Lead on 24 November: the ending's text is produced only by the status tool. Your decision of 19 November says the sender is told why.</li>
+<li><strong>Not built:</strong> one short entry per sender per minute with the accepted count and each refusal or ending.</li>
+</ul>
+</ex-callout>
+<p>The Mac Lead ports the outbox table and the driver's flush from the link branch. Central's half is on main: it accepts a batch of up to 64 writes in one frame, applies each at most once, and cancels an undelivered direct message at 15 minutes (<a href="index.html">messages</a>).</p>
+    <h3 id="DEL-04">DEL-03 · K3 · Receiving: the inbox and the hand-over to a session</h3>
+<p><strong>Since then, 24 November 2026:</strong> candidate is pull request 428, merged at <code>f3fc1bb18</code>: a Router-run Claude session counts once as a recipient, and the sender's status prints the refusal reason. The notice was observed once on staging with a same-Mac sender; the session cannot read its inbox yet, so this is not accepted. Evidence: <a href="../../work-logs/2026-11-24/pr-428-one-recipient/4-staging-verification.md">the staging verification</a>.</p>
+<p><strong>Since then, 25 November 2026:</strong> candidate is pull request 438, merged at <code>a3d2c3215</code>. It removes the idle-only "busy" rule that pull request 411 added on 23 November and brings the notice back to your table of 19 November (<a href="../../../../specs/2026-11-19-central-and-mac/deliverables/05-06-messages-across-the-link/messages.html#sender-told">what the sender is told</a>): an idle session gets a new turn with the notice; a running turn on a harness that can steer gets the notice inside that turn; a harness that cannot steer is refused on the Mac and nothing is held. You, 24 November: "I designed the busy nonsense out of the system. Why are you putting this back in?" Observed on staging at the merged commit, sender and recipient on different Macs, the recipient a Claude session its Router runs: in the idle and running-turn runs the notice was created after the message existed in central, at the moment the sender's Seen completed, and within the watched window there was one notice and no second turn; the journey's own "passed" verdicts are not a qualified check (<a href="#DEL-05">first-message DEL-01</a> has the details). Not observed: a harness that cannot steer, Codex, a Router restart during delivery, the notice's text. Also observed, not yet seen or ruled on by you: a notice steered into a running Claude turn cut short a long plain answer being written, while work made of tool calls carried on and completed, and the turn ended normally either way (measurements under first-message DEL-01). No rule on this page states your table yet. Not accepted.</p>
+<ex-callout title="Built as you decided; one question open with you" tone="risk">
+<p><strong>Read from main on 24 November 2026</strong> (commit <code>5835d9a86</code>; source only, nothing run). The inbox, the notice written at most once, the inbox tool with acknowledge, and the hand-over state machine are on main.</p>
+<p><strong>What goes against what you decided, and what needs fixing:</strong></p>
+<ul>
+<li><strong>Matches your decision of 19 November:</strong> the session gets one short notice and reads the text from the inbox. The rule sentence on this page says "hands a session its waiting messages together", which reads as if the bodies were handed over; it will be reworded to your words.</li>
+<li><strong>Open with you:</strong> a session that reads a message from the inbox before any notice was written is recorded as "seen" and gets no notice. The Lead ruled that on 24 November without you. Your decision of 20 November says seen is the Router's completed write of the notice.</li>
+</ul>
+</ex-callout>
+<p>The Mac Lead ports the inbox table and receipt path, and builds the hand-over to the agent, which the branch lacks by this design's own audit. Central's half is on main: it sends each message with the time left and offers it again only on reconnect.</p>
+    <h3 id="DEL-07">DEL-07 · Codex's message through the trait</h3>
+<p>Routes direct-message notice handover for Codex sessions through the harness provider interface once <code>harness-contract/DEL-02</code>, <code>messages/DEL-02</code>, and owner decision <a href="decision-mailbox-seen-and-expiry.html#D12">D12</a> are settled.</p>
+    <h3 id="DEL-08">DEL-08 · Joined check: a message reaches a Codex session, on staging</h3>
+<p>End-to-end staging check observing a direct message reaching a Codex session after <code>DEL-07</code>, <code>DEL-05</code>, and <code>harness-contract/DEL-07</code> land.</p>
+    <h3 id="DEL-09">DEL-09 · Caller DM address self-discovery and CLI address ergonomics</h3>
+    <p>In v0.1.181, <code>agent-collaboration whoami --json</code> printed the local Router's <code>serviceId</code> under <code>machineId</code>, while <code>message send --to</code> needs Central's enrolled machine id, so agents copied the wrong id. The Fleet machine id belongs to the message system's enrollment, not to the installation identity. This deliverable therefore reads the caller's address from the same admission the message system uses to stamp a sender, so the printed address is the real one by construction. You chose the hard cutover of the whoami fields (<a href="../../decisions.html#D124">D124</a>) and placed this work in M2 (<a href="../../decisions.html#D125">D125</a>). Its build waits for pull request 525 to merge because both edit the same MCP catalog and client files; this is a write-ordering hold, not a design dependency.</p>
+    <h4>N5 · A session knows its own message address</h4>
+<p data-design-record="N5"></p>
+    <h4>R29 · whoami reports the caller's message address</h4>
+<p data-design-record="R29"></p>
+<p data-design-record="M1"></p>
+    <p>Not chosen: adding Central's id to <code>InstallationIdentity</code>. That record holds the local install's stable identity; enrollment is a changing relationship owned by the message front, and that route would never check the caller.</p>
+    <h4>R30 · A non-address --to is refused with the fix</h4>
+<p data-design-record="R30"></p>
+<p data-design-record="M2"></p>
+    <h4>R31 · session admit reports the admitted session's address</h4>
+<p data-design-record="R31"></p>
+<p data-design-record="M3"></p>
+    <p>The new fields are optional because the running Host is not restarted by <code>brew upgrade</code>. A new CLI must still read an older Host's answer, and a successful admission must never appear to fail.</p>
+    <h4>V8 · A session reads its address and is messaged at it</h4>
+<p data-design-record="V8"></p>
+    <h3 id="DEL-10">DEL-10 · 3-way composite push-delivery (Managed ACP &rarr; Codex app-server &rarr; Claude Code peer)</h3>
+    <p>Routes inbox push-delivery across Managed ACP, Codex app-server, and Claude Code peer writers in priority order with fail-closed <code>CannotSteer</code> and exact session attribution (merged in PR #531 at <code>ff693f525</code>, v0.1.184).</p>
+    <ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cloud proxy experiments — direct WebSocket handoff verified</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+  <style>
+    /* Native figures remain legible even if the optional reader runtime is unavailable. */
+    ex-document:not(:defined){display:block;max-width:1100px;margin:0 auto;padding:24px}
+    .diagram{container-type:inline-size;margin:16px 0 24px;padding:16px;border:1px solid var(--border,#d4dce5);border-radius:8px}
+    ex-document .diagram + .diagram{margin-top:18px}
+    .diagram figcaption{margin-top:12px;font-size:.94em;line-height:1.5}
+    .diagram-title{font-weight:700;margin-bottom:12px}
+    .flow{display:flex;align-items:stretch;gap:10px}
+    .node{flex:1 1 0;min-width:116px;display:flex;flex-direction:column;justify-content:center;padding:12px;border:1px solid var(--chart-1,#7299c7);background:var(--chart-1-soft,transparent);color:inherit;border-radius:8px;text-align:center}
+    .node strong{line-height:1.25;color:inherit}.node small{margin-top:5px;line-height:1.35;color:inherit}
+    .cloud{border-color:var(--chart-3,#499b9a);background:var(--chart-3-soft,transparent)}
+    .control{border-color:var(--chart-2,#c18f26);background:var(--chart-2-soft,transparent)}
+    .pass{border-color:var(--chart-6,#4a9b65);background:var(--chart-6-soft,transparent)}
+    .fail{border-color:var(--chart-5,#bd5c61);background:var(--chart-5-soft,transparent)}
+    .edge{flex:0 0 95px;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:4px;line-height:1.2}
+    .edge b{font-size:.84em}.edge span{font-size:1.65em;font-weight:600}
+    .facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+    .facts>div{padding:12px;border:1px solid var(--border,#d4dce5);border-radius:8px}
+    .facts b{display:block;font-size:1.12em;margin-bottom:4px}
+    .lane{margin:16px 0 0}.lane:first-child{margin-top:0}
+    .timeline{display:grid;gap:11px}
+    .time-row{display:grid;grid-template-columns:minmax(145px,215px) 1fr minmax(90px,125px);gap:10px;align-items:center}
+    .track{height:17px;border-radius:4px;background:var(--chart-1-soft,#edf1f5);overflow:hidden}
+    .bar{height:100%;border-radius:4px;background:var(--chart-6,#4a9b65);min-width:3px}
+    .bar.bad{background:var(--chart-5,#bd5c61)}
+    .bar.cost{background:var(--chart-1,#6e93c5)}
+    .bar.stack{display:flex;background:none}
+    .bar.stack span{height:100%}
+    .meter{background:var(--chart-3,#499b9a)}.duration{background:var(--chart-2,#c18f26)}.cpu{background:var(--chart-1,#6e93c5)}.other{background:var(--chart-6,#4a9b65)}
+    .time-value{font-weight:650;text-align:right;white-space:nowrap}.time-label{line-height:1.25}
+    .note{border-left:4px solid var(--chart-2,#c18f26);padding:8px 12px;margin:16px 0}
+    details{margin:12px 0}summary{cursor:pointer}
+    @container(max-width:780px){.flow{flex-direction:column;gap:5px}.edge{flex:0 0 auto;min-height:42px}.edge span{transform:rotate(90deg)}.node{min-width:0}.facts{grid-template-columns:1fr}}
+    @media(max-width:760px){.flow{flex-direction:column;gap:5px}.edge{flex:0 0 auto;min-height:42px}.edge span{transform:rotate(90deg)}.node{min-width:0}.facts{grid-template-columns:1fr}.time-row{grid-template-columns:1fr auto}.time-row .track{grid-column:1/-1;grid-row:2}.diagram{padding:12px}}
+  </style>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+  <h1>Cloud proxy — direct WebSocket handoff verified</h1>
+  <p><strong>Current experiment report · 6 December 2026.</strong> Goal: one cloud proxy owns provider access for all enrolled Macs. Central starts the proxy and handles account control. Agent harnesses continue running their native tool loops locally.</p>
+  <div class="facts" data-width="canvas">
+    <div><b>Rust WebSocket handoff: passed</b>180.092 s quiet, independent messages, reconnect on same container.</div>
+    <div><b>DO need not stay resident</b>Its constructor identity changed while the original socket was alive. Actual billed duration unknown.</div>
+    <div><b>Native provider egress: blocked</b>Live OpenRouter works on Worker; native container received 403 HTML. Native provider OAuth still unverified.</div>
+  </div>
+  <p><strong>Conclusion:</strong> the native container's direct WebSocket handoff works without a persistent JavaScript relay in the Durable Object. The Worker-only approach also works and is cheaper in the modeled workload. The remaining deal-breakers for choosing Rust are real provider egress and actual DO/container billing, not basic Mac-to-container transport. Do not mistake a proven transport for a production-ready provider proxy.</p>
+  <p><a href="#websocket-handoff">WebSocket result</a> · <a href="#comparison">Worker vs Rust</a> · <a href="#provider">403 and credentials</a> · <a href="#pricing">Paid costs</a> · <a href="#application-quic">QUIC options</a> · <a href="#named-tunnels">Named tunnels</a> · <a href="#remaining">What remains</a></p>
+
+  <span id="stability"></span><h2 id="websocket-handoff">The change: Central hands off the WebSocket</h2>
+  <p><strong>We do not need a tunnel or custom QUIC to make the native container's WebSocket reachable.</strong> We return the container's port-upgrade response directly using Cloudflare's documented pattern.</p>
+  <figure class="diagram" data-width="canvas">
+    <div class="diagram-title">Establish the connection</div>
+    <div class="flow" role="img" aria-label="Mac sends authenticated upgrade to Worker, Central Durable Object starts native Rust container and returns the upgrade">
+      <div class="node"><strong>Mac Router</strong><small>Authenticated upgrade</small></div>
+      <div class="edge"><b>WSS upgrade</b><span>→</span></div>
+      <div class="node cloud"><strong>Worker</strong><small>Authenticate, route</small></div>
+      <div class="edge"><b>Start / forward</b><span>→</span></div>
+      <div class="node control"><strong>Central DO</strong><small>Start Rust container; return its port response</small></div>
+      <div class="edge"><b>Internal TCP</b><span>→</span></div>
+      <div class="node"><strong>Rust container</strong><small>Accept WebSocket</small></div>
+    </div>
+    <div class="diagram-title lane">After upgrade: send and receive over the established socket</div>
+    <div class="flow" role="img" aria-label="Mac and native Rust container exchange messages through Cloudflare platform forwarding, without an explicit JavaScript WebSocket relay in the DO">
+      <div class="node pass"><strong>Mac Router</strong><small>Provider request and tool-result envelopes</small></div>
+      <div class="edge"><b>WSS frames</b><span>⇄</span></div>
+      <div class="node cloud"><strong>Cloudflare forwarding</strong><small>Returned upgrade; platform-managed network path</small></div>
+      <div class="edge"><b>WebSocket frames</b><span>⇄</span></div>
+      <div class="node pass"><strong>Native Rust proxy</strong><small>Account selection, provider requests, events</small></div>
+    </div>
+    <figcaption><strong>DO is not an application WebSocket relay.</strong> It executes <code>return container.getTcpPort(8080).fetch(forwarded)</code>; it does not accept and relay two JS sockets. Cloudflare still supplies the underlying network forwarding. The container does not have a directly reachable public IP. <a href="https://developers.cloudflare.com/containers/examples/websocket/">Official example</a> · <a href="./wss-lifetime-source/cloudflare/worker.ts">Tested Worker/DO source</a>.</figcaption>
+  </figure>
+  <figure class="diagram" data-width="canvas">
+    <div class="diagram-title">Actual endpoint proof — why the timeout matters</div>
+    <div class="timeline">
+      <div class="time-row"><span class="time-label">120 s inactive timeout, 65 s quiet</span><div class="track"><div class="bar" style="width:36.12%"></div></div><span class="time-value">65.013 s ✓</span></div>
+      <div class="time-row"><span class="time-label">120 s inactive timeout, 180 s quiet</span><div class="track"><div class="bar bad" style="width:66.75%"></div></div><span class="time-value">120.141 s ✕</span></div>
+      <div class="time-row"><span class="time-label">300 s inactive timeout, 180 s quiet</span><div class="track"><div class="bar" style="width:100%"></div></div><span class="time-value">180.092 s ✓</span></div>
+    </div>
+    <div class="facts">
+      <div><b>At 100 s</b>Client alive, container running, DO constructor marker changed.</div>
+      <div><b>At 180 s</b>Same original socket received Rust's independently initiated event; exact ACK.</div>
+      <div><b>After reconnect</b>Programmed close 1011, exact continuation, same container instance.</div>
+    </div>
+    <figcaption>Current example reapplies its inactivity timeout in the DO constructor. With the 120-second timeout, the longer quiet socket closed, infrastructure reported inactive at 130 s, and subsequent status created a new container. The 300-second follow-up passed and observed DO reconstruction during the live socket via one short authenticated diagnostic at 100 s. It reported zero DO-accepted JS WebSockets. This proves no continuous JS actor residency is required, not zero billed duration. <a href="./wss-official-validation.json">120-second tests</a> · <a href="./wss-lifetime-validation.json">300-second test</a>.</figcaption>
+  </figure>
+  <p class="note"><strong>Production implication:</strong> Central needs a container lifecycle policy. An open quiet socket alone did not prevent the documented inactivity timeout. A longer timeout or bounded control keepalive is a potential strategy; hours-long workloads, replacement and actual billing must be tested. Neither a persistent JS bridge nor a tunnel is required for the demonstrated WebSocket exchange.</p>
+
+  <h2 id="comparison">Two cloud proxy architectures</h2>
+  <p>Both keep provider accounts in the cloud and preserve each harness's native protocol. The local Router becomes a client of the shared proxy, instead of holding every provider credential itself.</p>
+  <figure class="diagram" data-width="canvas">
+    <div class="diagram-title">A · Stateless Worker data plane</div>
+    <div class="flow" role="img" aria-label="Mac Router calls stateless Worker, which streams directly with model provider">
+      <div class="node"><strong>Mac Router</strong><small>Native envelope</small></div><div class="edge"><b>HTTPS / WSS</b><span>⇄</span></div>
+      <div class="node cloud"><strong>Worker</strong><small>Auth, routing and provider streams</small></div><div class="edge"><b>Native API</b><span>⇄</span></div>
+      <div class="node"><strong>Provider</strong><small>OAuth / API</small></div>
+    </div>
+    <div class="flow lane" role="img" aria-label="Worker calls Central Durable Object only for account operations">
+      <div class="node cloud"><strong>Worker</strong></div><div class="edge"><b>Short lookup /<br>result update</b><span>⇄</span></div>
+      <div class="node control"><strong>Central DO</strong><small>Credential authority and account state</small></div>
+    </div>
+    <figcaption>Real OpenRouter SSE through Worker with encrypted SQLite account lookup passed. Controlled Responses-style WSS with a separate Worker relay passed 65.051 s quiet and reconnect, with exactly three account lookups and four completed-generation updates. The account DO did not carry the socket. <a href="./direct-quic-control.json">Control-plane receipts</a>.</figcaption>
+  </figure>
+  <figure class="diagram" data-width="canvas">
+    <div class="diagram-title">B · Native Rust data plane</div>
+    <div class="flow" role="img" aria-label="Mac Router hands native envelope to Rust proxy through the returned container WebSocket, and Rust speaks native provider API">
+      <div class="node"><strong>Mac Router</strong><small>Same envelope</small></div><div class="edge"><b>Returned WSS</b><span>⇄</span></div>
+      <div class="node cloud"><strong>Rust container</strong><small>Reuse native Hyper / Tungstenite proxy concepts</small></div><div class="edge"><b>Native API</b><span>⇄</span></div>
+      <div class="node fail"><strong>Provider</strong><small>OpenRouter egress 403 unresolved</small></div>
+    </div>
+    <div class="flow lane"><div class="node cloud"><strong>Rust container</strong></div><div class="edge"><b>Short control</b><span>⇄</span></div><div class="node control"><strong>Central DO</strong><small>Boot, account authority, lifecycle</small></div></div>
+    <figcaption>Existing native Rust proxy ran in a Cloudflare container; the latest <a href="#websocket-handoff">direct WebSocket handoff</a> also passed with a native Rust fixture. The real model provider egress problem remains independent of successful transport. Reuse of the full production Router account resolver inside the new envelope is not yet proven.</figcaption>
+  </figure>
+  <div class="ex-table-scroll" data-width="canvas"><table>
+    <thead><tr><th scope="col">Question</th><th scope="col">Worker</th><th scope="col">Rust container</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Bidirectional WebSocket</th><td>Controlled provider fixture passed; explicit Worker relay can inspect completion events.</td><td>Direct port upgrade handoff passed, including 180 s quiet and DO reconstruction.</td></tr>
+      <tr><th scope="row">Long generation / SSE</th><td>128 s with 15 s provider pings passed; quiet external stream cut off near 125 s.</td><td>Explicit DO bridge passed 128 s; direct SSE with latest handoff lifecycle not yet demonstrated.</td></tr>
+      <tr><th scope="row">Real provider</th><td>OpenRouter Haiku real two-call tool loop passed, including encrypted account retrieval.</td><td>Local Linux same native runtime passed; cloud container 403 HTML.</td></tr>
+      <tr><th scope="row">Account consolidation</th><td>20 encrypted lookup/update pairs passed; 22 updates including live calls.</td><td>Native credential store and injected key implemented; production two-machine OAuth refresh not tested.</td></tr>
+      <tr><th scope="row">Lifecycle</th><td>No Worker wall-clock duration charge; runtime can disconnect and must recover.</td><td>Container allocation charged while running; direct socket can outlive DO actor residency. Timeout matters.</td></tr>
+    </tbody>
+  </table></div>
+  <p><strong>Current decision boundary:</strong> Worker has stronger real-provider evidence. Rust has good native WebSocket transport evidence and existing proxy logic; it is not yet provider-ready. Choose after native provider/credential and actual cost proof, not after a synthetic echo alone.</p>
+
+  <h2 id="envelope">What goes over the common connection?</h2>
+  <figure class="diagram" data-width="canvas">
+    <div class="flow" role="img" aria-label="Harness sends native provider protocol to local Router, which packages native request metadata and payload with enrolled identity; cloud proxy authenticates and forwards native protocol">
+      <div class="node"><strong>Codex / Claude / Gemini</strong><small>Local tool execution; original provider protocol</small></div>
+      <div class="edge"><b>Local HTTP / WS</b><span>⇄</span></div>
+      <div class="node"><strong>Local Router</strong><small>Identity, session, route, stream ID, payload</small></div>
+      <div class="edge"><b>Common envelope</b><span>⇄</span></div>
+      <div class="node cloud"><strong>Cloud proxy</strong><small>Authorizes, selects account, adds credentials</small></div>
+      <div class="edge"><b>Native API</b><span>⇄</span></div>
+      <div class="node"><strong>Provider</strong><small>Native responses, errors and usage</small></div>
+    </div>
+    <figcaption>The common envelope is transport framing, not a translation into a universal LLM API. Preserve provider-specific paths, selected headers, native bodies/frames, error and close semantics. Multiple logical request streams need correlation, cancellation, backpressure and account affinity. The real enrollment proof, multiplexing under load and OAuth lifecycle are still unverified.</figcaption>
+  </figure>
+  <div class="ex-table-scroll" data-width="canvas"><table>
+    <thead><tr><th scope="col">Harness</th><th scope="col">Preserve</th><th scope="col">Live proof boundary</th></tr></thead><tbody>
+      <tr><th scope="row">Codex / OpenAI</th><td>Responses WebSocket/HTTP, continuation IDs, tool outputs</td><td>Installed Codex controlled reconnect observed; native OAuth and live provider continuity unverified.</td></tr>
+      <tr><th scope="row">Claude / Anthropic</th><td>Messages SSE, headers, tool-use and tool-result events</td><td>Installed Claude fixture and live Haiku via OpenRouter; native Anthropic OAuth unverified.</td></tr>
+      <tr><th scope="row">Gemini</th><td>Native REST/streaming, Live API if used</td><td>Native Gemini endpoints not tested.</td></tr>
+      <tr><th scope="row">OpenRouter</th><td>Native HTTP/SSE or supported API dialect</td><td>Live Messages loop through Worker passed; same native container route 403.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="provider">Why did the container return 403?</h2>
+  <figure class="diagram" data-width="canvas">
+    <div class="flow" role="img" aria-label="Valid test key is injected through the Worker secret into the Durable Object startup environment and into the Rust encrypted store, before the Rust proxy sends a bearer header to provider">
+      <div class="node control"><strong>Staging secret</strong><small>Trial key authenticated successfully</small></div>
+      <div class="edge"><b>DO startup env</b><span>→</span></div>
+      <div class="node"><strong>Native Rust</strong><small>Required env read; encrypted credential store and resolver</small></div>
+      <div class="edge"><b>Bearer header</b><span>→</span></div>
+      <div class="node fail"><strong>OpenRouter route</strong><small>403 HTML, challenge markup</small></div>
+    </div>
+    <figcaption>Source confirms required startup credential injection and selected-account bearer header construction. It does not independently establish which exact credential OpenRouter received. Two authorized keys passed the Worker route; Cloudflare-hosted native Rust returned 403. <a href="./matched-validation-source/live-container.ts">Injection source</a> · <a href="./matched-validation-source/main.rs">Rust account setup</a>.</figcaption>
+  </figure>
+  <div class="ex-table-scroll"><table>
+    <thead><tr><th scope="col">Same live Haiku tool loop</th><th scope="col">Result</th></tr></thead><tbody>
+      <tr><th scope="row">Direct baseline / Worker</th><td>200, exact final value. Trial key valid.</td></tr>
+      <tr><th scope="row">Local Linux native Rust image</th><td>200, exact final value.</td></tr>
+      <tr><th scope="row">Cloudflare-hosted native Rust</th><td>403 HTML, Cloudflare/challenge markers.</td></tr>
+    </tbody>
+  </table></div>
+  <p><strong>Finding, not diagnosis:</strong> OpenRouter documents missing or invalid credentials as 401 and permission/guardrail rejection as 403. Here the observed HTML and challenge markers suggest a security-layer rejection. The documented <code>cf-mitigated</code> header was absent at the client, so the exact upstream rule or signal is not established. AI Gateway is not required for the successful Worker route; whether it changes the container issue is unverified. <a href="https://openrouter.ai/docs/api_reference/authentication">OpenRouter authentication</a> · <a href="https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/">Cloudflare challenge identification</a> · <a href="./live-provider-comparison.json">Raw provider receipt</a>.</p>
+
+  <h2 id="pricing">Monthly cost — same workload, paid rates</h2>
+  <p><strong>Comparison denominator:</strong> 200,000 model generations (100,000 two-generation agent loops), 100 GB of container-billed egress. One shared lite container at 70% (504 h) or 80% (576 h) of a 30-day month. No account fee, included allowances, or provider inference charges. These are illustrative gross usage-rate estimates, not measured invoices.</p>
+  <figure class="diagram" data-width="canvas">
+    <div class="diagram-title">WebSocket workload · dollars per month</div>
+    <div class="timeline">
+      <div class="time-row"><span class="time-label">Worker + short Central calls</span><div class="track"><div class="bar cost" style="width:3.17%"></div></div><span class="time-value">$0.327</span></div>
+      <div class="time-row"><span class="time-label">Rust handoff · 70%</span><div class="track"><div class="bar cost" style="width:62.72%"></div></div><span class="time-value">$4.19–6.46</span></div>
+      <div class="time-row"><span class="time-label">Rust handoff · 80%</span><div class="track"><div class="bar cost" style="width:67.80%"></div></div><span class="time-value">$4.39–6.98</span></div>
+      <div class="time-row"><span class="time-label">Rust + fully active DO · 70%</span><div class="track"><div class="bar stack" style="width:90.90%"><span class="meter" style="width:69%"></span><span class="duration" style="width:31%"></span></div></div><span class="time-value">$7.10–9.36</span></div>
+      <div class="time-row"><span class="time-label">Rust + fully active DO · 80%</span><div class="track"><div class="bar stack"><span class="meter" style="width:68%"></span><span class="duration" style="width:32%"></span></div></div><span class="time-value">$7.71–10.30</span></div>
+    </div>
+    <figcaption>Each bar reaches the upper end of its range (common scale: $10.301); yellow is the extra full-duration DO sensitivity. Rust ranges include inactive-to-full-use lite CPU. Direct-upgrade handoff rows exclude additional unmeasured DO active duration beyond the short account/control model. Fully active DO rows add full occupied-time duration as an upper-bound sensitivity; the tested DO reconstruction disproves continuous JS residency as a requirement, but actual billed GB-seconds were unavailable.</figcaption>
+  </figure>
+  <div class="ex-table-scroll" data-width="canvas"><table>
+    <thead><tr><th scope="col">Same 200,000 generations</th><th scope="col">Worker + Central</th><th scope="col">Rust handoff · 70%</th><th scope="col">Rust handoff · 80%</th></tr></thead><tbody>
+      <tr><th scope="row">HTTP/SSE · lower duration scenario</th><td>$0.369</td><td>$4.251–6.519</td><td>$4.449–7.041</td></tr>
+      <tr><th scope="row">WebSocket · lower duration scenario</th><td>$0.327</td><td>$4.193–6.461</td><td>$4.392–6.984</td></tr>
+      <tr><th scope="row">HTTP/SSE · full additional DO duration</th><td>$0.369</td><td>$7.154–9.422</td><td>$7.767–10.359</td></tr>
+      <tr><th scope="row">WebSocket · full additional DO duration</th><td>$0.327</td><td>$7.096–9.364</td><td>$7.709–10.301</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note"><strong>Why Worker is cheaper:</strong> open HTTP streams and WebSockets do not incur Worker wall-clock duration. WebSocket messages are not new requests; Worker CPU still applies. Container memory/disk incur allocation charges while running, active CPU is metered, and container egress is chargeable. DO calls, storage and active duration are separate.</p>
+  <details><summary>Workload assumptions and complete rate ledger</summary>
+    <p>HTTP scenario: 200k requests, 200k credential lookups and 200k updates. WS scenario: 100k connections for two-generation loops plus 10k reconnects, 110k lookups and 200k updates. Assume 10 ms Worker CPU per generation including auth/processing, 10 ms per short DO RPC, one SQLite row read per lookup and one written per update, 10 MB stored. Native front-door Worker CPU assumed 1 ms per request/upgrade plus one additional relay DO request. These assumptions are not measured production values.</p>
+    <div class="ex-table-scroll" data-width="canvas"><table>
+      <thead><tr><th scope="col">Meter</th><th scope="col">Paid rate</th><th scope="col">HTTP scenario</th><th scope="col">WSS scenario</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Worker requests/upgrades</th><td>$0.30/million</td><td>$0.060</td><td>$0.033</td></tr>
+        <tr><th scope="row">Worker CPU</th><td>$0.02/million CPU ms</td><td>$0.040</td><td>$0.040</td></tr>
+        <tr><th scope="row">Central RPC</th><td>$0.15/million</td><td>$0.060</td><td>$0.0465</td></tr>
+        <tr><th scope="row">Short DO duration</th><td>$12.50/million GB-s</td><td>$0.0064</td><td>$0.00496</td></tr>
+        <tr><th scope="row">SQLite reads</th><td>$0.001/million rows</td><td>$0.0002</td><td>$0.00011</td></tr>
+        <tr><th scope="row">SQLite writes</th><td>$1/million rows</td><td>$0.200</td><td>$0.200</td></tr>
+        <tr><th scope="row">SQLite storage</th><td>$0.20/GB-month</td><td>$0.002</td><td>$0.002</td></tr>
+        <tr><th scope="row">Worker + account total</th><td>Gross paid unit rates</td><td><strong>$0.3686</strong></td><td><strong>$0.32657</strong></td></tr>
+      </tbody>
+    </table></div>
+    <div class="ex-table-scroll" data-width="canvas"><table>
+      <thead><tr><th scope="col">Additional native container meters</th><th scope="col">70% · 504h</th><th scope="col">80% · 576h</th></tr></thead><tbody>
+        <tr><th scope="row">Lite memory/disk: 0.25 GiB × $0.009/GiB-h + 2GB × $0.000252/GB-h</th><td>$1.388</td><td>$1.586</td></tr>
+        <tr><th scope="row">Lite CPU: 1/16 vCPU × $0.072/vCPU-h</th><td>$0–2.268</td><td>$0–2.592</td></tr>
+        <tr><th scope="row">100 GB egress, NA/Europe × $0.025/GB</th><td>$2.50</td><td>$2.50</td></tr>
+        <tr><th scope="row">Full additional DO duration: hours × 3600 × 0.128 GB × $12.50/million GB-s</th><td>$2.903</td><td>$3.318</td></tr>
+        <tr><th scope="row">HTTP base: same short account control + front door + extra relay RPC</th><td>$0.36260</td><td>$0.36260</td></tr>
+        <tr><th scope="row">WS base: same short account control + front door + extra relay RPC</th><td>$0.30527</td><td>$0.30527</td></tr>
+      </tbody>
+    </table></div>
+    <p>Container results replace the Worker data-plane CPU with front-door CPU; native CPU appears within the active range. Egress and actual container size/capacity are workload-dependent. If 100k tool loops wait 128 seconds each, occupied-time concurrency would be roughly 7.1 at 70% or 6.2 at 80%; one lite instance is not proven sufficient. Full additional duration is not additive if the same Central time is already active. Actual invoice rounding and account-level allowances are intentionally excluded. Sources: <a href="https://developers.cloudflare.com/workers/platform/pricing/">Worker rates</a> · <a href="https://developers.cloudflare.com/durable-objects/platform/pricing/">DO rates</a> · <a href="https://developers.cloudflare.com/containers/platform/pricing/">Container rates</a>.</p>
+  </details>
+  <details><summary>What is actual measurement, rather than model?</summary>
+    <p>Original $0.06571 relay-only estimate used two tiny SSE requests per loop and 2.855 ms CPU for the test cohort (which also included one rejected request). It excluded real account lookup, refresh, storage, WSS and fleet load. The encrypted account RPC test observed lookup p50/p95 26/40 ms; update 41/43 ms. These are RPC wall times, not billed DO active duration.</p>
+    <p>The newest direct WSS handoff shows actor reconstruction in flight. Cloudflare's actual analytics schema identifies active time in microseconds and duration in GB-seconds; DO timestamp and date-filtered data returned no rows even after retry. Actual Worker and container telemetry cohorts are retained: <a href="./wss-lifetime-validation.json">latest metering</a>, <a href="./wss-official-validation.json">earlier long timeout</a>. Do not calculate actual DO billing from absence of rows or equate actor lifetime to exact invoice.</p>
+  </details>
+
+  <span id="transport"></span><h2 id="application-quic">QUIC: what we actually proved</h2>
+  <figure class="diagram" data-width="canvas">
+    <div class="diagram-title">HTTP/3 forwarding is not our own QUIC connection</div>
+    <div class="flow">
+      <div class="node pass"><strong>Mac tokio-quiche</strong><small>HTTP/3 request</small></div><div class="edge"><b>QUIC</b><span>⇄</span></div>
+      <div class="node cloud"><strong>Cloudflare edge</strong><small>Terminates QUIC</small></div><div class="edge"><b>TCP / HTTP</b><span>⇄</span></div>
+      <div class="node"><strong>Container Hyper</strong><small>Observed HTTP/1.1</small></div>
+    </div>
+    <div class="flow lane">
+      <div class="node cloud"><strong>Container tokio-quiche</strong><small>Native outbound client</small></div><div class="edge"><b>Independent QUIC</b><span>⇄</span></div>
+      <div class="node pass"><strong>Public HTTP/3 service</strong><small>HTTP 200, peer reported HTTP/3</small></div>
+    </div>
+    <div class="flow lane">
+      <div class="node fail"><strong>Mac native peer</strong></div><div class="edge"><b>Raw direct QUIC</b><span>✕</span></div>
+      <div class="node fail"><strong>Container native peer</strong></div>
+    </div>
+    <figcaption>Signed Mac/Sunclaw HTTP/3 clients sent four exact bodies through the edge. Native outbound QUIC from the Linux container passed. We separately implemented an actual custom ALPN with independent QUIC streams, passed signed local/macOS/Linux controls, and attempted both direct IPv6 and public IPv4 rendezvous after LuLu allowance. Both peers learned addresses; direct path and handshake failed. No native application stream crossed the direct cloud-to-Mac route. <a href="./quic-followup.json">HTTP/3 and outbound</a> · <a href="./quic-lulu-retry.json">Actual direct post-allowance</a> · <a href="./quic-rendezvous.json">Earlier rendezvous</a>.</figcaption>
+  </figure>
+  <div class="ex-table-scroll" data-width="canvas"><table>
+    <thead><tr><th scope="col">Cloudflare surface</th><th scope="col">Native application QUIC?</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Workers / ordinary Container ingress</th><td>HTTP/3 edge termination and internal TCP forwarding; no public raw UDP listener.</td></tr>
+      <tr><th scope="row">Cloudflare Tunnel</th><td>Connector's own QUIC transport, not arbitrary app QUIC streams.</td></tr>
+      <tr><th scope="row">Spectrum UDP</th><td>Layer-4 UDP forwarding could carry native QUIC to a routable origin; Enterprise paid add-on, fragmentation and routing constraints. Not tested.</td></tr>
+      <tr><th scope="row">Cloudflare Mesh</th><td>Private L3 UDP between enrolled clients; potentially native QUIC. Desktop client and managed container TUN/capabilities not tested.</td></tr>
+      <tr><th scope="row">Workers VPC</th><td>Documented HTTP/TCP APIs, not raw UDP.</td></tr>
+    </tbody>
+  </table></div>
+  <p>Sources: <a href="https://developers.cloudflare.com/workers/reference/protocols/">Workers protocols</a> · <a href="https://developers.cloudflare.com/spectrum/reference/configuration-options/">Spectrum</a> · <a href="https://developers.cloudflare.com/spectrum/protocols-per-plan/">Plan requirements</a> · <a href="https://developers.cloudflare.com/mesh/concepts/">Mesh</a> · <a href="https://developers.cloudflare.com/mesh/guides/run-mesh-in-containers/">Mesh container prerequisites</a>.</p>
+
+  <h2 id="named-tunnels">Named tunnels — useful for independently reachable machines</h2>
+  <p>Separate from the direct WebSocket handoff: cloudflared establishes outbound connectivity, so Central can provision a stable endpoint for a machine even behind NAT. Use one per independently addressable machine, or one per customer shared cloud proxy rather than per Mac.</p>
+  <figure class="diagram" data-width="canvas">
+    <div class="flow"><div class="node control"><strong>Central provisioning API</strong><small>Create; configure; connector token</small></div><div class="edge"><b>Scoped token</b><span>→</span></div><div class="node pass"><strong>Enrolled Mac / container</strong><small>cloudflared runs outbound</small></div><div class="edge"><b>QUIC tunnel</b><span>⇄</span></div><div class="node cloud"><strong>Cloudflare edge</strong><small>Published hostname or private route</small></div></div>
+    <div class="facts">
+      <div><b>945 ms</b>Real named tunnel create API.</div><div><b>971 / 852 ms</b>Configure / retrieve connector token.</div><div><b>6.66 s</b>Signed Mac connector verified over QUIC by API.</div>
+    </div>
+    <figcaption>Staging create/config/read/token/delete passed. A separate actual Mac connector used an unpublished catch-all 404 config; it registered over QUIC and was then stopped/deleted. No DNS or named public hostname was created. Separately, a temporary Quick Tunnel inside the Rust container carried exact authorized WSS both ways and 65.004 s quiet plus reconnect, no DO calls during socket. Quick Tunnel is test-only, not product ingress. Named public WSS lifecycle not yet proved. <a href="./named-tunnel-validation.json">Named provisioning and Mac connector</a> · <a href="./wss-tunnel-validation.json">Quick Tunnel WSS proof</a>.</figcaption>
+  </figure>
+  <p><strong>Economics:</strong> <a href="https://developers.cloudflare.com/tunnel/features/tunnels-for-platforms/">Tunnels for Platforms</a> includes 1,000 tunnels per account; additional capacity is $4.50 per tunnel-month, including inactive resources. Example: 1,000 customers × three independently addressed machines = 3,000 tunnels, $9,000/month additional capacity. One shared cloud proxy per customer avoids per-Mac multiplication. Connector token establishes connectivity; it does not authorize application users. No named tunnel decision is needed to use the direct WSS handoff above.</p>
+
+  <span id="limits"></span><h2 id="remaining">What remains before we can choose and ship?</h2>
+  <div class="ex-table-scroll" data-width="canvas"><table>
+    <thead><tr><th scope="col">Priority</th><th scope="col">Required proof</th><th scope="col">Current boundary</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Provider access</th><td>Real native Codex OAuth/Responses WS, Anthropic OAuth/API, Gemini, OpenRouter. Resolve the native container 403.</td><td>Real Worker OpenRouter passed; native OAuth/provider credentials unavailable for other staging tests. 403 cause unconfirmed.</td></tr>
+      <tr><th scope="row">Actual shared account</th><td>Two enrolled Macs, one account pool, session/route affinity, one OAuth refresh, quota failover, process replacement.</td><td>Encrypted short DO lookup and update proved; not production Central integration.</td></tr>
+      <tr><th scope="row">Real envelope & recovery</th><td>Concurrent request IDs, stream backpressure, cancellation, context sizes, provider-specific resume after uncertain delivery.</td><td>Fixed payload/tool fixture and reconnect proved. A previous drop fixture accepted the continuation twice; exactly-once not established.</td></tr>
+      <tr><th scope="row">Lifecycle and scale</th><td>Agent workload hours, inactivity/keepalive policy, cold start, capacity sizing, controlled restart, actual 70–80% occupancy.</td><td>Cold readiness observations 6.09 / 8.90 / 25.6 s (target was &lt;2 s); direct 180 s proof good, not long-term availability.</td></tr>
+      <tr><th scope="row">Actual paid costs</th><td>Measured per-provider/tenant control calls, Worker CPU, DO GB-s, container memory/disk/CPU and egress under identical traffic.</td><td>Declared paid-rate model and raw Worker/container metrics; DO billing rows missing.</td></tr>
+    </tbody>
+  </table></div>
+  <p>Worker constraints: 128 MB isolate memory, 32 MiB received WebSocket message cap, 30 s default CPU limit (up to 5 minutes configured), no hard HTTP wall duration while client connected, runtime updates may terminate old connections. A production proxy must preserve streaming rather than buffer full contexts and implement reconnect/cancellation. <a href="https://developers.cloudflare.com/workers/platform/limits/">Worker limits</a>.</p>
+
+  <h2 id="evidence">Evidence and cleanup</h2>
+  <p>All experiment-owned staging Workers, container applications, named tunnels, registry tags and temporary external fixtures were removed and read back absent. The temporary connectors stopped and test credentials/build scratch were removed. Only the exact previously approved small signed/native QUIC binaries were intentionally retained for any further approved retry. Production Router and provider accounts were not modified.</p>
+  <div class="ex-table-scroll" data-width="canvas"><table>
+    <thead><tr><th scope="col">Evidence packet</th><th scope="col">Receipt</th></tr></thead><tbody>
+      <tr><th scope="row">Latest direct WebSocket / DO reconstruction</th><td><a href="./wss-lifetime-validation.json">Result</a> · <a href="./wss-lifetime-source/README.md">Source</a></td></tr>
+      <tr><th scope="row">Official direct WSS, 65 s / 180 s</th><td><a href="./wss-official-validation.json">Result</a> · <a href="./wss-official-source/README.md">Source</a></td></tr>
+      <tr><th scope="row">Worker account control and real SSE / controlled WSS</th><td><a href="./direct-quic-control.json">Result</a> · <a href="./direct-quic-control-source/README.md">Source</a></td></tr>
+      <tr><th scope="row">Matched native agent workload and usage</th><td><a href="./matched-validation.json">Result</a> · <a href="./agent-validation.json">Installed harnesses</a></td></tr>
+      <tr><th scope="row">Live provider and native 403</th><td><a href="./live-provider-comparison.json">Result</a> · <a href="./live-provider-source/README.md">Source</a></td></tr>
+      <tr><th scope="row">QUIC inbound/outbound and direct failure</th><td><a href="./quic-followup.json">H3/outbound</a> · <a href="./quic-lulu-retry.json">Post-allowance direct</a> · <a href="./quic-rendezvous.json">Earlier direct</a></td></tr>
+      <tr><th scope="row">Named API and outbound tunnel WSS</th><td><a href="./named-tunnel-validation.json">Named API</a> · <a href="./wss-tunnel-validation.json">Quick Tunnel WSS</a></td></tr>
+      <tr><th scope="row">Initial cold/warm measurements</th><td><a href="./evidence.json">Raw timing samples</a></td></tr>
+    </tbody>
+  </table></div>
+  <p><a href="./handoff.md">Engineering handoff with full historical receipts and evidence boundaries.</a></p>
+</ex-document>
+</body>
+</html>

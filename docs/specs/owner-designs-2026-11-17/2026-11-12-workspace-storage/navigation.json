@@ -1,0 +1,1073 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "home",
+      "title": "Workspace storage redesign",
+      "href": "index.html",
+      "icon": "folder"
+    },
+    {
+      "id": "requirements",
+      "title": "Requirements",
+      "href": "requirements.html",
+      "icon": "user"
+    },
+    {
+      "id": "specification",
+      "title": "Specification",
+      "href": "specification.html",
+      "icon": "book-open"
+    },
+    {
+      "id": "program-design",
+      "title": "Program Design",
+      "href": "program-design.html",
+      "icon": "stack"
+    },
+    {
+      "id": "cleanup",
+      "title": "Clean up and cutover",
+      "href": "program-design-cleanup.html",
+      "icon": "bug"
+    },
+    {
+      "id": "verification",
+      "title": "Verification Design",
+      "href": "verification.html",
+      "icon": "test-tube"
+    },
+    {
+      "id": "plan",
+      "title": "Delivery plan",
+      "href": "plans/2026-11-12-delivery-plan.html",
+      "icon": "rocket"
+    }
+  ],
+  "map": [
+    {
+      "title": "What needs you",
+      "description": "Open decisions and the Requirements confirmation.",
+      "icon": "chat-circle",
+      "target": {
+        "page": "home",
+        "fragment": "needs-you"
+      }
+    },
+    {
+      "title": "C1 · Organize work",
+      "description": "Workspace, areas, projects, initiatives, backlog and links.",
+      "icon": "folder",
+      "target": {
+        "page": "requirements",
+        "fragment": "organize-work"
+      },
+      "children": [
+        {
+          "title": "U1 · workspace → areas → projects",
+          "description": "Where work lives.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U1"
+          },
+          "children": [
+            {
+              "title": "R1 · one place for everything",
+              "description": "Rule R1 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R1"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U2 · initiatives across projects",
+          "description": "Goals that cut across projects.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U2"
+          },
+          "children": [
+            {
+              "title": "R2 · initiatives reference, never move",
+              "description": "Rule R2 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R2"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U14 · area backlog",
+          "description": "Described items the lead keeps up to date.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U14"
+          },
+          "children": [
+            {
+              "title": "R21 · backlog items described",
+              "description": "Rule R21 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R21"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U15 · references and links",
+          "description": "References inside the workspace; links to GitHub and other outside things.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U15"
+          },
+          "children": [
+            {
+              "title": "R22 · references inside, links outside",
+              "description": "Rule R22 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R22"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C1 · Organize work: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "organize-work"
+          }
+        }
+      ]
+    },
+    {
+      "title": "C2 · Roles",
+      "description": "Project lead and advisor; deliverable implementer, verifier, reviewer.",
+      "icon": "users",
+      "target": {
+        "page": "requirements",
+        "fragment": "roles"
+      },
+      "children": [
+        {
+          "title": "U3 · project lead + optional advisor",
+          "description": "One lead per project.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U3"
+          },
+          "children": [
+            {
+              "title": "R3 · one lead, lead grants",
+              "description": "Rule R3 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R3"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U13 · deliverable roles",
+          "description": "One implementer, verifier and reviewer each.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U13"
+          },
+          "children": [
+            {
+              "title": "R20 · one holder per deliverable role",
+              "description": "Rule R20 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R20"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C2 · Roles: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "roles"
+          }
+        }
+      ]
+    },
+    {
+      "title": "C3 · Conversations",
+      "description": "Threads in an area, members, and resolving.",
+      "icon": "chat-circle",
+      "target": {
+        "page": "requirements",
+        "fragment": "conversations"
+      },
+      "children": [
+        {
+          "title": "U4 · threads in an area, creator resolves",
+          "description": "Where conversations live and who closes them.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U4"
+          },
+          "children": [
+            {
+              "title": "R1 · one place for everything",
+              "description": "Rule R1 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R1"
+              }
+            },
+            {
+              "title": "R4 · creator resolves",
+              "description": "Rule R4 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R4"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U5 · participants and observers",
+          "description": "Who posts and who only follows.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U5"
+          },
+          "children": [
+            {
+              "title": "R5 · only participants post",
+              "description": "Rule R5 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R5"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C3 · Conversations: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "conversations"
+          }
+        }
+      ]
+    },
+    {
+      "title": "C4 · Deliverables and issues",
+      "description": "Lanes of a project and the issues inside them.",
+      "icon": "path",
+      "target": {
+        "page": "requirements",
+        "fragment": "deliverables"
+      },
+      "children": [
+        {
+          "title": "U7 · deliverables sequenced by blocking",
+          "description": "Order work without cycles.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U7"
+          },
+          "children": [
+            {
+              "title": "R7 · dependencies without cycles",
+              "description": "Rule R7 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R7"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U6 · simple issues",
+          "description": "Title and status, inside one deliverable.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U6"
+          },
+          "children": [
+            {
+              "title": "R6 · issues inside one deliverable",
+              "description": "Rule R6 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R6"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C4 · Deliverables and issues: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "deliverables"
+          }
+        }
+      ]
+    },
+    {
+      "title": "C5 · Work log",
+      "description": "Show me your work.",
+      "icon": "book-open",
+      "target": {
+        "page": "requirements",
+        "fragment": "work-log"
+      },
+      "children": [
+        {
+          "title": "U8 · a work log you can read",
+          "description": "Ordered entries with who wrote them.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U8"
+          },
+          "children": [
+            {
+              "title": "R8 · ordered, redactable log",
+              "description": "Rule R8 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R8"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C5 · Work log: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "work-log"
+          }
+        }
+      ]
+    },
+    {
+      "title": "C6 · Messages and notifications",
+      "description": "Everything through central; 15-minute collated batches.",
+      "icon": "envelope",
+      "target": {
+        "page": "requirements",
+        "fragment": "messages"
+      },
+      "children": [
+        {
+          "title": "U9 · all messages through central",
+          "description": "Any Mac to any Mac.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U9"
+          },
+          "children": [
+            {
+              "title": "R9 · messages through central",
+              "description": "Rule R9 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R9"
+              }
+            },
+            {
+              "title": "R18 · 1 request/s per org",
+              "description": "Rule R18 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R18"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U10 · notifications from central",
+          "description": "Addressees, role holders, batches, cancel.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U10"
+          },
+          "children": [
+            {
+              "title": "R10 · notifications, 15 min collated",
+              "description": "Rule R10 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R10"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U21 · inbox and read marks",
+          "description": "What is new since I last looked.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U21"
+          },
+          "children": [
+            {
+              "title": "R30 · inbox and read marks",
+              "description": "Rule R30 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R30"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C6 · Messages and notifications: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "messages"
+          }
+        }
+      ]
+    },
+    {
+      "title": "C7 · Automations and wakes",
+      "description": "Defined once, fired centrally.",
+      "icon": "clock",
+      "target": {
+        "page": "requirements",
+        "fragment": "automations"
+      },
+      "children": [
+        {
+          "title": "U11 · defined and fired in one central place",
+          "description": "Across machines, no Worker crons without asking.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U11"
+          },
+          "children": [
+            {
+              "title": "R11 · central fires automations",
+              "description": "Rule R11 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R11"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C7 · Automations and wakes: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "automations"
+          }
+        }
+      ]
+    },
+    {
+      "title": "C8 · Machines and sign-in",
+      "description": "A new Mac works as soon as it enrolls.",
+      "icon": "hard-drives",
+      "target": {
+        "page": "requirements",
+        "fragment": "machines"
+      },
+      "children": [
+        {
+          "title": "U12 · a new Mac just works",
+          "description": "No seeding, nothing to download.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U12"
+          },
+          "children": [
+            {
+              "title": "R12 · new Mac works at once",
+              "description": "Rule R12 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R12"
+              }
+            },
+            {
+              "title": "R16 · offline fails visibly",
+              "description": "Rule R16 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R16"
+              }
+            },
+            {
+              "title": "R29 · sign-in contracts kept",
+              "description": "Rule R29 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R29"
+              }
+            },
+            {
+              "title": "R31 · retries return the first answer",
+              "description": "Rule R31 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R31"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C8 · Machines and sign-in: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "machines"
+          }
+        }
+      ]
+    },
+    {
+      "title": "C9 · Clean up",
+      "description": "Everything on the rip-out list goes.",
+      "icon": "bug",
+      "target": {
+        "page": "requirements",
+        "fragment": "clean-up"
+      },
+      "children": [
+        {
+          "title": "U16 · previous agent's cruft gone",
+          "description": "Query pipeline, migration runner, converter, fingerprints, examples, pins.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U16"
+          },
+          "children": [
+            {
+              "title": "R17 · rip-out list gone",
+              "description": "Rule R17 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R17"
+              }
+            },
+            {
+              "title": "R24 · stock SQLx, no cruft",
+              "description": "Rule R24 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R24"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U17 · replication, locks and Turso gone",
+          "description": "No project copies, no leases.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U17"
+          },
+          "children": [
+            {
+              "title": "R25 · no replication or Turso",
+              "description": "Rule R25 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R25"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U18 · dropped entities gone",
+          "description": "Subtasks, workstreams, ADRs, facts and the rest.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U18"
+          },
+          "children": [
+            {
+              "title": "R26 · dropped entities gone",
+              "description": "Rule R26 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R26"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U19 · old workflow system gone",
+          "description": "durable-steps and its tables.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U19"
+          },
+          "children": [
+            {
+              "title": "R27 · no durable-steps",
+              "description": "Rule R27 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R27"
+              }
+            }
+          ]
+        },
+        {
+          "title": "U20 · wake and schedule databases cleaned",
+          "description": "No Mac wake stores or workers.",
+          "icon": "user",
+          "target": {
+            "page": "requirements",
+            "fragment": "U20"
+          },
+          "children": [
+            {
+              "title": "R28 · no Mac wake stores",
+              "description": "Rule R28 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R28"
+              }
+            }
+          ]
+        },
+        {
+          "title": "C9 · Clean up: rules",
+          "description": "This capability's rules and diagram in the Specification.",
+          "icon": "book-open",
+          "target": {
+            "page": "specification",
+            "fragment": "clean-up"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Limits L1–L10",
+      "description": "What the redesign must hold to, and the platform rules.",
+      "icon": "lock",
+      "target": {
+        "page": "requirements",
+        "fragment": "limits"
+      },
+      "children": [
+        {
+          "title": "Platform rules",
+          "description": "R13–R16, R19, R23: storage, engines, start empty, current state.",
+          "icon": "database",
+          "target": {
+            "page": "specification",
+            "fragment": "platform"
+          },
+          "children": [
+            {
+              "title": "R13 · no project data on Macs",
+              "description": "Rule R13 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R13"
+              }
+            },
+            {
+              "title": "R14 · SQLite + SQLx only",
+              "description": "Rule R14 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R14"
+              }
+            },
+            {
+              "title": "R15 · start empty",
+              "description": "Rule R15 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R15"
+              }
+            },
+            {
+              "title": "R19 · current state only",
+              "description": "Rule R19 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R19"
+              }
+            },
+            {
+              "title": "R23 · workspace store only stores",
+              "description": "Rule R23 on the Specification page.",
+              "icon": "shield-check",
+              "target": {
+                "page": "specification",
+                "fragment": "R23"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Program Design",
+      "description": "How central, the workspace stores and the Router are built.",
+      "icon": "stack",
+      "target": {
+        "page": "program-design",
+        "fragment": "structure-decision"
+      },
+      "children": [
+        {
+          "title": "Who does what",
+          "description": "Components, owners and forbidden edges.",
+          "icon": "users",
+          "target": {
+            "page": "program-design",
+            "fragment": "components"
+          }
+        },
+        {
+          "title": "One storage boundary",
+          "description": "Statement batches, SQLx on both hosts, migrations.",
+          "icon": "database",
+          "target": {
+            "page": "program-design",
+            "fragment": "storage-boundary"
+          }
+        },
+        {
+          "title": "Where each thing lives",
+          "description": "Entity homes and the binding table.",
+          "icon": "folder",
+          "target": {
+            "page": "program-design",
+            "fragment": "bindings"
+          }
+        },
+        {
+          "title": "The tables",
+          "description": "Workspace store and central schemas.",
+          "icon": "database",
+          "target": {
+            "page": "program-design",
+            "fragment": "schemas"
+          }
+        },
+        {
+          "title": "What happens when an agent posts",
+          "description": "The main request path and what changed.",
+          "icon": "path",
+          "target": {
+            "page": "program-design",
+            "fragment": "request-path"
+          }
+        },
+        {
+          "title": "Two requests at once",
+          "description": "Per-workspace write turns and unique indexes.",
+          "icon": "gear",
+          "target": {
+            "page": "program-design",
+            "fragment": "concurrency"
+          }
+        },
+        {
+          "title": "States",
+          "description": "Threads, roles, messages, wakes.",
+          "icon": "path",
+          "target": {
+            "page": "program-design",
+            "fragment": "states"
+          }
+        },
+        {
+          "title": "Messages",
+          "description": "Through central, delivered, acked.",
+          "icon": "envelope",
+          "target": {
+            "page": "program-design",
+            "fragment": "messages"
+          }
+        },
+        {
+          "title": "Notifications",
+          "description": "Events, windows, 15-minute collation.",
+          "icon": "bell",
+          "target": {
+            "page": "program-design",
+            "fragment": "notifications"
+          }
+        },
+        {
+          "title": "Keeping work moving",
+          "description": "One alarm, derived from the tables; drain flag.",
+          "icon": "clock",
+          "target": {
+            "page": "program-design",
+            "fragment": "keeping-work-moving"
+          }
+        },
+        {
+          "title": "Inbox and read marks",
+          "description": "The slim change log and marks.",
+          "icon": "bell",
+          "target": {
+            "page": "program-design",
+            "fragment": "inbox"
+          }
+        },
+        {
+          "title": "Retries",
+          "description": "Request ids, lost answers, OutcomeUnknown.",
+          "icon": "path",
+          "target": {
+            "page": "program-design",
+            "fragment": "requests"
+          }
+        },
+        {
+          "title": "Boundary shapes",
+          "description": "Operations, results, refusals, identities.",
+          "icon": "code",
+          "target": {
+            "page": "program-design",
+            "fragment": "shapes"
+          }
+        },
+        {
+          "title": "The Mac's connection",
+          "description": "Link states and offline errors.",
+          "icon": "plug",
+          "target": {
+            "page": "program-design",
+            "fragment": "link"
+          }
+        },
+        {
+          "title": "Failures",
+          "description": "What happens when each part fails.",
+          "icon": "bug",
+          "target": {
+            "page": "program-design",
+            "fragment": "failure"
+          }
+        },
+        {
+          "title": "Trust boundaries",
+          "description": "Who can call what.",
+          "icon": "lock",
+          "target": {
+            "page": "program-design",
+            "fragment": "trust"
+          }
+        },
+        {
+          "title": "Sign-in contracts",
+          "description": "R29 moves into the edge.",
+          "icon": "key",
+          "target": {
+            "page": "program-design",
+            "fragment": "signin"
+          }
+        },
+        {
+          "title": "Trace table",
+          "description": "Each rule to owner and proof.",
+          "icon": "shield-check",
+          "target": {
+            "page": "program-design",
+            "fragment": "trace"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Clean up and cutover",
+      "description": "What goes, in which deliverable, and what works after each.",
+      "icon": "bug",
+      "target": {
+        "page": "cleanup",
+        "fragment": "rip-out"
+      },
+      "children": [
+        {
+          "title": "Old chain and new",
+          "description": "Five owners become two.",
+          "icon": "path",
+          "target": {
+            "page": "cleanup",
+            "fragment": "chains"
+          }
+        },
+        {
+          "title": "Gates per deliverable",
+          "description": "What each deliverable removes and proves.",
+          "icon": "shield-check",
+          "target": {
+            "page": "cleanup",
+            "fragment": "gates"
+          }
+        },
+        {
+          "title": "What stays",
+          "description": "Proxy, sessions, mail until D.",
+          "icon": "shield-check",
+          "target": {
+            "page": "cleanup",
+            "fragment": "keep"
+          }
+        },
+        {
+          "title": "Order",
+          "description": "State of the system after each deliverable.",
+          "icon": "path",
+          "target": {
+            "page": "cleanup",
+            "fragment": "order"
+          }
+        },
+        {
+          "title": "Release and fresh start",
+          "description": "Backup, staging, your go-ahead.",
+          "icon": "rocket",
+          "target": {
+            "page": "cleanup",
+            "fragment": "release"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Verification Design",
+      "description": "Six observations and each deliverable's gates.",
+      "icon": "test-tube",
+      "target": {
+        "page": "verification",
+        "fragment": "shared"
+      },
+      "children": [
+        {
+          "title": "How each need is proven",
+          "description": "Plain-words proof per requirement.",
+          "icon": "user",
+          "target": {
+            "page": "verification",
+            "fragment": "proven-by"
+          }
+        },
+        {
+          "title": "Cases per rule",
+          "description": "Each case and the wrong build it catches.",
+          "icon": "test-tube",
+          "target": {
+            "page": "verification",
+            "fragment": "cases"
+          }
+        },
+        {
+          "title": "Deliverable gates",
+          "description": "What A to E must pass.",
+          "icon": "shield-check",
+          "target": {
+            "page": "verification",
+            "fragment": "deliverables"
+          }
+        },
+        {
+          "title": "Journeys",
+          "description": "To build, rewrite or retire.",
+          "icon": "path",
+          "target": {
+            "page": "verification",
+            "fragment": "journeys-needed"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Entities E1–E21",
+      "description": "The things the system keeps track of, and the entity map.",
+      "icon": "database",
+      "target": {
+        "page": "specification",
+        "fragment": "entities"
+      }
+    },
+    {
+      "title": "Still open",
+      "description": "Backlog pickup.",
+      "icon": "chat-circle",
+      "target": {
+        "page": "specification",
+        "fragment": "open"
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>6, part one · Mac identity and link verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>6, part one · Mac identity and link verification design</h1>
+    <ex-callout title="Planned" tone="note">
+      <p>Only the state-machine and test plan exists so far. The proof for each requirement isn't written, because this deliverable's requirements and specification aren't written.</p>
+    </ex-callout>
+    <h2 id="state-machines">State machines and automated tests</h2>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">Lifecycle</th><th scope="col">Machine</th><th scope="col">Hegel checks</th><th scope="col">Turmoil forces</th><th scope="col">Size</th></tr></thead>
+        <tbody>
+          <tr><td>Machine identity</td><td>Write first mint and reopen as a machine</td><td>The id is minted once and never again; an invalid stored id is an error, not a reason to mint</td><td>Two starts at once</td><td>S</td></tr>
+          <tr><td>Link: connect, welcome, heartbeat, back-off</td><td>Exists on the parked branch; carry it with its tests</td><td>Carry the existing generated tests: no traffic before welcome; wrong machine refused; stale replies dropped</td><td>Carry the simulated-network suites: partition, lost welcome. Add: a committed reply is dropped and recovered after the Mac is re-admitted (the proof the link's merge still owes)</td><td>M</td></tr>
+          <tr><td>Token: available, renewing, replaced</td><td>Typed on the Sign-in Lead's branch; carry it with its tests</td><td>Never publish an expired token; a refused renewal leaves a valid connection alone</td><td>Renewal refused while connected; renewal reply lost</td><td>M</td></tr>
+          <tr><td>Credential store</td><td>Typed; carry it with its tests</td><td>Never fall back to a weaker store when a stronger one exists and failed</td><td>None</td><td>S</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h2 id="verification-scripts">Verification scripts</h2>
+    <p>The debug Router against a local central.</p>
+    <ex-trace title="Mac identity and link">
+      <details open icon="test-tube" tone="planned" tag="Planned">
+        <summary>Connect, renew and reconnect</summary>
+        <p>enrol, connect, renew, drop the connection, reconnect;</p>
+      </details>
+      <details icon="test-tube" tone="planned" tag="Planned">
+        <summary>Back up the old Mac stores</summary>
+        <p>the backup step: every old Mac store is moved into the backup folder and none is read.</p>
+      </details>
+    </ex-trace>
+  </ex-document>
+</body>
+</html>

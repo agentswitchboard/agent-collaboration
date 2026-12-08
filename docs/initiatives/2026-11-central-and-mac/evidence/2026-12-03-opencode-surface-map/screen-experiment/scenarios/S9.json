@@ -1,0 +1,124 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "modelContext": 10000,
+  "steps": [
+    {
+      "capture": "0-baseline"
+    },
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Counting tokens."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Counting tokens."
+        }
+      }
+    },
+    {
+      "capture": "1-before-step-ended"
+    },
+    {
+      "event": {
+        "type": "session.step.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "finish": "stop",
+          "cost": 0.0421,
+          "tokens": {
+            "input": 2500,
+            "output": 500,
+            "reasoning": 100,
+            "cache": {
+              "read": 1000,
+              "write": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "capture": "2-after-step-ended"
+    },
+    {
+      "event": {
+        "type": "session.usage.updated",
+        "data": {
+          "cost": 1.23,
+          "tokens": {
+            "input": 5000,
+            "output": 900,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "capture": "3-after-usage-updated"
+    },
+    {
+      "event": {
+        "type": "session.execution.succeeded",
+        "data": {}
+      }
+    },
+    {
+      "capture": "4-after-execution-succeeded",
+      "delay": 1500
+    }
+  ],
+  "name": "S9",
+  "sessionID": "ses_exp0001"
+}

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The eight projects, in order</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../overview.html">Project overview</a> · <a href="../work-logs/worklog-2026-11-25.html">Work log, 25 November</a> · <a href="../decisions.html#D37-source">Your decision: an initiative orders its projects</a></p>
+<h1>The initiative's eight projects, in order</h1>
+<p>Written by the Lead, Wednesday 25 November 2026. Accepted by you at about 07:15 Eastern; updated 07:40 with what each project keeps, moves and removes, and how we go through it.</p>
+<p><strong>The plan:</strong> the 43 deliverables that are not yet accepted sit in eight projects, each of which achieves one thing you can check, in three stages. Two foundations come first: one contract for every harness, and a link on which the Mac and central can call each other. Each project starts by running the joined checks on what it already has; those checks began at 07:20.</p>
+
+<ex-callout title="Words on this page" tone="decision">
+<p><strong>Initiative:</strong> the whole of "Central and the Mac". <strong>Project:</strong> something that achieves one thing and finishes. <strong>Deliverable:</strong> one piece of a project; its numbers (for example "Mac side 6") are the ones in your plan today, so you can find them. <strong>Stage:</strong> projects that run side by side; a project does not start before the stage ahead of it is done. <strong>Joined check:</strong> a check run on the real parts connected together, not on one part alone.</p>
+<p>Nothing on this page waits on you. Click a box in the picture to go to that project.</p>
+</ex-callout>
+
+<h2 id="decide">For you to decide</h2>
+<p>Nothing is open. Your three answers of this morning:</p>
+<ex-card id="C1" title="Decision 1 · Eight projects in three stages" tone="decision" tag="Owner selected · 25 Nov" pick>
+<p>You selected A on this page. The other two (five larger projects; keeping the nine folders with an order added) are dropped. You said of the stages: "you've broken it down into stages really well".</p>
+</ex-card>
+<ex-card id="C2" title="Decision 2 · Each project first runs the joined checks on what it already has" tone="decision" tag="Owner selected · 25 Nov" pick>
+<p>You selected A and added: "before we agree on design we should start this so design makes sense with what we have and the deliverable plan". So the checks run before any design is settled, and each project's remaining list is corrected from their results.</p>
+</ex-card>
+<ex-card id="C3" title="Decision 3 · Two columns on the session's row; no new table" tone="decision" tag="Owner selected · 25 Nov" pick>
+<p>You selected A. It replaces your choice of 24 November for one new table. The start-record deliverable (Mac side 17) is withdrawn, and the Codex lifecycle that leaned on it (Mac side 19) is re-written against the session's row.</p>
+</ex-card>
+
+<h2 id="order">The order, and how we go through it</h2>
+<ex-mermaid id="stages-pic" data-width="canvas" label="Eight projects in three stages. An arrow means the project at its head needs the one at its tail. Click a box to open that project"><script type="text/plain">
+flowchart LR
+  subgraph S1["Stage 1 · foundations and people, side by side"]
+    p1["1 · One contract<br/>for every harness"]
+    p2["2 · The Mac and central<br/>can call each other"]
+    p3["3 · People reach central<br/>without the relay"]
+    p4["4 · Staging proves itself"]
+  end
+  subgraph S2["Stage 2 · built once, on the foundations"]
+    p5["5 · Central knows<br/>every session"]
+    p6["6 · A message reaches any session,<br/>and the sender is told"]
+    p7["7 · One interface,<br/>the old Mac retired"]
+  end
+  subgraph S3["Stage 3"]
+    p8["8 · Approvals, whole"]
+  end
+  p1 --> p5
+  p2 --> p5
+  p1 --> p6
+  p1 --> p7
+  p2 --> p8
+  p5 --> p8
+  p1 --> p8
+  p4 --> p8
+</script></ex-mermaid>
+
+<ex-markdown id="how-we-go" label="What happens, in order"><script type="text/markdown">
+1. **Today: the checks.** Three checkers are running the joined checks your designs name against the code on main, for projects 2, 3, 5, 6, 7 and 8. Nothing is built or changed. Each returns, per case: passed on real parts joined together, failed, tested on one part only, no test, or needs staging.
+2. **Then: each project's list is corrected** from those results, on this page, so the design of every project starts from what is true.
+3. **Stage 1 builds start one slice at a time.** Before a builder touches a slice you get five lines: your design sentence, the existing file and line, the edit, the proof. I read the code myself first.
+   - Project 1 starts with one call, send, crossing the trait on ACP.
+   - Project 2 starts with the Mac making one call to central, and its run registered after a welcome.
+   - Project 3 continues with the calls not yet moved, then the removal of a Mac.
+   - Project 4 starts with a staging person that agents can act as.
+4. **A project closes only when you check its one sentence**, on staging, with what each step returned kept on its page.
+5. **Stage 2 opens when stage 1's two foundations are closed.** Projects 3 and 4 may still be finishing.
+</script></ex-markdown>
+
+<h3 id="unique">Things you would not guess from the picture</h3>
+<ex-markdown id="unique-list" label="Seven facts and two choices that are coming"><script type="text/markdown">
+- **The plan's counters were wrong in both directions.** Central's sessions and approval store are largely built while the plan shows nothing; the Mac's link shows finished tasks and no check ever run.
+- **The approval core on the Mac is used by nothing.** It waits for projects 1 and 2.
+- **Central's engine cannot call another service.** Telling sign-in that a Mac was removed needs a new hook after the commit, not only one more kind of timed work.
+- **The sender cannot be told "not seen" today.** That outcome is missing on the wire, so it is a change in central as well as on the Mac.
+- **"The Mac side" stops existing as a project.** Its 18 deliverables go to five projects.
+- **Six pieces of work had no home in the plan**, four of them already merged.
+- **People's calls can be proven on staging only after one browser sign-in from you** for the command-line client.
+- **Coming to you, project 1:** Claude through its SDK means a small TypeScript program shipped beside the Router. Shipping a second runtime in the release is yours to decide; it comes with a picture when that slice is cut.
+- **Coming to you, project 1:** how the Router reaches Codex's app-server. An agent's record says a private pipe; you said a global socket as now. I am holding the harness lead to your words until you say otherwise.
+</script></ex-markdown>
+
+<h2 id="projects">What's done / what's next: the eight projects</h2>
+<p>States here are what the code on main shows, not what the plan's counters say. "Plan says" is quoted where the two differ.</p>
+
+<h3 id="p1">1 · One contract for every harness</h3>
+<p><strong>What it achieves:</strong> one session controller, outside the Host, talks to every harness through one small trait. <strong>The harnesses, your words of 25 November:</strong> "claude code sdk, codex app server, acp (agy and cursor)". So three implementations of the trait: Claude through its SDK, Codex through its app-server, and ACP for Cursor and Antigravity. <strong>What you check:</strong> one real send crosses the trait on each of the four, and a steer on Claude is added after the next tool call without cutting an answer short.</p>
+<p><strong>What this changes:</strong> Claude runs through ACP today, and that route is what carried last night&#39;s message. It stays until the SDK route does everything it did, then it is removed. Antigravity is new: a design from 20 November exists and its review asked for a revision before any build.</p>
+<ex-markdown id="p1-rows" label="Project 1"><script type="text/markdown">
+| Deliverable | On main today | Missing |
+| --- | --- | --- |
+| Mac side 6 · the controller leaves the Host | Preparing work merged; the controller is still in the Host | The move itself, held by me since 22 November |
+| Mac side 7 · one interface to a harness | Identities, settings, reply carrier | The trait: open, send, cancel, apply a setting, close |
+| Mac side 2 · Codex behind the interface | Generated bindings only | The Codex provider |
+| Mac side 10 · an interface for the store | Nothing; the event hub still reads the store | All of it |
+| No row yet · Claude through its SDK (your decision, 25 November) | Nothing | The adapter |
+| No row yet · Antigravity through ACP (your words, 25 November) | A parked design, sent back by its review | The revised design, sign-in under the real Router, one cheap live turn |
+</script></ex-markdown>
+<p><strong>Order inside:</strong> the trait first, cut so that one call, send, crosses it on ACP before every type is moved. That is the harness lead's recommendation and mine. Then the move, then Codex and the SDK side by side.</p>
+
+<ex-markdown id="p1-kmr" label="Project 1: what is kept, what moves, what is removed"><script type="text/markdown">
+| Kept as it is | Moves or changes | Removed |
+| --- | --- | --- |
+| The session machine; the saved create record (since September); the ACP mechanics for Claude and Cursor; the harness identity, settings and reply-carrier crates; the generated Codex bindings | The controller and request code leave the Host for their own crate (your rule: the Host holds no logic). The Host's notice writer for Claude goes with them. Codex's own setup and recorder go behind the trait | The controller's direct use of the ACP client. Codex's separate session path, once Codex is behind the trait. Claude's route through the ACP adapter, only after the SDK route does everything it did |
+</script></ex-markdown>
+
+<h3 id="p2">2 · The Mac and central can call each other</h3>
+<p><strong>What it achieves:</strong> the Mac makes a typed call to central and answers one from central, and its run is registered after every welcome. <strong>What you check:</strong> on staging, one call each way, including a lost answer, and a refused call when the run is not registered.</p>
+<ex-markdown id="p2-rows" label="Project 2"><script type="text/markdown">
+| Deliverable | On main today | Missing |
+| --- | --- | --- |
+| Mac side 13 · the Mac's connection to central | Sealed enrollment, one driver, status. Plan says 0 of 7 | The driver refuses every call from central and closes on a reply it did not ask for (`link_driver_receive.rs:270-277`). No general call to central. No run registration |
+| Link 4 · one link driver, admitted and renewed | All three tasks | Its joined check was never run |
+</script></ex-markdown>
+<p>The branch I closed on 24 November, <code>feat/mac-calls-central</code>, was this work. Registering a session and approvals on the Mac both stand on it.</p>
+
+<ex-markdown id="p2-kmr" label="Project 2: what is kept, what moves, what is removed"><script type="text/markdown">
+| Kept as it is | Moves or changes | Removed |
+| --- | --- | --- |
+| The sealed enrollment; the one link driver; renewal on the open connection; status | The driver becomes ready only after its run is registered, not at the welcome. It announces the calls it handles, serves a call from central, and can make one | Nothing |
+</script></ex-markdown>
+
+<h3 id="p3">3 · People reach central without the relay</h3>
+<p><strong>What it achieves:</strong> everything a person does goes to central on their own websocket, and the signed relay through sign-in is deleted. <strong>What you check:</strong> on staging, each action from the browser and from the command line; then the relay's files and its generated TypeScript are gone from main.</p>
+<ex-markdown id="p3-rows" label="Project 3"><script type="text/markdown">
+| Deliverable | On main today | Missing |
+| --- | --- | --- |
+| Sign-in 6 · sign-in passes a person's websocket through | All four tasks | The joined check through real central on both hosts |
+| No row yet · central admits a person; lookups; change records; create workspace; the command-line client | Merged (pull requests 430, 432, 433, 435) | A home in the plan, and proof on staging. The command-line client needs one browser sign-in from you |
+| Approvals 9 · a person answers on their own websocket | The server (pull request 437) | Removing the signed approval routes; a staged answer reaching a real Mac |
+| No row yet · sign-in's pages use the websocket | Nothing | All of it, with types generated from Rust |
+| No row yet · central tells sign-in when a Mac is removed (your choices, 24 and 25 November) | Nothing | A new after-commit hook in central's engine, a private entry in sign-in, and the binding between them |
+| Central's path 16 · generated types cut to the internal calls | Nothing | Waits on the rows above |
+</script></ex-markdown>
+
+<ex-markdown id="p3-kmr" label="Project 3: what is kept, what moves, what is removed"><script type="text/markdown">
+| Kept as it is | Moves or changes | Removed |
+| --- | --- | --- |
+| The person's websocket through sign-in; the calls merged this week; the command-line client and its own login | Sign-in's pages move to the websocket, with types generated from Rust. Removing a Mac moves to the websocket and central tells sign-in | Every signed request relayed through sign-in for a person's action, with its generated TypeScript (your rule of 24 November: only authentication goes through sign-in). The signed approval routes |
+</script></ex-markdown>
+
+<h3 id="p4">4 · Staging proves itself</h3>
+<p><strong>What it achieves:</strong> both staging pairs are up, and agents can run the checks without you. <strong>What you check:</strong> a full run on each pair that you did not have to sign in for.</p>
+<ex-markdown id="p4-rows" label="Project 4"><script type="text/markdown">
+| Deliverable | On main today | Missing |
+| --- | --- | --- |
+| Staging 1 · central on the Cloudflare pair | Up, and redeployed from main this morning | Its negative controls, and proof that a rehearsal can be taken down |
+| Staging 2 · central on the second Mac | Nothing | All of it |
+| Staging 3 · both pairs accepted together | Nothing | Waits on the two above |
+| Sign-in 3, 4, 5 · sign-in on each pair, and its values for central | Nothing recorded | Not read by me; the sign-in repository was outside this morning's reading |
+| No row yet · staging checks without you (your decision, 24 November) | The message journey of last night | A staging person agents can act as; the two-Mac leg without an operator |
+</script></ex-markdown>
+
+<ex-markdown id="p4-kmr" label="Project 4: what is kept, what moves, what is removed"><script type="text/markdown">
+| Kept as it is | Moves or changes | Removed |
+| --- | --- | --- |
+| The Cloudflare pair as deployed; last night's message journey | Staging moves to the separate Cloudflare account you created on 24 November, when you say | Rehearsal deployments, once each is shown to come down cleanly |
+</script></ex-markdown>
+
+<h3 id="p5">5 · Central knows every session</h3>
+<p><strong>What it achieves:</strong> every session the Router runs is registered with central once, and central checks the session, not only the Mac, when something is sent to it. <strong>What you check:</strong> on staging, start a session on each harness and see it in central; end it and see it end; send to a session that does not exist and be refused.</p>
+<ex-markdown id="p5-rows" label="Project 5"><script type="text/markdown">
+| Deliverable | On main today | Missing |
+| --- | --- | --- |
+| Sessions 1 · central's half | A session ledger with its state machine, and create, bind and end calls. Plan says 0 of 5 | One register call in place of create-then-bind; the joined checks |
+| Mac side 16 · one register call, both sides | Nothing on the Mac | The call; it needs project 2 |
+| Mac side 17 · the start record | Nothing | Withdrawn by your Decision 3; the two columns are part of Sessions 2 |
+| Mac side 19 · Codex: start, first message, then bind | Nothing | Needs Codex behind the trait, project 1 |
+| Mac side 14 · join and prove on the Mac | Nothing | The joined check |
+| Sessions 2 · the Mac's half | Nothing | Register, end, and a reload of central's token on load |
+| Sessions 3 · the switch to live sessions | Central admits a send on the receiving Mac only (`direct_recipient_admission.rs:36-41`) | Sends, wakes and schedules checked against the session |
+</script></ex-markdown>
+
+<ex-markdown id="p5-kmr" label="Project 5: what is kept, what moves, what is removed"><script type="text/markdown">
+| Kept as it is | Moves or changes | Removed |
+| --- | --- | --- |
+| Central's session ledger and its state machine; the end call; the session's row on the Mac | The session's row gains central's id and the encrypted secret (your Decision 3). Central checks the session when something is sent to it | The create-then-bind pair, replaced by one register call. Central's stopgap rule that admits a send on the receiving Mac alone. The start-record table, which is not built |
+</script></ex-markdown>
+
+<h3 id="p6">6 · A message reaches any session, and the sender is told</h3>
+<p><strong>What it achieves:</strong> your table of 19 November holds for every harness, and the sender reads what happened. <strong>What you check:</strong> the journey of your First message design on staging, for Claude, Cursor and Codex, idle and running, with the sender's reading in each case including "not seen".</p>
+<ex-markdown id="p6-rows" label="Project 6"><script type="text/markdown">
+| Deliverable | On main today | Missing |
+| --- | --- | --- |
+| Messages 2 · the Mac's half of the contract | Three of four tasks; receipts for delivered, seen and refused | "Not seen" and "session not open" do not exist on the wire (`central_mail.rs:273-277`); it is a change on central too |
+| Link 3 · the inbox and the hand-over to a session | All six tasks; a Claude session observed on staging last night, one Mac and two | The observation is recorded nowhere; the restart and five-arrivals cases were never run |
+| Link 2 · the outbox on the minute mark | Send, mark and status for direct messages | The sender's one entry a minute; unsent writes shown in reads; the fifteen-minute ending as a cancelled outcome |
+| No row yet · Codex's message through the trait | Nothing; a Codex recipient is answered "not open" | Needs project 1 |
+| First message 1 and 2 · the journey on each pair | The Claude leg on the Cloudflare pair | The rest; the second pair needs project 4 |
+</script></ex-markdown>
+
+<ex-markdown id="p6-kmr" label="Project 6: what is kept, what moves, what is removed"><script type="text/markdown">
+| Kept as it is | Moves or changes | Removed |
+| --- | --- | --- |
+| The inbox, the outbox on the minute mark, the hand-over and its receipts; the placement merged last night (idle begins a turn, running is steered) | The receipt gains "not seen" and "session not open", on central and the Mac. Codex's message goes through the trait. On Claude the steer is added after the next tool call, through the SDK | Nothing more; the "busy" rule went last night |
+</script></ex-markdown>
+
+<h3 id="p7">7 · One interface, the old Mac retired</h3>
+<p><strong>What it achieves:</strong> one interface does everything the old interfaces did, and the old interfaces, the old identities and the Tailscale exposure are gone. <strong>What you check:</strong> every call through the one interface on a fresh install; then a list of what is deleted from main, and the four database files and nothing else on disk.</p>
+<ex-markdown id="p7-rows" label="Project 7"><script type="text/markdown">
+| Deliverable | On main today | Missing |
+| --- | --- | --- |
+| Mac side 3 · one interface | Nothing | Needs the controller's move, project 1 |
+| Mac side 11 · inspect, load and watch through types-only crates | The types (pull request 358) | Nothing serves them |
+| Mac side 4 · the old interfaces and the Tailscale exposure removed | Nothing | After the interface |
+| Mac side 5 · two programs the service manager starts | Nothing | After the move |
+| Link 1 · one machine identity and the session address | The id is minted once in the core database | The Host still loads both old identities at start (`startup_composition.rs:137-138`); no local shorthand for an address |
+| Link 5 · what the Mac stores | Three prefixed tables; the registry database deleted | The four-files inventory on a fresh install was never taken |
+| Mac side 9 · one session address in a types-only crate | Blocked on a refuted assumption | I would withdraw it: the pair already exists on main and Mac side 11 uses it |
+</script></ex-markdown>
+
+<ex-markdown id="p7-kmr" label="Project 7: what is kept, what moves, what is removed"><script type="text/markdown">
+| Kept as it is | Moves or changes | Removed |
+| --- | --- | --- |
+| The core database and its three tables; the machine id minted once; the inspect, load and watch types | Every call is served through one interface. Two programs are started by the service manager | The old client interfaces and the Tailscale exposure. The two old identity files the Host still loads. The Host's dependency on the old runtime crate, which your decision takes apart. Mac side 9, already covered by what is on main |
+</script></ex-markdown>
+
+<h3 id="p8">8 · Approvals, whole</h3>
+<p><strong>What it achieves:</strong> a harness asks, central holds the request, a person or a parent session answers, and the Mac applies the answer once. <strong>What you check:</strong> on each staging pair, one approval asked on a real session and answered from the browser, and one answered by a parent session.</p>
+<ex-markdown id="p8-rows" label="Project 8"><script type="text/markdown">
+| Deliverable | On main today | Missing |
+| --- | --- | --- |
+| Approvals 1 · the shared request types | Built, check passed | Held on two assumptions nobody confirmed; it holds the four rows below |
+| Approvals 2, 4, 6 · the lifecycle, the machine link, destinations and notices | Built, each with its check passed, on central alone | Acceptance, once 1 is released |
+| Approvals 3 · central's store and the one-hour limit | Store, both hosts, due work, erasure (pull requests 376, 403). Plan says 0 of 5 | One record of its joined check |
+| Approvals 5 · a person's signed way to answer | Built | It is the relay way your rule of 24 November ended; replaced by approvals 9 in project 3 |
+| Mac side 12 · the approval core on the Mac | The holder and its ports | Nothing uses them: the Host does not depend on them, and the link announces no handlers. Needs projects 1 and 2 |
+| Approvals 8 · the whole system on each host | Nothing | Everything above, and project 5 |
+</script></ex-markdown>
+
+<ex-markdown id="p8-kmr" label="Project 8: what is kept, what moves, what is removed"><script type="text/markdown">
+| Kept as it is | Moves or changes | Removed |
+| --- | --- | --- |
+| The shared request types; the lifecycle machine; central's store with its one-hour limit and erasure; the machine-link calls; a person answering on the websocket; the holder and its ports on the Mac | The holder is wired into the Mac: it receives central's call over the link (project 2) and answers through the harness (project 1) | The signed way for a person to answer through sign-in (approvals 5) |
+</script></ex-markdown>
+
+<p><strong>Withdrawn:</strong> Mac side 18, the per-session tool address, withdrawn on 24 November; Mac side 17, the start record, by your Decision 3.</p>
+
+<h2 id="changed">What changed and why</h2>
+<ex-markdown id="changed-list" label="What this cut changes against the plan as it stands"><script type="text/markdown">
+- **"The Mac side" stops being a project.** Its 18 deliverables go to five projects by what each achieves. It was a Lead's lane.
+- **"Link and Mac core", "Messages" and part of "The Mac side" stop recording the same code three times.** The link goes to project 2, messages to project 6, storage and identity to project 7.
+- **Two foundations become projects.** The harness contract was one row among 18. Calls both ways on the link was a closed branch and an untouched row.
+- **Six pieces of work get a home for the first time**, marked "No row yet" above. Four are already merged.
+- **My order of this morning changes.** Codex's message is not the next piece; it arrives with Codex behind the trait.
+</script></ex-markdown>
+<ex-card id="recut-call" title="Stage 1 runs four projects side by side" tone="decision" tag="Lead decided">
+<p><strong>Why:</strong> none of the four waits on another, and you have told me tracks run in parallel, never as a chain. <strong>Cost:</strong> four things in flight for you to follow. <strong>Authority:</strong> my call on sequence; say so if you want fewer open at once.</p>
+</ex-card>
+
+<h2 id="verified">What was verified, and what was missed</h2>
+<ex-markdown id="verify-list" label="How each statement on this page was established"><script type="text/markdown">
+- **Read by three readers, with file and line, against main at `97b37e636`:** every row marked as having work. Their reports are in their own worktrees under `tmp/2026-11-25-plan-recut/`.
+- **Opened by me:** the link driver refusing calls; the Host loading both old identities; the three receipt kinds; central's create, bind and end calls and its session ledger; central admitting a send on the Mac only; the Host having no dependency on the approval crates and the link announcing no handlers; the engine having no effect that leaves central except "mail is ready"; the harness crates and the empty controller stub.
+- **Read in part:** the sessions and harness report is long; I read every row's coupling and acceptance answers and one row in full.
+- **Not verified by anyone this morning:** the sign-in repository beyond one deliverable; whether the tests the readers cite pass today, since nothing was run; the receipts of earlier runs, which were read and not repeated.
+- **Not decided here:** how central stores the order of an initiative's projects, and the milestone as an outcome of deliverables. Both are yours, later.
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

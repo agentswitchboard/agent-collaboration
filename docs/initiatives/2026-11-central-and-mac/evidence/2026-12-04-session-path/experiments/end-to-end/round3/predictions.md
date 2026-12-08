@@ -1,0 +1,8 @@
+# Predictions before Round 12
+
+**INFERRED.** Freeze the reference before testing. Round 11 folded same-association phone return was 396 ms median and 621 ms nearest-rank p90. Its handshake was about 368 ms median. The comparison has two declared readings: a matched seed’s recorded return plus its recorded handshake, and a descriptive 764 ms median sum. Recovery is measured from physical return, route replacement availability, or restarted peer readiness to a pane showing current after an exact applied cut.
+
+- **INFERRED — Long cut.** Waiting and no response should appear around one and five seconds while work remains owed. The 30 s Quinn idle setting should expire during a 45 s blackhole. The first usable replacement needs authenticated handshake and scoped replay. Backoff, an already outstanding dial, and retransmission may make the target fail even when labels, exact text and the draft hold.
+- **INFERRED — Port change.** A functioning rebind may keep the association. An explicitly killed old socket will need a replacement. A route cue can start checking quickly, but no cue grants authority; the device must wait for the scoped cut.
+- **INFERRED — Machine restart.** A persisted record should resume by its saved sequence if coverage still exists. A new record can reuse a numeric sequence and must force a reset. A full validated page for the new record is likely slower than one handshake plus the same-connection suffix.
+- **INFERRED — Integrity.** The first stale Enter stays local. The same draft can be sent once after validation, with one machine effect and one visible row. A delayed old-generation reply must never supply authority or replace remote state. The deliberate accepting control should expose stale state or a false current label.

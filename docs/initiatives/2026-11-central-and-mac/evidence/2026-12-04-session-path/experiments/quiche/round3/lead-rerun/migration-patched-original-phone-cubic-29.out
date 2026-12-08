@@ -1,0 +1,193 @@
+path t=1669 sample=before side=Phone local=10001 peer=10000 active=true state=Validated cwnd=12000 rtt_us=307296 sent=10 received=9 pto=0 lost=0 dcids=2 scids=3 retiring=0
+flight t=1669 sample=before peer=10001 largest_ack=Some(4) packet_flight=12000 acked_prefix=Some(0) page_frame_flight=[(5, 0, 1169), (6, 1169, 1168), (7, 2337, 1168), (8, 3505, 1168), (9, 4673, 1168), (10, 5841, 1168), (11, 7009, 1168), (12, 8177, 1168), (13, 9345, 1168), (14, 10513, 1168)]
+path t=1669 sample=before side=Router local=10000 peer=10001 active=true state=Validated cwnd=12000 rtt_us=311150 sent=15 received=7 pto=0 lost=0 dcids=2 scids=3 retiring=0
+change_requested t=1669 prefix=4673 submitted=12000 queued_wire=true
+path t=1669 sample=client_commit side=Phone local=10001 peer=10000 active=false state=Validated cwnd=12000 rtt_us=307296 sent=10 received=9 pto=0 lost=0 dcids=1 scids=3 retiring=0
+path t=1669 sample=client_commit side=Phone local=10101 peer=10000 active=true state=Unknown cwnd=12000 rtt_us=333000 sent=0 received=0 pto=0 lost=0 dcids=1 scids=3 retiring=0
+flight t=1669 sample=client_commit peer=10001 largest_ack=Some(4) packet_flight=12000 acked_prefix=Some(0) page_frame_flight=[(5, 0, 1169), (6, 1169, 1168), (7, 2337, 1168), (8, 3505, 1168), (9, 4673, 1168), (10, 5841, 1168), (11, 7009, 1168), (12, 8177, 1168), (13, 9345, 1168), (14, 10513, 1168)]
+path t=1669 sample=client_commit side=Router local=10000 peer=10001 active=true state=Validated cwnd=12000 rtt_us=311150 sent=15 received=7 pto=0 lost=0 dcids=2 scids=3 retiring=0
+sample t=1669 prefix=4673 submitted=12000 stale_drop_B=0 resent_B=0
+path t=1669 sample=sample side=Phone local=10001 peer=10000 active=false state=Validated cwnd=12000 rtt_us=307296 sent=10 received=9 pto=0 lost=0 dcids=1 scids=3 retiring=0
+path t=1669 sample=sample side=Phone local=10101 peer=10000 active=true state=Unknown cwnd=12000 rtt_us=333000 sent=1 received=0 pto=0 lost=0 dcids=1 scids=3 retiring=0
+flight t=1669 sample=sample peer=10001 largest_ack=Some(4) packet_flight=12000 acked_prefix=Some(0) page_frame_flight=[(5, 0, 1169), (6, 1169, 1168), (7, 2337, 1168), (8, 3505, 1168), (9, 4673, 1168), (10, 5841, 1168), (11, 7009, 1168), (12, 8177, 1168), (13, 9345, 1168), (14, 10513, 1168)]
+path t=1669 sample=sample side=Router local=10000 peer=10001 active=true state=Validated cwnd=12000 rtt_us=311150 sent=15 received=7 pto=0 lost=0 dcids=2 scids=3 retiring=0
+path_event t=1821 side=Router New(127.0.0.1:10000, 127.0.0.1:10101)
+path t=1821 sample=server_selected side=Phone local=10001 peer=10000 active=false state=Validated cwnd=12000 rtt_us=307296 sent=10 received=9 pto=0 lost=0 dcids=1 scids=3 retiring=0
+path t=1821 sample=server_selected side=Phone local=10101 peer=10000 active=true state=Unknown cwnd=12000 rtt_us=333000 sent=1 received=0 pto=0 lost=0 dcids=1 scids=3 retiring=0
+flight t=1821 sample=server_selected peer=10001 largest_ack=Some(8) packet_flight=7200 acked_prefix=Some(4673) page_frame_flight=[(9, 4673, 1168), (10, 5841, 1168), (11, 7009, 1168), (12, 8177, 1168), (13, 9345, 1168), (14, 10513, 1168)]
+flight t=1821 sample=server_selected peer=10101 largest_ack=Some(8) packet_flight=0 acked_prefix=Some(4673) page_frame_flight=[]
+path t=1821 sample=server_selected side=Router local=10000 peer=10001 active=false state=Validated cwnd=16800 rtt_us=312381 sent=15 received=7 pto=0 lost=0 dcids=1 scids=3 retiring=0
+path t=1821 sample=server_selected side=Router local=10000 peer=10101 active=true state=Unknown cwnd=12000 rtt_us=333000 sent=0 received=1 pto=0 lost=0 dcids=1 scids=3 retiring=0
+emission t=1821 stream=3 offset=11681 end=12833 repeat_B=0
+emission t=1821 stream=3 offset=12833 end=14001 repeat_B=0
+emission t=1821 stream=3 offset=14001 end=15169 repeat_B=0
+path_event t=2128 side=Router Validated(127.0.0.1:10000, 127.0.0.1:10101)
+path_event t=2128 side=Router PeerMigrated(127.0.0.1:10000, 127.0.0.1:10101)
+emission t=2128 stream=3 offset=4673 end=5836 repeat_B=1163
+emission t=2128 stream=3 offset=5836 end=7004 repeat_B=1168
+emission t=2128 stream=3 offset=7004 end=8172 repeat_B=1168
+emission t=2128 stream=3 offset=8172 end=9340 repeat_B=1168
+emission t=2128 stream=3 offset=9340 end=10508 repeat_B=1168
+emission t=2128 stream=3 offset=10508 end=11676 repeat_B=1168
+emission t=2128 stream=3 offset=11676 end=11681 repeat_B=5
+emission t=2128 stream=3 offset=15169 end=16337 repeat_B=0
+emission t=2128 stream=3 offset=16337 end=17468 repeat_B=0
+emission t=2133 stream=3 offset=17468 end=18634 repeat_B=0
+emission t=2133 stream=3 offset=18634 end=19800 repeat_B=0
+emission t=2138 stream=3 offset=19800 end=20966 repeat_B=0
+emission t=2138 stream=3 offset=20966 end=22132 repeat_B=0
+emission t=2435 stream=3 offset=22132 end=23298 repeat_B=0
+emission t=2435 stream=3 offset=23298 end=24464 repeat_B=0
+emission t=2440 stream=3 offset=24464 end=25630 repeat_B=0
+emission t=2440 stream=3 offset=25630 end=26796 repeat_B=0
+emission t=2445 stream=3 offset=26796 end=27962 repeat_B=0
+emission t=2445 stream=3 offset=27962 end=29128 repeat_B=0
+emission t=2449 stream=3 offset=29128 end=30294 repeat_B=0
+emission t=2449 stream=3 offset=30294 end=31460 repeat_B=0
+emission t=2454 stream=3 offset=31460 end=32626 repeat_B=0
+emission t=2454 stream=3 offset=32626 end=33792 repeat_B=0
+emission t=2459 stream=3 offset=33792 end=34958 repeat_B=0
+emission t=2459 stream=3 offset=34958 end=36124 repeat_B=0
+emission t=2459 stream=3 offset=36124 end=36127 repeat_B=0
+emission t=2464 stream=3 offset=36127 end=37293 repeat_B=0
+emission t=2464 stream=3 offset=37293 end=38459 repeat_B=0
+emission t=2468 stream=3 offset=38459 end=39625 repeat_B=0
+emission t=2468 stream=3 offset=39625 end=40754 repeat_B=0
+emission t=2473 stream=3 offset=40754 end=41920 repeat_B=0
+emission t=2473 stream=3 offset=41920 end=43086 repeat_B=0
+emission t=2477 stream=3 offset=43086 end=44252 repeat_B=0
+emission t=2477 stream=3 offset=44252 end=45418 repeat_B=0
+emission t=2482 stream=3 offset=45418 end=46584 repeat_B=0
+emission t=2482 stream=3 offset=46584 end=47750 repeat_B=0
+sample t=2669 prefix=26796 submitted=64800 stale_drop_B=7200 resent_B=7008
+path t=2669 sample=sample side=Phone local=10001 peer=10000 active=false state=Validated cwnd=12000 rtt_us=307296 sent=10 received=9 pto=2 lost=3 dcids=1 scids=3 retiring=0
+path t=2669 sample=sample side=Phone local=10101 peer=10000 active=true state=Unknown cwnd=12000 rtt_us=307000 sent=34 received=33 pto=0 lost=0 dcids=1 scids=3 retiring=0
+flight t=2669 sample=sample peer=10001 largest_ack=Some(29) packet_flight=0 acked_prefix=Some(20966) page_frame_flight=[]
+flight t=2669 sample=sample peer=10101 largest_ack=Some(29) packet_flight=27600 acked_prefix=Some(20966) page_frame_flight=[(30, 20966, 1166), (32, 22132, 1166), (33, 23298, 1166), (34, 24464, 1166), (35, 25630, 1166), (36, 26796, 1166), (37, 27962, 1166), (38, 29128, 1166), (39, 30294, 1166), (40, 31460, 1166), (41, 32626, 1166), (42, 33792, 1166), (43, 34958, 1166), (44, 36124, 3), (45, 36127, 1166), (46, 37293, 1166), (47, 38459, 1166), (48, 39625, 1129), (49, 40754, 1166), (50, 41920, 1166), (51, 43086, 1166), (52, 44252, 1166), (53, 45418, 1166), (54, 46584, 1166)]
+path t=2669 sample=sample side=Router local=10000 peer=10001 active=false state=Validated cwnd=11760 rtt_us=312381 sent=15 received=7 pto=1 lost=6 dcids=1 scids=3 retiring=0
+path t=2669 sample=sample side=Router local=10000 peer=10101 active=true state=Validated cwnd=27600 rtt_us=328041 sent=39 received=17 pto=0 lost=0 dcids=1 scids=3 retiring=0
+emission t=2752 stream=3 offset=47750 end=48916 repeat_B=0
+emission t=2752 stream=3 offset=48916 end=50082 repeat_B=0
+emission t=2752 stream=3 offset=50082 end=51248 repeat_B=0
+emission t=2752 stream=3 offset=51248 end=52414 repeat_B=0
+emission t=2752 stream=3 offset=52414 end=53580 repeat_B=0
+emission t=2752 stream=3 offset=53580 end=54746 repeat_B=0
+emission t=2752 stream=3 offset=54746 end=55912 repeat_B=0
+emission t=2752 stream=3 offset=55912 end=57078 repeat_B=0
+emission t=2756 stream=3 offset=57078 end=58244 repeat_B=0
+emission t=2756 stream=3 offset=58244 end=59410 repeat_B=0
+emission t=2766 stream=3 offset=59410 end=60576 repeat_B=0
+emission t=2766 stream=3 offset=60576 end=61742 repeat_B=0
+emission t=2770 stream=3 offset=61742 end=62908 repeat_B=0
+emission t=2770 stream=3 offset=62908 end=64074 repeat_B=0
+emission t=2775 stream=3 offset=26796 end=27602 repeat_B=806
+emission t=2780 stream=3 offset=27602 end=27962 repeat_B=360
+emission t=2780 stream=3 offset=64074 end=64486 repeat_B=0
+emission t=2784 stream=3 offset=64486 end=65285 repeat_B=0
+emission t=2789 stream=3 offset=65285 end=66091 repeat_B=0
+emission t=2794 stream=3 offset=66091 end=66923 repeat_B=0
+emission t=2799 stream=3 offset=66923 end=67729 repeat_B=0
+emission t=2803 stream=3 offset=67729 end=68535 repeat_B=0
+emission t=2808 stream=3 offset=68535 end=69341 repeat_B=0
+emission t=2813 stream=3 offset=69341 end=70121 repeat_B=0
+emission t=2817 stream=3 offset=70121 end=70927 repeat_B=0
+emission t=2822 stream=3 offset=70927 end=71733 repeat_B=0
+emission t=2827 stream=3 offset=71733 end=72539 repeat_B=0
+emission t=2831 stream=3 offset=72539 end=73345 repeat_B=0
+emission t=2836 stream=3 offset=73345 end=74151 repeat_B=0
+emission t=2841 stream=3 offset=74151 end=74957 repeat_B=0
+emission t=3059 stream=3 offset=74957 end=75763 repeat_B=0
+emission t=3064 stream=3 offset=75763 end=76569 repeat_B=0
+emission t=3069 stream=3 offset=76569 end=77375 repeat_B=0
+emission t=3073 stream=3 offset=77375 end=78181 repeat_B=0
+emission t=3078 stream=3 offset=78181 end=78987 repeat_B=0
+emission t=3083 stream=3 offset=78987 end=79793 repeat_B=0
+emission t=3087 stream=3 offset=79793 end=80599 repeat_B=0
+emission t=3092 stream=3 offset=80599 end=81405 repeat_B=0
+emission t=3097 stream=3 offset=81405 end=82211 repeat_B=0
+emission t=3101 stream=3 offset=82211 end=83257 repeat_B=0
+emission t=3106 stream=3 offset=83257 end=84183 repeat_B=0
+emission t=3120 stream=3 offset=84183 end=85349 repeat_B=0
+emission t=3120 stream=3 offset=85349 end=86515 repeat_B=0
+emission t=3120 stream=3 offset=86515 end=87081 repeat_B=0
+emission t=3123 stream=3 offset=87081 end=87887 repeat_B=0
+emission t=3125 stream=3 offset=87887 end=88247 repeat_B=0
+emission t=3127 stream=3 offset=88247 end=88659 repeat_B=0
+emission t=3130 stream=3 offset=88659 end=89465 repeat_B=0
+emission t=3133 stream=3 offset=89465 end=90271 repeat_B=0
+emission t=3137 stream=3 offset=90271 end=91437 repeat_B=0
+emission t=3137 stream=3 offset=91437 end=92269 repeat_B=0
+emission t=3140 stream=3 offset=92269 end=93075 repeat_B=0
+emission t=3143 stream=3 offset=93075 end=93881 repeat_B=0
+emission t=3147 stream=3 offset=93881 end=94687 repeat_B=0
+emission t=3150 stream=3 offset=94687 end=95467 repeat_B=0
+emission t=3153 stream=3 offset=95467 end=96633 repeat_B=0
+emission t=3153 stream=3 offset=96633 end=97439 repeat_B=0
+emission t=3157 stream=3 offset=97439 end=98245 repeat_B=0
+emission t=3160 stream=3 offset=98245 end=99051 repeat_B=0
+emission t=3163 stream=3 offset=99051 end=99857 repeat_B=0
+emission t=3167 stream=3 offset=99857 end=100663 repeat_B=0
+emission t=3170 stream=3 offset=100663 end=101469 repeat_B=0
+emission t=3365 stream=3 offset=101469 end=102275 repeat_B=0
+emission t=3370 stream=3 offset=102275 end=103441 repeat_B=0
+emission t=3370 stream=3 offset=103441 end=104247 repeat_B=0
+emission t=3375 stream=3 offset=104247 end=105053 repeat_B=0
+emission t=3379 stream=3 offset=105053 end=105859 repeat_B=0
+emission t=3384 stream=3 offset=105859 end=106665 repeat_B=0
+emission t=3389 stream=3 offset=106665 end=107471 repeat_B=0
+emission t=3393 stream=3 offset=107471 end=108277 repeat_B=0
+emission t=3398 stream=3 offset=108277 end=109075 repeat_B=0
+emission t=3403 stream=3 offset=109075 end=110241 repeat_B=0
+emission t=3403 stream=3 offset=110241 end=111047 repeat_B=0
+emission t=3408 stream=3 offset=111047 end=112093 repeat_B=0
+emission t=3412 stream=3 offset=112093 end=113019 repeat_B=0
+emission t=3427 stream=3 offset=113019 end=114185 repeat_B=0
+emission t=3432 stream=3 offset=114185 end=115351 repeat_B=0
+emission t=3434 stream=3 offset=115351 end=115917 repeat_B=0
+emission t=3438 stream=3 offset=115917 end=116723 repeat_B=0
+emission t=3439 stream=3 offset=116723 end=117083 repeat_B=0
+emission t=3441 stream=3 offset=117083 end=117495 repeat_B=0
+emission t=3444 stream=3 offset=117495 end=118301 repeat_B=0
+emission t=3448 stream=3 offset=118301 end=119467 repeat_B=0
+emission t=3448 stream=3 offset=119467 end=120273 repeat_B=0
+emission t=3452 stream=3 offset=120273 end=121439 repeat_B=0
+emission t=3456 stream=3 offset=121439 end=122271 repeat_B=0
+emission t=3459 stream=3 offset=122271 end=123077 repeat_B=0
+emission t=3462 stream=3 offset=123077 end=123883 repeat_B=0
+emission t=3466 stream=3 offset=123883 end=124689 repeat_B=0
+emission t=3469 stream=3 offset=124689 end=125469 repeat_B=0
+emission t=3474 stream=3 offset=125469 end=126635 repeat_B=0
+emission t=3477 stream=3 offset=126635 end=127441 repeat_B=0
+emission t=3480 stream=3 offset=127441 end=128247 repeat_B=0
+emission t=3483 stream=3 offset=128247 end=129053 repeat_B=0
+emission t=3487 stream=3 offset=129053 end=129859 repeat_B=0
+emission t=3490 stream=3 offset=129859 end=130665 repeat_B=0
+emission t=3493 stream=3 offset=130665 end=131471 repeat_B=0
+sample t=3669 prefix=118301 submitted=137000 stale_drop_B=7200 resent_B=8174
+path t=3669 sample=sample side=Phone local=10001 peer=10000 active=false state=Validated cwnd=12000 rtt_us=307296 sent=10 received=9 pto=2 lost=3 dcids=1 scids=3 retiring=0
+path t=3669 sample=sample side=Phone local=10101 peer=10000 active=true state=Unknown cwnd=8400 rtt_us=311140 sent=127 received=126 pto=0 lost=5 dcids=1 scids=3 retiring=0
+flight t=3669 sample=sample peer=10001 largest_ack=Some(116) packet_flight=0 acked_prefix=Some(101469) page_frame_flight=[]
+flight t=3669 sample=sample peer=10101 largest_ack=Some(116) packet_flight=31200 acked_prefix=Some(101469) page_frame_flight=[(117, 101469, 806), (118, 102275, 1166), (119, 103441, 806), (120, 104247, 806), (121, 105053, 806), (122, 105859, 806), (123, 106665, 806), (124, 107471, 806), (125, 108277, 798), (126, 109075, 1166), (128, 110241, 806), (129, 111047, 1046), (130, 112093, 926), (131, 113019, 1166), (132, 114185, 1166), (133, 115351, 566), (134, 115917, 806), (135, 116723, 360), (136, 117083, 412), (137, 117495, 806), (138, 118301, 1166), (139, 119467, 806), (140, 120273, 1166), (141, 121439, 832), (142, 122271, 806), (143, 123077, 806), (144, 123883, 806), (145, 124689, 780), (146, 125469, 1166), (147, 126635, 806), (148, 127441, 806), (149, 128247, 806), (150, 129053, 806), (151, 129859, 806), (152, 130665, 806)]
+path t=3669 sample=sample side=Router local=10000 peer=10001 active=false state=Validated cwnd=11760 rtt_us=312381 sent=15 received=7 pto=1 lost=6 dcids=1 scids=3 retiring=0
+path t=3669 sample=sample side=Router local=10000 peer=10101 active=true state=Validated cwnd=31200 rtt_us=320389 sent=136 received=96 pto=0 lost=1 dcids=1 scids=3 retiring=0
+emission t=3671 stream=3 offset=131471 end=132267 repeat_B=0
+emission t=3677 stream=3 offset=132267 end=133433 repeat_B=0
+emission t=3677 stream=3 offset=133433 end=134599 repeat_B=0
+emission t=3680 stream=3 offset=134599 end=135405 repeat_B=0
+emission t=3684 stream=3 offset=135405 end=136211 repeat_B=0
+emission t=3687 stream=3 offset=136211 end=137000 repeat_B=0
+emission t=3786 stream=3 offset=118301 end=119467 repeat_B=1166
+emission t=3786 stream=3 offset=119467 end=120633 repeat_B=1166
+emission t=3786 stream=3 offset=120633 end=121799 repeat_B=1166
+emission t=3786 stream=3 offset=121799 end=122965 repeat_B=1166
+emission t=3786 stream=3 offset=122965 end=123883 repeat_B=918
+emission t=3789 stream=3 offset=123883 end=124689 repeat_B=806
+emission t=3792 stream=3 offset=124689 end=125469 repeat_B=780
+emission t=3841 stream=3 offset=129859 end=130665 repeat_B=806
+path t=3995 sample=finished side=Phone local=10001 peer=10000 active=false state=Validated cwnd=12000 rtt_us=307296 sent=10 received=9 pto=2 lost=3 dcids=1 scids=3 retiring=0
+path t=3995 sample=finished side=Phone local=10101 peer=10000 active=true state=Unknown cwnd=5880 rtt_us=310810 sent=141 received=141 pto=0 lost=6 dcids=1 scids=3 retiring=0
+flight t=3995 sample=finished peer=10001 largest_ack=Some(157) packet_flight=0 acked_prefix=Some(118301) page_frame_flight=[]
+flight t=3995 sample=finished peer=10101 largest_ack=Some(157) packet_flight=9069 acked_prefix=Some(118301) page_frame_flight=[(158, 136211, 789), (159, 118301, 1166), (160, 119467, 1166), (161, 120633, 1166), (162, 121799, 1166), (163, 122965, 918), (164, 123883, 806), (165, 124689, 780), (167, 129859, 806)]
+path t=3995 sample=finished side=Router local=10000 peer=10001 active=false state=Validated cwnd=11760 rtt_us=312381 sent=15 received=7 pto=1 lost=6 dcids=1 scids=3 retiring=0
+path t=3995 sample=finished side=Router local=10000 peer=10101 active=true state=Validated cwnd=22680 rtt_us=310263 sent=151 received=126 pto=1 lost=10 dcids=1 scids=3 retiring=0
+result arm=QuicheImmediate link=phone cc=cubic seed=29 move_ip=false request=1669 commit_ms=Some(0) server_switch_ms=Some(152) first_progress_ms=Some(614) first_after_commit_ms=Some(614) first_on_new_ms=Some(614) complete_ms=Some(2326) resent_since_request_B=16148 resent_since_commit_B=16148 stale_address_drop_B=7200 initial_prefix_B=4673 at_commit_prefix_B=4673 final_prefix_B=137000 fin=true original_fin=true range_first_ms=None range_offset=None range_payload_B=0

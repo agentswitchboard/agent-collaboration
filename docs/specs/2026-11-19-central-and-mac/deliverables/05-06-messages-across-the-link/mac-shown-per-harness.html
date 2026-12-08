@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>What "shown to the session" can honestly mean, per harness</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1 id="shown-per-harness">What "shown to the session" can honestly mean, per harness</h1>
+    <p><strong>From:</strong> the Mac Lead, 20 Nov. <strong>For:</strong> the messages seam (the Central Lead writes it). <strong>Status:</strong> a design input. The evidence is from the code. On 20 November you decided what counts as seen: the Router's completed write. This page now says what that needs from the Mac. Two questions stay open, and they are listed at the end.</p>
+    <p><strong>Source.</strong> Everything below is read from commit <code>9c6fb389c</code> (branch <code>feat/sessions</code>, PR 291 after its switch-over). A Sol helper walked the four paths and gave file and line for each event: <code>/Users/shravansunder/code/projects/codex-router.feat-acp-cli-actions/tmp/2026-11-20-seam-inputs/evidence-shown-per-harness.md</code>. I opened the deciding lines myself; they're marked ✔ below. One thing was observed on a running harness: the first capture under <a href="#mac-gaps">gap 6</a>. Everything else is from the code.</p>
+
+    <h2 id="words">Words used here</h2>
+    <ul>
+      <li><strong>Harness:</strong> the agent program a session runs in. Four paths reach one:
+        <ul>
+          <li>Claude through ACP;</li>
+          <li>Cursor through ACP;</li>
+          <li>Codex through its app-server;</li>
+          <li>the Claude peer channel, which writes into a Claude Code terminal that's already open.</li>
+        </ul>
+      </li>
+      <li><strong>ACP:</strong> the Agent Client Protocol: JSON messages over the harness process's standard input and output.</li>
+      <li><strong>Turn:</strong> one cycle of a harness working on input.</li>
+      <li><strong>Hand-over:</strong> the Router giving a message's text to a harness.</li>
+    </ul>
+
+    <h2 id="mac-facts">The facts a Mac can establish, weakest to strongest</h2>
+    <p>A message that arrives on a Mac passes up to five points. Each one is a separate fact with its own evidence. None of them proves the model read the text.</p>
+    <ex-markdown id="mac-facts-table" label="Facts a Mac can establish"><script type="text/markdown">
+| Fact | What it means | Who can see it |
+| --- | --- | --- |
+| 1. **Saved** | The message is stored in this Mac's inbox | The Router alone |
+| 2. **Placed** | The session's owner took it: either into its waiting line, or cleared to send | The Router alone |
+| 3. **Written** | The bytes left the Router towards the harness | The Router alone |
+| 4. **Accepted** | The harness answered that it took the input | The harness says so, in a reply |
+| 5. **In a turn** | The harness shows the text, or activity caused by it, inside a turn; later, that turn ends | The harness says so, in a notification or the final reply |
+</script></ex-markdown>
+    <p><strong>Decided, 20 November 2026:</strong> seen means fact 3. You selected "C. The Router's completed write is enough", with the comment: "for now simle is better until we nee dotherwise /. we can make this easy to chagne to the hanress receiving the steer". The record is on <a href="decisions.html">this set's decisions page</a>.</p>
+    <p>What follows for the Mac:</p>
+    <ul>
+      <li>The Mac reports "seen" when its write of this message to the session's harness completed inside the 15 minutes.</li>
+      <li>A write whose completion or time isn't known is reported as "seen not confirmed". It is never rounded up.</li>
+      <li>The receipt names the kind of evidence it carries, as one of a closed list of kinds. Today the list has one entry that counts: completed write. A later move to "the harness accepted it" (fact 4) adds a kind and changes what the Mac gathers. The receipt's shape stays. The closed list is the two Leads' proposal for keeping the change easy; it isn't your ruling.</li>
+      <li>I recommended fact 4 or 5 before you decided. That recommendation is withdrawn.</li>
+    </ul>
+
+    <h2 id="harness-evidence">What each harness gives us</h2>
+    <ex-markdown id="harness-evidence-table" label="Evidence by harness"><script type="text/markdown">
+| Harness | Written (fact 3) | Accepted (fact 4) | In a turn (fact 5) | Could the Mac say "shown", had shown meant the harness's word? |
+| --- | --- | --- | --- | --- |
+| **Codex app-server** | The request is sent on the WebSocket | **Yes, and it's identified.** The reply to `turn/start` names a turn id; the reply to `turn/steer` must name the expected turn id; the reply to `thread/queue/add` names a queue submission id ✔ | Notifications exist (`item/started`, `turn/completed`), but the delivery route doesn't match them to a message today | **Yes** for start and steer. **Not yet** for a message put in Codex's own queue: it's accepted into the queue, and nothing watches it enter a turn |
+| **Claude through ACP** | The frame is put on the writer's queue. The writer later reports a flush, but the flush record doesn't say which message it was | **Only for a steer.** The steering reply says `injected`, `startedNewTurn` or `promptRequired` ✔. A plain prompt gets no reply until its whole turn ends | A `session/update` may echo the user's text (`user_message_chunk`), but the harness isn't required to send it and nothing ties it to this message. The prompt's final reply carries only a stop reason | **Yes** for a steer that answers `injected`. **Only at the end of the turn** for a prompt, unless we add a new piece of evidence (see choice B) |
+| **Cursor through ACP** | Same as Claude through ACP | Same: only for a steer, and only if Cursor advertises steering on that connection | Same | Same as Claude through ACP. Whether Cursor echoes or steers at all isn't determined from the code |
+| **Claude peer channel** | The socket accepted every byte of the `auth` line and the `user` line ✔ | **Never.** The Router doesn't read anything back on that connection | **Never** | **No.** The strongest honest fact is "written to the terminal" |
+</script></ex-markdown>
+
+    <p>The last column is kept as evidence for a later change. Under the decision, the column that matters is "Written".</p>
+
+    <h3 id="write-proof">Can the Mac prove the completed write for one message today?</h3>
+    <ex-markdown id="write-proof-table" label="Proof of the completed write, by harness"><script type="text/markdown">
+| Harness | Proof for this one message today | What's missing |
+| --- | --- | --- |
+| **Claude peer channel** | **Yes.** The socket accepted every byte of the `auth` line and the `user` line ✔ | Nothing for the write itself. Whether a terminal session is a destination at all is still open |
+| **Claude and Cursor through ACP** | **No.** The frame goes onto the writer's queue, and the caller is told `Started` then. The writer reports a flush later, and the flush record doesn't say which message it was | A flush record that names the message, and its time on the injected clock. This is new Mac work |
+| **Codex app-server** | **Not as its own fact.** The request is sent on the WebSocket, and the route records the reply (fact 4), which is stronger and later | A record of the send's completion and time, apart from the reply. I haven't read whether the send's completion is observable there; that's read when the inbox is designed |
+</script></ex-markdown>
+
+    <h3 id="caller-answers">What the Router tells the caller today, and what that really is</h3>
+    <ex-markdown id="caller-answers-table" label="Current answers by harness"><script type="text/markdown">
+| Harness | Today's answer | The fact behind it | File and line |
+| --- | --- | --- | --- |
+| Codex | `StartedOrSteered`, `Steered`, `Queued` | Fact 4: the harness replied with a turn id or a submission id | `collaboration-runtime/src/codex_app_server_delivery_result.rs:34–110` ✔ |
+| ACP, prompt | `Started` | Fact 2 going on 3: the frame was **taken onto the writer's queue**, before it's flushed to the pipe | `provider-session-machines/src/session_owner/owner_reducer/dispatch_effects.rs:375` (`PromptTaken`) and `codex-router-host/src/session_owner_calls.rs:229` ✔ |
+| ACP, steer | `Steered` | Fact 4: the harness answered `injected` | `acp-client-runtime/src/owner_wire.rs:820–850`; `session_owner_calls.rs:294–298` ✔ |
+| ACP, queue | `Queued` | Fact 2: the message is in the Router's own waiting line, in memory | `provider-session-machines/src/session_owner/owner_reducer/delivery_evidence_effects.rs:38–126` |
+| Claude peer | `PeerMessageWritten` | Fact 3: the socket write completed | `claude-code-peer-messaging/src/claude_code_peer_socket.rs:49–127` ✔; `codex-router-host/src/claude_code_peer_delivery_route.rs:201–256` |
+</script></ex-markdown>
+    <p>So one word, <code>Queued</code>, means two different things: in ACP it's the Router's memory, and in Codex it's the harness's own queue. <code>Started</code> on ACP is weaker than <code>StartedOrSteered</code> on Codex. The seam shouldn't carry these words as they are.</p>
+
+    <h3 id="event-identity">What identifies each event</h3>
+    <ex-markdown id="event-identity-table" label="Event identity by harness"><script type="text/markdown">
+| Harness | What goes out with the message | What comes back |
+| --- | --- | --- |
+| Codex | The thread id and a `clientUserMessageId`, which is the message's own id | A turn id or a submission id, tied to the request by its JSON-RPC id |
+| ACP | The harness's session id and the text. **No** Router message id, operation id or turn id is sent | A reply tied to the request by JSON-RPC id only. The Router knows which message it was because it remembers which request it sent |
+| Claude peer | The text only, which may contain the Router's link to the message | Nothing |
+</script></ex-markdown>
+    <p>The Router's own side always knows the session, the message id and the operation. What marks one loaded lifetime of a session differs by route. ACP has a run for each session, which changes on reload. Codex has one number for its whole backend and nothing for a single thread. The terminal route identifies only the process and its socket, and has no run or lifetime number at all. On ACP the turn id is the Router's, not the harness's.</p>
+
+    <h2 id="uncertain-hand-overs">Uncertain hand-overs: what can be said honestly</h2>
+    <p>One rule covers all four: <strong>once bytes may have left, a missing answer is "unknown", and the Router never sends the message again by itself.</strong> What differs is how much was established first.</p>
+    <ex-markdown id="hand-over-table" label="Uncertain hand-overs"><script type="text/markdown">
+| Case | Codex | ACP (Claude, Cursor) | Claude peer |
+| --- | --- | --- | --- |
+| The write fails before any byte leaves | Not sent | Not sent (the cleared send is withdrawn) | Not sent ("peer not running") |
+| The write fails part-way | Unknown | Unknown. Note: the caller may already have been told `Started` | Unknown |
+| Written, and no answer comes | Unknown after 30 s | **A prompt has no deadline**: `Started` stands until the turn ends, the session is cancelled or closed, or the connection drops. A steer times out to unknown | This is the normal case. The answer stays "written" |
+| The connection drops after the write | Unknown | Unknown for the message in flight. Messages still in the waiting line are marked not sent | Not noticed. Nothing reads the socket |
+| The session closes with a message still queued | Codex's queue: its fate is **not observed** | The Router's line: marked not sent, and that can be read later | There is no queue |
+| A reply arrives for a turn that was replaced | A steer reply for the wrong turn is unknown | It's matched to the request that was sent, so it settles the old message and doesn't touch the new turn | No replies |
+| The Router restarts before an answer | Unknown. Only a queued message can be found again, by reading Codex's queue | Unknown if it was cleared to send. Not sent if it was only in the waiting line | "Written" if that was recorded. Otherwise unknown |
+</script></ex-markdown>
+
+    <h2 id="mac-gaps">Gaps this exposes on the Mac side</h2>
+    <p>These are mine to design before the inbox is built.</p>
+    <ol>
+      <li><strong>ACP says <code>Started</code> before the bytes are flushed.</strong> A flush record exists but doesn't name the message. <strong>The decision makes this the gap that must close:</strong> "seen" on Claude and Cursor needs a flush record that names the message and its time.</li>
+      <li><strong>Nothing ties a harness's echo of the text to the message.</strong> ACP sends no message id. Codex is sent one, and its item notifications aren't matched on this route.</li>
+      <li><strong>Nothing upgrades a receipt after the hand-over.</strong> Codex notifications and ACP updates reach the session's event stream, but no receipt changes from "accepted" to "in a turn" or "turn ended".</li>
+      <li><strong>A message accepted into Codex's own queue is never followed</strong> into a turn, or to its fate when the thread closes.</li>
+      <li><strong>After a Router restart, start and steer can't be reconstructed</strong> from what the harness later shows.</li>
+      <li><strong>Three points couldn't be settled from the code</strong>, and need a capture from a running harness:
+        <ul>
+          <li>does Claude's ACP echo an injected prompt in a way that can be matched, and does it offer steering?</li>
+          <li>the same two questions for Cursor;</li>
+          <li>what does Codex do with a queued message when its thread closes?</li>
+        </ul>
+        <p><strong>First capture, 20 November,</strong> from the live run of pull request 291 at <code>cfb421047</code> on the debug Router (Claude on Haiku 5.5, through <code>claude-agent-acp</code> 0.81.0). The Verifier's report is <code>tmp/d1/verifier-live/observation.md</code> in the <code>feat/sessions</code> worktree, and I read it in full:</p>
+        <ul>
+          <li>Claude sent no echo of the user's text that could be matched, across five prompts.</li>
+          <li>Claude advertises steering in its reply to <code>initialize</code>, and not when a session is created. No steer was sent in that run, so what a steer answers is still not captured.</li>
+        </ul>
+        <p>Cursor hasn't been captured: no debug identity is signed in for it. Codex waits for its debug quota.</p>
+      </li>
+    </ol>
+
+    <h2 id="seam-choices">What's decided and what's still open</h2>
+    <p><strong>Decided:</strong> a message counts as seen when the Router's write of it completed (above). The three choices this page used to ask are replaced by that decision.</p>
+    <p><strong>Still open, and not yet brought to you:</strong></p>
+    <ul>
+      <li><strong>Is a Claude terminal session a destination at all?</strong> Its write can be proved. Nothing else about it can.</li>
+      <li><strong>Where a message waits.</strong> The two Leads propose the Router's own waiting line, and never a harness's own queue. If that holds, a message is never put in Codex's queue, and gap 4 doesn't arise for messages.</li>
+    </ul>
+    <p>Both belong to the messages seam. The Central Lead brings them to you once, with the seam.</p>
+
+    <h2 id="scope">What this isn't</h2>
+    <p>It doesn't define the receipt's wire shape, its deadline, or what central stores. Those are the seam's. It also doesn't cover session state (ready, busy, not loaded); that's the second input, which waits on its own evidence file.</p>
+  </ex-document>
+</body>
+</html>

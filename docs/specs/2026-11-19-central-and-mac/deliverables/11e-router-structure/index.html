@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>11e · Router side structure</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>11e · Router side structure</h1>
+<p><strong>In one sentence:</strong> the design set for how the Router side on a Mac is divided into programs, services and crates, written from your answers of 21 November.</p>
+
+<section id="state">
+<h2>The four documents</h2>
+<ex-mermaid id="state-pic" label="Read them in this order" data-width="canvas"><script type="text/plain">
+flowchart LR
+  req["Requirements<br/>24 needs: what you asked for and why"]
+  spec["Specification<br/>32 rules that can be seen to hold or fail"]
+  prog["Program design<br/>programs, services, crates, seams"]
+  ver["Verification design<br/>seven observations that prove the needs"]
+  req --> spec --> prog --> ver
+</script></ex-mermaid>
+<ex-markdown id="docs" label="Documents and their state"><script type="text/markdown">
+| Document | State |
+| --- | --- |
+| [Requirements](requirements.html) | Written; revised after an independent review that found it said more than its sources in places |
+| [Specification](specification.html) | Written |
+| [Program design](program-design.html) | Written. Its Codex chapter is the Phase 1 Lead's proposal, which it links |
+| [Verification design](verification.html) | Written. A plan; nothing in it has been observed |
+</script></ex-markdown>
+<p>Working pages this set was written from: <a href="../11-mac-lane/router-side-plan.html">the plan</a>, <a href="../11-mac-lane/router-side-open-questions.html">your answers to the eight questions</a>, <a href="../11-mac-lane/old-client-doors.html">the old client doors</a>, <a href="../11-mac-lane/router-side-decisions.html">the structural choices</a>.</p>
+</section>
+
+<section id="for-you">
+<h2>What needs you</h2>
+<ex-markdown id="for-you-table" label="Six things, most important first"><script type="text/markdown">
+| What | Why it is yours | Where |
+| --- | --- | --- |
+| The earlier promises that today's decisions replace; above all, no terminal client for a Router-managed Codex session until Phase 2 | It takes away something you approved on 14 November | [Requirements, HOLD](requirements.html#hold) |
+| How the Router treats what a paired Codex client does | My reading, not your words | [Requirements, A5](requirements.html#A5) |
+| Whether a Mac must have the programs up before anyone logs in | Not said either way | [Requirements, A22](requirements.html#A22) |
+| A logout or restart of this Mac, once, to see the programs come back | Only you can say when | [Verification, D42](verification.html#D42) |
+| One action from your paired Codex client, once | It is your phone or web session | [Verification, D42](verification.html#D42) |
+</script></ex-markdown>
+</section>
+
+<section id="items">
+<h2>Every assumption and decision the set relies on</h2>
+<p>Mine and unknown first, most important first, because those are the ones you have not said. Then yours.</p>
+<ex-markdown id="items-mine" label="Mine, or not known"><script type="text/markdown">
+| Id | Kind | Authority | What it is | Home |
+| --- | --- | --- | --- | --- |
+| D44 | decision | author | The list of earlier promises replaced and kept | [Requirements](requirements.html#D44) |
+| A5 | assumption | author | What a paired Codex client's actions count as | [Requirements](requirements.html#A5) |
+| A22 | assumption | unknown | Start-up on a Mac means your login; before login is not promised | [Requirements](requirements.html#A22) |
+| A7 | assumption | author | "Same as the CLI" removes no existing check | [Requirements](requirements.html#A7) |
+| A23 | assumption | author | One saver of records as the target; no rule across sessions | [Requirements](requirements.html#A23) |
+| A25 | assumption | author | Managed Codex keeps refusing permission requests in this work | [Requirements](requirements.html#A25) |
+| A24 | assumption | author | The queue answer is about Codex only | [Requirements](requirements.html#A24) |
+| A4 | assumption | unknown | That central is the only thing exposed on a tailnet | [Requirements](requirements.html#A4) |
+| D42 | decision | unknown | When the two checks that need you happen | [Verification](verification.html#D42) |
+| A15 | assumption | author | No new table, column or database | [Program design](program-design.html#A15) |
+| A16 | assumption | author | The provider interface follows the Phase 1 Lead's proposal, not checked line by line | [Program design](program-design.html#A16) |
+| A14 | decision | author | Six code units in the session program, and their names | [Program design](program-design.html#A14) |
+| A17 | assumption | author | Nothing detects a program that is alive but stuck | [Program design](program-design.html#A17) |
+| A18 | assumption | author | Handling for a second Codex client sits in one removable place | [Program design](program-design.html#A18) |
+| A21 | assumption | author | Three stand-ins in the checks, none counted as proof | [Verification](verification.html#A21) |
+| A20 | assumption | author | Reused journeys not yet confirmed against their source | [Verification](verification.html#A20) |
+| A11 | assumption | author | The ten things the rules are about, and two readings in them | [Specification](specification.html#A11) |
+| A12 | assumption | author | "The agreed words" are those in AGENTS.md | [Specification](specification.html#A12) |
+| A13 | assumption | author | R19 carried over; the list of four machines | [Specification](specification.html#A13) |
+| A19 | assumption | author | The order of the moves | [Program design](program-design.html#A19) |
+| A2 | assumption | author | "Don't hardcode start-up" read as: another starter needs no change to the programs | [Requirements](requirements.html#A2) |
+| A8 | assumption | author | Which needs are required | [Requirements](requirements.html#A8) |
+| A6 | assumption | author | "switchboard" for other new crates is a proposal | [Requirements](requirements.html#A6) |
+| A1 | assumption | author | The six group names | [Requirements](requirements.html#A1) |
+</script></ex-markdown>
+<ex-markdown id="items-yours" label="Yours: your words, an option you selected, or an existing rule or page"><script type="text/markdown">
+| Id | Kind | Authority | What it settles | Home |
+| --- | --- | --- | --- | --- |
+| D1 | decision | owner-words | Runs at start-up after install | [Requirements](requirements.html#D1) |
+| D39 | decision | owner-words | The way of installing is open | [Requirements](requirements.html#D39) |
+| D40 | decision | owner-words | SSH install is a later helper | [Requirements](requirements.html#D40) |
+| D2 | decision | owner-accepted | The system's service manager starts our programs | [Requirements](requirements.html#D2) |
+| D3 | decision | owner-words | launchd for now; the Host is a command-line tool | [Requirements](requirements.html#D3) |
+| D4 | decision | owner-words | Mac now, Linux later, nothing hardcoded | [Requirements](requirements.html#D4) |
+| D5 | decision | owner-words | The Host launches no subprocess | [Requirements](requirements.html#D5) |
+| D6 | decision | owner-words | The Host holds no logic | [Requirements](requirements.html#D6) |
+| D7 | decision | contract | Nothing replaces production unasked | [Requirements](requirements.html#D7) |
+| D48 | decision | owner-accepted | A crash comes back on the same version; a deliberate stop stays stopped; switching versions is explicit | [Requirements](requirements.html#D48) |
+| D8 | decision | owner-words | The daemon might use the CLI's door | [Requirements](requirements.html#D8) |
+| D9 | decision | owner-words | The daemon is out of scope | [Requirements](requirements.html#D9) |
+| D46 | decision | contract | One MCP door with three groups of tools | [Requirements](requirements.html#D46) |
+| D10 | decision | owner-accepted | The daemon stands where the CLI stands | [Requirements](requirements.html#D10) |
+| D11 | decision | owner-words | The app-server-to-ACP shim is not used for clients | [Requirements](requirements.html#D11) |
+| D12 | decision | owner-accepted | `agent-collaboration acp` is retired | [Requirements](requirements.html#D12) |
+| D13 | decision | owner-accepted | `agent-collaboration native` is retired | [Requirements](requirements.html#D13) |
+| D14 | decision | owner-words | The native pass-through is not needed | [Requirements](requirements.html#D14) |
+| D45 | decision | contract | What the pass-through's retirement covers | [Requirements](requirements.html#D45) |
+| D15 | decision | owner-words | No Tailscale exposure on the Router side | [Requirements](requirements.html#D15) |
+| D16 | decision | owner-words | Always in a state | [Requirements](requirements.html#D16) |
+| D38 | decision | contract | One logical owner per session | [Requirements](requirements.html#D38) |
+| D17 | decision | owner-words | The Router defines close | [Requirements](requirements.html#D17) |
+| D18 | decision | owner-accepted | Queue on a Codex with no queue is refused | [Requirements](requirements.html#D18) |
+| D19 | decision | owner-words | A Router queue is a later option | [Requirements](requirements.html#D19) |
+| D20 | decision | owner-words | State machines with generated tests | [Requirements](requirements.html#D20) |
+| D37 | decision | owner-words | A machine lives with its logic | [Requirements](requirements.html#D37) |
+| D21 | decision | contract | Approvals are central's | [Requirements](requirements.html#D21) |
+| D22 | decision | owner-words | One harness service, decoupled | [Requirements](requirements.html#D22) |
+| D23 | decision | owner-accepted | The deciding crate owns the interface | [Requirements](requirements.html#D23) |
+| D24 | decision | owner-words | Generated Codex formats; no Codex crates imported | [Requirements](requirements.html#D24) |
+| D25 | decision | owner-words | Claude through its SDK | [Requirements](requirements.html#D25) |
+| D47 | decision | owner-words | Cursor and Antigravity over ACP | [Requirements](requirements.html#D47) |
+| D26 | decision | owner-accepted | New harnesses after the structure | [Requirements](requirements.html#D26) |
+| D27 | decision | owner-words | Codex Remote Control stays on for now | [Requirements](requirements.html#D27) |
+| D28 | decision | owner-words | Seams must be clear | [Requirements](requirements.html#D28) |
+| D29 | decision | owner-words | Process, services, crates | [Requirements](requirements.html#D29) |
+| D30, D41 | decision | owner-words | The picture is right | [Requirements](requirements.html#D30), [Program design](program-design.html#D41) |
+| D31 | decision | owner-accepted | One session program | [Requirements](requirements.html#D31) |
+| D32 | decision | owner-words | Separate crates, clear boundaries | [Requirements](requirements.html#D32) |
+| D33 | decision | owner-words | `collaboration-runtime` is not a good crate | [Requirements](requirements.html#D33) |
+| D34 | decision | owner-words | The two crate names | [Requirements](requirements.html#D34) |
+| D35 | decision | owner-words | "Harness provider proxy" | [Requirements](requirements.html#D35) |
+| D36 | decision | owner-accepted | Installed names in a later release | [Requirements](requirements.html#D36) |
+| D43 | decision | contract | The two earlier sets are the baseline | [Requirements](requirements.html#D43) |
+</script></ex-markdown>
+<p>Six of the "owner-words" items (D6, D16, D20, D25, D37, D47) quote you as recorded in my notes from the morning of 21 November, because those messages are no longer in front of me. Each says so where it is written.</p>
+</section>
+</ex-document>
+</body>
+</html>

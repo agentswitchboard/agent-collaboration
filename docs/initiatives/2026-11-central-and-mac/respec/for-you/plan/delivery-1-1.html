@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1.1 · Central accepts a person on a websocket</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a> · <a href="milestone-1.html">Milestone 1 · The typed relay and its TypeScript are gone</a></p>
+<h1>1.1 · Central accepts a person on a websocket</h1>
+<ex-callout title="What it is" tone="tldr">
+<p>Central admits a signed-in person on the same link a Mac uses and answers calls on it. It checks the person is still allowed before every call and closes the connection after five minutes at most.</p>
+</ex-callout>
+<p><strong>Stands:</strong> on main.</p>
+<p><strong>Needs first:</strong> nothing. <strong>Needed by:</strong> <a href="delivery-1-4.html">1.4 A command-line client for a person</a>.</p>
+<h2 id="steps">What will be done</h2>
+<ex-markdown id="steps-table" label="Every step and where it stands"><script type="text/markdown">
+| Step | State |
+| --- | --- |
+| Admit a person with a short token minted by sign-in | on main (415) |
+| One call: list the organization's workspaces | on main |
+| Deployed to staging | yes, in this morning's deploy; switched off until the setting is set |
+</script></ex-markdown>
+<h2 id="decisions">Decisions in this delivery</h2>
+<p>No decision of yours is inside this delivery.</p>
+<h2 id="design">Design</h2>
+<p><a href="../delivery-5-a-person-connects.html">Delivery 5 page</a></p>
+</ex-document>
+</body>
+</html>

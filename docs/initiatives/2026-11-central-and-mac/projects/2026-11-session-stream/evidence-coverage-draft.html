@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Draft: do we have data for everything we need to finish?</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<!--
+Source key (paths from the worktree root):
+GC   = tmp/2026-12-06-coverage/COVERAGE-GEMINI.md          (Gemini's coverage table; row numbers below are its rows)
+P47  = tmp/2026-12-05-partner/sol/round47/FINDINGS.md       (the partner's lists, and its corrections to Gemini's table)
+R20F = tmp/2026-12-04-experiments/sol-holdback/round20/FINDINGS.md (round 20: 72 of 72 runs, finished)
+R20C = tmp/2026-12-04-experiments/sol-holdback/round20/LEAD-CHECK.md (the Lead's check of round 20, with the partner's round 50 corrections accepted)
+P49  = tmp/2026-12-05-partner/sol/round49/FINDINGS.md       (the partner's recheck of this page)
+P50  = tmp/2026-12-05-partner/sol/round50/FINDINGS.md       (the partner's attack on the round 20 check; wins where it differs)
+Counting rule used on this page: "good" = Gemini marks the row good, yes or mostly, and the partner does not correct it; "none" = no run evidence of any kind, only design or source reading (Gemini marks it none, or its evidence column says source or design only and its judgement is not good); "partial" = everything else: some evidence exists but Gemini marks it partly or no, or the partner's correction takes it out of good. Rows 33 and 34 are good in Gemini's table and partial here on the partner's correction (P47:131). Row 37 moved from none to partial on round 20's credit probe (P49 section 1; R20F:229). A row needed by several milestones counts at the earliest; row 43 (map choices, needed before the map changes) counts with M3 stage 1.
+-->
+<p><a href="m3-and-follow-ups-draft.html">Draft: M3, and the projects and milestones that follow</a> · <a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html">Draft: how we use tokio-quiche</a> · <a href="review-2026-12-06.html">For your review, 6 December</a></p>
+<h1>Draft: do we have data for everything we need to finish?</h1>
+<ex-callout id="superseded-2026-12-06" title="Superseded on 6 December" tone="risk">
+<p>This draft is from before 6 December. It describes things you have since ruled out or that were redesigned (an application credit ledger, a single history-then-live stream). The current design is <a href="m3-whole.html">M3, whole</a>, its four parts, <a href="m4-driving.html">M4 · Driving</a> and <a href="m3-m4-deliverables.html">the deliverables</a>. Kept for its history only.</p>
+</ex-callout>
+
+<ex-callout title="Draft. The partner has checked it once; its corrections are applied and not yet re-confirmed" tone="risk" icon="clock">
+<p>Gemini built the table. The partner wrote its own lists and corrected some rows. This page puts both together; where the partner corrects a row, the page uses the correction and says so.</p>
+</ex-callout>
+<!-- GC:1-100; P47:1-31 -->
+
+<h2 id="short">1 · Short answer</h2>
+<ex-callout title="44 statements, 4 with good evidence" tone="tldr">
+<ul>
+<li><strong>44 statements:</strong> 29 rules the design makes, and 15 open choices or proofs. The counts below use this page's own rule for good, partial and none.</li>
+<li><strong>Good evidence:</strong> 4.</li>
+<li><strong>Partial evidence:</strong> 35. Most were shown with a stand-in, such as a scratch adapter, quinn, or a made-up link.</li>
+<li><strong>No run evidence:</strong> 5, only design or reading of the source. Four of them are needed for M3.</li>
+</ul>
+</ex-callout>
+<!-- counted from GC:9-52 with the rule in the source key; P49 section 1; good: rows 1, 20, 40, 43; none: rows 4, 13, 15, 29, 38; partial: the other 35 (row 37 moved to partial on round 20's credit probe) -->
+
+<h2 id="by-milestone">2 · Where the gaps fall</h2>
+<ex-mermaid id="d-coverage-chart" label="Statements by the milestone that first needs them, split by how good their evidence is today"><script type="text/plain">
+xychart-beta
+  title "Statements by milestone and evidence"
+  x-axis ["M3 stage 1", "M3 stage 2", "M4", "Later"]
+  y-axis "statements" 0 --> 20
+  bar "Good" [2, 1, 1, 0]
+  bar "Partial" [4, 19, 7, 5]
+  bar "None" [2, 2, 0, 1]
+</script></ex-mermaid>
+<table>
+<thead><tr><th>Milestone</th><th>Good</th><th>Partial</th><th>None</th><th>All</th></tr></thead>
+<tbody>
+<tr><td>M3 stage 1</td><td>2</td><td>4</td><td>2</td><td>8</td></tr>
+<tr><td>M3 stage 2</td><td>1</td><td>19</td><td>2</td><td>22</td></tr>
+<tr><td>M4</td><td>1</td><td>7</td><td>0</td><td>8</td></tr>
+<tr><td>Later</td><td>0</td><td>5</td><td>1</td><td>6</td></tr>
+</tbody>
+</table>
+<p>A statement needed by several milestones counts at the earliest. M3 stage 2 holds half of all statements and most of the weak ones. Gemini marked two more rows good (33 and 34); the partner's correction moves them to partial.</p>
+<!-- M3 stage 1: rows 1, 3, 4, 5, 29, 39, 41, 43. M3 stage 2: rows 2, 6, 7, 8, 11, 15, 16, 17, 18, 19, 20, 22, 25, 30, 31, 32, 33, 34, 35, 37, 38, 42. M4: rows 14, 21, 23, 24, 26, 27, 28, 40. Later: rows 9, 10, 12, 13, 36, 44 -->
+
+<h2 id="close-for-m3">3 · What closes the gaps for M3</h2>
+<p>The partner's order: start the credit test and the recorded replay at the same time. Placement and scheduling on this Mac can start once the credit test is done; they need not wait for the replay. Then prove Stage 2 together on your network.</p>
+<ex-mermaid id="d-close-order" label="The partner's order for closing M3's gaps. The replay runs beside P1 and placement. Gemini runs the same kinds of test, split differently between the two Macs"><script type="text/plain">
+flowchart TB
+  p1["P1 · LARGE ITEM<br/>this Mac"]
+  s1["STAGE 1 REPLAY<br/>spare Mac"]
+  place["PLACEMENT AND<br/>SCHEDULING<br/>this Mac"]
+  s2["STAGE 2<br/>two Macs, real Router<br/>and agents"]
+  p1 --> place
+  place --> s2
+  s1 --> s2
+  class p1,place slot1
+  class s1 slot2
+  class s2 slot6
+</script></ex-mermaid>
+<!-- P47:3 "Start with credit safety and recorded watches in parallel"; P47:7-10; GC:56-71 Gemini's two lanes; P49 section 3 replay and P1 in parallel, local placement can proceed after P1 -->
+<p>The cards below are grouped by where each test runs. Timing runs go on the spare Mac, and each run is checked for whether it passed its own timing check.</p>
+<!-- GC:66; P49 section 3 "Use the spare Mac for timing and check qualification per run." -->
+
+<h3 id="on-this-mac">On this Mac</h3>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="exp-p1" title="1 · P1: the large item" tone="planned" icon="package" tag="Both; run first">
+<p><strong>Question:</strong> can one frame near 512 KiB, of legal size, pass 64 KiB of credit? Is memory bounded, is the credit owed bounded, and does control still get through?</p>
+<p><strong>Result:</strong> changes the credit design, and gives you numbers for D22.</p>
+<p><strong>How long:</strong> about 10 to 15 min once wired.</p>
+<details><summary>What the partner's version runs</summary>
+<p>Credit paid back only for whole frames, as the control that should lock up. Staging by bytes with memory reserved, and a whole-frame grant, at equal memory. A partial frame stalled, a page asked for, a reconnect, an old report replayed. Credit paid back on QUIC acknowledgements, as a second control that should fail.</p>
+</details>
+</ex-card>
+<ex-card id="exp-placement" title="2 · Placement and scheduling" tone="planned" icon="git-branch" tag="The partner; Gemini on the spare Mac">
+<p><strong>Question:</strong> does a page asked for go behind the watch or in its own cancellable read? If its own, one reusable stream or one per page, under reverse scrolls? Fixed ranks or re-ranking on a switch?</p>
+<p><strong>How:</strong> hold ranks and caps fixed while placement is tested. Then vary the rank and the foreground gate, one at a time.</p>
+<p><strong>Result:</strong> changes the stream and scheduling design. A narrow sweep of cap sizes only sets numbers, unless every size fails the bar.</p>
+<p><strong>How long:</strong> about 30 to 60 min. Gemini: two runs of about 25 min each (G1 with P2; P3 with P5).</p>
+</ex-card>
+<ex-card id="exp-g4" title="3 · G4: how live text travels" tone="planned" icon="chat-circle" tag="Gemini; the partner folds it into Stage 1">
+<p><strong>Question:</strong> whole text so far, or changes plus checkpoints, for items growing from 4 to 16 KiB?</p>
+<p><strong>Result:</strong> changes the wire format if correctness or byte cost differ.</p>
+<p><strong>How long:</strong> about 15 min.</p>
+</ex-card>
+<ex-card id="exp-pv" title="4 · PV: scroll to paint" tone="planned" icon="terminal" tag="Gemini">
+<p><strong>Question:</strong> on the unchanged TUI, how long from a scroll to the first and the full checked rows painted? Cold and fetched ahead, with a reverse scroll mid-fetch.</p>
+<p><strong>Result:</strong> sets a number, and checks M3's demo. The partner adds that real paint on your network waits for the build.</p>
+<p><strong>How long:</strong> about 20 min.</p>
+</ex-card>
+<ex-card id="exp-r20" title="5 · Round 20: finished and checked" tone="done" icon="test-tube" tag="Gemini">
+<p><strong>Question:</strong> does a page on its own stream beat adding it to the history stream?</p>
+<p><strong>Result:</strong> round 20 is complete and screens candidates. The page on its own stream was verified sooner in 12 of 12 paired runs. On the worse link, live text across all sessions was later. It changed the stream and the rank together, so it cannot choose a policy alone.</p>
+<p><strong>Runs:</strong> 72 of 72 finished; none passed its own timing check.</p>
+</ex-card>
+</ex-grid>
+<!-- P1: P47:7; GC:62; P49 section 3 legal near-512 KiB frame against 64 KiB, memory, debt and control. Placement: P47:9; GC:67-68; P49 section 3 hold ranks and caps fixed, then vary rank and gating separately. G4: GC:63; P47:8 folds G4 into Stage 1. PV: GC:64; P47:14 real LAN paint waits for the build. Round 20: GC:61; P49 section 3 "Round 20 is complete and screens candidates"; R20F:8 72 of 72, 0 pass the timer check; R20C experiment 3 and P50 item 3, 12 of 12 fixed-time pairs, worse-link all-session live text later in the common first five seconds -->
+
+<h3 id="on-spare-mac">On the spare Mac</h3>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="exp-stage1" title="6 · Stage 1: recorded turns, replayed" tone="planned" icon="file" tag="The partner; run with P1">
+<p><strong>Question:</strong> do recorded turns from all three agents replay through the unchanged TUI and a QUIC peer correctly?</p>
+<ul>
+<li>Items and tools arrive equal; history, then the marker, then live; one cut; valid positions; cancel works; no driving.</li>
+<li>Forced faults: an early event, a partial page marked complete, an old view reply.</li>
+</ul>
+<p><strong>Result:</strong> changes the wire format if correctness or byte cost split (G4 is folded in).</p>
+<p><strong>How long:</strong> about 1 h once wired.</p>
+</ex-card>
+<ex-card id="exp-cap" title="7 · The in-flight cap for M3" tone="planned" icon="gear" tag="Gemini; the partner has its own four setups">
+<p><strong>Question:</strong> is a fixed cap of 256 KiB, with foreground served at once and 16 KiB of room kept free, enough? Against 64 KiB per stream, and against one adaptive formula, on home and phone links.</p>
+<p><strong>Result:</strong> sets a number. If no fixed cap meets both bars, the delays and the history progress, the policy is looked at again.</p>
+<p><strong>How long:</strong> about 20 min. The tests are listed on the <a href="../2026-11-daemon-gateway-tui/link-on-tokio-quiche-draft.html#cap-tests">link draft, 3.9</a>.</p>
+</ex-card>
+</ex-grid>
+<!-- Stage 1: P47:8. Cap: GC:69; P47:131 fixed cap, 16 KiB room and sizing from max bandwidth still need tests -->
+
+<h3 id="on-two-macs">On two Macs on your network</h3>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="exp-baseline" title="8 · A home-network baseline" tone="planned" icon="chart-line" tag="Gemini">
+<p><strong>Question:</strong> how long do live text, a switch and a scroll take on your real network?</p>
+<p><strong>Result:</strong> sets numbers for the bar, if you want them measured first.</p>
+<p><strong>How long:</strong> about 10 min, once Stage 2 runs.</p>
+</ex-card>
+<ex-card id="exp-pull" title="9 · Pull the link" tone="planned" icon="plug" tag="Gemini">
+<p><strong>Question:</strong> two checks. Close a watch on a healthy link: does the watch stop upstream? Separately, pull the link between the Macs: does the TUI show "lost", and does its local feed stay up?</p>
+<p><strong>Result:</strong> proves rules R6 and A1; changes nothing in the design unless they fail.</p>
+<p><strong>How long:</strong> part of the build checks.</p>
+</ex-card>
+</ex-grid>
+<!-- baseline: GC row 42, GC:78. Pull: GC rows 6 and 16 -->
+
+<h3 id="needs-real-router">Needs the real Router and agents</h3>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="exp-record" title="10 · Record real turns" tone="planned" icon="robot" tag="Gemini">
+<p><strong>Question:</strong> do real Claude, Cursor and Antigravity turns carry full tool detail: input, output, exit code, file changes?</p>
+<p><strong>Result:</strong> proves R3 and gives Stage 1 its recordings.</p>
+<p><strong>How long:</strong> about 30 min, after the agents fill the item (DEL-12).</p>
+</ex-card>
+<ex-card id="exp-stage2" title="11 · Stage 2, together" tone="planned" icon="users" tag="The partner">
+<p><strong>Question:</strong> does the whole watch work on your network? One agent first, then all three.</p>
+<ul>
+<li>The device's access allowed, refused and withdrawn. Separately, M2's admission of the session watch.</li>
+<li>Tool detail and a pending approval; a switch; cold and warm scroll under live load.</li>
+<li>Many sessions on one device: each makes progress, within the bounds.</li>
+<li>A lost and a held screen; a restart with a stale position; the large item.</li>
+<li>Recorded: click to applied revision to checked current text painted; first and full view painted; how much live text arrived; work before admission stays bounded.</li>
+</ul>
+<p><strong>Result:</strong> closes the proof of the MVP.</p>
+<p><strong>How long:</strong> allow half a day after the parts are joined.</p>
+</ex-card>
+</ex-grid>
+<!-- record: GC row 3. Stage 2: P47:10 -->
+
+<h2 id="cannot-close">4 · What no experiment can close before M3 is built</h2>
+<ul>
+<li><strong>The real Router, real M2 admission and real agents, end to end.</strong> Carried by: the Stage 1 replay of real recorded turns as a hard gate before Stage 2, and a check that a withdrawn grant stops a live watch in Stage 2's acceptance (Gemini). Each gets an acceptance check now (the partner).</li>
+<li><strong>Your real home network:</strong> Wi-Fi jitter, finding the other Mac, the Mac's own network queues. Carried by: a wire contract that does not depend on cap numbers (Gemini). A two-Mac test setup can sample the home path now. Acceptance measures the watch and paint on that path with the real system (the partner).</li>
+<li><strong>The real OpenCode TUI under live load:</strong> tools that finish late, long sessions, fast switches, pending approvals. Carried by: an adapter and copy tied only to the Router's numbered cut, so TUI quirks stay inside the adapter (Gemini).</li>
+<li><strong>How the parts fit together, and real paint on your network</strong> (the partner).</li>
+<li><strong>M4 and later:</strong> what agents do after a crash, exact targets, a real phone, Fly. Carried by: turn and attempt ids, fixed item places, the two kinds of position and the request verbs reserved in M3 (Gemini). Ids, positions, revision fencing and credit owed carry across the cut; store and agent failures are M4's, path change, more devices and Fly come later (the partner).</li>
+</ul>
+<!-- GC:75-80; P47:13-15; P49 section 4 a two-Mac fixture can sample the home path now -->
+
+<h2 id="stop-testing">5 · What we can stop testing</h2>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="stop-both" title="Both checkers" tone="removed" icon="test-tube" tag="Agreed">
+<ul>
+<li>More library races: quiche against quinn and others. The library is settled.</li>
+<li>More all-history tuning on the worse link before M3.</li>
+<li>Our own sending loops and timer variants on raw quiche, and raw quiche with Cubic pacing.</li>
+</ul>
+</ex-card>
+<ex-card id="stop-each" title="One checker each" tone="removed" icon="test-tube" tag="Gemini · the partner">
+<ul>
+<li><strong>Gemini:</strong> the old setup with a 16 KiB cap per stream as a baseline. Timing runs on this busy Mac; move them to the spare Mac.</li>
+<li><strong>The partner:</strong> sweeps of quiche's hidden loss setting. Keep the old results as counterexamples and later controls.</li>
+</ul>
+</ex-card>
+</ex-grid>
+<!-- GC:84-89; P47:17-19 -->
+
+<h2 id="least-trusted">6 · The statements trusted least</h2>
+<ex-grid cols="2" data-width="canvas">
+<ex-card id="least-gemini" title="Gemini's three" tone="risk" icon="robot" tag="Gemini">
+<ol>
+<li><strong>"quiche's write cap keeps background from blocking foreground."</strong> Its allowance refreshes on each packet received without counting bytes still queued. Background can use it up, and the next foreground write is refused.</li>
+<li><strong>"Staging by bytes lets a 384 KiB item pass a 64 KiB grant."</strong> One pair of runs on the simulated phone link verified 384 KiB with credit paid back per staged byte. Whether memory stays bounded, and a stalled frame stays safe, is still open.</li>
+<li><strong>"The five-state cap is safe on our links, and may need to ship for M3."</strong> No runs, and many untested constants. Its ceiling uses the room for extra queue as the budget for all bytes outstanding. Backing off on loss may hold back useful history.</li>
+</ol>
+</ex-card>
+<ex-card id="least-partner" title="The partner's three" tone="risk" icon="user" tag="The partner">
+<ol>
+<li><strong>"Re-ranking, or a page on its own stream, makes switches prompt."</strong> Old text could arrive before the switch was applied, and painting the current text is still unmeasured.</li>
+<li><strong>"256 KiB describes the shared room that was used."</strong> In the setup with a 16 KiB cap per background stream, the shared 256 KiB was never reached in the sampled runs.</li>
+<li><strong>"Credit alone protects memory and foreground."</strong> Partial frames can keep credit moving while holding memory, and separate grants still share the machine's way out.</li>
+</ol>
+</ex-card>
+</ex-grid>
+<!-- GC:93-100; P47:21-25; P49 section 6: Gemini's second after the credit probe (R20F:229), Gemini's third as corrected, the partner's second (R20F:246) -->
+<p>Both distrust the large item's credit: Gemini's second and the partner's third. Gemini's third is shown as the partner corrected it: rate times time does give bytes; the fault is using the room for extra queue as the budget for everything outstanding.</p>
+<!-- P47:131 "Rate x time has byte units"; P46 after Gemini, as cited on the link draft -->
+
+<h2 id="table">7 · The whole table</h2>
+<p>Gemini's table in plain words, one row per statement. "Counted as" is this page's count. The partner's corrections are marked in the row.</p>
+<details>
+<summary>All 44 rows, with the evidence, the gap and what would close it</summary>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Row</th><th>Statement</th><th>First needed for</th><th>Evidence today</th><th>Still good?</th><th>Counted as</th><th>Gap</th><th>What would close it</th><th>Decided without a test by</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>R1 · The TUI reads only shapes the Router publishes, through a generated client</td><td>M3 stage 1</td><td>A check that generated types match OpenCode's surface; the typed item is 3 of 5 done on main</td><td>Mostly: types built, not yet carried over tokio-quiche</td><td>Good</td><td>No full build from the Rust types to the OpenCode adapter with M3's final shapes</td><td>Build the typed item, the read slice's types and the adapter on recorded turns; compile and compare shapes. This Mac, a build step</td><td>None</td></tr>
+<tr><td>2</td><td>R2 · An admitted live watch from the Router, with one end-of-history marker</td><td>M3 stage 2</td><td>None on the real Router or M2 admission; the marker tested only with scratch adapters</td><td>No: scratch adapter, no real Router or QUIC</td><td>Partial</td><td>Never shown across the real Router, M2 admission and tokio-quiche</td><td>Stage 2 integration check of the live watch, serving and the daemon: marker count and order. Two Macs and the real Router, at the build</td><td>None</td></tr>
+<tr><td>3</td><td>R3 · Every item maps to OpenCode parts with full tool detail</td><td>M3 stage 1</td><td>Real OpenCode client with a scratch adapter; the source shows ACP drops tool detail today</td><td>Partly: real client on made-up items, not agent output</td><td>Partial</td><td>Full tool input, output, exit code and file changes from real agents not shown</td><td>Record real turns from all three agents after DEL-12; replay through the TUI and compare exactly. This Mac and real agents, about 30 min</td><td>None</td></tr>
+<tr><td>4</td><td>R4 · Tool input is never altered</td><td>M3 stage 1</td><td>Design only</td><td>None</td><td>None</td><td>No automatic check that real tool input arrives exactly as sent</td><td>Compare raw tool input exactly from the Router through QUIC, the copy and the adapter, in the Stage 1 replay. This Mac</td><td>None</td></tr>
+<tr><td>5</td><td>R5 · Items cross the gateway and daemon unchanged and whole, one per frame</td><td>M3 stage 1</td><td>Real client without QUIC; rounds 18 to 20 check ranges only. Round 20's credit probe, one pair of runs on stock tokio-quiche and the simulated phone link: credit paid back only for whole frames stalled at 64 KiB; paid back per staged byte, 384 KiB was verified in 5.04 s</td><td>Partly: memory use, a whole-frame reservation with equal memory, and a reconnect are still open</td><td>Partial</td><td>Not shown for a D22 frame near 512 KiB through QUIC framing and staging</td><td>P1, plus the Stage 1 replay through the QUIC test peer. This Mac, about 10 min</td><td>You, if checked chunks change one item per frame</td></tr>
+<tr><td>6</td><td>R6 · A clean close cancels upstream; a lost link is shown apart</td><td>M3 stage 2</td><td>Real client and adapter with simulated drops of 3, 30 and 120 s</td><td>Partly: simulated drop only, no real QUIC cancel</td><td>Partial</td><td>Cancelling upstream on close and "lost" on a real QUIC drop not tested together</td><td>Cancel check on the Stage 1 test peer, then pull the link between two Macs in Stage 2. Two Macs, at the build</td><td>None</td></tr>
+<tr><td>7</td><td>L1 · Order: control and repair, then on screen, then visible, then background; a change of view reorders</td><td>M3 stage 2; later on lossy links</td><td>A raw quiche probe with Cubic on an injected clock; round 20's second and third tests in part</td><td>Partly: Cubic is not stock BBR v2. Round 20 finished and was checked: 72 of 72 runs, none passed its own timing check. A page on its own stream was verified sooner in 12 of 12 paired runs, with later live text on the worse link. Stream and rank changed together</td><td>Partial</td><td>Re-ranking against fixed ranks not separated on stock tokio-quiche</td><td>P3. Spare Mac, about 20 min</td><td>None</td></tr>
+<tr><td>8</td><td>L2 · Only the device sets the view, with a revision; an old revision is ignored</td><td>M3 stage 2 (one device); later (two)</td><td>A composed journey, and a two-device check that passed 86 of 86. <strong>Partner's correction:</strong> the 86 of 86 is focus chosen for separate devices, on both modelled stacks, not quinn only</td><td>Partly</td><td>Partial</td><td>Revision fencing and refusing a stale reply on a reverse scroll not tested on tokio-quiche</td><td>Inject revision 1, then 2, then a late 1, and a reverse scroll, in P2; no stale paint. This Mac, about 15 min</td><td>None</td></tr>
+<tr><td>9</td><td>L3 · Each device is kept apart; the machine's way out is bounded</td><td>Later (M4b)</td><td>Two-device socket runs on quinn, none passing the timing check; an injected-clock counterexample: with two devices sharing one network queue, the delay 99 in 100 pieces of a laptop's live text stayed within rose from 45 ms to between 140 and 445 ms. <strong>Partner's correction:</strong> the shared way-out failure applies to both stacks</td><td>No</td><td>Partial</td><td>Not tested on tokio-quiche; the counterexample is still open</td><td>G6: two devices and 20 sessions on tokio-quiche, with and without a daemon-wide cap. Spare Mac or Linux, about 30 min</td><td>None</td></tr>
+<tr><td>10</td><td>L4 · One device splits one budget across machines</td><td>Later (M4b)</td><td>A partial pass on a clean link, where the background rate failed; no verdict on a lossy link; a made-up setup</td><td>No</td><td>Partial</td><td>Splitting a grant across machines not tested on tokio-quiche</td><td>P1's two-daemon seam, and G6 with two machines. Spare Mac, about 25 min; later two real Macs</td><td>None</td></tr>
+<tr><td>11</td><td>L5 · Credit comes back only for staged bytes; the large item passes; control keeps room</td><td>M3 stage 2</td><td>Bounded credit owed in rounds 18 to 20 on a simulated link. The large item: round 20's credit probe, one pair of runs on stock tokio-quiche and the simulated phone link. Credit paid back only for whole frames stalled at 64 KiB; paid back per staged byte, 384 KiB was verified in 5.04 s</td><td>Partly: memory use, a whole-frame reservation with equal memory, and a reconnect are still open</td><td>Partial</td><td>The large item passed in one pair of runs only; memory, control's room and a reconnect unproven</td><td>P1. This Mac, about 10 min</td><td>You (the D22 option)</td></tr>
+<tr><td>12</td><td>L6 · Packets leave within a stated pacing margin on each platform</td><td>Later (M4b)</td><td>Bursts of packets seen on the Mac and in Fly run 3; a waiting loop in rounds 16 and 17. <strong>Partner's correction:</strong> Fly run 3 used shaped loopback on two VMs, four runs per setup, and stock's largest bursts were 5 to 6 packets per 1 ms</td><td>No: release time never measured against a margin; no margin set. <strong>Partner:</strong> no release-time error or network-card proof</td><td>Partial</td><td>No pacing measured at a real network card, and no target</td><td>A Mac to Fly Linux capture: when quiche says to send against when the packet leaves. Linux and two machines, about 45 min</td><td>You (the margin)</td></tr>
+<tr><td>13</td><td>L7 · The sending path follows the route, and is checked again when the route changes</td><td>Later (M4b)</td><td>None</td><td>No</td><td>None</td><td>No route probe or switch-over test</td><td>A unit test, and a real Linux VM test that changes the route mid-run. Linux, about 30 min</td><td>None</td></tr>
+<tr><td>14</td><td>L8 · A replacement connection inherits what is owed and fences the loser; the old one is kept while it moves</td><td>M4; later for network change</td><td>A composed journey with a stand-in machine; after a hard address change quiche finished 0 of 24 pages mid-way, and 12 of 12 on a new stream. <strong>Partner's correction:</strong> the 40 recovery journeys used quinn; the 69,669 B overdraw is a separate experiment</td><td>Partly</td><td>Partial</td><td>Inheriting what is owed, fencing the loser and mid-page recovery not tested together on stock tokio-quiche</td><td>P6: after a stall, keep, a new stream, or a fenced replacement; what is owed never doubles, no stale data. Spare Mac, about 25 min; later a phone</td><td>None</td></tr>
+<tr><td>15</td><td>L9 · The daemon admits a device against Central's grant. Separately, the Router admits the session watch after M2. Refusals are silent; work before admission is bounded</td><td>M3 stage 2</td><td>None</td><td>No</td><td>None</td><td>A grant withdrawn on a healthy link, and a flood of handshakes, never tested. The session watch's admission is checked apart from the device's grant</td><td>Integration test against real M2 admission: withdraw a live grant; flood. Two Macs and the real Router, at the build</td><td>None</td></tr>
+<tr><td>16</td><td>A1 · The adapter's local feed never drops when the far link drops</td><td>M3 stage 2</td><td>Real OpenCode client with a scratch adapter, drops of 3, 30 and 120 s</td><td>Partly: scratch adapter only</td><td>Partial</td><td>Not shown on the real Rust adapter with a tokio-quiche gateway</td><td>Stage 2: cut the link between the Macs; OpenCode's local feed stays up. Two Macs, at the build</td><td>None</td></tr>
+<tr><td>17</td><td>A2 · Screen reads are answered from one cut; held events go out once, in order</td><td>M3 stage 2</td><td>Real client with a scratch adapter, no real Router</td><td>Partly: made-up items; permissions and questions left out</td><td>Partial</td><td>Not shown on the real adapter with real Router events</td><td>A test where releasing a held event early must fail the comparison. This Mac and the real Router, at the build</td><td>None</td></tr>
+<tr><td>18</td><td>A3 · Labels (held, stale, unknown) show; the adapter refuses unsafe and driving requests</td><td>M3 stage 2 (watch); M4 (full)</td><td>The real client plugin's notice and some guards; permissions and questions untested</td><td>Partly</td><td>Partial</td><td>Refusing typing in watch only, and refusing during a permission change, not shown</td><td>Stage 2: typing is refused and kept as a draft. M4: a press queued during a permission change is refused. At the build</td><td>None</td></tr>
+<tr><td>19</td><td>C1 · The copy holds only checked ranges and never invents an end of history</td><td>M3 stage 2</td><td>Real client: a counterexample where 20 rows shrank to 6</td><td>Partly: scratch copy only</td><td>Partial</td><td>Not shown on the real copy with holes and scroll back</td><td>A property test, and a short-page fault on the real copy in Stage 2. This Mac, at the build</td><td>None</td></tr>
+<tr><td>20</td><td>S1 · Only the Router writes session history</td><td>M3 stage 2</td><td>Read in the source (your D30)</td><td>Good as a design rule; no test at run time</td><td>Good</td><td>No test that a retired machine or a reader is refused</td><td>A Router test that such writes are refused. This Mac, at the build</td><td>None</td></tr>
+<tr><td>21</td><td>S2 · The lasting fact, view and search are saved together before confirming</td><td>M4</td><td>A test store</td><td>Partly: test store only; waits on D28</td><td>Partial</td><td>A kill between saving and sending on the real Router not tested</td><td>Kill-point test on the real Router's kept history. This Mac, at M4's build</td><td>You (D28)</td></tr>
+<tr><td>22</td><td>S3 · A live piece is not saved, is tied to its open item, part and version, and is never a record</td><td>M3 stage 2</td><td>Real client and a test store, separately</td><td>Partly</td><td>Partial</td><td>Dropping a stale attempt or wrong part, with a busy store, not tested together</td><td>Stage 2: inject a stale part and attempt under load on the real Router. This Mac, at the build</td><td>None</td></tr>
+<tr><td>23</td><td>S4 · An open item is saved within a bounded age; a late save never changes a finished item</td><td>M4</td><td>A test store: the late-save guard only; no age bound</td><td>No: the age under real load is not measured</td><td>Partial</td><td>Save delay and age on real SQLite with many sessions unknown</td><td>Measure save age with 6 to 20 sessions streaming at once. This Mac, about 20 min, in M4</td><td>None</td></tr>
+<tr><td>24</td><td>S5 · A restart closes open turns and items as interrupted, at the last saved text</td><td>M4</td><td>A test store with modelled devices; one kill on Claude</td><td>No: no kills on Cursor or Antigravity; not the real Router</td><td>Partial</td><td>What Cursor and Antigravity do after a crash is unknown</td><td>Kills on real Claude, Cursor and Antigravity, plus a second kill during repair. This Mac and real agents, about 30 min, in M4</td><td>None</td></tr>
+<tr><td>25</td><td>S6 · Continue from a valid position; stale or replaced: start again; ahead: refused</td><td>M3 stage 2 (one run); M4 (lasting)</td><td>Some cases in the real client; the Router's rule in design only</td><td>No: not built or tested in the Router</td><td>Partial</td><td>Refusing positions that are ahead, replaced or from another run not tested on the real Router</td><td>Unit and integration tests on the Router's watch. At the build, M3 then M4</td><td>None</td></tr>
+<tr><td>26</td><td>S7 to S9 · A request carries a key, sender and content check; status only reads; "may have happened" when unsure</td><td>M4</td><td>A test store and a fake agent; one of three receipt homes tested</td><td>No</td><td>Partial</td><td>The three receipt homes not compared under the same kills. <strong>Partner:</strong> split into three checks (reusing a key, status with no effect, an unclear outcome), each with its own failure</td><td>Run the same kill, late-copy and restore tests on all three homes. This Mac, about 30 min, in M4</td><td>You (where the receipt is kept)</td></tr>
+<tr><td>27</td><td>S10 · Check the exact target where it takes effect; refuse if stale or the agent cannot</td><td>M4 (one device); later (two)</td><td>Source: the Router checks a steer only on arrival; scratch stores; no survey of the agents</td><td>No: the real Router breaks this rule today; none of the three agents checked</td><td>Partial</td><td>Which requests each agent honours on a named turn is unknown</td><td>Probe steer, queue, interrupt and approval on all three agents. This Mac and real agents, about 30 min, in M4</td><td>None</td></tr>
+<tr><td>28</td><td>S11 · A queued prompt gets its place only when delivered</td><td>M4</td><td>Real client and a scratch store</td><td>Partly: one sender only</td><td>Partial</td><td>Not shown on the real Router with a steer at the same time and two devices</td><td>M4 Router integration test. This Mac, at M4's build</td><td>None</td></tr>
+<tr><td>29</td><td>S12 · A stable item id and a fixed first-seen place; never the agent's id</td><td>M3 stage 1</td><td>Design rules only; the agents' fill (DEL-12) is not built</td><td>No: not built yet</td><td>None</td><td>Not shown with tools that finish late, on all three agents</td><td>A test with late tool updates on the real agents, in Stage 1 and 2. This Mac, at the build</td><td>None</td></tr>
+<tr><td>30</td><td>Link 3.1 · The watch's streams: one ordered watch, or live text alone with pages beside it</td><td>M3 stage 2</td><td>Round 20's third test in part; G1 not run</td><td>Partly: round 20 finished and was checked: 72 of 72 runs, none passed its own timing check. A page on its own stream was verified sooner in 12 of 12 paired runs, with later live text on the worse link. Stream and rank changed together, so it screens and does not choose. No comparison of the watch's tail</td><td>Partial</td><td>The two shapes not compared</td><td>G1 and P2 on tokio-quiche, home and phone links. Spare Mac, about 25 min</td><td>None</td></tr>
+<tr><td>31</td><td>Link 3.2 · A history stream per page, per session or per device</td><td>M3 stage 2</td><td>A new stream after an address change finished 12 of 12; round 20's third test in part; P2 not run</td><td>Partly: no test of cancelling under fast scrolling</td><td>Partial</td><td>Wasted bytes and cancel delay when scrolling past three pages fast not measured</td><td>P2, with a fast three-page scroll. Spare Mac, about 20 min</td><td>None</td></tr>
+<tr><td>32</td><td>Link 3.3 and section 4 · quiche's urgency and the incremental flag; a page scrolled to is foreground</td><td>M3 stage 2</td><td>Round 20's third test: a page on its own stream at rank 10 was verified sooner in 12 of 12 paired runs; on the worse link, live text across all sessions was later</td><td>Partly: rank 10 only, not 15; stream and rank changed together; none of the 72 runs passed its own timing check; no paint on the TUI</td><td>Partial</td><td>Rank 10 against 15, the flag, and real paint not shown</td><td>P5 (rank 10, 15 or background; flag on and off) and PV. This Mac and the spare Mac, about 30 min</td><td>None</td></tr>
+<tr><td>33</td><td>Link 3.4 · The per-stream cap (16 KiB, none or 64 KiB) and the size of the shared background cap</td><td>M3 stage 2 (home); M4b (wide area)</td><td>Round 20's first test: without the 16 KiB cap, all phone history took 17.9 s against 26.1 s (faster in 5 of 6 pairs), with later live text; worse-link history took 87.0 against 89.1 s, split 3 and 3</td><td>Gemini: yes for the direction; the 16 KiB cap did not cause the worse-link gap. <strong>Partner's correction:</strong> round 20 finished and was checked, and only screens. Removing the per-stream cap gave little support for it explaining the worse-link gap; the shared 256 KiB cap still held in both setups. None of the 72 runs passed its own timing check</td><td>Partial (partner's correction; Gemini: good)</td><td>The best cap on the home network and the phone link; whether 64 KiB beats none for live text on the phone</td><td>P4 (none, 64, 16 KiB) on home and phone links; G5 later. Spare Mac, about 15 min</td><td>You (the bar, for the phone tradeoff)</td></tr>
+<tr><td>34</td><td>Link 3.5 · History load order: one at a time focused first, bounded prefetch, or all at once</td><td>M3 stage 2</td><td>Round 20's second test: one at a time, focused first, brought the focused history forward in 12 of 12 paired runs (phone 17.5 to 6.1 s; worse 72.9 to 18.8 s); all phone history took longer in 5 of 6</td><td>Gemini: yes, a clear win for focused first. <strong>Partner's correction:</strong> it changes how many streams run and their order at once; it screens, it does not choose a home-network policy</td><td>Partial (partner's correction; Gemini: good)</td><td>Bounded prefetch against pure on-demand not measured</td><td>Fold a cache hit against a cold scroll into PV. This Mac, about 15 min</td><td>None</td></tr>
+<tr><td>35</td><td>Link 3.6 · On a switch: re-rank when the switch is applied; the delay after it</td><td>M3 stage 2</td><td>Rounds 18 to 20 recomputed with the corrected measures; re-ranking on raw quiche on an injected clock cut catch-up from 32 to 11 s</td><td>Partly: no run passed the timing check; re-ranking against fixed ranks not separated on stock tokio-quiche</td><td>Partial</td><td>Re-ranking against fixed ranks, and the switch delay on a home network, not measured</td><td>P3 on home and phone links. Spare Mac, about 20 min</td><td>None</td></tr>
+<tr><td>36</td><td>Link 3.7 · Recovery from an outage and a network change, and how long a lease lasts</td><td>Later (M4b)</td><td>Injected-clock outage of 10 s: 462 ms reused against 100 ms new; after a hard address change, 0 of 24 on the old stream and 12 of 12 on a new one; a 12 s lease held in 6 of 20, 30 s in 20 of 20</td><td>Partly: injected clock and a made-up address change; never real Wi-Fi to cellular</td><td>Partial</td><td>When to declare a stall, new stream against replacement, and a real phone hand-off, untested</td><td>P6 on tokio-quiche after M3 (spare Mac, about 25 min), then a real phone in M4b</td><td>None</td></tr>
+<tr><td>37</td><td>Link 3.8 · The large item, D22</td><td>M3 stage 2</td><td>Round 20's credit probe, one pair of runs on stock tokio-quiche and the simulated phone link: credit paid back only for whole frames stalled at 64 KiB; paid back per staged byte, 384 KiB was verified in 5.04 s</td><td>Partly: memory use, a whole-frame reservation with equal memory, and a reconnect are still open. Option 1 as first written has a memory and stall hole</td><td>Partial</td><td>One pair of runs; the options not compared at equal memory</td><td>P1, with four setups including the one that should lock up. This Mac, about 15 min</td><td>You (the D22 option)</td></tr>
+<tr><td>38</td><td>The in-flight cap: the five-state machine or a simpler rule</td><td>M3 stage 2 (a fixed cap); M4b (adaptive)</td><td>Reading only: the research and both attacks on it</td><td>No: no runs; both attacks found faults in its formula and on lossy links. <strong>Partner's correction:</strong> rate times time does give bytes; the fault is using a budget for extra queue for everything outstanding. The fixed cap, the 16 KiB room and sizing from max bandwidth all need tests</td><td>None</td><td>Whether a fixed cap, foreground served at once and 16 KiB of room are enough, against one formula</td><td>The cap tests on home, phone and worse links plus a 5 s outage. Spare Mac, about 30 min; only the fixed setup bears on M3</td><td>You, if it changes M3's scope</td></tr>
+<tr><td>39</td><td>How live text travels: whole text so far, or changes plus checkpoints</td><td>M3 stage 1</td><td>Nine fault cases. <strong>Partner's correction:</strong> they used the real TUI with a scratch adapter</td><td>No: cost on the link never measured</td><td>Partial</td><td>Byte cost and delay of each form on turns growing from 4 to 16 KiB unknown</td><td>G4 at 47 and 363 pieces a second, home and phone links. This Mac, about 15 min; the partner folds it into the Stage 1 replay</td><td>You (the wire format)</td></tr>
+<tr><td>40</td><td>Session choices for M4: D28, a store that is down, extra text after a crash, revert, moving from M3 to M4, D31 search</td><td>M4</td><td>SQLite speed measurements; design analysis</td><td>Good for SQLite speed; none are link experiments</td><td>Good</td><td>Policy choices, and SQLite write failures on the real Router</td><td>No experiment before M3; failure tests in M4 after you choose</td><td>You (all six)</td></tr>
+<tr><td>41</td><td>M3's end-to-end proofs: recorded turns, then a live Mac-to-Mac watch with scroll back from memory</td><td>M3 stage 1</td><td>Real client with a scratch adapter only; no runs with the real Router, real agents or two Macs</td><td>No: each piece tested alone</td><td>Partial</td><td>No test of the whole path</td><td>The Stage 1 replay, then Stage 2 on two Macs: live watch, switch, scroll back. Two Macs, the real Router and agents; M3's exit check</td><td>None</td></tr>
+<tr><td>42</td><td>The delay bar: the home network, and a bad day on phone and worse links</td><td>M3 stage 2 (home); M4b (bad day)</td><td>Simulated-link numbers from rounds 18 to 20, descriptive only; nothing measured on a home network</td><td>No: no run passed the timing check, and none ran at home</td><td>Partial</td><td>No home-network baseline and no agreed numbers</td><td>A 10-minute baseline on two Macs once Stage 2 runs, or early home-network numbers set now</td><td>You (you set the bar)</td></tr>
+<tr><td>43</td><td>Map choices: watch only in M3; kept history in M4 or M3b; M4b and the iPhone project; where Mac cutover's two read-slice deliverables live</td><td>Before the map changes (counted with M3 stage 1)</td><td>The Initiative Lead's answer, your words, the milestone map and the project list</td><td>Good: the map's limits checked; Gemini's check of the M3 draft caught two drifts</td><td>Good</td><td>Not an experiment; needs the draft fixed and signed off</td><td>Fix the M3 draft and write the hand-over list</td><td>You and the Initiative Lead</td></tr>
+<tr><td>44</td><td>M4b platforms and upstream loss: Fly Linux on a real network card, the iPhone build and hand-off, BBR v2's loss reaction</td><td>Later (M4b, iPhone)</td><td>Fly run 3; round 14 on raw quiche with a hidden loss setting; the iPhone: none. <strong>Partner's correction</strong> on Fly run 3: as in row 12</td><td>No: loopback is not a real Mac to Fly path; the iPhone unchecked; the hidden loss setting cannot ship</td><td>Partial</td><td>A real Mac to Fly path, cloud sign-in, the iOS build, push notices and hand-off, and guidance from upstream</td><td>After M4: a real Mac to Fly run (needs a Fly org), an iPhone trial (needs a phone), and an issue to Cloudflare's quiche</td><td>You (the Fly org) and upstream</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<!-- rows: GC:9-52, in plain words; corrections: P47:129 rows 8, 9, 14; P47:130 rows 12, 44; P47:131 rows 30-35, 38, 39; P47:132 missing checks on rows 15 and 26. P49 section 7: rows 5, 11 and 37 (credit probe, R20F:229; D22 partial); rows 7, 30, 32 and 33 (round 20 finished, R20F:8 and R20F:244; P50 items 1 and 3); row 15 (L9 split). Round 20 measures as named in P50 -->
+<ex-callout title="Checks the partner says the table is missing" tone="question" icon="test-tube">
+<ul>
+<li>M2's admission of a session watch, checked apart from the device's grant when it attaches.</li>
+<li>One device with many sessions: no session starves, and the hard bounds hold. In M3, beside the foreground proof.</li>
+<li>Requests split three ways: reusing a key, status with no effect, and an unclear outcome, each with its own failure.</li>
+</ul>
+</ex-callout>
+<!-- P47:132 -->
+</ex-document>
+</body>
+</html>

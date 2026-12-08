@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One contract for every harness · Specification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>One contract for every harness · Specification</h1>
+<p>Written by the Lead, 25 November 2026; revised the same day after the independent review. This page says what must be true, seen from outside the harness layer. It names no crate, type or file; that is the program design.</p>
+
+<h2 id="entities">The things the rules are about</h2>
+<ex-mermaid id="spec-entities" label="The eight things, and how they belong to each other"><script type="text/plain">
+flowchart TB
+  h["Harness<br/>Claude SDK · Codex · ACP"] -->|"runs many"| s["Session<br/>one agent conversation"]
+  s -->|"has at most one, per Router"| a["Connection<br/>this Router's hold on it"]
+  s -->|"has one at a time"| t["Turn<br/>the agent working"]
+  a -->|"carries"| w["Work<br/>prompt · steer · setting · cancel"]
+  t -->|"may raise"| q["Request<br/>the harness asks something"]
+  a -->|"reports"| f["Fact<br/>what the harness says happened"]
+  w -.->|"may be answered by"| r["Refusal<br/>why not, and what is valid"]
+</script></ex-mermaid>
+<ex-markdown id="spec-entity-table" label="Each thing, and what makes two of them the same"><script type="text/markdown">
+| # | Thing | Two are the same when | States you can see | From |
+| --- | --- | --- | --- | --- |
+| <span id="E1">E1</span> | **Harness** | They have the same configured name in the Router's list of harnesses. Where it is reached, and how it is started, can change without making it another harness | available, unavailable (with a reason and a fix) | U1, U3 |
+| <span id="E2">E2</span> | **Session** | On this Mac: the same harness and the same session id the harness gave. (Central names a session by machine id and session id; joining the two names is the sessions project.) | not open here, open, closed | U9, your rule of 22 Nov on a session's name |
+| <span id="E3">E3</span> | **Connection** | One live connection of a session to its harness. (Until 25 November these pages called it an "attachment", a word I made up; the code calls it a run or a binding, the Router tells a caller the session is "loaded" or "not loaded", and your own word is connection.) Same session, opened by the same attempt of the controller. A harness adapter keeps its own transport up: if the transport breaks while the harness is alive, the adapter restores it and it is still the same connection (R11). A turn, the work in it and its waiting requests belong to the session and live in the harness | opening, held, live, retired | U9, D46, D56 |
+| <span id="E4">E4</span> | **Turn** | They have the same turn id, which the Router makes when it sends the prompt. A harness that has its own id for the turn reports it, and the Router keeps it beside its own. A harness may also report a turn the Router did not start | running, ended (completed, cancelled, failed) | U5 |
+| <span id="E5">E5</span> | **Work** | They have the same input id. An <em>authorization</em> is a different thing: one permission to hand that work to one connection, for one target. Only the controller can authorize the same work again, by a new decision; a harness never does | offered, taken by the writer, taken back; then answered, or unknown | U4, U5 |
+| <span id="E6">E6</span> | **Request** | Same session, the same turn (or the session's own scope), and the same id and kind from the harness. A request belongs to its turn, not to the connection. When a harness adapter restores its transport and the harness offers the request again with its old id (Codex does), it is the same request, still waiting | waiting, answered once, withdrawn by the harness, gone with its turn or with the harness | carries approvals |
+| <span id="E7">E7</span> | **Fact** | Same session, same connection, same position in what the harness reported | none; a fact is a record | U4 |
+| <span id="E8">E8</span> | **Refusal** | Not compared; it is the answer to one call | none | U4 |
+</script></ex-markdown>
+
+<h2 id="rules">What must be true</h2>
+<p>Each rule can be shown true or false from outside. The last column is what decides it.</p>
+<ex-markdown id="spec-rules" label="The rules"><script type="text/markdown">
+| # | Rule | Fails when | Serves |
+| --- | --- | --- | --- |
+| <span id="R1">R1</span> | The controller reaches a harness only through the contract | The controller builds while naming anything that belongs to one harness | U1, U2, U8 |
+| <span id="R2">R2</span> | Every harness answers the same contract; adding one changes neither the controller nor another harness | Adding or removing a harness needs an edit outside that harness and the place that lists them | U1, U2, U3 |
+| <span id="R43">R43</span> | The ACP harness names no agent. Which agent it drives, and everything particular to that agent, is given to it as a parameter. An agent is either one of a closed list of built-in agents, chosen by name, or a custom agent described in configuration: how to start it, and what it does beyond the standard protocol. A custom agent gets the standard behaviour, and answers "not offered" for anything it was not described as having. This holds for every agent on ACP, including one that is due to leave it (your decision D82) | Adding an agent needs a change inside the ACP harness's own code; or the ACP harness's code names Claude, Cursor or Antigravity; or an agent described only in configuration cannot open a session and answer a prompt | U10, U2, U3 |
+| <span id="R3">R3</span> | Opening a session gives a connection that is held, or a refusal. What the harness replayed is handed on complete and in order, or reported as lost; it is never passed off as complete | A gap in replayed history is delivered as if whole | U4 |
+| <span id="R4">R4</span> | Work that is taken back before the writer has it is not sent: the harness receives it zero times and the caller reads "not sent". Work in the writer's hands reaches the harness at most once. If its answer is lost while the harness is alive, the harness adapter asks the harness what it received, where the harness can say. The work is "unknown" only when the harness cannot say or is gone; it is never "not sent". Unknown work is not handed over again unless the caller asks anew | The same work reaches the harness twice; taken-back work arrives; or a lost answer is reported as "not sent" | U4 |
+| <span id="R17">R17</span> | The last check before work is handed over is part of the hand-over itself: is this message notice still claimed and in time, is this setting still wanted, is the target turn still the running one. Nothing can change between the check and the hand-over | A notice whose claim has ended is handed over; or a setting nobody wants any more is applied | U4 |
+| <span id="R5">R5</span> | A steer goes only into a running turn, and is added after the next tool call without cutting off what the agent is writing | A steer cuts an answer short; or a steer is turned into a new turn | U5 |
+| <span id="R6">R6</span> | A steer on a harness that cannot steer is refused: "this harness cannot steer", with the valid moves. A steer when no turn is running is refused: "no running turn", valid move "send a prompt". <strong>Decided by you on 27 November (D83):</strong> "steer is when the agent is running, then it steers. If not, we provide the error and why and what the proper state transition is." This changes what the Router does today: it turns such a steer into a new prompt on purpose, except for a message notice, which is already refused | Either case does something else in silence | U4, U5 |
+| <span id="R7">R7</span> | A cancel names one turn. "Cancel sent" is not "cancelled"; a turn is cancelled only when the harness reports it ended | A turn is shown as cancelled because the cancel was written | U4 |
+| <span id="R8">R8</span> | A setting change answers one of: read back from the harness; acknowledged only; refused; not offered; kept as it was. It never claims more than the harness reported | "Applied" is shown where the harness only acknowledged | U4, U7 |
+| <span id="R9">R9</span> | A request from the harness belongs to the turn it names, or to the session while the session's own scope is open. A request that fits neither is refused back to the harness; it is never given to the newest turn. A request is answered at most once. It keeps waiting while a harness adapter restores its transport: when the harness offers it again, the person is not asked a second time, and an answer the person already gave is delivered then. It ends unanswered only when its turn ends, the harness withdraws it, or the harness is gone | A request is answered twice, or by the wrong turn; a person is asked twice for one request; or a waiting request is dropped because a connection broke while the harness was still running | carries approvals |
+| <span id="R10">R10</span> | Letting go of a session and closing it are different. Letting go drops this Router's connection and claims nothing about the harness. Closing ends the session; a harness that cannot close says "not offered", and the Router's own saved close stands | Letting go is reported as closed | U4, U9 |
+| <span id="R11">R11</span> | No connection to the Router is a reason to end or stall a turn: not a client's connection (a caller that goes away leaves the turn running and reads its result later), and not the link to central (your decision D46). Between the Router and a harness, each adapter keeps its own transport: where the transport can break while the harness is alive (Codex's local socket), the adapter restores it and makes good what it missed, and the controller is told nothing. The controller is told one fact, "harness gone", when the harness process has ended or its adapter could not get back: then the running turn ends with that reason, inputs still waiting end as "not sent", waiting requests are stopped, and the session stays open to be loaded again. For a harness on a pipe (the ACP adapters) a broken pipe is always "harness gone" (my decision D56) | A turn ends or stalls because a client or central went away; a dropped connection is shown as the session ending; a transport break on a living harness ends its turn; or "harness gone" is reported while the harness is still running | U9, D46, D56 |
+| <span id="R12">R12</span> | Every refusal says why and which moves are valid from here | A call fails with no reason, or with a reason and no valid move | U4 |
+| <span id="R13">R13</span> | No fact claims more than the harness knows. A harness that can only say "accepted" is never made to say "started", "applied" or "closed" | A fact is filled in from what the Router assumes | U4 |
+| <span id="R14">R14</span> | After a controller fails and is replaced, everything it still had on offer is withdrawn, and proof of what it sent is handed over. Without that proof nothing is called "not sent" | Work is sent twice across a controller failure | U4 |
+| <span id="R16">R16</span> | The Host holds no session logic. It starts the parts and holds the one list of harnesses; every decision and every step about a session happens outside it | Code in the Host decides or carries out something about a session | U6 |
+| <span id="R15">R15</span> | The harnesses are reached as they are today: global, with only the planned settings overridden; Codex over the global app-server socket | The Router starts a private Codex app-server, or changes what a harness loads | U7 |
+</script></ex-markdown>
+
+<h2 id="not">What this deliberately does not promise</h2>
+<ex-markdown id="spec-not" label="Left out on purpose"><script type="text/markdown">
+- **No queue for message notices.** A notice that cannot go in now is refused, as today. Whether a caller's own "queue this" stays is not decided: the Router has that queue for Claude and Cursor today, and I have asked you (see the project page).
+- **No promise that the agent acts on what it is sent.** R4 and R5 are about delivery to the harness.
+- **No promise that the Router is the only client of a harness.** On Codex's shared socket another client may answer a request first; that question belongs to approvals.
+- **No uniform ability.** A harness may answer "not offered" to a call. The contract is the same; what each harness can do is not.
+</script></ex-markdown>
+
+<h2 id="proof">What decides each rule</h2>
+<ex-markdown id="spec-proof" label="Proof obligations: what would have to be seen, and against what"><script type="text/markdown">
+| Rule | What must be seen | Judged against |
+| --- | --- | --- |
+| R1, R2 | The controller builds with no harness present, and a new harness is added without touching it | The build's own dependency rules |
+| R43 | The ACP harness's code contains no agent's name. A built-in agent other than the first (Antigravity) opens a session and answers one prompt, on its Neon model, with no change inside the ACP harness. An agent given only by configuration, with a scripted program behind it, opens a session and answers one prompt | The build's own rules for the first; the agent's own record of what it received for the others |
+| R3 | An opening with a gap in replay reports the gap | This page |
+| R4, R14 | Work taken back before hand-over arrives zero times. Work handed over arrives at most once across a lost answer, a time limit, a close and a controller failure, and is never handed over a second time after "unknown". Where the harness outlives its connection and can say what it received, a lost answer is settled from the harness by its adapter, and is not left "unknown" | This page; the harness's own record of what it received |
+| R17 | A notice whose claim ends, and a setting that stops being wanted, between offer and hand-over: neither arrives | This page; the harness's own record |
+| R5 | On each harness that can steer, a steer during a long answer leaves the answer whole and appears after the next tool call | Your definition of steer, 25 Nov |
+| R6, R12 | Each invalid call returns its reason and its valid moves, and nothing else happens | This page |
+| R7 | A cancel that was written, with the turn still running: the turn is shown as running until the harness reports it ended | The harness's own protocol |
+| R8 | For each harness, a setting it reads back, one it only acknowledges, and one it does not offer: each answer says exactly that | The harness's own protocol |
+| R13 | Every fact a harness sent in a real session is matched to something that harness reported; none is filled in by the Router | The harness's own record |
+| R9 | A request raised twice, raised with no turn and no open session scope, raised across a turn change, and offered again by the harness after its adapter restored a broken transport: answered at most once, the person asked once, and the turn not stalled | This page; the harness's own record of the answers it got |
+| R10, R11 | Letting go, closing and "harness gone" are each seen as themselves. A client going away, the link to central dropping, and a broken transport to a harness that is still running each leave the turn running, and its later output and its ending arrive | This page |
+| R16 | The Host builds with the controller as something it starts, and holds no code that carries out a session's steps | The build's own dependency rules |
+| R15 | A session started through the Router loads what the same harness loads when you start it yourself, apart from the planned settings | Your statement of 24 Nov |
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,827 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central and the Mac — Milestones Explained (M0–M7)</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Initiative Overview</a> · <a href="decisions-2026-12-04-evening-review.html"><strong>4 Dec Settled Review (D114–D117, D60)</strong></a> · <a href="decisions-2026-12-01-owner-review.html">1 Dec Settled Review</a> · <a href="decisions.html">All Decisions</a> · <a href="work-logs.html">Work Logs</a></p>
+    <h1>Central and the Mac — Milestones Explained (M0–M7)</h1>
+    <p>All <strong>94 currently registered core deliverables</strong> (90 pre-M3-draft baseline + <code>daemon-gateway-tui/DEL-03, DEL-04, DEL-07</code> + Track A <code>messages/DEL-09</code>) are assigned once across M0&ndash;M7 with zero unassigned core deliverables (as of <strong>2026-12-06</strong>, following Owner-approved diffs <code>initiative/D125</code> and <code>initiative/D127</code>). The named <code>session-stream/DEL-15..17</code>, <code>messages/DEL-07..08</code>, and <code>daemon-gateway-tui/DEL-05..06</code> follow-ups remain <code>later</code> until promotion is approved; the eight stub homes explicitly approved under <code>initiative/D127</code> (<code>sessions/DEL-22..24</code>, <code>daemon-gateway-tui/DEL-08..11</code>, <code>iphone-client/DEL-01</code>) are placed in their target milestones pending Project Lead typed authoring; and the later derived placements from Fable&rsquo;s follow-up exchange under the Owner&rsquo;s standing no-orphan rule (<code>approvals/DEL-16</code> in M3, plus deferred reservations <code>daemon-gateway-tui/DEL-12..13</code> and <code>session-stream/DEL-18</code>) are tracked explicitly as derived proposals pending an owner membership diff before build promotion. Production Switchboard (M1) is live on <code>askluna-production</code> across <code>Sunbook</code> and <code>Sunclaw</code>; M2 Goal #1 + Goal #2 + interactive <code>session admit</code> (<code>#523</code>) + Release 1a proof &amp; <code>D44</code> cleanup (<code>#526</code>, merged <code>959fac3cd</code>) + Switchboard live browser approvals (<code>#59</code>, merged <code>f44e320c1</code>) + Track C skills authoring pass (<code>#529</code> &amp; <code>sunstack#265</code>, merged) are on <code>main</code>, with <code>DEL-15</code> Parent Approvals (<code>#525</code>) closing next; <code>M2b</code> has all owner choices settled under <code>D119</code>&ndash;<code>D123</code> and <code>D126</code> (migration <code>0028</code> held until <code>#525</code> merges and reviewed handoff clears); <code>M3</code> (complete reading side with SQLite storage &amp; search) and <code>M4</code> (full driving &amp; TUI approvals) are being specced in full by Fable under <code>D127</code>; after <code>M4</code>, <code>M5a</code> unlocks parallel <code>M5b</code> (Claude Native SDK) and <code>M5c</code> (Codex App-Server) alongside parallel <code>M5d</code> (Transport Hardening &amp; Fly Linux VM) &rarr; <code>M5e</code> (Many-to-Many &amp; Retention <code>DEL-17</code>) &rarr; <code>M6</code> (Integration, Legacy Retirement &amp; Packaging) &rarr; <code>M7</code> (iPhone Client).</p>
+
+    <p><strong>Diagram color key (matches <a href="index.html">Initiative Overview</a> Milestones &amp; Projects):</strong> <ex-badge tone="done">Green · Done / Merged</ex-badge> <ex-badge tone="note">Blue · In progress</ex-badge> <ex-badge tone="risk">Rose · Blocked / Held</ex-badge> <ex-badge tone="planned">Violet · Open / Not started</ex-badge></p>
+    <ex-mermaid id="milestone-map" data-width="canvas" label="Outcome-driven milestones M0 through M7 (D106, D109, D127). Colors match index.html: Green = Done/Merged, Blue = In progress, Rose = Blocked/Held, Violet = Open/Not started."><script type="text/plain">
+flowchart TB
+  M0["M0 · Foundation &amp; Map<br/>18/19 accepted baseline"]
+  M1["M1 · Enrolled Macs &amp; Auth Web UI (Prod Live)<br/>Messaging, Board Tools, 3 MCPs, Person WS, DEL-UI-1..2"]
+  M2["M2 · Autonomous Agents, Approvals &amp; Web UI (Active)<br/>Sessions, Wakes, Schedules, Approvals, Machines, DEL-UI-3..5"]
+  M2b["M2b · Multi-Person Workspaces (Held on #525)<br/>Central workspace_members + 0028 Envelope + D118 + Web UI"]
+  M3["M3 · Sessions Read, Storage, Search &amp; TUI MVP (Spec WIP · D127)<br/>SQLite log, batched saves, search, 2-Mac QUIC watch/scroll/switch"]
+  M4["M4 · TUI Full Driving &amp; TUI Approvals (Spec WIP · D127)<br/>Prompt, steer/queue, interrupt, receipts, TUI Central approvals"]
+  M5a["M5a · Harness Trait &amp; Controller Core (Shared Gate · D109)<br/>DEL-07 acceptance (2c + D86), DEL-06, DEL-10, DEL-12, sessions/DEL-14"]
+  M5b["M5b · Claude Native SDK Harness (Parallel after M5a)<br/>harness-contract/DEL-11 · replaces Claude ACP route (D107, D109)"]
+  M5c["M5c · Codex App-Server Harness (Parallel after M5a)<br/>harness-contract/DEL-02 + sessions/DEL-19 (D108, D109)"]
+  M5d["M5d · Transport Hardening &amp; Fly Linux VM (Parallel after M4 · D127)<br/>daemon-gateway-tui/DEL-06 + sessions/DEL-24 Linux key custody"]
+  M5e["M5e · Many-to-Many &amp; Letting Go (After M5d + M2b · D127)<br/>daemon-gateway-tui/DEL-09 multi-Mac/client + session-stream/DEL-17"]
+  M6["M6 · Integration, Legacy Retirement &amp; Packaging<br/>Delete old doors &amp; DBs, launchd fresh install (mac-cutover)"]
+  M7["M7 · iPhone Client over Thin Links (D127)<br/>daemon-gateway-tui/DEL-10 thin-link + iphone-client/DEL-01"]
+
+  M0 --> M1 --> M2
+  M2 --> M2b
+  M0 -->|"Storage, item &amp; link"| M3
+  M2 -->|"Live serving gate (D34/D104)"| M3
+  M3 -->|"Read spine -&gt; commands"| M4
+  M4 -->|"Commands locked (D109)"| M5a
+  M4 -->|"Commands over link"| M5d
+  M2 --> M5a
+  M5a -->|"DEL-07 accepted"| M5b
+  M5a -->|"DEL-07 accepted"| M5c
+  M5d --> M5e
+  M2b --> M5e
+  M5b --> M6
+  M5c --> M6
+  M5e --> M6
+  M6 --> M7
+
+  class M0,M1,M2,M3,M5a slot1
+  class M2b,M5b,M5c slot5
+  class M4,M5d,M5e,M6,M7 slot4
+</script></ex-mermaid>
+
+    <h2 id="grouping-principles">Why Milestones Are Organized as M0–M7</h2>
+    <ex-grid cols="2" data-width="canvas">
+      <ex-card title="1. Every milestone is a real user or agent outcome" tone="note" tag="Outcome-first">
+        <p>Every milestone closes a concrete capability with one checkable sentence. Organizing into <code>M3</code> (Complete Read + SQLite Storage + Search + Two-Mac TUI), <code>M4</code> (Full Driving + TUI Approvals), <code>M5a</code> (Harness Core &amp; Trait) &rarr; parallel <code>M5b</code> (Claude Native SDK) || <code>M5c</code> (Codex App-Server), parallel <code>M5d</code> (Hardening &amp; Fly Linux) &rarr; <code>M5e</code> (Many-to-Many &amp; Retention), <code>M6</code> (Integration &amp; Packaging), and <code>M7</code> (iPhone Client) lets each track ship cleanly without rework (<code>initiative/D109</code>, <code>D127</code>).</p>
+      </ex-card>
+      <ex-card title="2. Zero unassigned core deliverables (94/94 mapped under D125 + D127)" tone="done" tag="94/94 core mapped">
+        <p>All <strong>94 currently registered core deliverables</strong> (90 baseline + <code>daemon-gateway-tui/DEL-03, DEL-04, DEL-07</code> + Track A <code>messages/DEL-09</code>) are assigned once across M0&ndash;M7 with zero duplicates following Owner-approved diffs <code>initiative/D125</code> and <code>initiative/D127</code>. The eight approved <code>D127</code> stub homes (<code>sessions/DEL-22..24</code>, <code>daemon-gateway-tui/DEL-08..11</code>, <code>iphone-client/DEL-01</code>) and the derived proposal <code>approvals/DEL-16</code> (pending owner diff) all count in required milestone completion so no milestone can close prematurely.</p>
+      </ex-card>
+      <ex-card title="3. M3 builds the real read &amp; storage spine once; M4 adds driving" tone="decision" tag="Read -> Drive (D127)">
+        <p><strong>M3</strong> builds the single-writer SQLite event log, batched streaming saves, search index (<code>session-stream/DEL-13</code>), typed read slice, and two-Mac QUIC daemon&rarr;gateway&rarr;TUI watch/scroll/switch/search once — while reserving wire and log hooks for commands, canonical <code>D124</code> <code>SessionRef</code>, and multi-app daemon framing (live serving gated on <code>D104</code>). <strong>M4</strong> then adds full interactive driving (prompt, steer/queue, interrupt, durable receipts, and TUI approvals over Central Person WS) before Hardening (<code>M5d</code>) and new harnesses (<code>M5a&ndash;c</code>).</p>
+      </ex-card>
+      <ex-card title="4. Design-first + cross-model staffing gate (M3–M7)" tone="risk" tag="Owner gate">
+        <p>Per owner directive (<code>D117</code> &amp; 2026-12-06 20:10 EST), M3/M4 require a <strong>complete, owner-reviewed design first</strong> before implementation starts, and milestone delivery runs with <strong>Gemini Neon high Lead + Claude Opus high Implementer + OpenAI Sol high Verifier + OpenAI Sol or Neon high Reviewer</strong> (keeping Reviewer lineage &ne; Lead/Implementer lineage).</p>
+      </ex-card>
+    </ex-grid>
+
+    <h2 id="shared-surface-writers">Persisted Shared-Surface Writer Serialization &amp; Active Leads (2026-12-06)</h2>
+    <p>Per <code>role-initiative-lead</code> shared-surface deconfliction, no two open lanes hold unserialized writes to the same crate, migration number, or package. Updates governed by <code>initiative/D119</code>–<code>D123</code> (Review <code>1325a23b</code> + <code>08:02 EST</code> role/permission split).</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Shared Surface</th>
+            <th scope="col">Active Writer / Owner</th>
+            <th scope="col">Serialization Order &amp; Hold Rule</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>codex-router</code> Central migrations (<code>0028+</code>) &amp; Approvals crates</td>
+            <td><strong>M2 Lead</strong> (<code>antigravity-local</code> <code>b3e98084</code>)</td>
+            <td>Release 1a (<code>#526</code>, merged <code>959fac3cd</code>) and <code>DEL-15</code> Parent Approvals (<code>#525</code>, merged <code>fe735056</code>) are on <code>main</code>. M2 Lead now holds <code>M2b</code> <code>workspace-collaboration/DEL-04</code> (worktree <code>feat/m2b-del04-workspace-members</code>, migration <code>0028</code> + <code>workspace_members</code> + <code>D92</code> + shared approval envelope) through proof and merge. Settled wire shapes sent to Switchboard Web UI Lead (<code>f680c58d</code>, <code>01a24ceb-b364</code>); <code>D122</code>'s <code>#525</code> and <code>#59</code> gates are cleared.</td>
+          </tr>
+          <tr>
+            <td><code>codex-router</code> CLI &amp; collaboration identity crates (<code>agent-collaboration</code>, <code>collaboration-protocol</code>, <code>collaboration-service</code>, <code>codex-router-cli</code>, <code>codex-router-host</code>)</td>
+            <td><strong>Released from <code>#525</code></strong> (merged <code>fe735056</code>) &rarr; serialized behind <code>M2b DEL-04</code> on Central/wire surfaces; Track A CLI Lead (<code>c768fed6</code>) ready for <code>messages/DEL-09</code></td>
+            <td><code>#525</code> merged at <code>fe735056</code>. M2 Lead holds <code>M2b DEL-04</code> (<code>feat/m2b-del04-workspace-members</code>) as #1 workspace-completion priority; Track A (<code>messages/DEL-09</code>), <code>PendingBind</code> 401 fix, <code>router-work-roots-hook.ts</code> fix, and <code>DEL-01</code> 2 workerd tests serialize cleanly on top of <code>fe735056</code> without colliding on migration <code>0028</code>.</td>
+          </tr>
+          <tr>
+            <td><code>switchboard</code> Web UI (<code>packages/switchboard-auth-ui</code>, <code>/approvals</code>, workspace members)</td>
+            <td><strong>Switchboard Web UI Lead</strong> (<code>antigravity-local</code> <code>f680c58d</code>)</td>
+            <td>Switchboard <code>#59</code> merged at <code>f44e320c1</code>. <code>f680c58d</code> owns the shared Web UI package on <code>feat/m2b-web-ui</code>. Workspace-members preparation may proceed under its existing dependencies. The <code>D118</code> card stays design-only / unshipped until all <code>D122</code> build gates clear, including Router <code>#525</code>. The package handoff records ownership.</td>
+          </tr>
+          <tr>
+            <td><code>codex-router.design-central-and-mac</code> <code>projects/2026-11-session-stream/</code> &amp; M3/M4 drafts</td>
+            <td><strong>M3/M4 Design Lead · Fable</strong> (<code>claude-local</code> <code>5e86b0c6</code>)</td>
+            <td>Design-only inside <code>session-stream</code> / <code>daemon-gateway-tui</code>; initiative-level files (<code>initiative.ts</code>, <code>initiative-decisions.ts</code>, <code>decisions.html</code>, <code>milestones.html</code>) remain single-writer owned by Initiative Lead.</td>
+          </tr>
+          <tr>
+            <td><code>~/dev/ai-tools</code> plugins (<code>sunstack-dev</code>, <code>sunstack-workflow-v2</code>) &amp; upstream <code>agent-skills/agent-collaboration/</code> (markdown-only)</td>
+            <td><strong>Track C Skill Lead Sidekick</strong> (<code>claude-local</code> <code>5dab7d60</code>) &mdash; <ex-badge tone="done">Merged (#529 &amp; #265)</ex-badge></td>
+            <td>Closed 2026-12-06: upstream <code>agent-collaboration#529</code> merged at <code>103dd250</code> and <code>sunstack#265</code> (<code>sunstack-dev 3.14.4</code>, <code>v2 0.17.2</code>) merged at <code>e66fd27d</code> after independent Sol <code>skill-review</code> (<code>01a24c2d</code> + 3 stage reviewers) verdict <code>great</code>; both worktrees removed with 41 review receipts archived. Post-merge release readback (candidate behavior proof + Track A <code>whoami</code> clause removal) follows once Track A lands on <code>main</code>.</td>
+          </tr>
+          <tr>
+            <td><code>codex-router</code> M0/M1 reliability &amp; closure surfaces (<code>central-board</code>, <code>people-without-relay</code> signed-relay deletion, <code>staging</code> unattended harness, <code>provider_work_roots/router-work-roots-hook.ts</code>, &amp; M0/M1 typed deliverable receipts)</td>
+            <td><strong>M0/M1 Reliability &amp; Closure Lead Sidekick</strong> (<code>claude-local</code> <code>baaccc59</code>)</td>
+            <td>Starts immediately on: (1) <code>central-board/DEL-01</code> Tokio vs Cloudflare cross-host proof &amp; root-causing prod <code>01a22cbe</code> 30s board <code>thread list/show</code> timeout, (2) verified typed Demistify receipt closure for already-shipped M1 deliverables, and (3) <code>people-without-relay/DEL-16, DEL-20</code> &amp; <code>staging/DEL-07, DEL-03</code>. Holds edits in <code>crates/codex-router-host/src/provider_work_roots/</code> and any <code>crates/collaboration-service/</code> file until <code>PR #525</code> merges (Track A does not touch <code>provider_work_roots/</code>).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M0">M0 · Foundation &amp; Reviewed Map</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="done">18 / 19 accepted</ex-badge></p>
+    <p><strong>Outcome &amp; Proof of Done (<code>initiative/D88</code>):</strong> Reviewed typed initiative baseline on <code>main</code>: <code>central-foundation</code> (16/16) and <code>mac-foundation</code> (2/2) are accepted; <code>central-board/DEL-01</code> (43 workspace ops + 6 mail ops built on <code>main</code>) awaits its Tokio vs Cloudflare cross-host run receipt.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>central-foundation/DEL-01..03, 06..18</code> (16)</td>
+            <td><code>central-foundation</code></td>
+            <td><ex-badge tone="done">Accepted (16/16)</ex-badge> Sign-in trust, one-tx engine, checked alarm/due table, machine login, wire types, Central message contract.</td>
+            <td>Closed.</td>
+            <td><a href="projects/2026-11-central-foundation/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>mac-foundation/DEL-08, DEL-01</code> (2)</td>
+            <td><code>mac-foundation</code></td>
+            <td><ex-badge tone="done">Accepted (2/2)</ex-badge> Standalone Mac session store, session events, and history-cut record interface.</td>
+            <td>Closed.</td>
+            <td><a href="projects/2026-11-mac-foundation/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>central-board/DEL-01</code> (1)</td>
+            <td><code>central-board</code></td>
+            <td><ex-badge tone="note">In progress (2/3)</ex-badge> All 43 workspace ops and 6 mail ops built on <code>main</code>; cross-host Tokio vs Cloudflare run receipt open.</td>
+            <td>None.</td>
+            <td><a href="projects/2026-11-central-board/overview.html">Overview</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M1">M1 · Enrolled Macs: Live Central, Messaging, Board Tools &amp; Direct Person WS</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="done">Live in Production (2026-11-30)</ex-badge> <ex-badge tone="note">2 / 25 typed receipts closed</ex-badge></p>
+    <ex-callout title="Production Switchboard LIVE on askluna-production" tone="done">
+      <ul>
+        <li><strong>Live services:</strong> <code>auth.getagentswitchboard.com</code> (<code>switchboard-auth</code>), <code>central.getagentswitchboard.com</code> (<code>switchboard-central</code>), <code>switchboard-central-link</code>, and temporary <code>switchboard-apex-redirect</code>.</li>
+        <li><strong>Enrolled Macs &amp; releases:</strong> <code>Sunbook</code> and <code>Sunclaw</code> enrolled under org <code>sunstack</code> (Workspaces <code>Switchboard</code> &amp; <code>Sunstack Workflows</code>), proven across Codex, Claude, Cursor, and Antigravity (<code>agy 1.5.20</code>). Releases <code>v0.1.174</code>–<code>v0.1.177</code> verified on Homebrew (<code>v0.1.178</code> in Sol recheck); running prod Mac Hosts stay untouched until explicit owner restart.</li>
+        <li><strong>Switchboard Web UI (<code>switchboard-auth</code>):</strong> PR #32 merged (<code>03eb608</code>) and deployed; PR #33 (<code>2e95a05</code>) &amp; PR #34 (<code>81a769c</code>) merged with <code>DEL-UI-2</code> currently rebuilding full demo cutover in <code>switchboard-public.feat-del-ui-2-demo-cutover</code> (live <code>auth.getagentswitchboard.com</code> untouched until explicit owner deploy grant).</li>
+      </ul>
+    </ex-callout>
+    <p><strong>Outcome &amp; Proof of Done:</strong> Two enrolled Macs exchange cross-Mac messages, run all carried board/work-trail tools over the three domain MCP endpoints (<code>/mcp/session</code>, <code>/mcp/coordination</code>, <code>/mcp/workspace</code>), and all post-auth browser/CLI person calls go directly over the Person WebSocket with the signed relay deleted and both staging pairs (<code>a03</code> Cloudflare + <code>a02</code> Tokio) proven.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>link-calls/DEL-04</code></td>
+            <td><code>link-calls</code></td>
+            <td><ex-badge tone="done">Accepted (3/3)</ex-badge> K4 link driver admitted and renewed.</td>
+            <td><code>central-foundation/DEL-03</code></td>
+            <td><a href="projects/2026-11-link-calls/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>board-tools/DEL-01</code></td>
+            <td><code>board-tools</code></td>
+            <td><ex-badge tone="done">Accepted (3/3)</ex-badge> <code>thread_show</code> MCP &amp; CLI over <code>CentralToolPort</code>.</td>
+            <td><code>link-calls/DEL-04</code></td>
+            <td><a href="projects/2026-11-board-tools/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>board-tools/DEL-02..05</code> (4)</td>
+            <td><code>board-tools</code></td>
+            <td><ex-badge tone="note">Dep-blocked</ex-badge> Carried read/list/search/post/create/join/inbox tools + <code>DEL-05</code> remaining board write tools over <code>/mcp/workspace</code> (zero-orphan home).</td>
+            <td><code>central-board/DEL-01</code>, chain <code>DEL-01→05</code></td>
+            <td><a href="projects/2026-11-board-tools/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>mac-cutover/DEL-14</code> (1)</td>
+            <td><code>mac-cutover</code></td>
+            <td><ex-badge tone="note">Partially merged · V14 open (0/4 typed)</ex-badge> Three isolated stateless MCP endpoints (<code>/mcp/session</code>, <code>/mcp/coordination</code>, <code>/mcp/workspace</code>) and domain port split partially merged in PR #480 (<code>28d8344ea</code>); issue attribution, <code>V14</code> proof, and staging acceptance remain open.</td>
+            <td><code>link-calls/DEL-04</code></td>
+            <td><a href="projects/2026-11-mac-cutover/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>staging/DEL-01, 05, 06, 07, 02, 04, 03, 08, 09</code> (9)</td>
+            <td><code>staging</code></td>
+            <td><ex-badge tone="note">In progress (DEL-01 5/6; DEL-08/#39 &amp; DEL-09/#41 merged)</ex-badge> Dedicated Cloudflare staging pair (<code>a03</code>) + unattended agent checks (<code>D11</code>) + second-Mac Tokio pair (<code>a02</code>) + one-command self-hosted pair (<code>DEL-08</code>) + staging Turnstile-off (<code>DEL-09</code>) + both-host acceptance (<code>R14</code>) (<code>DEL-08, 09</code> placed per <code>initiative/D125</code>).</td>
+            <td><code>central-foundation/DEL-02,03,17,18</code></td>
+            <td><a href="projects/2026-11-staging/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>people-without-relay/DEL-09, 17, 18, 19, 20, 16</code> (6)</td>
+            <td><code>people-without-relay</code></td>
+            <td><ex-badge tone="note">In progress</ex-badge> Direct Person WebSocket (zero jank end-to-end across browser + CLI), retire Central→Auth push, delete signed-relay routes &amp; types (<code>D1</code>).</td>
+            <td><code>central-foundation/DEL-01,07,17</code></td>
+            <td><a href="projects/2026-11-people-without-relay/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>messages/DEL-02..06</code> (5)</td>
+            <td><code>messages</code></td>
+            <td><ex-badge tone="note">In progress (DEL-02,04 built)</ex-badge> Mac message contract, minute-mark outbox, inbox handover (<code>D11</code> + <code>MG-2</code>), and two-Mac staging journeys (<code>a03</code>, <code>a02</code>).</td>
+            <td><code>link-calls/DEL-04</code>, <code>staging/DEL-06</code></td>
+            <td><a href="projects/2026-11-messages/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>switchboard-ui/DEL-UI-1</code> <small>(cross-repo)</small></td>
+            <td><code>switchboard</code> Web UI</td>
+            <td><ex-badge tone="risk">Flagged · purity split in DEL-UI-2</ex-badge> Initial <code>packages/switchboard-ui</code> tokens (<code>#1C2026</code>), Base UI primitives, <code>@shadcn/lint</code> gate, preview workbench (PR #33 merged <code>2e95a05</code>; D14 purity split completed in <code>DEL-UI-2</code>).</td>
+            <td>None.</td>
+            <td><code>switchboard/docs/specs/2026-11-28-switchboard-auth-approvals-ui/</code></td>
+          </tr>
+          <tr>
+            <td><code>switchboard-ui/DEL-UI-2</code> <small>(cross-repo)</small></td>
+            <td><code>switchboard</code> Web UI</td>
+            <td><ex-badge tone="risk">Rebuilding after Base v0 rejection</ex-badge> Full demo cutover: clean <code>switchboard-ui</code> base, <code>switchboard-auth-ui</code> screens (deleting old <code>auth-ui</code>), zero-SSR <code>sign-in-core</code> static shells, <code>/approvals</code> landing, dark Turnstile, OAuth UI, widened <code>@shadcn/lint</code> across all 5 scopes, preserving PR #32/#34 WS/step-up/2FA fixes.</td>
+            <td><code>DEL-UI-1</code>, <code>people-without-relay/DEL-19</code></td>
+            <td><code>switchboard/docs/specs/2026-11-28-switchboard-auth-approvals-ui/</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M2">M2 · Autonomous Agents: Sessions, Wakes, Schedules, Notices, Approvals &amp; Machines</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="done">Updated 2026-12-05 04:40 EST · All Goal #1 + Goal #2 PRs merged on main (6766fecb1, v0.1.180, migs 0001–0027) · Fresh a02+a03 staging CONDITIONAL GO · Awaiting Owner 5:00 AM Cutover Go</ex-badge></p>
+    <p><strong>Outcome &amp; Proof of Done (Refined by <code>D110</code>–<code>D117</code>):</strong> Goal #1 delivers <strong>Wakes working on real sessions</strong> (dedicated <code>0600 credentials.sqlite</code> per <code>D110</code>, portable/re-attachable sessions mig <code>0027</code> per <code>D111</code>/<code>D114</code>, Claude + Cursor + Antigravity ACP registration, Hop 1 per-session MCP proof, Central-authenticated <code>create_admitted()</code> intake with Approvals 100% Central, <code>fast</code> as harness text, <code>Workspace Bot</code> rename per <code>D112</code>, and <code>D76</code> Owner + Delegate settings authority); Goal #2 delivers <strong>Cross-Mac <code>CreateSession</code> over Central <code>CallMac</code></strong>. Both are merged on <code>main @ 6766fecb1</code> (<code>v0.1.180</code>) and verified on fresh <code>a02</code> (Tokio / Sunclaw) + <code>a03</code> (Cloudflare Workers) staging by independent Sol Verifier <code>01a24535</code> (54/54 archived manifest checks; <code>CONDITIONAL GO</code> pending live <code>default</code>-mode Claude tool approval check on prod <code>Sunbook</code> after enrollment — see <code>projects/2026-11-staging/v0.1.180-cutover-readiness.md</code>). Prod Switchboard Web UI (<code>DEL-UI-3</code>, <code>DEL-UI-4</code>, <code>#44</code>, <code>#47</code>, <code>#49</code>) is live on <code>auth.getagentswitchboard.com</code> (Version <code>97fe1930</code>, <code>5/5</code> smoke PASS), and all 5 Switchboard CI speedup PRs (<code>#49</code>–<code>#54</code>, head <code>798485618</code>) cut PR CI from ~60m to <code>10m55s</code> at 100% fuzz parity (<code>D115</code>).</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality (2026-12-05 04:40 EST)</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>sessions/DEL-01, DEL-16, DEL-03</code> (3)</td>
+            <td><code>sessions</code></td>
+            <td><ex-badge tone="done">100% Merged (#485, #510, #513, #520, #521, #522, #523 · 293bba907 · v0.1.181 · mig 0027)</ex-badge> Goal #1 &amp; Goal #2 + interactive <code>session admit</code> (#523) merged on <code>main</code>. <em>Moving sessions (<code>sessions/DEL-21</code>, Mac <code>ReattachSession</code> + Option B) explicitly deferred to <code>later</code> (<code>sessions/D87</code>, 2026-12-05).</em></td>
+            <td><code>central-foundation/DEL-03,18</code>, <code>link-calls/DEL-13</code></td>
+            <td><a href="projects/2026-11-sessions/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>wakes/DEL-01, DEL-02</code> (2)</td>
+            <td><code>wakes</code></td>
+            <td><ex-badge tone="done">100% Merged &amp; Two-Mac Staging Proven (a02 + a03)</ex-badge> Central wake RPCs, 11 <code>S4a</code> ops, <code>jiff 1</code>, persisted session proof, and <code>D99</code> keep-warm controls all verified live on fresh <code>a02</code>+<code>a03</code> staging (<strong>7/7 wakes <code>Accepted</code>, 7/7 DMs <code>Seen</code></strong> across Mac B Router restarts &amp; scoped <code>a02</code> Central restart, with explicit resume on unloaded post-restart delegates).</td>
+            <td><code>sessions/DEL-16, DEL-03</code></td>
+            <td><a href="projects/2026-11-wakes/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>schedules-and-runs/DEL-01, DEL-02</code> (2)</td>
+            <td><code>schedules-and-runs</code></td>
+            <td><ex-badge tone="done">100% Merged (#515 · mig 0023)</ex-badge> Full <code>S4b</code> schedules &amp; <code>U16</code> run-log storage, Central RPCs, and Mac <code>/mcp/coordination</code> &amp; CLI tools merged on <code>main</code>.</td>
+            <td><code>wakes/DEL-02</code></td>
+            <td><a href="projects/2026-11-schedules-and-runs/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>notices/DEL-01</code></td>
+            <td><code>notices</code></td>
+            <td><ex-badge tone="done">100% Merged (#518 · 0 migs)</ex-badge> <code>O2</code> bad-notice isolation, equal-share handover offer budgets, and damaged notice-window retirement history merged on <code>main</code>.</td>
+            <td><code>wakes/DEL-02</code></td>
+            <td><a href="projects/2026-11-notices/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>link-calls/DEL-13, DEL-14</code> (2)</td>
+            <td><code>link-calls</code></td>
+            <td><ex-badge tone="done">DEL-13 Merged (#487) &amp; Staging Proven (#522)</ex-badge> <ex-badge tone="planned">DEL-14 Ready to build</ex-badge> <code>CallMac</code> Central&rarr;Mac RPC merged &amp; proven on <code>a02</code>+<code>a03</code>; <code>DEL-14</code> holds header-first sign-in <code>429/5xx</code> backoff (moved cleanly out of Approvals per <code>approvals/D43</code>).</td>
+            <td><code>central-foundation/DEL-03</code>, <code>link-calls/DEL-04</code></td>
+            <td><a href="projects/2026-11-link-calls/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>approvals</code> Track 1:<br/><strong>Release 1a</strong> <code>DEL-01..04, 06, 14, 12</code><br/><strong>Release 1b</strong> <code>DEL-15</code><br/><strong>Release 1c</strong> <code>DEL-08</code></td>
+            <td><code>approvals</code></td>
+            <td><ex-badge tone="done">Release 1a Merged (#516, #519)</ex-badge> <ex-badge tone="planned">1b Parent DEL-15 Next · Track 2 Timed Leases Settled (D43)</ex-badge> <strong>Release 1a (Human web &amp; CLI approvals):</strong> close <code>DEL-03</code> Workerd / <code>DEL-14 V12</code> / live <code>default</code>-mode Claude smoke + <code>DEL-12 R13/D19</code> and ungate live browser <code>/approvals</code> without waiting on Parent or <code>UnprovenCall</code>. <strong>Release 1b (<code>DEL-15</code>):</strong> pure Parent MCP/CLI + <code>ApprovalNotice</code> demux. <strong>Release 1c (<code>DEL-08</code>):</strong> parked <code>UnprovenCall</code> starts/ends + full <code>R14</code>. <strong>Track 2 (Post-M2):</strong> Parent-first 1-layer Timed Leases (Router timer + Central auto-approve + audit) &amp; connected systems (<code>approvals/D43</code>).</td>
+            <td><code>link-calls/DEL-13</code>, <code>people-without-relay/DEL-09</code></td>
+            <td><a href="projects/2026-11-approvals/releases-and-milestones-review.html">Releases &amp; Track Split</a></td>
+          </tr>
+          <tr>
+            <td><code>people-without-relay/DEL-21</code> (1)</td>
+            <td><code>people-without-relay</code></td>
+            <td><ex-badge tone="done">Merged (9e4e9e3f · v0.1.179) &amp; Staging Proven</ex-badge> <code>ListOrganizationMachines</code> + <code>SetMachineWorkspaceAllowance</code> over Person WS + CLI (<code>D101</code>).</td>
+            <td><code>people-without-relay/DEL-17</code></td>
+            <td><a href="projects/2026-11-people-without-relay/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>workspace-collaboration/DEL-01, DEL-02</code> (2)</td>
+            <td><code>workspace-collaboration</code></td>
+            <td><ex-badge tone="done">100% Merged (#511, #514, #521 · mig 0027) &amp; Staging Proven</ex-badge> Bilateral collaborations, shared threads, and <strong>Workspace Bot</strong> cutover (<code>actor_workspace_bots</code>, <code>D112</code>) all merged and 7/7 verified on both <code>a02</code> and <code>a03</code>.</td>
+            <td><code>sessions/DEL-01,16</code></td>
+            <td><a href="projects/2026-11-workspace-collaboration/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>messages/DEL-09</code> (1 · Track A · <code>D124/D125</code>)</td>
+            <td><code>messages</code></td>
+            <td><ex-badge tone="note">Registered core · design ready · held on #525</ex-badge> Hard cutover of CLI <code>whoami</code> to report the enrolled Central <code>machineId</code> (<code>D124</code>, <code>D125</code>), eliminating the <code>v0.1.181</code> local-service-id mismatch. Registered as a core deliverable in <code>projects/2026-11-messages/</code> (M2 = 23/23 core); build proceeds immediately after <code>#525</code> releases the shared CLI/host crates.</td>
+            <td><code>PR #525</code> shared-surface handoff</td>
+            <td><a href="projects/2026-11-messages/index.html#DEL-09">Design</a></td>
+          </tr>
+          <tr>
+            <td><code>switchboard-ui/DEL-UI-3, DEL-UI-4</code> <small>(cross-repo)</small></td>
+            <td><code>switchboard</code> Web UI</td>
+            <td><ex-badge tone="done">LIVE in Prod (97fe1930) · CI 5/5 Merged (798485618 · 10m55s)</ex-badge> Request Bar (<code>⌘K</code>), Approvals UI, deploy helper (<code>#44</code>), P2 follow-ups (<code>#47</code>), and all 5 full-parity CI speedups (<code>#49</code>, <code>#50</code>, <code>#51</code>, <code>#53</code>, <code>#54</code>) merged on <code>main</code> cutting PR CI from ~60m to <code>10m55s</code> at 100% fuzz parity (<code>D115</code>).</td>
+            <td><code>switchboard-ui/DEL-UI-2</code></td>
+            <td><code>switchboard/docs/specs/2026-11-28-switchboard-auth-approvals-ui/</code></td>
+          </tr>
+          <tr>
+            <td><code>switchboard-ui/DEL-UI-5</code> <small>(cross-repo)</small></td>
+            <td><code>switchboard</code> Web UI</td>
+            <td><ex-badge tone="planned">Later in Switchboard · backend DEL-21 merged</ex-badge> <code>/machines</code> enrolled machines table + workspace allowance controls (using <code>'active' | 'withdrawn'</code> from merged PR #490) and lazy React Flow maps. Currently <code>later</code> in Switchboard's <code>design-delivery.ts</code> (no typed <code>blockedBy</code> declared yet; UI's own <code>D9</code>/<code>A1</code> gates remain open).</td>
+            <td>Switchboard <code>D9</code>/<code>A1</code> gates (backend RPCs merged in <code>people-without-relay/DEL-21</code>; paired with <code>DEL-UI-2</code> cutover)</td>
+            <td><code>switchboard/docs/specs/2026-11-28-switchboard-auth-approvals-ui/</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M2b">M2b · Multi-Person Workspaces (Human Membership &amp; D92 Enforcement)</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="planned">0 / 1 core (+ paired Web UI) · parallel after M2 (roles &amp; envelope governed by D116, D119–D123)</ex-badge></p>
+    <p><strong>Outcome &amp; Proof of Done (<code>initiative/D106</code>, <code>D116</code>, <code>D119</code>–<code>D123</code>, <code>D126</code>):</strong> M2b adds Central-owned human workspace membership (<code>workspace_members</code>) and <code>D92</code> enforcement. <code>D116</code> retains audited creator enrollment and the Org Owner's explicit workspace join (historically superseding <code>D28</code>). <code>D123</code> makes <code>workspace_manager</code> and <code>workspace_operator</code> the active workspace presets, reserving <code>workspace_member</code> in the typed enum and specification for future Board and Workspace Bot access without Machines. One Central resolver maps <code>WorkspaceRole</code> to concrete <code>WorkspacePermission</code>s (such as <code>UseMachines</code>, <code>UseWorkspaceBots</code>, <code>ManageWorkspace</code>, and <code>ApproveSessionJoin</code>); handlers check permissions and apply separate policy. Review <code>2302cece</code> settled <code>workspace-collaboration/D8</code>–<code>D10</code> (<code>D126</code>, recording session-removal authority for its owning scope). <strong>Hold migration <code>0028</code></strong> until the project records carry those selections, the migration and wire design use <code>D119</code>&rsquo;s shared envelope and <code>D123</code>&rsquo;s active presets, and the <code>DEL-04</code> proof reflects <code>D120</code>&rsquo;s retirement of the parked path. The named M2b writer takes over after <code>#525</code> and the reviewed handoff.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>workspace-collaboration/DEL-04</code></td>
+            <td><code>workspace-collaboration</code></td>
+            <td><ex-badge tone="risk">Hold pending project record, DDL &amp; V4 sync</ex-badge> Review <code>2302cece</code> settled <code>workspace-collaboration/D8</code>–<code>D10</code> (<code>D126</code>). Hold migration <code>0028</code> until the project records carry those selections, the migration and wire design use <code>D119</code>&rsquo;s shared envelope and <code>D123</code>&rsquo;s active presets, and the <code>DEL-04</code> proof reflects <code>D120</code>&rsquo;s retirement of the parked path. The named M2b writer takes over after <code>#525</code> and the reviewed handoff.</td>
+            <td><code>sessions/DEL-16</code>, <code>people-without-relay/DEL-21</code></td>
+            <td><a href="projects/2026-11-workspace-collaboration/index.html#DEL-04">Design</a></td>
+          </tr>
+          <tr>
+            <td><code>switchboard-ui/workspace-members</code> <small>(cross-repo, to register in switchboard spec)</small></td>
+            <td><code>switchboard</code> Web UI</td>
+            <td><ex-badge tone="planned">Queued behind DEL-04 &amp; DEL-UI-2</ex-badge> Web UI for adding/removing org members per workspace over Person WS Specta types from <code>workspace-collaboration/DEL-04</code>.</td>
+            <td><code>workspace-collaboration/DEL-04</code>, <code>switchboard-ui/DEL-UI-2</code></td>
+            <td><code>switchboard/docs/specs/2026-11-28-switchboard-auth-approvals-ui/</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M3">M3 · Sessions Read, Storage, Search &amp; Two-Mac TUI MVP</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="note">Full Spec Active (D127) · 0 / 15 required obligations accepted (11 registered core + 3 D127 approved stubs + 1 derived proposal)</ex-badge></p>
+    <p><strong>Outcome &amp; Checkable Proof of Done (<code>initiative/D104</code>, <code>initiative/D127</code>):</strong> On two Macs on your network, turns from Claude (ACP), Cursor, and Antigravity save live to SQLite (with batched streaming text and search index), stream fast like local into the unchanged OpenCode TUI on the second Mac (list, open, live text, scroll back, switch, search), and read straight back after a Router restart without starting the agent. Reserves wire and SQLite hooks for M4 commands, canonical <code>D124</code> <code>SessionRef</code>, and multi-app daemon framing; live two-Mac serving stays strictly gated on M2 admission + <code>approvals/DEL-08</code> (<code>D104</code>). <strong>Pre-M2b authorization seam (pending explicit access decision at stub authoring):</strong> M3 does not wait on multi-person M2b (<code>workspace_members</code>). If M3 Stage 2 ships before M2b activates, the proposed single-person boundary for <code>sessions/DEL-22</code> and <code>sessions/DEL-23</code> is the signed-in <strong>organization owner</strong> (matching organization-scoped person-link claims, since Central&rsquo;s current workspace table has no workspace-owner column; requires explicit owner/project decision when those stubs are authored). As soon as M2b&rsquo;s membership enforcement activates (before or after M3), <code>D116</code>/<code>D92</code> (<code>workspace_members</code> + <code>membership_generation</code>) governs these read surfaces immediately; <code>M5e</code> later expands the multi-person/multi-machine workflow. Hold Stage 2 stub promotion/build until project owners author those typed records, settle the access contract, and wire their explicit dependencies into <code>mac-cutover/DEL-15</code> and <code>daemon-gateway-tui/DEL-02</code>. See <a href="projects/2026-11-session-stream/m3-whole.html"><strong>M3, Whole</strong></a>.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Stage &amp; Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Stage 1:</strong> <code>session-stream/DEL-11</code></td>
+            <td><code>session-stream</code></td>
+            <td><ex-badge tone="note">In progress (3/5 on main)</ex-badge> Owner-split typed item, tool action/state types, first-day examples; 2 issues left (version fallback + unified read-slice export).</td>
+            <td>None.</td>
+            <td><a href="projects/2026-11-session-stream/m3-whole.html">M3 Whole</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 1:</strong> <code>mac-cutover/DEL-11</code></td>
+            <td><code>mac-cutover</code></td>
+            <td><ex-badge tone="note">In progress (1/7 · seam update queued)</ex-badge> Read-slice types-only crates, generated schema/examples export, and isolated consumer build (<code>V12</code>). <em>Queued M3 seam (<code>SEAMS-FOR-OTHER-PROJECTS.md</code>):</em> update <code>R43</code>/<code>V10</code> from 3 calls (<code>inspect/load/watch</code>) to the 5-call pinned-event contract (<code>inspect</code>, <code>page</code>, <code>follow</code>, <code>search</code>, waiting approvals at <code>N</code> + attachment generation).</td>
+            <td><code>mac-foundation/DEL-08</code> (accepted).</td>
+            <td><a href="projects/2026-11-mac-cutover/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 1:</strong> <code>session-stream/DEL-12</code></td>
+            <td><code>session-stream</code></td>
+            <td><ex-badge tone="planned">Spec active (0/4)</ex-badge> ACP stops dropping tool input, output, diffs &amp; files; fixed first-seen item order (<code>D15</code>, <code>D16</code>).</td>
+            <td><code>session-stream/DEL-11</code></td>
+            <td><a href="projects/2026-11-session-stream/m3-whole.html">M3 Whole</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 1:</strong> <code>session-stream/DEL-13</code></td>
+            <td><code>session-stream</code></td>
+            <td><ex-badge tone="planned">Moved to M3 (D127 · 0/5)</ex-badge> Single-writer SQLite event log, materialized readable view, search index, batched in-progress streaming saves, and crash/restart readback without starting the agent.</td>
+            <td><code>session-stream/DEL-11</code></td>
+            <td><a href="projects/2026-11-session-stream/m3-part-1-sessions-and-storage.html">Part 1 · Storage</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 1:</strong> <code>daemon-gateway-tui/DEL-01</code></td>
+            <td><code>daemon-gateway-tui</code></td>
+            <td><ex-badge tone="note">Spec active (D109, D127)</ex-badge> <code>agentswitchboard-tui</code> cutover to Router published read-slice schema &amp; recorded Claude/Cursor/Antigravity turns through local gateway.</td>
+            <td><code>session-stream/DEL-11,12</code>, <code>mac-cutover/DEL-11</code></td>
+            <td><a href="projects/2026-11-daemon-gateway-tui/index.html#DEL-01">Design</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 1:</strong> <code>daemon-gateway-tui/DEL-03, DEL-07</code> (2)</td>
+            <td><code>daemon-gateway-tui</code></td>
+            <td><ex-badge tone="planned">Placed in M3 (D127)</ex-badge> Stock <code>tokio-quiche</code> daemon&harr;gateway link with no credits and Hegel-tested state machines (<code>DEL-03</code>) + OpenCode shim demand paging &amp; plugin status boundary (<code>DEL-07</code>).</td>
+            <td><code>daemon-gateway-tui/DEL-01</code></td>
+            <td><a href="projects/2026-11-daemon-gateway-tui/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 2:</strong> <code>session-stream/DEL-14</code></td>
+            <td><code>session-stream</code></td>
+            <td><ex-badge tone="planned">Spec active (0/4)</ex-badge> Hub read calls (<code>inspect</code>, <code>page</code>, <code>follow</code>, <code>search</code>) joining SQLite pages cleanly to live follow with unified cut/continuation token (<code>Sol F1</code>) and honest endings.</td>
+            <td><code>session-stream/DEL-12,13</code>, <code>mac-cutover/DEL-11</code>, <code>sessions/DEL-03</code>, <code>approvals/DEL-08</code></td>
+            <td><a href="projects/2026-11-session-stream/m3-whole.html">M3 Whole</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 2:</strong> <code>mac-cutover/DEL-15</code></td>
+            <td><code>mac-cutover</code></td>
+            <td><ex-badge tone="planned">Dep-blocked (0/1)</ex-badge> Serve the read slice on <code>/mcp/session</code> over the accepted hub port, verify Central short-lived person session-access ticket (<code>sessions/DEL-23</code>), and refuse legacy addresses strictly after M2 admission (<code>D34</code>, <code>D104</code>).</td>
+            <td><code>mac-cutover/DEL-11</code>, <code>session-stream/DEL-14</code>, <code>sessions/DEL-03,23</code>, <code>approvals/DEL-08</code></td>
+            <td><a href="projects/2026-11-mac-cutover/index.html#DEL-15">Design</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 2:</strong> <code>daemon-gateway-tui/DEL-02, DEL-04</code> (2)</td>
+            <td><code>daemon-gateway-tui</code></td>
+            <td><ex-badge tone="planned">Placed in M3 (D127)</ex-badge> Two-Mac <code>agentstudio-daemon</code> QUIC-to-Router bridge &amp; live TUI watch/scroll/search journey under M2 admission (<code>DEL-02</code>) + fast focus switching across sessions on the link (<code>DEL-04</code>).</td>
+            <td><code>daemon-gateway-tui/DEL-01,03,07,08</code>, <code>session-stream/DEL-14</code>, <code>mac-cutover/DEL-15</code>, <code>sessions/DEL-03,22,23</code>, <code>approvals/DEL-08,17</code></td>
+            <td><a href="projects/2026-11-daemon-gateway-tui/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 2 (Approved D127 Stubs):</strong> <code>sessions/DEL-22, DEL-23</code> &amp; <code>daemon-gateway-tui/DEL-08</code></td>
+            <td><code>sessions</code> / <code>daemon-gateway-tui</code></td>
+            <td><ex-badge>Stub approved (D127 · pending Project Lead authoring)</ex-badge> Person <code>ListSessions</code> over Central Person WS (<code>sessions/DEL-22</code>); Central short-lived signed person session-access ticket (<code>sessions/DEL-23</code>, verified at <code>mac-cutover/DEL-15</code>); Central daemon introduction binding gateway to the right Mac (<code>daemon-gateway-tui/DEL-08</code>). <em>Authorization seam:</em> before M2b activates, proposed organization-owner boundary (pending explicit decision at stub authoring; Central&rsquo;s current workspace table carries no workspace-owner column); as soon as M2b activates, <code>D116</code>/<code>D92</code> membership enforcement applies immediately (<code>M5e</code> expands the multi-person/multi-machine workflow). Hold build until Project Leads author typed records, settle the access contract, and wire Stage 2 dependencies.</td>
+            <td><code>sessions/DEL-03</code>, <code>approvals/DEL-08</code> (pre-M2b org-owner proposal; <code>D116</code>/<code>D92</code> upon M2b activation)</td>
+            <td><a href="handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-MILESTONES.md">Stub Homes</a></td>
+          </tr>
+          <tr>
+            <td><strong>Stage 2 (Registered in M3 Core):</strong> <code>approvals/DEL-17</code></td>
+            <td><code>approvals</code></td>
+            <td><ex-badge tone="planned">Registered in M3 core (initiative/D128, Review c7d70662 · renumbered from DEL-16 after M2b Part 1 D119 took approvals/DEL-16)</ex-badge> Per-session person approval listing adding <code>sessionId</code> to <code>RequestSummary</code> and an optional <code>session_id</code> filter to <code>ListPersonApprovals</code>; authored in <code>projects/2026-11-approvals/deliverables/del-17-per-session-person-approval-listing.ts</code>, mapped in <code>milestones.ts</code> M3, and wired into <code>daemon-gateway-tui/DEL-02</code>&rsquo;s typed <code>blockedBy</code>.</td>
+            <td><code>approvals/DEL-08</code></td>
+            <td><a href="handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-MILESTONES.md">Stub Homes</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Design Gate &amp; Staffing:</strong> Owner settled <a href="decisions-2026-12-01-owner-review.html#initiative/D104"><code>initiative/D104</code> (no-shortcuts live serving after M2 admission)</a> and <a href="decisions.html#D127"><code>initiative/D127</code> (M3–M7 cut &amp; stub homes)</a>. Fable specifies M3 &amp; M4 in full for Owner review before implementation starts under <code>D117</code>.</p>
+
+    <h2 id="M4">M4 · TUI Full Driving &amp; TUI Approvals</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="note">0 / 4 core · M4 design closed by Fable (2026-12-06); awaiting Initiative Lead review &amp; Owner go</ex-badge></p>
+    <p><strong>Outcome &amp; Checkable Proof of Done (<code>initiative/D127</code>, updated per <code>session-stream/R60,R62,D33,D42</code> &amp; <code>daemon-gateway-tui/D18,D28</code>):</strong> From the OpenCode TUI on the second Mac, you send prompts (including large prompts sent in pieces per <code>D18</code>), steer or queue/edit/cancel queued prompts, interrupt a running turn, fork and rename sessions (<code>D42</code>; rewind deferred per <code>D28</code>), and answer triggered approvals and questions directly through Central Person WS, with <strong>at-most-once durable receipts in the session log with truthful unknown</strong> (<code>R60</code>, <code>R62</code>, <code>D33</code>) that survive link drops and Router restarts.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>session-stream/DEL-15</code></td>
+            <td><code>session-stream</code></td>
+            <td><ex-badge tone="planned">Core (M4 · design closed)</ex-badge> Commands under canonical <code>SessionRef { machineId, sessionId }</code>: prompt (<code>steer</code> vs <code>queue</code>), edit/cancel queued prompt, interrupt, fork &amp; rename (<code>D42</code>), at-most-once durable command receipts in the session log (<code>D33</code>, <code>R60</code>, <code>R62</code>).</td>
+            <td><code>session-stream/DEL-13,14</code></td>
+            <td><a href="projects/2026-11-session-stream/m4-driving.html">M4 Driving</a></td>
+          </tr>
+          <tr>
+            <td><code>session-stream/DEL-16</code></td>
+            <td><code>session-stream</code></td>
+            <td><ex-badge tone="planned">Core (M4 · design closed)</ex-badge> Full real driving journey: drive a session from TUI through gateway + daemon + Router, handle reconnects/restarts with at-most-once receipts and truthful unknown.</td>
+            <td><code>session-stream/DEL-13,14,15</code>, <code>daemon-gateway-tui/DEL-05,11</code></td>
+            <td><a href="projects/2026-11-session-stream/m4-driving.html">M4 Driving</a></td>
+          </tr>
+          <tr>
+            <td><code>daemon-gateway-tui/DEL-05</code></td>
+            <td><code>daemon-gateway-tui</code></td>
+            <td><ex-badge tone="planned">Core (M4 · design closed)</ex-badge> Driving commands over the QUIC link (large prompts sent in pieces per <code>D18</code>, priority interrupt lane, reconnect-safe receipt delivery).</td>
+            <td><code>daemon-gateway-tui/DEL-02,03</code>, <code>session-stream/DEL-15</code></td>
+            <td><a href="projects/2026-11-daemon-gateway-tui/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>daemon-gateway-tui/DEL-11</code></td>
+            <td><code>daemon-gateway-tui</code></td>
+            <td><ex-badge tone="planned">Core (M4 · design closed)</ex-badge> TUI shim &amp; OpenCode plugin approval/question cards answering directly through Central Person WS (<code>people-without-relay/DEL-09,18</code> + <code>approvals/DEL-08</code>; never over the daemon QUIC link per <code>D13</code>).</td>
+            <td><code>approvals/DEL-08,16</code>, <code>daemon-gateway-tui/DEL-02,05</code></td>
+            <td><a href="handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-MILESTONES.md">Stub Homes</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M5a">M5a · Harness Trait &amp; Controller Core (Shared Prerequisite After M4)</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="planned">0 / 5 core · acceptance of harness-contract/DEL-07 unlocks parallel M5b &amp; M5c</ex-badge></p>
+    <p><strong>Outcome &amp; Proof of Done (<code>initiative/D109</code>):</strong> Finishes and accepts the shared harness trait boundary (<code>harness-contract/DEL-07</code>, closing <code>piece-2c</code>, assumptions <code>A4</code>/<code>A5</code>, and the <code>harness-contract/D86</code> clean crate layout), extracts the session controller out of the Host (<code>DEL-06</code>), decouples the store/hub interface (<code>DEL-10</code>), completes Antigravity ACP sign-in &amp; Neon <code>V10</code> proof (<code>DEL-12</code>), and joins Mac sessions on the refactored controller (<code>sessions/DEL-14</code>). Acceptance of <strong><code>harness-contract/DEL-07</code></strong> unlocks <strong>M5b (Claude Native SDK)</strong> and <strong>M5c (Codex App-Server)</strong> in parallel.</p>
+    <ex-callout title="Owner Gate &amp; Staffing for M5a / M5b / M5c (2026-11-30 21:26 EST)" tone="decision">
+      <p><strong>Design first, owner-reviewed before any code:</strong> Finish and settle the clean controller-extraction layout (<code>harness-contract/D86</code>), <code>harness-contract/D60</code>, disputed <code>initiative/D56</code>, and <code>messages/D12</code>, and get owner sign-off on the design first. Then execute with <strong>Gemini Neon high Lead + Claude Opus high Implementer + OpenAI Sol high Verifier + OpenAI Sol or Neon high Reviewer</strong> (updated per Owner 2026-12-06 20:10 EST).</p>
+    </ex-callout>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>harness-contract/DEL-07</code></td>
+            <td><code>harness-contract</code></td>
+            <td><ex-badge tone="question">Paused on harness-contract/D86 layout (3/4)</ex-badge> One harness trait + Router bookkeeping state machines (<code>piece-2c</code> + assumptions <code>A4</code>/<code>A5</code>); full acceptance unlocks parallel <code>M5b</code> and <code>M5c</code>.</td>
+            <td>None.</td>
+            <td><a href="projects/2026-11-harness-contract/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>harness-contract/DEL-06</code></td>
+            <td><code>harness-contract</code></td>
+            <td><ex-badge tone="question">Paused on harness-contract/D86 layout (3/10)</ex-badge> Clean session controller extraction out of Host with zero test-only crate hacks (<code>harness-contract/D86</code>).</td>
+            <td><code>mac-foundation/DEL-01</code>, <code>harness-contract/DEL-07</code></td>
+            <td><a href="projects/2026-11-harness-contract/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>harness-contract/DEL-10, 12</code> (2)</td>
+            <td><code>harness-contract</code></td>
+            <td><ex-badge tone="planned">Dep-blocked / Planned</ex-badge> Store interface &amp; event hub decoupling (<code>DEL-10</code>) and Antigravity ACP sign-in takeover + Neon <code>V10</code> proof (<code>DEL-12</code>).</td>
+            <td><code>mac-foundation/DEL-01</code>, <code>harness-contract/DEL-07</code></td>
+            <td><a href="projects/2026-11-harness-contract/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>sessions/DEL-14</code></td>
+            <td><code>sessions</code></td>
+            <td><ex-badge tone="planned">Dep-blocked</ex-badge> Joined Mac sessions running on the extracted session controller.</td>
+            <td><code>harness-contract/DEL-06,07</code>, <code>sessions/DEL-01,16</code></td>
+            <td><a href="projects/2026-11-sessions/overview.html">Overview</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M5b">M5b · Claude Native SDK Harness (Parallel After M4 &amp; DEL-07)</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="planned">0 / 1 core · parallel with M5c (D107, D109)</ex-badge></p>
+    <p><strong>Outcome &amp; Proof of Done (<code>initiative/D107</code>, <code>initiative/D109</code>):</strong> Replaces the M3/M4 Claude ACP adapter route with a native Claude Agent SDK harness behind <code>HarnessProvider</code>, speaking the Router's own small protocol with steer-after-tool support, filling the identical M3 rich session item, re-recording Claude's published examples through the SDK, and retiring the Claude ACP adapter route once passing.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>harness-contract/DEL-11</code></td>
+            <td><code>harness-contract</code></td>
+            <td><ex-badge tone="planned">Dep-blocked on DEL-07</ex-badge> Claude native SDK harness behind the trait: steer-after-tool, fills identical M3 rich item, re-records Claude Haiku examples on SDK, retires Claude ACP route.</td>
+            <td><code>harness-contract/DEL-07</code> (M5a), <code>session-stream/DEL-11</code> (M3)</td>
+            <td><a href="projects/2026-11-harness-contract/overview.html">Overview</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M5c">M5c · Codex App-Server Harness (Parallel After M4 &amp; DEL-07)</h2>
+    <p><ex-badge>Checkpoint</ex-badge> <ex-badge tone="planned">0 / 2 core (+ 2 later Codex messaging) · parallel with M5b (D108, D109)</ex-badge></p>
+    <p><strong>Outcome &amp; Proof of Done (<code>initiative/D108</code>, <code>initiative/D109</code>):</strong> Brings Codex app-server behind <code>HarnessProvider</code> so Codex turns flow through the shared session pipeline into TUI memory/storage, filling the identical M3 rich session item with recorded Codex Luna examples (<code>D93</code>) and Codex single-call <code>D57</code> registration (<code>sessions/DEL-19</code>).</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>harness-contract/DEL-02</code></td>
+            <td><code>harness-contract</code></td>
+            <td><ex-badge tone="planned">Dep-blocked on DEL-07</ex-badge> Codex app-server behind the provider trait, filling the identical M3 session item and recording Codex Luna example turns.</td>
+            <td><code>harness-contract/DEL-07</code> (M5a), <code>session-stream/DEL-11</code> (M3)</td>
+            <td><a href="projects/2026-11-harness-contract/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>sessions/DEL-19</code></td>
+            <td><code>sessions</code></td>
+            <td><ex-badge tone="planned">Dep-blocked</ex-badge> Codex <code>D57</code> single-call launch/register lifecycle.</td>
+            <td><code>harness-contract/DEL-02,07</code>, <code>sessions/DEL-01,16</code></td>
+            <td><a href="projects/2026-11-sessions/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>messages/DEL-07, DEL-08</code> (2)</td>
+            <td><code>messages</code></td>
+            <td><ex-badge>Later (deferred)</ex-badge> Codex message handover through the harness trait + staging proof.</td>
+            <td><code>harness-contract/DEL-02,07</code>, <code>messages/DEL-02,05</code></td>
+            <td><a href="projects/2026-11-messages/overview.html">Overview</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M5d">M5d · Transport Hardening &amp; Fly Linux VM (Parallel After M4 · D127)</h2>
+    <p><ex-badge>Stub</ex-badge> <ex-badge tone="planned">Planned after M4 · parallel with M5a–c</ex-badge></p>
+    <p><strong>Outcome &amp; Checkable Proof of Done (<code>initiative/D127</code>):</strong> Reading, scrolling, switching, searching, and driving (prompts, interrupts, reconnect receipts) stay responsive and loss-free over poor or changing networks and against a daemon+Router running on a Linux VM on Fly.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>daemon-gateway-tui/DEL-06</code></td>
+            <td><code>daemon-gateway-tui</code></td>
+            <td><ex-badge>Stub (later &rarr; promote on Hardening design)</ex-badge> Hardening the <code>tokio-quiche</code> link over lossy/roaming networks and Linux VM hosting on Fly.</td>
+            <td><code>daemon-gateway-tui/DEL-05</code> (M4)</td>
+            <td><a href="projects/2026-11-daemon-gateway-tui/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>sessions/DEL-24</code> <em>(Approved Stub)</em></td>
+            <td><code>sessions</code></td>
+            <td><ex-badge>Stub approved (D127 · pending Project Lead authoring)</ex-badge> Non-Keychain <code>credentials.sqlite</code> custody (<code>FileDataKeyCustody</code> / <code>KmsEnvelopeCustody</code>) and workload identity/enrollment for a Linux machine on Fly (<code>D63</code>/<code>D110</code>; throwaway test Fly VM may use a named stand-in until prod Fly enrollment).</td>
+            <td><code>sessions/DEL-16</code> (M2)</td>
+            <td><a href="handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-MILESTONES.md">Stub Homes</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M5e">M5e · Many-to-Many Topology &amp; Letting Go of Old Sessions (After M5d + M2b · D127)</h2>
+    <p><ex-badge>Stub</ex-badge> <ex-badge tone="planned">Planned after M5d &amp; M2b</ex-badge></p>
+    <p><strong>Outcome &amp; Checkable Proof of Done (<code>initiative/D127</code>):</strong> One OpenCode TUI reads and drives sessions across multiple Macs/VMs simultaneously, multiple authorized teammates share a machine under M2b workspace membership, and old session logs retire automatically by your retention rule (<code>DEL-17</code>).</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>daemon-gateway-tui/DEL-09</code> <em>(Approved Stub)</em></td>
+            <td><code>daemon-gateway-tui</code></td>
+            <td><ex-badge>Stub approved (D127 · pending Project Lead authoring)</ex-badge> Multi-daemon gateway mux and multi-client daemon fanout enforcing per-person M2b workspace authorization across several machines and teammates.</td>
+            <td><code>daemon-gateway-tui/DEL-06</code> (M5d), <code>workspace-collaboration/DEL-04</code> (M2b), <code>sessions/DEL-23</code> (M3)</td>
+            <td><a href="handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-MILESTONES.md">Stub Homes</a></td>
+          </tr>
+          <tr>
+            <td><code>session-stream/DEL-17</code></td>
+            <td><code>session-stream</code></td>
+            <td><ex-badge>Stub (later &rarr; promote on retention design)</ex-badge> Letting go of old session logs and kept views with log shipping / retention rules.</td>
+            <td><code>session-stream/DEL-13</code> (M3)</td>
+            <td><a href="projects/2026-11-session-stream/overview.html">Overview</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M6">M6 · Full Integration, Legacy Retirement, Mac Packaging &amp; End-to-End Checks</h2>
+    <p><ex-badge tone="decision">Integration &amp; Final Cleanup</ex-badge> <ex-badge tone="planned">0 / 5 accepted</ex-badge></p>
+    <p><strong>Outcome &amp; Proof of Done:</strong> Integrates M1, M2, M2b (human workspace membership), M3/M4 (TUI MVP &amp; driving), and M5 (all 4 harnesses behind one trait), retires all remaining legacy Mac interfaces, Tailscale exposure, legacy local databases, and old identities, and proves the entire system end-to-end on a clean two-program <code>launchd</code> fresh-install rehearsal.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>mac-cutover/DEL-01</code></td>
+            <td><code>mac-cutover</code></td>
+            <td><ex-badge tone="note">In progress (2/4)</ex-badge> K1 · One machine identity and session address.</td>
+            <td>None.</td>
+            <td><a href="projects/2026-11-mac-cutover/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>mac-cutover/DEL-12</code></td>
+            <td><code>mac-cutover</code></td>
+            <td><ex-badge tone="note">Dep-blocked (2/3)</ex-badge> K5 · One core database, prefixed tables, old storage deleted.</td>
+            <td><code>mac-cutover/DEL-01</code>, <code>messages/DEL-03,04</code></td>
+            <td><a href="projects/2026-11-mac-cutover/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>mac-cutover/DEL-03</code></td>
+            <td><code>mac-cutover</code></td>
+            <td><ex-badge tone="planned">Dep-blocked (0/4)</ex-badge> Parity gate: unified interface covers every legacy capability across M1–M5.</td>
+            <td><code>mac-cutover/DEL-14</code>, <code>board-tools/DEL-04</code>, <code>wakes/DEL-02</code>, <code>schedules-and-runs/DEL-02</code>, <code>notices/DEL-01</code>, <code>approvals/DEL-08</code>, <code>harness-contract/DEL-06</code></td>
+            <td><a href="projects/2026-11-mac-cutover/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>mac-cutover/DEL-04</code></td>
+            <td><code>mac-cutover</code></td>
+            <td><ex-badge tone="planned">Dep-blocked (0/5)</ex-badge> Delete old client interfaces (legacy <code>/mcp</code> returns 404) and Tailscale exposure from <code>main</code>.</td>
+            <td><code>harness-contract/DEL-02,11,12</code>, <code>sessions/DEL-14,19</code>, <code>mac-cutover/DEL-03</code></td>
+            <td><a href="projects/2026-11-mac-cutover/overview.html">Overview</a></td>
+          </tr>
+          <tr>
+            <td><code>mac-cutover/DEL-05</code></td>
+            <td><code>mac-cutover</code></td>
+            <td><ex-badge tone="planned">Dep-blocked (0/5)</ex-badge> Two programs started by service manager (<code>launchd</code>), Host as commands, clean install/status/upgrade/stop + fresh-install rehearsal.</td>
+            <td><code>harness-contract/DEL-06</code></td>
+            <td><a href="projects/2026-11-mac-cutover/overview.html">Overview</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="M7">M7 · iPhone Client over Thin Links (D127)</h2>
+    <p><ex-badge>Stub</ex-badge> <ex-badge tone="planned">Planned after M5d, M5e &amp; M6 · dedicated project registered</ex-badge></p>
+    <p><strong>Outcome &amp; Checkable Proof of Done (<code>initiative/D127</code>):</strong> An iPhone client on a thin or roaming cellular link watches, searches, drives, and approves sessions across your fleet over the thin-link qualified daemon&harr;gateway protocol and Central Person WebSocket.</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Current Reality</th>
+            <th scope="col">Key Dependencies</th>
+            <th scope="col">Project Link</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>daemon-gateway-tui/DEL-10</code> <em>(Approved Stub)</em></td>
+            <td><code>daemon-gateway-tui</code></td>
+            <td><ex-badge>Stub approved (D127 · pending Project Lead authoring)</ex-badge> Thin-link qualification &amp; adaptive connection-type heuristics profile for roaming/cellular links on the daemon&harr;gateway QUIC transport.</td>
+            <td><code>daemon-gateway-tui/DEL-06</code> (M5d), <code>daemon-gateway-tui/DEL-09</code> (M5e)</td>
+            <td><a href="handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-MILESTONES.md">Stub Homes</a></td>
+          </tr>
+          <tr>
+            <td><code>iphone-client/DEL-01</code> <em>(Approved Stub)</em></td>
+            <td><code>iphone-client</code></td>
+            <td><ex-badge>Project stub registered (D127 · pending Project Lead authoring)</ex-badge> Native iPhone client watching, searching, driving, and approving sessions over the thin-link gateway and Central Person WS.</td>
+            <td><code>daemon-gateway-tui/DEL-10</code>, <code>M6</code></td>
+            <td><a href="projects/2026-11-iphone-client/index.html">Stub Home</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="parked-and-withdrawn">Deferred Follow-Ups &amp; Withdrawn Deliverables</h2>
+    <h3>Deferred Follow-Ups (<code>later</code> Deliverables Outside M0–M6)</h3>
+    <ul>
+      <li><code>central-board/DEL-02</code>: Remaining <code>FleetRuntime</code> S5/S6 crate moves and three owed proofs.</li>
+      <li><code>sessions/DEL-20</code> &amp; <code>approvals/DEL-13</code>: Joined staging checks.</li>
+      <li><code>sessions/DEL-21</code>: Portable session move &mdash; Mac <code>ReattachSession</code> caller (<code>D111</code>) + Option B live-session move primitives (<code>D114</code>), deferred until much later per owner instruction (<code>sessions/D87</code>, 2026-12-05).</li>
+      <li><code>mac-cutover/DEL-13</code>: Standalone identifier crate build with type export.</li>
+      <li><code>workspace-collaboration/DEL-03</code>: External bots &amp; webhook/connector adapters (<code>actor_external_bots</code>).</li>
+      <li><strong>Cloud / OIDC Machines (<code>D63</code> follow-up):</strong> Linux Fly key custody &amp; enrollment homed at <code>sessions/DEL-24</code> (<code>M5d</code> under <code>D127</code>); Sign-in RFC 7523/8693 workload grant and future owner decision on <code>RebindSession</code> remain deferred.</li>
+      <li><strong>Out-of-M4 TUI Ergonomics &amp; Post-M4 Attachment Reservations (Approved reservations under <code>initiative/D128</code>, pending Project Lead typed authoring; outside the 26 typed <code>later</code> records):</strong> <code>daemon-gateway-tui/DEL-12</code> (deferred TUI commands &mdash; rewind per <code>D28</code>, compact per <code>D26</code>, and full transcript export per <code>D27</code>; note fork &amp; rename moved into M4 under <code>session-stream/D42</code> and <code>D22&ndash;D25</code> plus ordinary clipboard copy/paste moved into M4 under <code>initiative/D128</code> Review <code>c7d70662</code>) and <code>session-stream/DEL-18</code> + <code>daemon-gateway-tui/DEL-13</code> (post-M4 attachment enhancements beyond M4&rsquo;s <code>D25</code> / <code>R50</code> baseline). Moving a live session between machines already lives at <code>sessions/DEL-21</code>.</li>
+    </ul>
+
+    <h3>Withdrawn Deliverables (14 Superseded Items Awaiting Demistify <code>withdrawn</code> Status)</h3>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Deliverable ID</th>
+            <th scope="col">Project</th>
+            <th scope="col">Why Superseded / Withdrawn</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>approvals/DEL-05</code></td><td><code>approvals</code></td><td>Replaced by direct Person WebSocket in <code>people-without-relay</code>.</td></tr>
+          <tr><td><code>mac-cutover/DEL-09</code></td><td><code>mac-cutover</code></td><td>Superseded by strict two-part address and read-slice types (<code>R43</code>) in <code>mac-cutover/DEL-11</code>.</td></tr>
+          <tr><td><code>people-without-relay/DEL-06</code></td><td><code>people-without-relay</code></td><td>Interim Sign-in forwarder (<code>79d4b4a79</code>); superseded by <code>D1</code> direct Person WS.</td></tr>
+          <tr><td><code>sessions/DEL-02</code></td><td><code>sessions</code></td><td>Superseded by <code>sessions/DEL-16</code> (M2) + <code>sessions/DEL-14</code> (M5).</td></tr>
+          <tr><td><code>session-stream/DEL-01..10</code> (10)</td><td><code>session-stream</code></td><td>First-generation session log retired: <code>DEL-01, 02, 05</code> moved from <code>core</code> to <code>later</code> under <code>session-stream/D21</code> (1 Dec), joining the 7 already-<code>later</code> log deliverables <code>DEL-03, 04, 06..10</code>; replaced by M3/M4 redesign (<code>DEL-11..16</code>).</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

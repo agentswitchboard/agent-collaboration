@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central and the Mac: ownership</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Ownership</h1>
+    <p>The Leads, their responsibilities, and the order in which the designs are written.</p>
+    <p><a href="overview.html">Back to the overview</a></p>
+    <h2 id="owners">Who owns what</h2>
+    <p>You decided this on 20 November. The MCP Lead's session is kept, compacted and switched to Fable, and becomes the Mac Lead, owning the whole Mac Router. Then, in your words: "then we will have schema lead report to mac lead. auth lead report to you. those are the manjor breaks? yoku disign the seams".</p>
+    <ex-mermaid id="lead-lines" data-width="canvas" label="Decided: two lines, and the breaks between them"><script type="text/plain">
+flowchart TB
+  o[You]
+  cl[Central Lead<br/>central, the seams,<br/>this page and<br/>the delivery order]
+  ml[Mac Lead<br/>the MCP Lead's<br/>session, on Fable<br/>the whole Mac Router]
+  sl[Sign-in Lead<br/>sign-in service,<br/>machine login]
+  sc[Schema Lead<br/>the shim, its ports, shapes]
+  o --> cl
+  o --> ml
+  cl --> sl
+  ml --> sc
+  cl -. "BREAK 1 · the link: frames and requests" .- ml
+  sl -. "BREAK 3 · the Mac's token source" .- ml
+  class o slot6
+  class cl,sl slot1
+  class ml,sc slot3
+</script></ex-mermaid>
+    <ex-markdown id="breaks" label="The major breaks, and who designs each"><script type="text/markdown">
+| Break | Between | Who designs it | What it carries |
+| --- | --- | --- | --- |
+| 1 · The link (seams 1 and 2) | Central and the Mac | Me. It crosses the two lines | Messages and their receipts; registering, listing and revoking sessions; approvals and questions; wake and schedule outcomes; board tools |
+| 2 · Joining central (seam 3, central's end) | The sign-in service and central | Me, with the Sign-in Lead, now inside my line | The token, `machineId`, renewal, revocation |
+| 3 · The Mac's token source (seam 3, the Mac's end) | The sign-in service and the Mac Router | Me. It also crosses the two lines: the Sign-in Lead is in mine, the Host is in the Mac Lead's | Sign-in and refresh on the Mac, where the credential is kept |
+| The shim's ports | Schema and session control | The Mac Lead, inside their line | |
+| Inside the Mac (seams 4 to 9, 12) | The Mac's core and session control | The Mac Lead. These are no longer seams between Leads | Inbox to session readiness; a prompt to the turn that waits; the two databases; discovery |
+</script></ex-markdown>
+    <p>On 20 November you asked the Central Lead: "MCP Lead is mac lkead and teh scope is all mac related data right?" The Central Lead confirmed that the Mac Lead owns everything stored on the Mac, including the machine database. The Central Lead designs what crosses the link.</p>
+    <p>So I write three contract areas, and each side builds to them. Breaks 1 and 3 cross between the two lines; break 2 sits inside mine. A contract here means: the typed payloads, who is trusted to send them, the clock and identity each uses, every failure answer, who owns the stored effect, and how it is observed. Part of it exists: Contract 1 and central's admission code on main already specify joining central as typed behaviour, and the link's frames are on main. What is not written: the new Shown receipt and everything else the features send over the link, and binding the Mac's token source.</p>
+    <h3 id="second-lead">What each line holds: my proposal</h3>
+    <p>You decided the reporting lines and that I design the seams. Which deliverable goes to which Lead, below, is my proposed allocation under those lines. The Mac Lead agreed the order and sent four corrections, which are applied.</p>
+    <ex-mermaid id="lead-split" data-width="canvas" label="Proposed by me under your decided lines: what each Lead holds, by deliverable"><script type="text/plain">
+flowchart LR
+  subgraph cl[Central Lead: me]
+    c1[4 · FleetRuntime<br/>onto main]
+    c2[5 · Message states<br/>in central]
+    c3[8a to 8d · Wakes,<br/>schedules, approvals,<br/>notices in central]
+    c4[9b · Session directory<br/>in central · 9c · Staging<br/>10 · The switch]
+    c5[The overview,<br/>the seams,<br/>the delivery order]
+  end
+  subgraph s[Shared, on main]
+    lp[Seam 1:<br/>central-link-protocol]
+    wm[Seam 2:<br/>workspace-model<br/>requests]
+  end
+  subgraph ml[Mac Lead: the MCP Lead's<br/>session, on Fable]
+    m0[Sessions, session<br/>control, delegates,<br/>harness adapters;<br/>pull request 291;<br/>the two Codex gates]
+    m1[3d · Session registry<br/>deletion]
+    m2[6 · Machine database,<br/>link driver, outbox,<br/>inbox, message tools]
+    m3[Mac tools for 8a–8c<br/>and 9a; the Mac side<br/>of a permission prompt]
+    m4[Seams 4 to 9 inside<br/>one lane; seam 12:<br/>discovery, id cutover]
+    m5[11c · Summary and<br/>differences on every<br/>session answer]
+    s12a[12a · Schema Lead<br/>Codec-only slices]
+    s12b[12b · Schema Lead<br/>Notification slice]
+  end
+  sg[Sign-in Lead<br/>reports to Central Lead]
+  c2 --> lp
+  c3 --> wm
+  m2 --> lp
+  m3 --> wm
+  sg -- "seam 3" --> lp
+  class c1,c2,c3,c4,c5 slot1
+  class lp,wm slot6
+  class m0,m1,m2,m3,m4,m5 slot3
+  class sg,s12a,s12b slot4
+</script></ex-mermaid>
+    <p><strong>Why this shape.</strong> Before, nine seams ran between Leads, most with no written contract, and both halves of the first proof passed through me in turn. Two of the three contract areas now cross the reporting lines. The shared wire and central's admission exist on main. The new receipt is still owed. The Mac's token source exists on a parked branch, with no real Host binding on main. If central ever consumes the Schema Lead's adapters, that becomes a fourth contract area. The seat stays with the same session. Pull request 291's switch-over is committed locally at <code>9c6fb389c</code> and has not been pushed. The Mac Lead's inventory of 20 November (<code>docs/wip/2026-11-20-cli-mcp-inventory.html</code> on branch <code>feat/acp-cli-actions</code>) is the handover a new Lead would have started from anyway. That inventory also says what has to change: nothing from that lane merged this week, and three finished branches were left with no pull request and nobody told.</p>
+    <p>The Mac Lead's order of work is on the <a href="delivery-order.html#order-agreed">delivery order page</a>.</p>
+    <ex-markdown id="unclear-lines" label="Lines I am reading in, for you to correct"><script type="text/markdown">
+| What | My reading | Why it needs saying |
+| --- | --- | --- |
+| Approvals | Central's lifecycle stays mine. The Mac side, catching the prompt and returning the answer to the waiting turn, moves to the Mac Lead | On 19 Nov you gave me all of approvals, central and Mac. Your words on 20 Nov did not cover it |
+| The old-mail deletion (3c) | Stays with me until pull request 314 merges | It is in final correction; handing over a pull request in review loses its rulings |
+| The registry deletion (3d) | The Mac Lead's. "After 291" is my sequencing; it can be prepared now | Retiring it is your decision of 15 Nov. You asked on 20 Nov: "i thog uht it wa susposed to be delted and we use oprovider database?" It was built on 15 Nov and never pushed |
+| Tools that reach central (board and message tools) | The Mac Lead builds the tools; I design the requests they send | You paused them on 19 Nov until central is ready; they sit on break 1 |
+| Sign-in and machine-login code inside central | I move it into the fleet crates; the Sign-in Lead owns what the tokens and tables mean and reviews the move | The crates live in central and move with FleetRuntime |
+| Central's session directory (9b) | The Mac Lead says what a session is; I design how central stores and authorizes it | "sessions is by mcp", and central stores the list |
+| The Schema Lead's ports and central's host ports | No action until their work touches central | Nobody has compared them |
+| The parked token-source branches | The two Mac-side ones (`feat/b3-machine-token-source`, which supplies machine tokens to the link driver on top of pull request 307's lineage, and `feat/b3-credential-store`, the Keychain store behind an injected trait) go to the Mac Lead as material for deliverable 6. The two central-side ones of 8 November I take, to check against the admission code the link's merge already put on main | The Sign-in Lead built them before the new lines and asked on 20 Nov who takes them. Two of the four exist only on this Mac |
+</script></ex-markdown>
+    <p>Both Leads share the messages design (5 and 6) and Proof 1. You told the Leads yourself, and on 20 November said I could message the Mac Lead. I sent each a first message that day: to the Mac Lead, this page, its deliverables, what I hand over, and a request to make its own space file and tell me where it is; to the Sign-in Lead, the open points of Contract 1 and a request for the staging service's state. Both replied the same day. With the Mac Lead I agreed the order above. The Sign-in Lead handed the Mac's token-source branches to the Mac Lead with notes, agreed the central-side ones are history, and answered seven questions on what Contract 1 means.</p>
+
+    <h2 id="leads">The other Leads, and what is agreed with each</h2>
+    <ex-markdown id="leads-table" label="Lanes and contracts"><script type="text/markdown">
+| Lead | Works on | What we have agreed | Not agreed yet |
+| --- | --- | --- | --- |
+| Mac Lead (the MCP Lead's session, on Fable) | The whole Mac Router. Today: sessions, session control, delegates, and pull request 291. The switch-over is committed locally at `9c6fb389c` and has not been pushed. Next come its full gate, live runs and review | The old-mail deletion's three points (approver not stored; prompts refused at once; inspect field kept). Delegates are stored in central's session record, one layer only. Two switch gates are theirs: Codex session settings get a durable home; old read-only threads are refused on reopen. I build on main and they merge main | Contract 1 is agreed. New link operations and the Mac token-source binding still need to be written. You said on 20 Nov: "central depend work wont be started until central parts ar readl so need sequencing he is owrkign on othe rthigns. this is up tyo your planning sqeueu3nce". So central's part of each feature is designed first, and its request types on the link are what the Mac side builds to. Owed to me by them: the permission-prompt interface as it stands after 291's switch-over, so the refusal in pull request 314 can sit on it |
+| Sign-in Lead (reports to me) | Sign-in and machine login | How a Mac joins central: token fields, the one machine id, renewal on the open connection, rotation with reuse detection. A joint check of their sign-in against central's merged link passed on Sunclaw on 19 Nov | A sign-in service running on staging does not exist yet. From the Sign-in Lead on 20 Nov: their sign-in work is now merged on their own main (passkeys and organizations; the last two pieces merged on 19 and 20 Nov); what is missing is staging, which waits on another party for the staging-only test routes, the deploy, and the checks after each deploy. It gates the hosted proof, not the local two-Mac proof. Agreed with them on 20 Nov: I move central's sign-in and machine-login code into the fleet crates; they own its meaning and review the move. Verifying auth in full stays with them, by your word to them. Open: the Mac's token source was built before the new lines and is parked on four codex-router branches (`feat/b3-machine-token-source`, 127 commits, local only; `feat/b3-credential-store`, local only; `item2/b3-central` and `item2/b3-central-storage`, pushed, 8 Nov), with its design in their repository; who takes each is below |
+| Schema Lead (reports to the Mac Lead) | The shim, its ports and shapes | Nothing with central | Nothing for me to raise now. If their work later touches central's storage ports, it meets `fleet-runtime-ports` (seam 10) |
+</script></ex-markdown>
+    <p>So: aligned with the Mac Lead on what is being built now; I write the three contract areas above. Aligned with the Sign-in Lead on joining central; staging is on their clock. Both have this page as of 20 November.</p>
+    <h2 id="designs">What a full design is, and the order I write them</h2>
+    <p>From here no deliverable is built from a page or a chat decision. Each one gets one folder with the same pages, written by hand and reviewed by Sol before a builder starts. This is my reading of what you asked for on 20 November; you said you would come back on the format:</p>
+    <ul>
+      <li><strong>Overview:</strong> what it is and one picture.</li>
+      <li><strong>Delivery plan and progress:</strong> the steps, who does each, what is done.</li>
+      <li><strong>Your decisions:</strong> each with a picture and a choice box; what you have decided, in your words; what is still open.</li>
+      <li><strong>The design:</strong> requirements, specification (the rules and the state machines, as tables), program design (crates, ports, seams, who owns what), verification design (what is observed, on what, and what passes).</li>
+    </ul>
+    <p>Order of writing: first "Messages across the link" (deliverables 5 and 6 together, because the state machine and the Mac inbox are one design); then the addendum that places the link's merged central half in FleetRuntime; then approvals; then the unfinished half of schedules; then 9a and 9b. Wakes already have their sets.</p>
+
+  </ex-document>
+</body>
+</html>

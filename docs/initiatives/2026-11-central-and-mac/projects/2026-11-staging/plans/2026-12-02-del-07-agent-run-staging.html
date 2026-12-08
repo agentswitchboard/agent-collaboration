@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plan: DEL-07, staging checks that agents run without the owner</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../index.html#DEL-07">Back to DEL-07 on the staging page</a></p>
+<h1>Plan: DEL-07, staging checks that agents run without the owner</h1>
+<p>Written by the Staging Lead on 2 December 2026. It follows owner ruling D16 ("never in the hot path") and the Initiative Lead's decision at 11:38 EST. The record holds the scope (R6, R9; V10). It waits on DEL-06 (the Cloudflare sign-in, deployed on 2 December) and on DEL-09 (the staging-only Turnstile-off option), which the second-Mac pair's browser sign-in needs.</p>
+<p><strong>Changed from the first version of this page (2 December):</strong> its step <code>staging-turnstile-off-option</code> moved to its own deliverable, <a href="2026-12-02-del-09-staging-turnstile-off.html">DEL-09</a>. The code change is proven on local hosts and needs no deployed pair, so it doesn't wait behind DEL-06. It completed nothing before it moved.</p>
+
+<h2 id="steps">Steps</h2>
+
+<h3 id="configure-agent-owned-staging-account">configure-agent-owned-staging-account · The agents' own staging account</h3>
+<p>The account exists in the agents' vault: a Google login with its second factor. It is configured as the owner of both proof pairs, through <code>ownerEmail</code> in the private per-pair values.</p>
+<p>The vault credential agents hold is read-only. So any new secret a pair needs, such as the staging verification secret on the Cloudflare pair or a sign-in authenticator, is generated per run, bound and used, and never stored. That follows R6.</p>
+<p>This step is complete: both pairs run with this owner, the second-Mac pair and, since 2 December, the Cloudflare pair.</p>
+
+<h3 id="verify-turnstile-and-automated-staging-checks">verify-turnstile-and-automated-staging-checks · Prove agent-run sign-in and approval</h3>
+<ul>
+  <li><strong>Turnstile compatibility, observed first:</strong> on 2 December, before any sign-in code change was proposed, agents stopped at the deployed Turnstile on the second-Mac pair. They don't cross CAPTCHAs. Report: <code>tmp/2026-12-02-two-mac-proof-a02p1-report.md</code>.</li>
+  <li><strong>Cloudflare pair:</strong> done on 2 December through the adopted staging verification entry. Two Macs enrolled, and a message and a board post crossed between them. Report: <code>tmp/2026-12-02-two-mac-proof-a03p1-report.md</code>.</li>
+  <li><strong>Second-Mac pair:</strong> after DEL-09 merges, the second Mac's Sign-in is redeployed with Turnstile off. A Verifier signs in as the agents' account through Google in a real browser on the first Mac, then runs the two-Mac journey: enroll both Macs, the negative control, the cross-Mac message and board post, and Central restarted by name.</li>
+  <li><strong>If Google itself challenges the automated sign-in,</strong> the run stops with the receipt and the owner gets a brief for widening the entry. Nothing is bypassed.</li>
+</ul>
+<p>This step earns V10.</p>
+
+<h2 id="tiers">Verification tiers (verification standard)</h2>
+<ex-markdown id="del-07-tiers" label="The five tiers for DEL-07"><script type="text/markdown">
+| Tier | DEL-07 |
+| --- | --- |
+| 1–3 | Not applicable here. DEL-07 adds no code; the code tiers are DEL-09's |
+| 4 Real-entry E2E | Cloudflare pair through the entry (done); second-Mac pair with a real-browser Google sign-in by the agents' account, and the two-Mac journey |
+| 5 verify-auth | Close the "Staging sign-in" journey against the live pairs, driven cold |
+| Browser UI | Not added: no component. The real browser is part of Tier 4 |
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

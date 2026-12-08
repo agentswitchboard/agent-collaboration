@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "home",
+      "title": "Home",
+      "href": "index.html",
+      "icon": "folder"
+    },
+    {
+      "id": "requirements",
+      "title": "Requirements",
+      "href": "requirements.html",
+      "icon": "users"
+    },
+    {
+      "id": "specification",
+      "title": "Specification",
+      "href": "specification.html",
+      "icon": "file"
+    },
+    {
+      "id": "program",
+      "title": "Program design",
+      "href": "program-design.html",
+      "icon": "stack"
+    },
+    {
+      "id": "verification",
+      "title": "Verification design",
+      "href": "verification-design.html",
+      "icon": "test-tube"
+    },
+    {
+      "id": "decisions",
+      "title": "Decisions",
+      "href": "decisions.html",
+      "icon": "user"
+    },
+    {
+      "id": "overview",
+      "title": "Back to the overview",
+      "href": "../../overview.html",
+      "icon": "path"
+    }
+  ],
+  "map": [
+    {
+      "title": "Why the registry goes, and for whom",
+      "description": "Who writes the journal today, who reads it, and the six needs.",
+      "icon": "users",
+      "target": {
+        "page": "requirements",
+        "fragment": "why"
+      }
+    },
+    {
+      "title": "What changed since 15 November",
+      "description": "Each earlier need, what it is now, and on whose authority.",
+      "icon": "clock",
+      "target": {
+        "page": "requirements",
+        "fragment": "changed"
+      }
+    },
+    {
+      "title": "The registry file is never touched",
+      "description": "On a Mac with an old file and on one without.",
+      "icon": "database",
+      "target": {
+        "page": "specification",
+        "fragment": "R1"
+      }
+    },
+    {
+      "title": "What a retired journal tool answers",
+      "description": "MCP: tool not found. CLI: not available in this build.",
+      "icon": "terminal",
+      "target": {
+        "page": "specification",
+        "fragment": "R3"
+      }
+    },
+    {
+      "title": "What is removed and what stays",
+      "description": "The one crate, the eleven places that reach into it, and the four paths that change.",
+      "icon": "stack",
+      "target": {
+        "page": "program",
+        "fragment": "components"
+      }
+    },
+    {
+      "title": "The Codex watcher is deleted",
+      "description": "Your decision of 20 November, and what it leaves for later.",
+      "icon": "plug",
+      "target": {
+        "page": "decisions",
+        "fragment": "watcher"
+      }
+    },
+    {
+      "title": "What happens to the old files",
+      "description": "Your backup decision of 20 November.",
+      "icon": "database",
+      "target": {
+        "page": "decisions",
+        "fragment": "old-files"
+      }
+    },
+    {
+      "title": "How each need is proven",
+      "description": "Six observations, and the one whose method is not settled.",
+      "icon": "test-tube",
+      "target": {
+        "page": "verification",
+        "fragment": "proven-by"
+      }
+    }
+  ]
+}

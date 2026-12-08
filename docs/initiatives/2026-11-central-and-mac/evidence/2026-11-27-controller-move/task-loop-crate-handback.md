@@ -1,0 +1,20 @@
+🐒 Step 3a handback. Full receipts are in `tmp/2026-11-27-session-task-crate/receipts.md` in the assigned worktree.
+
+1. Manifest and rows. The exact manifest is in `task-manifest.toml`. Normal dependencies are `provider-session-machines`, `router-clock`, `switchboard-harness-contracts`, `switchboard-harness-shared-mechanics`, `thiserror`, `tokio`, `tokio-util`. Dev dependencies are `chrono`, `router-clock` with `test-support`, `session-event-model`, `uuid`. The three moved files are R100.
+
+Rows in order, with constants expanded:
+`switchboard-session-task` before absent, after `[message-board, provider-session-machines, router-clock, session-event-model, state-machine-core, switchboard-harness-contracts, switchboard-harness-shared-mechanics]`.
+`acp-client-runtime` before `[vendor-protocol, state-machine-core, provider-session-machines, router-clock, switchboard-harness-contracts, switchboard-harness-shared-mechanics]`, after `[vendor-protocol, state-machine-core, provider-session-machines, router-clock, switchboard-harness-contracts, switchboard-harness-shared-mechanics, switchboard-session-task]`.
+`codex-router-host` before `[switchboard-message-system, acp-client-runtime, acp-provider-adapters, router-clock, state-machine-core, provider-session-machines, collaboration-contracts, collaboration-runtime, collaboration-service]`, after `[switchboard-message-system, acp-client-runtime, acp-provider-adapters, router-clock, state-machine-core, provider-session-machines, switchboard-session-task, collaboration-contracts, collaboration-runtime, collaboration-service]`.
+
+`NonDevDependencyGraph::check_policy` reads `layer_policy`; `check_declared_session_owner_edges` reads the new harness row for manifest declarations; `check_harness_layers` calls `check_closed_workspace_edges` and `check_harness_reachability` for the resolved graph. Form (2) would make `crate_layers.rs` retain optional declarations and verify what actually activates each edge in the package-scoped default and `test-support` trees. `workspace_boundaries.rs` would then apply a separate feature-only allowlist and check the test closure independently, so an unconditional Normal edge fails.
+
+2. Signed combined Nextest 1,163 passed, 0 failed, 4 skipped, exit 0. Breakdown is task 10, ACP 290, Host 863. Regular architecture 126 passed, 1 skipped, exit 0. Module-cycle ratchet 1 passed, 126 filtered, exit 0, existing baseline. Format, all-target Clippy with warnings denied on the three crates, and the ACP default library check each exited 0. Commit tree matches the verified stage.
+
+3. `cargo tree --locked -p acp-client-runtime -e normal` has no task dependency. Adding `--features test-support` shows it. Both exited 0. Full outputs are `acp-default-tree.log` and `acp-test-support-tree.log`.
+
+4. The existing graph fixture shows `switchboard-session-task -> acp-client-runtime` refused as a Normal edge by both general and closed harness policy. The reverse hypothetical unconditional edge is permitted by the approved form (1) row. The manifest tree above shows the actual feature-only activation.
+
+5. `rg --line-number --no-heading --with-filename '\bacp_client_runtime\b'` over 124 current classified paths, filtered with the inventory's product predicate and newer command-port ruling, found zero ACP-owned items and seven contract re-export spellings. The other branch owns all seven. Host `external_provider_supervisor/provider_owner_delivery.rs:21` and `provider_owner_prompt.rs:15` name TransportRun. `external_provider_supervisor/provider_settings_control.rs:135` names AUTO_PERMISSION_MODE. `provider_operation_settlement.rs:114,133,187,189` names AppliedProviderSetting, NotAppliedProviderSetting, and PermissionModeReason twice. Those files match the base, as do the three parallel Host edit sites.
+
+6. Pushed branch `refactor/session-task-crate` at `8edd49a333eb9b4896caa3d1ab811f42b1c5cf39`, parent `6d72014860aed6ce77fd33a04d82299bfdeda109`. Verified exact remote head and a clean worktree. All builds used the assigned worktree's normal Cargo target.

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control: what I'll build without central</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>What I'll build without central</h1>
+<p>Two pieces, both local to the Router on one Mac. Neither needs central, the fleet, or another Lead's unfinished work. Delegates and every contract with central wait until the central fleet is ready to design them together.</p>
+
+<ex-mermaid id="scope-pic" label="In and out" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph Now["Building now (local only)"]
+    A["(1) PR 291<br/>sessions reopen reliably"]
+    B["(2) Every answer says<br/>asked vs actually did"]
+    A --> B
+  end
+  subgraph Later["Waits for central"]
+    C["(3) Delegates"]
+    D["Session state to central,<br/>approval doorway, session secrets"]
+  end
+  class A slot1
+  class B slot2
+  class C,D slot3
+</script></ex-mermaid>
+
+<h2 id="one">(1) PR 291: sessions reopen reliably</h2>
+
+<h3 id="one-what">What changes for people and agents</h3>
+<ex-callout title="Words used here" tone="tldr">
+<ul>
+<li><strong>Harness:</strong> the agent program the Router runs a session in: Claude Code, Cursor, or Codex.</li>
+<li><strong>Session:</strong> one conversation with one of those harnesses.</li>
+<li><strong>Reopen (restore):</strong> after a Router restart, or when a session was put away, the Router asks the harness to load that conversation again so the agent can carry on.</li>
+<li><strong>Session owner:</strong> a small piece of Router code, one per session, that handles everything for that session in turn. Today, several parts of the Router (the reopen code, the close code, the message queue, the code talking to the harness) can each change the same session at the same moment, and when two of them overlap the session ends up stuck or wrong. With an owner, all of them hand their request to that session's owner, and it deals with one at a time, like one clerk per customer instead of several clerks grabbing the same file. It isn't a person, a parent session or a delegate.</li>
+<li><strong>Never answers:</strong> the Router sent the request and the harness didn't reply at all. It isn't a "no", just silence: the harness process is hung, busy, or stuck.</li>
+</ul>
+</ex-callout>
+<p>Compared with main today, from main's source. These apply to Claude and Cursor sessions; Codex keeps its own route.</p>
+<ex-markdown id="one-table" label="Main vs PR 291"><script type="text/markdown">
+| When | Main today | With PR 291 |
+| --- | --- | --- |
+| A session starts | its mode, folders and scratch folder aren't recorded | they're recorded as its **saved setup** |
+| The Router restarts, and an agent goes back to its session, so the Router has to ask Claude or Cursor to load that conversation again ("reopen") | comes back in the harness's default mode, silently | the saved mode is asked for again when the harness offers it. If it can't be put back, the session still works and the answer shows the mode it ended in. The answer doesn't say that this differs from the saved mode, or why. You decided on 20 November that this pull request merges that way, and summary and differences (11c) adds it. The model isn't part of the saved setup: on Claude a reopened session came back on Claude's default model |
+| Claude or Cursor never replies to that "load this session again" request (the process hangs or is stuck) | the Router waits forever, and the agent's message is stuck behind it | ends after 30 s with a next step; other sessions keep working |
+| Claude or Cursor never replies when the Router asks it to close a session | the Router waits forever, and the session stays "closing" | released locally after 30 s. The caller can try to reopen it. If the harness still has the session it loads; if not, the answer says so and says to start a new one |
+| A session is busy, the caller asks to steer it, and the harness can't take input mid-turn | (not compared) | refused in one line that gives the state and the next steps: queue the message or cancel the turn. Nothing is stopped unless the caller asks (your decision of 20 November). For example: "this harness can't take a steer mid-turn; a turn is running; queue the message or cancel the turn" |
+| A cancel that Claude or Cursor never confirms | (not compared) | after 30 s the turn's outcome is recorded as unknown. That session takes no new input until someone checks it and runs "operation reconcile", or the Router restarts. Every refusal names the operation |
+| Claude or Cursor says it no longer has that conversation | a typed "not found" error | a plain sentence and the next step: start a new session |
+</script></ex-markdown>
+
+<h3 id="one-how">How it works</h3>
+<p>Each session gets one <strong>session owner</strong>: a small task inside the Router that makes every decision about that session, one event at a time. Everything else asks it or reads from it. This is what keeps reopen, close and prompt from tripping over each other. Detail: <a href="session-owner.html">One owner per session</a>.</p>
+<ex-mermaid id="one-how-pic" label="One owner per session" data-width="canvas"><script type="text/plain">
+flowchart LR
+  IN["Commands: reopen, prompt,<br/>steer, close, change setting"] --> O["Session owner<br/>(one per session)"]
+  T["30-second timers"] --> O
+  O -->|"requests"| H["Harness<br/>(Claude, Cursor)"]
+  H -->|"replies"| O
+  O -->|"records"| DB[("Router database")]
+  O -->|"status"| S["What callers see"]
+  class O slot1
+</script></ex-mermaid>
+
+<h3 id="one-state">Where it is</h3>
+<ex-mermaid id="one-steps" label="Steps to merge" data-width="canvas"><script type="text/plain">
+flowchart LR
+  a["Design reviewed"] --> b["Built and switched over"] --> d["Live runs passed:<br/>Claude (Haiku), Cursor (Grok)"] --> e["Independent review:<br/>12 findings, corrected"] --> f["Five checks of the<br/>corrections"] --> g["Round 6: write the Host<br/>request model, then fix<br/>IN PROGRESS"] --> g2["Same reviewer checks<br/>the split and the code"] --> h["Mac Lead merges"]
+  h -.-> n["Follow-up: the remaining<br/>local-wait limits,<br/>designed from one table"]
+  class a,b,d,e,f slot1
+  class g slot2
+  class g2,h,n slot3
+</script></ex-mermaid>
+<ex-callout title="21 November, 04:00: what I got wrong in this design, and what round 6 does about it" tone="risk">
+<p><strong>The reviewer has checked the corrections five times. Each time it finds two or three real problems, and they are no longer about time limits.</strong> The last two were: <code>operation reconcile</code> could end an operation that was still being worked on, and two "new session" requests on one harness could both be let through where main lets only one.</p>
+<p><strong>They are one problem.</strong> Inside the Host, one request goes through a set of steps: reserved, recorded, marked as possibly sent, handed to the session's owner, answered, written, dropped. Several pieces of code each decide from their own partial look at those steps. Each fix I approved added a step the others didn't know about.</p>
+<p><strong>My design error:</strong> I modelled the session owner as an explicit state machine, with generated tests, and treated the Host's admission and settlement around it as plumbing. You told me at the start that implicit state machines are state machines. This is one, and it had no written model and no generated tests.</p>
+<ex-mermaid id="host-op-pic" label="One request inside the Host, and who reads its state" data-width="canvas"><script type="text/plain">
+flowchart LR
+  r["Reserved<br/>(no stored record yet)"] --> a["Recorded"] --> m["Marked<br/>'possibly sent'"] --> o["With the<br/>session owner"] --> p["Caller answered,<br/>write still held"] --> w["Written"]
+  r -.-> d["Dropped"]
+  a -.-> d
+  rec["reconcile"] -. "asks: has it answered?<br/>WRONG question" .-> p
+  adm["admission of the<br/>next request"] -. "checked in two steps<br/>main did in one" .-> a
+  shut["shutdown"] -. "asks: answered or dropped?" .-> p
+  class p slot2
+  class rec,adm,shut slot3
+</script></ex-mermaid>
+<ul>
+<li><strong>Round 6 is not three more patches.</strong> First the builder writes the model from the code: the steps, who reads them and with what question, and the rules that must always hold (reconcile never touches a request still being worked on; two conflicting requests are never both let through; a stored record never claims more than happened). I rule on it. Then the decisions are made to read that one model, and a generated test runs random orders of events against it.</li>
+<li><strong>That test must fail on today's code</strong> for the two blocking problems before it is used to show they're fixed.</li>
+<li><strong>Cost:</strong> this is hours, not minutes. PR 291 does not merge until it's done and the reviewer agrees. The split below still stands; the reviewer has twice called it a reasonable way to stage the work.</li>
+</ul>
+</ex-callout>
+<ex-callout title="21 November, early morning: PR 291 is split. The session owner merges; the remaining wait limits become a follow-up" tone="changed">
+<p><strong>What happened.</strong> The same reviewer has now checked the corrections three times. Every blocking problem is fixed, and the allowance was seen live in a reopened session. But each check also found one more place where a caller's answer can wait on the local store with no time limit, next to a place the previous round had just fixed.</p>
+<p><strong>What I did about it.</strong> I had the builder write one table of every answer a caller can get, with every wait on the way and the limit that covers it: 37 answer paths. It shows the rule "a local wait never holds a caller's answer past 10 seconds" reaches well past the session owner this pull request builds. It covers the application's and the Host's own reads, <code>operation wait</code> and <code>reconcile</code>, and every method on the Router's ACP endpoint. Doing that properly needs two pieces of design, not patches.</p>
+<p><strong>The decision (mine: order of work and how it's grouped into pull requests).</strong> PR 291 delivers the session owner and the limits on the owner's own waits. The remaining limits become one follow-up, designed from that table, built and reviewed on its own, before the switch from 0.1.125. Nothing in the requirement is dropped or reworded.</p>
+<ex-mermaid id="split-pic" label="What merges now and what follows" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph now["PR 291: merges after the reviewer's next check"]
+    o1["One owner per session"]
+    o2["Limits on the owner's waits:<br/>reopen, close, cancel, settings,<br/>admission, shutdown"]
+    o3["A request is marked 'possibly sent'<br/>only just before hand-over,<br/>and never handed over late"]
+    o4["In-folder allowance decided<br/>from the owner's record"]
+  end
+  subgraph later["Follow-up: answer-path limits"]
+    f1["Router's ACP endpoint: no method<br/>waits on the store inside the input loop"]
+    f2["operation wait ends by the caller's<br/>cutoff and reports the current stage"]
+    f3["A refused close, cancel or prompt is<br/>answered on time whatever the store does"]
+    f4["The application's and Host's own reads"]
+  end
+  now --> later
+</script></ex-mermaid>
+<ul>
+<li><strong>What you live with on main until the follow-up:</strong> if the local store stops answering, the callers on the follow-up's list can be held. That is how main behaves today; this branch makes none of them worse. You're on 0.1.125 until everything is ready, so it costs nothing in use.</li>
+<li><strong>One thing is taken back out:</strong> a round-3 fix that put a limit on one branch of <code>operation wait</code> also made its "still pending" answer report an older stage. Half a fix that changes meaning is worse than none, so <code>operation wait</code> goes back to what it was and is done whole in the follow-up.</li>
+<li><strong>Why not finish it here:</strong> the branch is 77,000 lines against main and has had to absorb five merges of main tonight. A fourth round that restructures the ACP endpoint's input loop inside it is the riskier path, and the Schema Lead's work is queued behind this merge.</li>
+<li><strong>If you want it the other way</strong> (everything in PR 291 before any merge), say so and I'll hold the merge and run the full round here.</li>
+</ul>
+</ex-callout>
+<ex-callout title="Where it stands, 21 November 2026" tone="tldr">
+<ul>
+<li><strong>Run against real Claude and real Cursor:</strong> the saved mode after a restart; a reopen that's never answered; a close that's never answered; a cancel that's never confirmed, within one Router run and after a restart. Every journey the design lists has passed on the harnesses it applies to. Detail, the failed attempts and the limits: <a href="verification.html#live-run-1">the verification page</a>.</li>
+<li><strong>Three fixes, all found before the independent review and all in:</strong>
+  <ul>
+  <li>A session could lose its kept event history when two batches of events were published close together, and a waiting caller could then be told "stream unavailable". Found while asking why two tests failed now and then.</li>
+  <li>A refusal no longer told the caller the state and the next steps. The switch to one owner per session had dropped that. Detail on <a href="decisions.html#open-steer-busy">the decisions page</a>.</li>
+  <li>A lost session on Cursor was reported as "invalid parameters". Found by the Cursor runs.</li>
+  </ul>
+</li>
+<li><strong>Fixed across the three correction rounds, each with a test that fails on the earlier code:</strong>
+  <ul>
+  <li>A confirmed setting arriving just as its wait ran out could switch the in-folder allowance on. The setting now travels through the session's owner, and the allowance is worked out from the owner's record when a permission request arrives. I had read and passed the first, wrong fix; the reviewer caught it.</li>
+  <li>A stored record could say "may have been sent" for a request that never was. The mark is now written only just before hand-over, under one time limit, and a mark that lands late never hands the request over.</li>
+  <li>Shutdown could report an error, or time out with nothing running. It now waits once, up to 10 seconds, for the work it started.</li>
+  <li>A reopen on the Router's ACP endpoint no longer holds up other sessions while it checks, attaches and replies.</li>
+  </ul>
+</li>
+<li><strong>Three tests that passed or failed by timing</strong> were found (two by CI, one on the Schema Lead's pull request) and now force their order. None was a product fault; each was shown by forcing the order on purpose.</li>
+<li><strong>Seen live:</strong> the allowance. A Router-auto session's in-folder delete was allowed by the Router, in a fresh session and, on 21 November, in a session reopened after a restart; the same delete outside the folders was refused; an in-folder edit in a session saved as "ask every time" was refused and its turn cancelled.</li>
+<li><strong>Next:</strong> the small last round (see the split above), CI, then the same reviewer checks the split and the code. You said on 20 November that the final acceptance and the merge are mine; I merge when that check finds no blocker and CI is green, not before.</li>
+</ul>
+</ex-callout>
+<ex-callout title="The independent review: not ready, 12 findings, all accepted" tone="changed">
+<p>A reviewer with no history on this work read the whole change at <code>74b7cfa2a</code> and compared it with the design and with the code before the switch to one owner. I opened every place it pointed to. All twelve stand; none needs a decision from you, because each is a departure from the design you approved or a behaviour the switch dropped.</p>
+<p><strong>The one that blocks merging:</strong></p>
+<ul>
+<li>Before a session's owner exists, a request can wait with no time limit when the shared store is busy. The design gives that wait 10 seconds. The reviewer proved it with a compiled test.</li>
+</ul>
+<p><strong>Eight major:</strong></p>
+<ul>
+<li>On the Router's ACP endpoint, one slow reopen holds up every other session on the same connection.</li>
+<li>Cancelling a queued message can miss it if it starts running at that moment. The code before the switch handled this.</li>
+<li>A request the owner never read can be answered "outcome unknown" when the Router knows it was never sent.</li>
+<li>A late tool update can create an item the session never had. The code before the switch checked this.</li>
+<li>A refusal's sentence can describe the state a moment after the refusal, and one refusal code covers several different causes.</li>
+<li>A reopen the Router couldn't even queue is reported as "the harness disconnected".</li>
+<li>The Router's ACP endpoint drops the "what happened and what to do next" that MCP and the CLI give.</li>
+<li>The pull request's public description is out of date. That one is mine to rewrite.</li>
+</ul>
+<p><strong>Three minor:</strong> a sentence built and never shown ("no turn was running; sent as a new prompt"); two old entry points left compiled; two tests that wait on the wall clock.</p>
+<p>The reviewer also confirmed what's sound: the event-history and waiting-caller fixes, the Cursor lost-session mapping, and the held-write and recovery tests.</p>
+</ex-callout>
+<ex-callout title="Not proven" tone="risk">
+<ul>
+<li><strong>Cursor went silent once.</strong> In one of two runs Cursor took a prompt on a reopened session and never answered. It didn't happen again. The cause is at Cursor's end and isn't known.</li>
+<li><strong>The ordinary start-up:</strong> the live runs used the automation debug host, not <code>codex-router host</code>.</li>
+<li><strong>Steer and resume</strong> weren't sent to a real harness. Claude says it offers steering; Cursor says it doesn't, and offers no resume.</li>
+<li><strong>Codex</strong> keeps its own route and isn't changed here. It can't be checked live until its debug quota resets, around 21:00 ET on 22 November.</li>
+</ul>
+<p>The pull request is large: about 530 files, 77,600 lines added and 11,800 removed against main.</p>
+</ex-callout>
+
+<h2 id="two">(2) Every answer says what was asked and what actually happened</h2>
+
+<h3 id="two-what">What it adds</h3>
+<p>Every command that controls a session (start, send, steer, reopen, change a setting, close, status) returns the same answer through MCP and the CLI:</p>
+<ul>
+<li>a <strong>summary</strong>: one plain sentence;</li>
+<li>a list of <strong>differences</strong>: one line per setting where what was asked isn't what the harness did, with the reason. The list is empty when everything matched.</li>
+</ul>
+<p>The case we actually saw: Claude on Haiku has no "fast" option, so asking for fast off would answer:</p>
+<pre><code class="language-json">{
+  "summary": "fast isn't offered for this model; nothing changed",
+  "differences": [
+    { "setting": "fast", "asked": "off", "actual": null, "reason": "notOffered" }
+  ]
+}</code></pre>
+<p>The reasons are: not offered, refused, no answer within 30 s, unconfirmed, the harness reported another value, and the harness fell back.</p>
+
+<h3 id="two-how">How it works</h3>
+<ex-mermaid id="two-how-pic" label="One way to build every answer" data-width="canvas"><script type="text/plain">
+flowchart LR
+  ASK["what the agent asked"] --> CMP["compare<br/>(one shared function)"]
+  DID["what the session owner observed<br/>the harness do"] --> CMP
+  CMP --> SUM["summary"]
+  CMP --> DIF["differences"]
+  SUM --> OUT["same answer through<br/>MCP and the CLI"]
+  DIF --> OUT
+  class CMP slot1
+</script></ex-mermaid>
+<p>It builds on (1): the session owner already records what the harness actually did. The answer's shared type comes from the Schema Lead, which is the only outside input.</p>
+
+<h3 id="two-state">Where it is</h3>
+<p>Not built and not tested. It starts after PR 291 merges, and goes through the same steps: build, tests, live runs on Claude and Cursor, review, then you merge.</p>
+
+<h2 id="not">What this plan doesn't include</h2>
+<ul>
+<li><strong>Delegates (3):</strong> their record lives in central.</li>
+<li><strong>Anything with central:</strong> session state sent to central, the approval doorway, session secrets, creating sessions with a central check-in.</li>
+<li><strong>Codex settings after a cold reopen</strong> and the <strong>legacy Codex widening</strong>: my gates before the production switch, after PR 291 and the Central Lead's message-store deletion (M3) are both on main.</li>
+</ul>
+</ex-document>
+</body>
+</html>

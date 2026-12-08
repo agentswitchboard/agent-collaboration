@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: requirements</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to the records</a></p>
+<h1>Requirements</h1>
+<p><strong>In one sentence:</strong> what you asked for on the Router side of a Mac, who it is for, why, and where the edges are.</p>
+<p>Second revision, 21 November 2026, not yet reviewed. The first version had 24 needs; a reviewer found several said more than your words did. This version has five, each resting on something you said, and moves everything derived from them to the <a href="specification.html">Specification</a>. Your decisions, in your words, are on <a href="index.html#decisions">the records page</a>.</p>
+
+<section id="who">
+<h2>Who it is for</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Who</th><th scope="col">What they do with the Router side</th><th scope="col">What hurts today</th></tr></thead>
+<tbody>
+<tr><td>You, running it on your Macs</td><td>Install it, leave it, upgrade it when you choose</td><td>It needs a terminal kept open, and one Host process that everything else depends on</td></tr>
+<tr><td>Agents and their tools: the CLI, later the AgentStudio daemon</td><td>Start, drive, watch and close sessions</td><td>Codex sessions go by a different route inside the Router than Claude and Cursor sessions; three older interfaces still exist</td></tr>
+<tr><td>Whoever changes the code next: you, the Leads, their helpers</td><td>Add a harness, fix a rule, find where something lives</td><td>About 14,500 lines of session logic sit in the Host; one crate named "runtime" holds five unrelated jobs; the deciding code can see vendor formats</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="needs">
+<h2>The five needs</h2>
+</section>
+
+<section id="edges">
+<h2>Where the edges are</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Not in this work</th><th scope="col">Because</th></tr></thead>
+<tbody>
+<tr><td>A terminal client for a Router-managed session</td><td>Yours: "we have diffne whas in pahse 2 twui to do this thats ocmpetley out ofs cope"</td></tr>
+<tr><td>Connecting the AgentStudio daemon</td><td>Yours: the daemon is out of scope; the interface is kept ready for it (<a href="../2026-11-mac-cutover/index.html#D6">D6</a>)</td></tr>
+<tr><td>Carrying the program to a machine over SSH</td><td>Yours: "that sa helper we can do later" (<a href="../2026-11-mac-cutover/index.html#D5">D5</a>)</td></tr>
+<tr><td>A Mac that comes up with nobody logged in</td><td>Yours: "yes to now, i do want mac to come unattended can be later." (<a href="../2026-11-mac-cutover/index.html#A1">A1</a>)</td></tr>
+<tr><td>Linux and hosted machines</td><td>Yours: Mac now, Linux later, nothing hardcoded (<a href="../2026-11-mac-cutover/index.html#D3">D3</a>)</td></tr>
+<tr><td>Claude by its SDK; Antigravity</td><td>Yours: after the structure is in place (<a href="index.html#D13">D13</a>)</td></tr>
+<tr><td>Approvals decided anywhere</td><td>Yours of 19 November: approvals are central's. Here a managed Codex keeps refusing (<a href="../2026-11-harness-contract/moved-records.html#D22">D22</a>)</td></tr>
+<tr><td>A queue of the Router's own for a Codex with no queue</td><td>Yours: a later option (<a href="../2026-11-harness-contract/moved-records.html#D15">D15</a>)</td></tr>
+<tr><td>Proving who a caller is</td><td>Yours of 16 November: a secret per session minted by central, held by the Router, parked as a future feature (<a href="../2026-11-mac-cutover/index.html#A7">A7</a>). Not built here</td></tr>
+<tr><td>Changing the installed command names</td><td>Yours: a later release of their own (<a href="../2026-11-mac-cutover/index.html#D10">D10</a>)</td></tr>
+<tr><td>Replacing the Router you are running</td><td>Only on your words, as AGENTS.md says</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="hold">
+<h2>What works today must keep working</h2>
+<p>This work moves code; it is not allowed to change what a caller sees, except where one of your decisions says so. The earlier obligations that still hold are listed one by one in the Specification under <a href="specification.html#harness-contract/R32">R32</a>. Three things do change, each by a decision of yours:</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What goes away or changes</th><th scope="col">Decision</th><th scope="col">What you lose until something replaces it</th></tr></thead>
+<tbody>
+<tr><td>The three old client interfaces and the two bridge commands</td><td><a href="../2026-11-harness-contract/moved-records.html#D7">D7</a></td><td>Attaching a Codex terminal client to a Router-managed Codex session, until Phase 2. This replaces what you approved on 14 November</td></tr>
+<tr><td>Reaching the Router's tools over Tailscale</td><td><a href="../2026-11-mac-cutover/index.html#D8">D8</a></td><td>Nothing, once central is what is reached from outside; until then, remote tool calls to this Mac</td></tr>
+<tr><td>A queue request on a Codex with no queue becoming a steer</td><td><a href="../2026-11-harness-contract/moved-records.html#D15">D15</a></td><td>A caller that relied on the silent change now gets a refusal that names its choices</td></tr>
+</tbody>
+</table>
+</div>
+<p>One thing is added to an existing answer: inspect will show <em>loading</em> and <em>lost</em>, which the Router already tells apart inside but does not show.</p>
+</section>
+
+<section id="open">
+<h2>Still yours to say</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Item</th><th scope="col">What it is</th><th scope="col">What waits on it</th></tr></thead>
+<tbody>
+<tr><td><a href="../2026-11-mac-cutover/index.html#D18">D18</a></td><td>Claude's skills, commands, folder trust and effort at the interface are in this work. Move them to Phase 2?</td><td>When the app-server-shaped interface can be removed</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

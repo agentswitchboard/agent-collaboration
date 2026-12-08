@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Verification Design · Portable Session Move (DEL-21 · D111 + D114)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Sessions in central</a> &rsaquo; <strong>Verification design (DEL-21)</strong></p>
+    <h1>Verification Design — Portable Session Move (<code>DEL-21</code> · <code>D111</code> + <code>D114</code> Option B)</h1>
+
+    <section id="del-21">
+      <p><strong>What the owner checks for DEL-21:</strong> on <strong>both actual Central hosts</strong> (Tokio + SQLite and persistent local Cloudflare Workerd DO/SQLite) and a real two-Mac local Router Host harness (<code>Mac A &harr; Central &harr; Mac B</code>), Option A Owner recovery and Option B live move primitives enforce same-user (<code>D87</code>) and same-workspace invariants, confirm F9 atomically, revalidate continuous standing at claim time, fence Mac A cryptographically (and separately fence stale <code>EndFleetSessionRpc</code>), spare generation 3 when delayed gen-1 retirement fires after <code>A &rarr; B &rarr; A</code>, and complete a real Hop 1 MCP request from the adopted harness on Mac B. <em>Planned checks &mdash; nothing observed yet.</em></p>
+
+      <div class="ex-table-scroll" data-width="canvas">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Check</th>
+              <th scope="col">Observation boundary</th>
+              <th scope="col">Wrong-build behavior rejected</th>
+              <th scope="col">Separate external / unverified limit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a href="#V17"><code>V17</code></a></td>
+              <td>Tokio + Workerd Option A &amp; B owner separation, staged F9 race, replay &amp; continuous standing</td>
+              <td>Rejects confirming F9 on refused issue, unconfirmed issue racing CrashRecovery, missing <code>MissingSecret</code> refusal, post-move replay confusion, or claim-side bypass on withdrawal alone OR withdraw-then-restore / revoke-then-reinstate.</td>
+              <td>Owner-mapping fixtures conditional on <code>D87</code> owner choice; hosted Cloudflare migration and live Sign-in proofs separate.</td>
+            </tr>
+            <tr>
+              <td><a href="#V18"><code>V18</code></a></td>
+              <td>Tokio + Workerd + dual-Mac Host verify-activate-signal, S4b <code>RetryDue</code>/<code>Missed</code> fidelity, superseded-reply abort &amp; exact-history retirement</td>
+              <td>Rejects premature redrive before activation, early S4b take-up before <code>RetryDue</code> or broken last-attempt <code>Missed</code>, blocking <code>A &rarr; B &rarr; A</code> over gen 1 or <code>MovedAway</code>, activating a delayed superseded gen-2 reply, weak machine-only retirement scope (same machine / different enrollment / never-held gen), or calling <code>EndFleetSessionRpc</code>.</td>
+              <td>Real two-machine Tailnet staging journey runs after local dual-Mac proof; harness transcript sync is out of scope.</td>
+            </tr>
+            <tr>
+              <td><a href="#V19"><code>V19</code></a></td>
+              <td><code>central-person-link-client</code> + <code>codex-router</code> CLI + crossed-handle Central guard + Host Unix operator socket</td>
+              <td>Rejects crossed-handle <code>ReattachSessionRpc</code> mutating session <code>Y</code> when expecting <code>X</code>, Central or Hop 1 secrets in raw socket frames/CLI/logs, collapsing <code>OutcomeUnknown</code> / <code>SupersededBeforeReady</code> / <code>SecretLostRequiresOwnerRecovery</code>, or consuming Central authorization on foreign collision.</td>
+              <td>Switchboard Web UI move controls verified separately in <code>switchboard-ui</code>.</td>
+            </tr>
+            <tr>
+              <td><a href="#V20"><code>V20</code></a></td>
+              <td>Tokio <code>SqliteObjectStore</code> + Workerd <code>statement_store::migrate</code> transactional reopen, pre-commit UUIDv7 abort, red probe-collision &amp; TTL</td>
+              <td>Rejects post-open validation (must roll back DDL + <code>_sqlx_migrations</code> together), weak length-36 UUID checks, current-enrollment substitution, masking test-support probe collisions, silent fallback on corrupt <code>state</code>, off-by-one TTL expiry, or silent dual-table collision.</td>
+              <td>Owner backfill conditional on <code>D87</code>; SQL-only probe stays distinct from Tokio/Workerd host reopen and hosted Cloudflare DO migration.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p data-design-record="V17"></p>
+      <p data-design-record="V18"></p>
+      <p data-design-record="V19"></p>
+      <p data-design-record="V20"></p>
+    </section>
+  </ex-document>
+</body>
+</html>

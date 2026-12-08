@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The big rocks, 24 November</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../overview.html">Project overview</a> · <a href="focus-1.html">Focus 1</a> · <a href="focus-2.html">Focus 2</a></p>
+<h1>The big rocks, 24 November</h1>
+<p>Written by the Lead, Tuesday 24 November 2026, 10:55 Eastern, for your review after your meetings. Only things that are hard to undo or that shape the system are here. Everything reversible I decided myself and list once at the end.</p>
+
+<ex-callout title="Where the two focuses stand" tone="tldr">
+<ul>
+<li><strong>Focus 1, cruft:</strong> the session registry deletion is built, reviewed and verified on a real Router. It waits for our discussion; it is not merged.</li>
+<li><strong>Focus 2, messages:</strong> for the first time outside a test, a session the Router runs received its one notice on staging. It then could not read the message. Why is rock 1.</li>
+<li><strong>The pattern behind today's four findings:</strong> each one sat exactly where two parts meet, and each was hidden by a test that used a stand-in for the other part. That is rock 4.</li>
+</ul>
+</ex-callout>
+
+<h2 id="rock-1">Rock 1 · How a session says who it is when it calls the Router's tools</h2>
+<p><strong>What happened.</strong> At 15:43 UTC a Claude session that this Mac's debug Router runs got the line "You have 1 new message. Read them with message_inbox." It called the tool. The call was rejected for a missing caller. The session does not know its own id and nothing gives it one. Two separate faults are behind that.</p>
+<ex-mermaid id="rock1-today" label="Today: a session the Router runs sees two Routers' tools, and neither knows who is calling"><script type="text/plain">
+flowchart LR
+  S["A Claude session<br/>the debug Router runs"]
+  D["The debug Router's tools<br/>added by the Router at launch"]
+  P["The production Router's tools<br/>from your Claude settings,<br/>given to every Claude session on this Mac"]
+  S -->|"needs the session's id<br/>typed in by the agent"| D
+  S -->|"the one it actually called;<br/>older tool, different inbox"| P
+  class D slot1
+  class P slot3
+</script></ex-mermaid>
+<ul>
+<li><strong>Fault A, the wrong Router.</strong> The Router adds its own tools to a session it starts. Claude also loads the tools registered in your Claude settings, which point at the production Router. The session picked the production one. So a session run by one Router can read and write through another Router's tools.</li>
+<li><strong>Fault B, nobody says who is calling.</strong> Even on the right tool, the call needs the session's id as a field, and the agent has to type it. A session the Router runs is never told its id. Every test supplied the id by hand, so no test saw this.</li>
+</ul>
+<p><strong>What you already decided.</strong> 16 November: "I asked for tokens", "I wanted tokens for agents to be in the Router and everything to go through the Router". The sessions design of 19 November says the Router knows a session from the connection it set up. On 21 and 23 November you allowed a stopgap for the first message: a session names itself and is believed, with the hooks for real proof put in place. You have not said who supplies the id on a tool call in that stopgap: the agent, or the Router.</p>
+
+<ex-choice id="R1" title="Decision R1 · Who supplies the session's identity on a tool call?">
+<ex-option id="R1-router" title="**A · The Router supplies it, from the connection it set up** (recommended)">
+<template slot="summary">
+- **What it is:** each session the Router runs gets its own address for the Router's tools. A call arriving on that address can only be from that session, so the inbox tool takes no caller field from the agent. It is the same seam your per-session token will later go through.
+- **Gain:** matches your 19 November design. An agent cannot name another session. The notice stays the one short line you chose. It also fixes fault A for these sessions, because the session is given only the Router's own tool address.
+- **Cost:** a new piece of lifecycle (the address is created for a session and retired with it) and a change to the public shape of the tool: no caller field on that address. Sessions the Router does not run (Codex, a terminal) still report an id, as your decision D12 allows.
+- **Hard to undo because:** it is a public tool contract that agents and skills will be written against.
+</template>
+</ex-option>
+<ex-option id="R1-agent" title="**B · The agent is told its id and reports it**">
+<template slot="summary">
+- **What it is:** the notice, or a setup line, tells the session its id and which tool to call, and the agent passes the id as today's field.
+- **Gain:** smallest change; the tool's shape does not change.
+- **Cost:** the notice is no longer your one short line, or a second instruction is added at start. Any agent can report any id, which is the stopgap you allowed but not where you want to end. Fault A still needs its own fix.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>You chose A on 24 November</strong>, and said it is a state machine that needs persistence and a lifecycle, with central. That design, in one picture, with the decisions it needs from you: <a href="session-life.html">the life of a session</a>.</p>
+<p><strong>If you defer:</strong> nothing breaks further, but Focus 2 cannot be shown working. The notice arrives and the message cannot be read.</p>
+<p><strong>Fault A needs an answer either way.</strong> A session run by a debug Router should not reach the production Router's tools. I will bring you a short proposal for it with the answer to R1, because the two fixes share the same address.</p>
+
+<h2 id="rock-2">Rock 2 · People on the websocket: the two halves do not meet</h2>
+<p>You had me merge sign-in's pull request 25 this morning. It is switched off and nothing is deployed, so nothing is broken. Reading both sides together afterwards I found that it would fail if switched on.</p>
+<ex-mermaid id="rock2" label="Where a person's connection is sent, and where central answers it"><script type="text/plain">
+flowchart TB
+  P["A person:<br/>browser or command line"] --> S["Sign-in:<br/>checks who this is,<br/>mints a 60-second token"]
+  S -->|"sends the connection here"| M["Central's Worker<br/>that Macs connect to"]
+  S -.->|"central answers a person only here"| E["Central's private entry"]
+  M --> X["answers: no such route"]
+  class X slot3
+  class E slot2
+</script></ex-mermaid>
+<ul>
+<li>This is not a design question. Your words were that a person reaches central the way a Mac does, so the Mac-facing Worker should accept the person's connection. It is a small change on central's side.</li>
+<li>I read that pull request before the merge and told you it holds. I checked the token and not which of central's Workers it is sent to. That was my miss.</li>
+<li>It is not started: we agreed one deliverable at a time, and the registry deletion was Focus 1's.</li>
+<li><strong>Why it is a rock:</strong> removing the typed relay and the generated TypeScript, your number one, waits on this working on staging.</li>
+</ul>
+
+<h2 id="rock-3">Rock 3 · Central gets sign-in's keys over the private link</h2>
+<p>You decided this morning: "Move to private". It adds a connection in a direction that does not exist today, from central to sign-in.</p>
+<ex-mermaid id="rock3" label="Today and proposed, on Cloudflare; the self-hosted pair mirrors it with a private socket"><script type="text/plain">
+flowchart LR
+  subgraph today["Today"]
+    C1["Central"] -->|"public web address"| S1["Sign-in: public keys"]
+    S1b["Sign-in"] -->|"private link"| C1b["Central"]
+  end
+  subgraph proposed["Proposed"]
+    C2["Central"] -->|"private link, keys only"| S2["Sign-in: a keys-only entry"]
+    S2b["Sign-in"] -->|"private link"| C2b["Central"]
+  end
+</script></ex-mermaid>
+<ul>
+<li><strong>Sign-in</strong> gains one private entry that serves only its public keys.</li>
+<li><strong>Central</strong> gains one private binding to it and loses the setting that names the public address. No fallback is left behind.</li>
+<li><strong>What does not change:</strong> what central checks on a token, the key ids, the five-minute key cache.</li>
+<li><strong>Order:</strong> sign-in first, then central, so there is no moment when central cannot check a token.</li>
+<li><strong>Proof:</strong> the test gives central only the private path and traps any call to a public address; with the private path cut, central must refuse, not fall back.</li>
+</ul>
+<p>The builder's full reading is in <code>codex-router.feat-central-link-admits-a-person/tmp/2026-11-24-private-sign-in-keys/step-zero.md</code>. Nothing is built. Tell me if the shape is wrong; otherwise it becomes a deliverable after the two in flight.</p>
+
+<h2 id="rock-4">Rock 4 · Our tests stop where two parts meet</h2>
+<ex-markdown id="rock4-table" label="Four findings today, one cause"><script type="text/markdown">
+| Found today | The two parts | The stand-in that hid it |
+| --- | --- | --- |
+| A message to a session the Router runs was refused | the Router's own sessions and Claude's list of running sessions | the two-Mac test used a fixed answer for "does this session exist" |
+| That session cannot read its inbox | the session's tool call and the Router's tools | every tool test typed the caller in by hand |
+| Sign-in sends a person's connection to the wrong central Worker | sign-in and central | each side tested against a fake of the other |
+| A Mac's enrollment ended by itself (rock 5, cause not confirmed) | the Router's renewal and sign-in | no test loses sign-in's answer after sign-in has acted on it |
+</script></ex-markdown>
+<p><strong>What I propose, for our discussion:</strong> each of your milestones is accepted only by one run on the real parts joined together, on staging, with what each step returned kept on the page. Your First message design already says this in its rule R1, "every piece is the real one". We built around it. No new machinery: fewer stand-ins at the joins, and the staging journey run early instead of last.</p>
+
+<h2 id="rock-5">Rock 5, not yet confirmed · A Mac's enrollment can end by itself, for good</h2>
+<p><strong>What happened.</strong> Sunclaw's debug Router was connected at 14:37 UTC and by 15:37 said "sign-in refused to renew the enrollment". Its Router had not been restarted, nothing was redeployed, and nobody revoked it. This Mac's enrollment is fine. Sunclaw cannot send or receive until you approve it again in the browser.</p>
+<p><strong>What a builder read in both repositories.</strong></p>
+<ul>
+<li>That ending is final. The Router never tries again, and a restart does not bring it back. Only a new approval by you does.</li>
+<li>The command line did not cause it: status and message commands never touch the renewal credential. My first guess was wrong.</li>
+<li>Nothing in either side has a lifetime of three or four hours. The renewal credential lasts 30 days.</li>
+<li><strong>The leading explanation, not confirmed:</strong> the renewal credential is replaced on every renewal, and sign-in accepts each one exactly once. If sign-in replaces it and the answer is lost on the way back to the Mac, the Mac still holds the old one. Its next renewal is refused, and the enrollment ends. One lost answer is enough.</li>
+<li><strong>The other candidate:</strong> a clock or consistency check in sign-in that refuses after it has already replaced the credential, with the same result.</li>
+</ul>
+<p><strong>What would confirm it:</strong> one line from staging sign-in's records for Sunclaw's enrollment between 14:37 and 15:37 UTC, saying which branch refused. Reading those needs your Cloudflare login. No secret is involved.</p>
+<p><strong>Why it would be a rock:</strong> your rule is that a Router that loses its connection reconnects on its own, without an operator. If a single lost answer can end a Mac for good, a flaky network breaks that rule. The fix would change the renewal contract between the Router and sign-in, so it comes to you with a picture once the cause is confirmed. Until then Sunclaw is left as it is, as evidence; nobody re-enrolls it.</p>
+
+<h2 id="deliverables">The two deliverables, for when we talk</h2>
+<ex-markdown id="deliv-table" label="State at 10:55 Eastern on 24 November"><script type="text/markdown">
+| Deliverable | State | How it is known |
+| --- | --- | --- |
+| **Session registry deleted** (your "delete 3d"; Link and Mac core DEL-05) | built, reviewed, verified; draft pull request 429; **not merged** | 63 files deleted, 9,369 lines removed. On a real Router with real Codex the old and new builds answer the same; the tool list is 27 to 24 with the other 24 unchanged; the old registry file has the same size, time and hash after the new build ran. Merging means a version bump and a release, which is yours |
+| **A message reaches a session the Router runs** (Link and Mac core DEL-03) | the refusal is fixed and shown on staging; draft pull request 428; **the session still cannot read the message** (rock 1) | one notice arrived at 15:43:04 UTC and the sender read Seen; the sender was on the same Mac because Sunclaw could not send |
+</script></ex-markdown>
+
+<h2 id="mine">What I decided myself today, said once</h2>
+<ul>
+<li>A session the Router runs and a sighting of the same id in Claude's own list count as one session; two different providers claiming one id is still refused. I first asked for a heavier proof by process inspection, saw it was 560 lines of machinery, and cut it to 85.</li>
+<li>The sender's status now prints why a message was refused.</li>
+<li>Of the registry deletion review's findings I accepted the stale documents and two lost assertions, and denied two requests for more test harness around code that no longer exists.</li>
+<li>The design's reference commit and counts for the registry deletion were stale; I corrected them on its decisions page.</li>
+</ul>
+</ex-document>
+</body>
+</html>

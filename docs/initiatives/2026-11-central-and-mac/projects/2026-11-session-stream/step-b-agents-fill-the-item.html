@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session project · Step B · What an item carries from the agent to a client</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="where-we-are-going.html">Where we are going</a> · <a href="step-a-the-typed-item.html">Step A</a> · <a href="step-b-agents-fill-the-item.html">Step B</a></p>
+<h1>The session project · Step B · What an item carries from the agent to a client</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<p>Written by the Lead on 26 November 2026, 23:10 EST. Step B is the step where a tool call's command, output and change stop being dropped (<a href="where-we-are-going.html#DEL-12">its place in the plan</a>). Nothing here is built. Before a builder can start there is one thing about structure to settle, and it is yours: it is about what one thing is in our model, it touches a schema we publish, and it adds a line to the dependency rules. Everything else on this page I decide or have decided, and it is marked.</p>
+
+<ex-callout title="Withdrawn at 23:25 on 26 November. Please do not answer anything on this page" tone="risk">
+<p>I had an independent reviewer read this page before you did. It failed it: twelve findings, three of them wrong facts and five where the page goes against something you have decided. The choice box and my own ruling are removed, and the page stays only as the record of what was drawn. It is being redrawn as a proper design, not as an options page. <a href="evidence/2026-11-26-step-b-page-review.md">The review</a>.</p>
+<p><strong>What was wrong, in plain words:</strong></p>
+<ul>
+<li><strong>The recommended way cannot be built as drawn.</strong> The typed item's assistant body needs its group, and the harness cannot know the group; memory gives it later. What a harness can make is a body without a place, which is a type that does not exist yet.</li>
+<li><strong>My ruling on an item's place was wrong.</strong> I said memory should order a snapshot by an item's first event. The same number is also where a reader resumes from, so reordering by it makes a reader miss an update or miss an item. Where an item is drawn and where a reader has got to are two different things and need two different fields.</li>
+<li><strong>I left out the life of a view.</strong> A reset, a load and a resume each do something different to what memory holds. Your rule is that such a life is a declared state machine with tests; the page did not name one.</li>
+<li><strong>An item's id.</strong> Telling a tool call and a message apart by kind keeps both in memory but does not give the client one id per item across the session, which is what was decided.</li>
+<li><strong>The dependency line I offered to add would have broken six crates</strong> that already depend on the crate it names.</li>
+<li><strong>I priced the work on two ways out that your decisions retire</strong> (the old client interfaces, and the crate they live in).</li>
+<li><strong>I said a tool call's detail is dropped.</strong> More exactly: its structure is dropped. Claude's command survives as the title text.</li>
+<li><strong>Added 3 December: the page names two agents.</strong> M3 covers three through ACP: Claude, Cursor and Antigravity (<a href="m3-stage-1-design.html#four-agents">Stage 1 design</a>).</li>
+</ul>
+</ex-callout>
+
+<ex-callout title="In short (as first drawn; see the notice above)" tone="tldr">
+<ul>
+<li><strong>Today the Router has two different things called an item, and they never meet.</strong> The one that runs through the Router holds an id, a kind and a line of text. The typed one you saw in step A, with the command and the diff, is on main and nothing uses it yet.</li>
+<li><strong>The detail is dropped at one place,</strong> where an agent's report is turned into the Router's item. I read it: the item is built from the id, the kind, the status and the title, and nothing else.</li>
+<li><strong>The dependency rules, as written, let no crate on that path name the typed item.</strong> So step B cannot be built by anyone until it is said where the typed body is made.</li>
+<li><strong>One box:</strong> is an item's body one type from the agent to the client, or two types with a mapping. I recommend one.</li>
+<li><strong>Not known yet:</strong> what Cursor really sends for a command or an edit. Seeing it needs six short real turns on your debug Router, and a Claude run on Haiku is yours to allow first: <a href="#unsure">the ask, at the bottom</a>.</li>
+</ul>
+</ex-callout>
+
+<h2 id="today">Where an item travels today</h2>
+<ex-mermaid id="today-pic" label="One tool call, from the agent to everything that shows it. Read at main 30b864735" data-width="canvas"><script type="text/plain">
+flowchart LR
+  agent["Agent program<br/>Claude or Cursor, over ACP"]
+  subgraph acp["crate acp-client-runtime"]
+    proj["Item projection<br/>builds the Router's item<br/>DETAIL DROPPED HERE"]
+  end
+  subgraph model["crate session-event-model"]
+    ev["The Router's item<br/>id · kind · one text"]
+  end
+  subgraph owner["crate provider-session-machines"]
+    pub["Session owner<br/>checks the turn, publishes"]
+  end
+  subgraph hub["crate switchboard-session-events"]
+    mem["Memory of a session<br/>latest state of each item"]
+  end
+  c1["An attached ACP client"]
+  c2["The Codex-shaped face"]
+  c3["The observation tool<br/>its schema is published"]
+  subgraph read["crates switchboard-session-payloads and -calls"]
+    typed["The typed item of step A<br/>command · output · diff · place<br/>ON MAIN, USED BY NOTHING"]
+  end
+  agent -->|"title, kind, status, content,<br/>locations, raw input, raw output"| proj
+  proj -->|"id, kind, status, title"| ev
+  ev --> pub --> mem
+  mem --> c1
+  mem --> c2
+  mem --> c3
+  class agent slot1
+  class proj slot4
+  class ev,pub,mem slot2
+  class c1,c2,c3 slot1
+  class typed slot3
+</script></ex-mermaid>
+<ex-markdown id="today-words" label="What each box is, and what I read myself"><script type="text/markdown">
+| Where | What happens | Read by |
+| --- | --- | --- |
+| The item projection, `acp-client-runtime/src/provider_item_projection.rs`, lines 355 to 417 | A tool call's first report becomes an item with its id, a coarse kind, a status and its title as text. An update changes only the kind, the status or the title. The tool's name, its content (text, a diff, a terminal), its locations, its raw input and raw output are never copied | Me, tonight |
+| The Router's item, `session-event-model/src/session_event.rs`, lines 148 to 175 | `SessionItem { item_id, kind, text }`. The same type is what the observation tool publishes, with a tracked schema and a test that pins its bytes | Me, tonight |
+| Memory, `switchboard-session-events/src/provider_session_event_hub.rs`, `publish` and `snapshot` | For each item id it keeps the latest event and the completion. A snapshot sorts by the number of that latest event, so **an item that is updated moves to the place of its update** | Me, tonight |
+| The three ways out | An attached ACP client, the Codex-shaped face, and the observation tool all read the Router's item. A helper counted 27 places in product code that read or make it; 8 of them send something out of the repository | A helper; I did not recount |
+| Codex sessions | Their items never become the Router's item. They pass through the native relay as Codex sends them | A helper |
+</script></ex-markdown>
+<p>The helper's full reading, with a file and line for every row: <a href="evidence/2026-11-26-step-b-evidence.md">step B evidence</a>.</p>
+
+<h2 id="split">What the agent says, and what the Router adds</h2>
+<p>The typed item of step A already separates two things. This separation is what makes the choice below small.</p>
+<ex-markdown id="split-table" label="The two halves of the typed item, as it is on main"><script type="text/markdown">
+| Half | What it holds | Who knows it |
+| --- | --- | --- |
+| **What the agent reported** | The body: a user's message; an assistant's message, thinking, tool call (its kind, what it did, its state, its output, its locations) or plan; a session notice, a setting change, a usage reading; or "other" with the agent's own word for the kind | The harness that talks to that agent, at the moment the report arrives |
+| **Where the Router placed it** | Its id, its turn, its group, its fixed order, and when the Router first saw it | The Router's memory of the session, the first time it keeps the item |
+</script></ex-markdown>
+
+<h2 id="options">The three ways, drawn</h2>
+<h3 id="option-one">One body type</h3>
+<ex-mermaid id="one-pic" label="The harness makes the typed body once; everything after reads it"><script type="text/plain">
+flowchart LR
+  h["Harness<br/>fills the typed body"]
+  e["The Router's item<br/>id + the typed body"]
+  m["Memory<br/>adds turn, group, order, first seen"]
+  r["Read slice<br/>serves the typed item"]
+  o["The three old ways out<br/>read the title, kind and status<br/>out of the typed body"]
+  h --> e --> m
+  m --> r
+  m --> o
+  class h,e,m slot2
+  class r slot3
+  class o slot1
+</script></ex-mermaid>
+<h3 id="option-two">Two body types with a mapping</h3>
+<ex-mermaid id="two-pic" label="The Router's item gets detail types of its own; the client's types are made from them at the edge"><script type="text/plain">
+flowchart LR
+  h["Harness<br/>fills the Router's own detail types"]
+  e["The Router's item<br/>id + its own detail"]
+  m["Memory<br/>adds turn, group, order, first seen"]
+  map["A mapping, tested to be total"]
+  r["Read slice<br/>serves the typed item"]
+  o["The three old ways out"]
+  h --> e --> m
+  m --> map --> r
+  m --> o
+  class h,e,m slot2
+  class map slot4
+  class r slot3
+  class o slot1
+</script></ex-mermaid>
+<h3 id="option-three">The detail beside the old item</h3>
+<ex-mermaid id="three-pic" label="The old item stays as it is; a second line carries the typed detail"><script type="text/plain">
+flowchart LR
+  h["Harness"]
+  e["The Router's item<br/>id · kind · text, unchanged"]
+  d["Typed detail<br/>on a second line"]
+  m["Memory<br/>keeps both, joined by id"]
+  r["Read slice"]
+  o["The three old ways out<br/>untouched"]
+  h --> e --> m
+  h --> d --> m
+  m --> r
+  m --> o
+  class h,e,m slot2
+  class d slot4
+  class r slot3
+  class o slot1
+</script></ex-mermaid>
+
+<h2 id="decide">The choice as first drawn (removed)</h2>
+<p>A choice box stood here with these three ways and a recommendation for the first, and a ruling of mine on an item's place. Both are removed: see the notice at the top. Nothing on this page asks you for an answer.</p>
+
+<h2 id="why">Why I recommend one body type</h2>
+<ul>
+<li><strong>It is the step as you read it.</strong> The plan calls step B "each agent fills the item". With one type, that sentence is the code.</li>
+<li><strong>One model, as I read your words of 22 November.</strong> You said them about a protocol with two sides; I apply them here to one thing with two definitions. Two definitions of a tool call joined by a mapping is a second place for every later change to be made, and for one of them to be forgotten.</li>
+<li><strong>The harness contract already leaves this type to the controller's side.</strong> I read it: the contract crate declares that the event is a type "chosen by the controller", whose values "the harness supplies" (<code>switchboard-harness-contracts/src/harness_lifecycle.rs</code>, lines 23 to 25). So the item's type is not in the contract crate today under any of the three, and none of them moves it there.</li>
+<li><strong>What I am least sure of:</strong> whether you want a harness to build values of a type that is also a client's contract. If the client's contract should be free to change without any harness noticing, that is the second option, and its cost is the double writing.</li>
+</ul>
+
+<h2 id="rules">The dependency rules as they stand</h2>
+<p>I ruled on a dependency tonight without opening these and had to take it back. So they are quoted before anything is drawn on them.</p>
+<ex-markdown id="rules-table" label="Which crate may depend on the typed item's crate today. From the checks under crates/workspace-architecture-check/tests/integration"><script type="text/markdown">
+| Crate | May it depend on `switchboard-session-payloads` today | Read by |
+| --- | --- | --- |
+| `acp-client-runtime` | No. Its list is the vendor protocol, the state machine core, the session machines, the clock, the harness contracts and the shared harness mechanics | Me (`crate_layer_policy.rs`, lines 339 to 349) |
+| `codex-router-host` | No. Its list holds nine crates and this is not one | Me (lines 398 to 411) |
+| `switchboard-session-events` (memory) | No | A helper |
+| `provider-session-machines`, `acp-provider-adapters`, `collaboration-runtime`, `switchboard-harness-contracts`, `switchboard-session-calls` | No | A helper |
+| `session-event-model` | It is not listed as a source in these rules, so no line forbids it | A helper |
+| `switchboard-session-payloads` itself | May depend only on `workspace-ids` and three libraries | Me (`workspace_boundaries.rs`) |
+</script></ex-markdown>
+<ex-markdown id="rules-need" label="What each way would add to those rules. Each line is yours to see before it is written"><script type="text/markdown">
+| Way | New dependency | New line in the rules |
+| --- | --- | --- |
+| One body type | `session-event-model` on `switchboard-session-payloads` | None is forced, because `session-event-model` has no list. I would give it one, so the edge is written down and not merely unforbidden: its two workspace dependencies of today (the message board and the harness contracts) plus this one |
+| Two body types | None on the harness path | One for the crate that serves the read, which the read slice's design already plans |
+| Detail beside | Whatever carries the second line: at least memory on the typed crate | One for `switchboard-session-events` |
+</script></ex-markdown>
+
+<h2 id="same">The same whichever you choose</h2>
+<ex-markdown id="same-table" label="What step B does under any of the three"><script type="text/markdown">
+| What | How | Whose call |
+| --- | --- | --- |
+| **An item keeps its place** (rule R24) | Memory records the number of the first event it kept for an item and orders by that, not by the latest. One field in the record memory already keeps for each item | Mine: decision D21 below. It is a correction of a defect, inside memory |
+| **The turn and the group** | Memory already sees each turn start. It gives an item its turn, and gives an assistant's run of items within a turn one group, the first time it keeps the item | Mine, in the build plan |
+| **An item's id** (my decision D16 on the step A page, rule R25) | A tool call keeps the agent's id. A message keeps the agent's id when it gives one. Where a tool call's id and a message's id could be the same text, they are told apart by kind, so one cannot overwrite the other; today they share one map and could | Mine, in the build plan |
+| **How much text an item may hold** | The typed body already has a "cut" mark for text and a "too large" form for raw input. Today nothing bounds a raw output before it is dropped; the bound is chosen when the real frames show the sizes | Mine, after the capture |
+| **Which agents** | Claude and Cursor through ACP, as the plan says. A Codex session's items do not pass this way at all today; they join with the Codex harness | Already on the plan |
+</script></ex-markdown>
+
+<h2 id="unsure">Not settled, or not checked</h2>
+<ul>
+<li><strong>What Cursor really sends.</strong> Nothing in this repository or in any source checked out here shows where Cursor puts a command, its output, its exit code, or a file's change. I asked a helper to capture the real frames tonight and it stopped before starting anything, correctly, on three things. <strong>The first is yours:</strong> your rule is that a Claude run on Haiku happens only after you are asked for that run, and I had not asked. So: may a helper run three short turns of Claude on Haiku and three of Cursor on Grok, on your debug Router, in a throwaway folder (one command that succeeds, one that exits 3, one file made and edited)? The other two are mine and are being worked on without any agent running: the recorder we have keeps a Claude adapter's frames but throws away Cursor's tool frames, and Cursor's model traffic does not go through the debug Router's proxy at all, which the capture has to say plainly instead of assuming.</li>
+<li><strong>Claude's exit code.</strong> From the source of Claude's open ACP adapter (a helper's reading at its commit <code>0ce42f2c</code>): the command is in the raw input and the title, the output in the content and the raw output, and the exit code is read from a field or from the words "Exit code N" in an error. Not yet seen on the wire.</li>
+<li><strong>The count of 27 readers</strong> is a helper's count. It sizes the first option's cost; I have not recounted it.</li>
+<li><strong>No check proves "set once"</strong> for the time an item was first seen. Step B is where memory first writes it, so step B's checks are where it is first proven.</li>
+</ul>
+</ex-document>
+</body>
+</html>

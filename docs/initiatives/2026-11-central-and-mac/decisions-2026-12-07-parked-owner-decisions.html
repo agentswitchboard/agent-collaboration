@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Parked Owner Decisions · Central &amp; Mac Initiative (2026-12-07)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content"></ex-nav>
+  <ex-document id="content" document-id="central-and-mac-parked-owner-decisions-2026-12-07" revision="r1">
+    <h1>Parked Owner Decisions · Central &amp; Mac Initiative</h1>
+    <p><strong>Answer first:</strong> Six bounded decisions remain parked on you while all five Leads execute autonomously. None of them are preselected. Pick options directly below and use the <strong>Comments</strong> panel (<code>C</code>) to copy or export your answers back to the Initiative Lead.</p>
+
+    <ex-callout title="Already cleared at 08:42 EST · PR #532 &amp; PR #533 live Claude ACP waiver" tone="done" icon="shield-check">
+      <p>Your 08:42 EST waiver cleared <code>codex-router</code> PR <code>#532</code> (<code>work-roots-hook</code>) and PR <code>#533</code> (<code>mcp-pending-bind-wait</code>) to verify live Claude ACP in a debug-router or staging setup. M2 Lead (<code>b3e98084</code>) is rebasing both onto <code>main</code> (<code>v0.1.188</code> / <code>v0.1.189</code>) for automatic merge once CI turns green.</p>
+    </ex-callout>
+
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Decision</th>
+          <th>Door</th>
+          <th>Status</th>
+          <th>What waits if deferred</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><a href="#p1"><strong>P1</strong></a></td>
+          <td>External-Lead <code>D119</code> approvals (<code>session_admission</code> + YOLO <code>session_full_access</code>)</td>
+          <td>One-way (wire contract + security boundary)</td>
+          <td>Not decided</td>
+          <td>Part 1 implementation on Router + Switchboard UI waits; external Leads stay on current local admit.</td>
+        </tr>
+        <tr>
+          <td><a href="#p2"><strong>P2</strong></a></td>
+          <td>Consolidated <code>milestones.ts</code> map-diff batch (post-<code>D127</code> + <code>DEL-10</code> + <code>M2c</code>)</td>
+          <td>Owner-reserved map edit</td>
+          <td>Not decided</td>
+          <td>Formal map records and map-batch review wait; Leads continue building approved slices.</td>
+        </tr>
+        <tr>
+          <td><a href="#p3"><strong>P3</strong></a></td>
+          <td><code>design/central-and-mac</code> history (<code>37dc6d1e0</code> <code>op://</code> refs) before push</td>
+          <td>One-way (published git history)</td>
+          <td>Not decided</td>
+          <td>Design branch stays local-only; live preview on <code>127.0.0.1:8791</code> keeps working.</td>
+        </tr>
+        <tr>
+          <td><a href="#p4"><strong>P4</strong></a></td>
+          <td>M4 TUI daily-use scope (<code>gw/D22–D27</code>) &amp; links to open M3 choices</td>
+          <td>Owner-reserved scope</td>
+          <td>Not decided</td>
+          <td>M4 TUI planning waits; M3 Wave 1/2 (<code>ss/DEL-11..13</code>, <code>gw/DEL-03</code>) continues unaffected.</td>
+        </tr>
+        <tr>
+          <td><a href="#p5"><strong>P5</strong></a></td>
+          <td>Remove 28 tracked-clean merge-proven <code>codex-router</code> worktrees (Q5)</td>
+          <td>Destructive local cleanup</td>
+          <td>Not decided</td>
+          <td>All 28 older merged worktrees remain on disk (currently <code>108 GiB</code> free).</td>
+        </tr>
+        <tr>
+          <td><a href="#p6"><strong>P6</strong></a></td>
+          <td>Staging &amp; Router release cadence (<code>a02</code>/<code>a03</code> + Homebrew + prod Router)</td>
+          <td>Owner-gated release / prod restart</td>
+          <td>Not decided</td>
+          <td>Prod Router stays on <code>0.1.181</code>; staging and prod Switchboard/Central remain untouched.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <!-- ==================== P1 ==================== -->
+    <h2 id="p1">P1 · External-Lead <code>D119</code> Approvals (<code>session_admission</code> + YOLO <code>session_full_access</code>)</h2>
+    <p><strong>Decision:</strong> For Part 1 (Router + Switchboard Web UI), should we build both <code>session_admission</code> and approval-gated YOLO (<code>session_full_access</code>) on the shared <code>D119</code> <code>durable_action_approvals</code> envelope now, or ship <code>session_admission</code> first?</p>
+    <p><strong>Why it is open:</strong> Today <code>host.sock</code> self-admits any local process on an allowed Mac with zero Person check, while <code>bypassPermissions</code> is hard-refused at create. You agreed to a two-part split (Part 1 now in Router + Switchboard UI; Part 2 pencilled into M4 TUI) and asked to route YOLO through user approvals too. The shared wire contract is a one-way door between Router and Switchboard.</p>
+
+    <ex-mermaid id="p1-current-model" data-width="canvas" label="Current admission and full-access paths versus proposed D119 approval flow"><script type="text/plain">
+flowchart LR
+  subgraph today["Today on 0.1.181 / main"]
+    ext["External Lead<br/>agy / claude / codex"] -->|"host.sock (no Person check)"| auto["Auto-admitted<br/>Mac allowance only"]
+    ext -->|"mode: bypassPermissions"| refuse["Hard refused<br/>FULL_ACCESS_REFUSAL"]
+  end
+  subgraph proposed["Proposed D119 Approval Envelope"]
+    ext2["External Lead<br/>or Parent Session"] -->|"pending request<br/>harness + cwd + mode"| card["Switchboard UI Card<br/>Mac owner AND D92 member"]
+    card -->|Approve| ok["Admitted / YOLO granted<br/>traced to person_id"]
+    card -->|Deny / TTL| deny["Terminal Deny"]
+  end
+  class auto slot2
+  class refuse slot5
+  class card slot1
+  class ok slot6
+  class deny slot5
+    </script></ex-mermaid>
+
+    <ex-compare label="P1 options: Part 1 D119 approval scope" data-width="canvas">
+      <section id="p1-opt-a" label="Option A · Unified session_admission + session_full_access (Recommended)" icon="shield-check">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Add both <code>session_admission</code> and <code>session_full_access</code> (YOLO create/elevation) action kinds on <code>D119</code> <code>durable_action_approvals</code> in one Router + Switchboard UI slice; retire unapproved <code>host.sock</code> auto-admit; enforce Mac owner &cap; active <code>D92</code> workspace member.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Closes the machine-only admission loophole and gives you one-click approval-gated YOLO on the exact same schema, card, and audit trail — zero second migration or wire bump later.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Adds YOLO mode-elevation wiring in Router supervisor + an explicit red full-access warning state in the Switchboard approval card (~1 extra day across M2 + UI Leads).</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>M2 Lead and Switchboard UI Lead pay upfront build/review effort; you click Approve once when admitting an external Lead or granting YOLO.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes <code>D119</code> <code>durable_action_approvals</code> (migration <code>0028</code>) already carries extensible JSON action payloads without a new D1/SQLite table. <em>Falsifier:</em> inspect <code>durable_action_approvals</code> enum codec before coding; if rigid, split schema first.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Revisit only if M4 TUI needs a third action kind (e.g. extra work-root grant). If deferred, external Leads keep using local machine-credential admit and YOLO stays impossible for agents.</p></section>
+      </section>
+      <section id="p1-opt-b" label="Option B · Ship session_admission now; defer YOLO to M3/M4" icon="lock">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Ship only <code>session_admission</code> on <code>D119</code> now and keep <code>bypassPermissions</code> hard-refused until M3/M4.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Smaller Part 1 PR; closes the root-session Person-attribution gap slightly faster.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Touches the same Router + Switchboard approval contract twice (two wire/UI review cycles) and leaves approval-gated YOLO unavailable while M2/M3 agents are running.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>M2 + UI Leads pay a second contract/review pass later; you wait longer for user-approved YOLO.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes improved <code>--mode auto</code> (PR <code>#532</code> + work-root diagnostics + <code>extraWorkRoots</code>) removes all near-term need for YOLO.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen if Leads still hit frequent <code>--mode auto</code> blocks after PR <code>#532</code> and <code>extraWorkRoots</code> ship.</p></section>
+      </section>
+      <section id="p1-opt-c" label="Option C · Hold Part 1 until M4 TUI builds Part 2 together" icon="clock">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Leave current <code>host.sock</code> self-admit and hard-refused <code>bypassPermissions</code> unchanged until M4.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Zero work added to M2b/M2c right now; Switchboard UI focuses purely on M2c Web Performance &amp; OTel.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Leaves unapproved machine-only root admission open on <code>host.sock</code> through all of M2 and M3.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Security posture on enrolled Macs pays until M4 ships.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes single-owner dev Macs are the only enrolled machines until M4.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen immediately before onboarding any second person or shared workspace machine.</p></section>
+      </section>
+    </ex-compare>
+
+    <p><strong>Where agents stand:</strong> Initiative Lead recommends <strong>Option A</strong> (unified <code>session_admission</code> + <code>session_full_access</code> on <code>D119</code> once M2c-1/Option A clear). M2 Lead and UI Lead have not yet been commissioned on Part 1 pending your pick.</p>
+
+    <ex-choice id="choice-p1" title="P1 · How should Part 1 external-Lead D119 approvals be scoped?">
+      <ex-option id="p1-a" title="Option A (Recommended) · Build both `session_admission` and YOLO `session_full_access` on `D119` now">
+        <template slot="summary">Retire unapproved `host.sock` auto-admit and ship one-click `session_admission` + `session_full_access` cards in Switchboard UI (Part 2 TUI stays in M4).</template>
+      </ex-option>
+      <ex-option id="p1-b" title="Option B · Build `session_admission` now; defer YOLO `session_full_access` to M3/M4">
+        <template slot="summary">Close the Person-attribution gap first on `D119` and keep `bypassPermissions` hard-refused until later.</template>
+      </ex-option>
+      <ex-option id="p1-c" title="Option C · Defer both Part 1 and Part 2 until M4">
+        <template slot="summary">Keep current local machine-credential admit untouched during M2/M3 and build Web + TUI together in M4.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== P2 ==================== -->
+    <h2 id="p2">P2 · Consolidated <code>milestones.ts</code> Map-Diff Batch</h2>
+    <p><strong>Decision:</strong> Approve one consolidated diff to <code>milestones.ts</code> (adding the 5 post-<code>D127</code> proposed homes, <code>messages/DEL-10</code> in M2, the <code>M2b &rarr; M3</code> edge, and proposed <strong>M2c — Switchboard Web Performance &amp; Observability</strong>) followed by a single independent Sol map-batch review?</p>
+    <p><strong>Why it is open:</strong> Under <code>role-initiative-lead</code>, milestone membership and edges can change only through an owner-approved diff plus an independent different-lineage map-batch review. Since <code>D127</code>, <code>messages/DEL-10</code> already merged (<code>ff693f525</code>), Switchboard UI Lead already started M2c-1 OTel (PR <code>#67</code>) under your 07:27 EST release, and 5 post-<code>D127</code> deliverables still need their formal milestone homes.</p>
+
+    <ex-mermaid id="p2-map-diff" data-width="canvas" label="Approved D127 milestone map versus proposed consolidated additions"><script type="text/plain">
+flowchart LR
+  subgraph current["Approved D127 Map (99 core)"]
+    m2["M2 · 23 core"] --> m2b["M2b · Workspace Collab"]
+    m3["M3 · 12 core"] --> m4["M4 · 4 core"]
+  end
+  subgraph proposed["Proposed Additions (1 batch review)"]
+    del10["M2: +messages/DEL-10 (merged)"]
+    edge["Edge: M2b -> M3"]
+    m2c["M2c (parallel to M3):<br/>1. Workers OTel traces<br/>2. verify-auth all-pages perf<br/>3. Vite split + Suspense + WS pre-boot"]
+    homes["5 post-D127 homes:<br/>approvals/DEL-16 (M3)<br/>mac-cutover/DEL-16 (M4)<br/>3 later stubs (gw/12..13, ss/18)"]
+  end
+  del10 -.-> m2
+  edge -.-> m2b
+  m2c -.-> m2b
+  homes -.-> m3
+  class del10 slot6
+  class m2c slot1
+  class homes slot2
+    </script></ex-mermaid>
+
+    <ex-compare label="P2 options: milestones.ts map-diff batch" data-width="canvas">
+      <section id="p2-opt-a" label="Option A · Approve consolidated map diff + 1 Sol map-batch review (Recommended)" icon="git-branch">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Update <code>milestones.ts</code> once with all four items (5 post-<code>D127</code> homes, <code>messages/DEL-10</code>, <code>M2b &rarr; M3</code> edge, and M2c 3 deliverables), run zero-orphan + Demistify <code>1.49.1</code> check, and commission one independent Sol map-batch review.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Reconciles <code>milestones.ts</code> and the live overview at <code>127.0.0.1:8791</code> with reality in one review pass instead of three fragmented diffs.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>One Sol map-batch review pass (~15 min) plus Demistify 19-page recompile.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Initiative Lead and one Sol Reviewer Sidekick; zero interruption to active building Leads.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes M2c belongs as a parallel Switchboard-only milestone alongside M3 (zero write collision with Router/TUI M3). <em>Falsifier:</em> check if any M2c slice changes Router/Central wire types (none do).</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>If deferred, <code>messages/DEL-10</code> and M2c PRs keep shipping on <code>main</code> while <code>milestones.ts</code> lags behind ground truth.</p></section>
+      </section>
+      <section id="p2-opt-b" label="Option B · Fold Web Perf &amp; OTel into M2b instead of a separate M2c" icon="package">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Same post-<code>D127</code> + <code>DEL-10</code> updates, but place the 3 Web Perf &amp; OTel deliverables inside M2b rather than a new M2c.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Avoids adding a new milestone letter (<code>M2c</code>) to the map.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Holds M2b milestone completion open until Vite bundle splitting + all-pages perf verification finish, even though M2b workspace collaboration is already shipped.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Milestone tracking clarity pays (M2b looks incomplete even after workspace membership ships).</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes M2b release gate doesn't need to close ahead of Vite bundle splitting.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen if you want M2b marked complete immediately after PR <code>#65</code> merges.</p></section>
+      </section>
+      <section id="p2-opt-c" label="Option C · Keep milestones.ts frozen until M2/M2b closes" icon="clock">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Do not edit <code>milestones.ts</code> yet; batch all map edits when M2/M2b formally closes.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Zero map churn while PRs are still landing.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>The live Demistify overview stays out of sync with merged <code>DEL-10</code> and active M2c PRs.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>You pay whenever reading the overview pages.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes no other Lead relies on formal M2c IDs in <code>milestones.ts</code> before M2 closes.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen as soon as M0/M1/M2/M2b code closes.</p></section>
+      </section>
+    </ex-compare>
+
+    <p><strong>Where agents stand:</strong> Initiative Lead and Switchboard UI Lead (<code>f680c58d</code>) both favor <strong>Option A</strong> (parallel M2c keeps M2b closure clean while reflecting active PR <code>#67</code>).</p>
+
+    <ex-choice id="choice-p2" title="P2 · How should we land the consolidated milestones.ts map diff?">
+      <ex-option id="p2-a" title="Option A (Recommended) · Approve consolidated map diff with parallel M2c + run 1 Sol map-batch review">
+        <template slot="summary">Adds 5 post-`D127` homes, `messages/DEL-10` in M2, `M2b -> M3` edge, and parallel `M2c` (OTel, `verify-auth` perf loop, Vite split) in one clean reviewed batch.</template>
+      </ex-option>
+      <ex-option id="p2-b" title="Option B · Approve the diff, but fold the 3 Web Perf &amp; OTel deliverables into M2b">
+        <template slot="summary">Keeps the milestone list unchanged (`M2b` absorbs Web Perf &amp; OTel, delaying M2b closeout until Vite splitting finishes).</template>
+      </ex-option>
+      <ex-option id="p2-c" title="Option C · Hold all milestones.ts edits until M2/M2b formally closes">
+        <template slot="summary">Leave `milestones.ts` frozen for now and reconcile in one end-of-milestone pass.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== P3 ==================== -->
+    <h2 id="p3">P3 · <code>design/central-and-mac</code> Git History (<code>37dc6d1e0</code> <code>op://</code> Refs) Before Push</h2>
+    <p><strong>Decision:</strong> Before pushing <code>design/central-and-mac</code> to origin, should we rewrite commit <code>37dc6d1e0</code> to strip 2 old handoff notes containing <code>op://</code> references, push as-is, or keep the branch local-only?</p>
+    <p><strong>Why it is open:</strong> History rewrite is destructive (requires explicit owner approval), while pushing <code>op://</code> secret-vault references to a remote branch is a hygiene risk even on a private repo. Current working-tree pages are already clean (verified by Demistify).</p>
+
+    <ex-mermaid id="p3-history" data-width="canvas" label="Current local design/central-and-mac history with 37dc6d1e0"><script type="text/plain">
+flowchart LR
+  base["origin/main"] --> c37["37dc6d1e0<br/>contains 2 old handoff notes<br/>with op:// vault refs"]
+  c37 --> newer["Newer commits + uncommitted<br/>M0–M2b .ts updates &amp; 19 HTML pages<br/>(public-hygiene clean)"]
+  newer -->|"Option A"| rewrite["Squash/filter clean history<br/>(0 op:// refs) -> push"]
+  newer -->|"Option B"| pushraw["Push as-is to private remote"]
+  newer -->|"Option C"| local["Keep local-only; do not push"]
+  class c37 slot5
+  class rewrite slot6
+  class pushraw slot2
+  class local slot4
+    </script></ex-mermaid>
+
+    <ex-compare label="P3 options: design/central-and-mac push &amp; history" data-width="canvas">
+      <section id="p3-opt-a" label="Option A · Clean-squash onto origin/main (zero op:// refs) and push (Recommended)" icon="shield-check">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Create a clean branch/commit off <code>origin/main</code> holding the exact current clean working tree (zero <code>op://</code> refs in any ancestor commit), verify with <code>git log -S 'op://'</code>, and push.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Backs up all M0–M4 design docs, receipts, and 19 compiled pages to GitHub with zero vault-path leakage in git history.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Replaces local intermediate draft commit history on <code>design/central-and-mac</code> (no force-push needed if pushed as a fresh branch or first push).</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Only intermediate draft commit granularity on that unpublished design branch.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes nobody else has based a branch on <code>37dc6d1e0</code>. <em>Falsifier:</em> check <code>git branch -a --contains 37dc6d1e0</code> before rewriting.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>If deferred, all design docs stay backed up only on your local Mac disk.</p></section>
+      </section>
+      <section id="p3-opt-b" label="Option B · Keep local-only for now" icon="hard-drives">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Commit locally on <code>design/central-and-mac</code> without pushing to GitHub.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Zero git history rewrite and zero remote leakage.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>No remote backup of the initiative design docs and evidence archive.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>You bear local-disk single-copy risk.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes Time Machine / local disk is sufficient until initiative closeout.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen before closing out M2/M3 or rotating Macs.</p></section>
+      </section>
+      <section id="p3-opt-c" label="Option C · Push design/central-and-mac as-is" icon="cloud">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Push existing commit history including <code>37dc6d1e0</code> unchanged.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Preserves every intermediate design commit with zero history rewrite.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Publishes <code>op://</code> vault item references in remote git history (risky if repo or history is ever opened).</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Future public-hygiene / open-source audit pays to scrub history later.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes <code>agentswitchboard/agent-collaboration</code> stays strictly private forever.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Irreversible once pushed and cloned elsewhere.</p></section>
+      </section>
+    </ex-compare>
+
+    <p><strong>Where agents stand:</strong> Initiative Lead recommends <strong>Option A</strong> (clean-squash with verified zero <code>op://</code> refs so design work is safely backed up remotely without leaking vault paths).</p>
+
+    <ex-choice id="choice-p3" title="P3 · How should we handle 37dc6d1e0 before pushing design/central-and-mac?">
+      <ex-option id="p3-a" title="Option A (Recommended) · Clean-squash off `origin/main` (verify 0 `op://` refs) and push">
+        <template slot="summary">Preserves every current file and compiled page with a clean remote history and zero `op://` references.</template>
+      </ex-option>
+      <ex-option id="p3-b" title="Option B · Keep `design/central-and-mac` local-only (commit locally, no push)">
+        <template slot="summary">Avoids rewriting history and avoids pushing `37dc6d1e0`; relies on local Mac disk only.</template>
+      </ex-option>
+      <ex-option id="p3-c" title="Option C · Push `design/central-and-mac` as-is">
+        <template slot="summary">Pushes existing history including `37dc6d1e0` unchanged.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== P4 ==================== -->
+    <h2 id="p4">P4 · M4 TUI Daily-Use Scope (<code>gw/D22–D27</code>) &amp; Typed M3 Decisions</h2>
+    <p><strong>Decision:</strong> Which of Fable&rsquo;s 6 M4 TUI daily-use families (<code>daemon-gateway-tui/D22–D27</code>) belong in M4 versus deferred with an explicit refusal notice?</p>
+    <p><strong>Why it is open:</strong> Demistify <code>initiative check</code> currently flags 9 open typed decisions in <code>decisions.html</code>: six M4 TUI scope choices (<code>D22–D27</code>) plus three targeted technical rulings (<a href="decisions.html#session-stream/D46"><code>session-stream/D46</code></a> disk-full stop-once, <a href="decisions.html#approvals/D44"><code>approvals/D44</code></a> Central approval card allowlist vs raw IDs, and <a href="decisions.html#mac-side/D40"><code>mac-side/D40</code></a> inbox table schema). M3 Wave 1/2 is <strong>not</strong> blocked by <code>D22–D27</code>, but M4 planning cannot start until you pick the M4 cut. (Note: you already asked to pencil <code>D22</code> new-session creation from <code>agentswitchboard-tui</code> into M4 as Part 2 of Person-attributed session admission.)</p>
+
+    <ex-mermaid id="p4-m4-scope" data-width="canvas" label="M3 active waves versus M4 TUI daily-use feature families (D22–D27)"><script type="text/plain">
+flowchart LR
+  m3["M3 Active Now (Unblocked)<br/>ss/DEL-11..13 + gw/DEL-03<br/>Read, stream, search, link"] --> m4gate{"M4 TUI Cut<br/>(D22–D27)"}
+  m4gate --> core["Core daily-use (High value)<br/>D22 New session (Part 2 Person auth)<br/>D23 Model/effort/mode pickers<br/>D24 Skills &amp; slash commands"]
+  m4gate --> heavy["Heavier surfaces (Can defer)<br/>D25 Attachments &amp; @-file search<br/>D26 Compact from TUI<br/>D27 Full transcript export"]
+  class m3 slot6
+  class core slot1
+  class heavy slot2
+    </script></ex-mermaid>
+
+    <ex-compare label="P4 options: M4 TUI daily-use scope (gw/D22–D27)" data-width="canvas">
+      <section id="p4-opt-a" label="Option A · Include D22 + D23 + D24 in M4; defer D25–D27 (Recommended)" icon="terminal">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Commit <code>D22</code> (new session from TUI, matching Part 2), <code>D23</code> (model/effort/mode pickers), and <code>D24</code> (skills &amp; slash commands) to M4; refuse <code>D25</code> (attachments/<code>@</code>-files), <code>D26</code> (compact), and <code>D27</code> (transcript export) cleanly with a notice until post-M4.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Delivers a genuinely daily-usable TUI + Part 2 Person-attributed <code>CreateSession</code> while cutting upload-chunking (<code>D25</code>/<code>R50</code>) and export machinery out of the M4 critical path.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Three full Router port + capability + link + shim + compiled-app families in M4; attachments and export wait until after M4.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>M4 Lead/Implementers pay 3 families instead of 6; TUI users attach files/export via CLI or Web until later.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes starting sessions, switching model/effort, and running skills cover 90% of daily TUI work. <em>Falsifier:</em> check if you paste screenshots into TUI sessions daily (if yes, pull <code>D25</code> into M4).</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>If deferred, M3 continues uninterrupted; M4 planning waits on your pick.</p></section>
+      </section>
+      <section id="p4-opt-b" label="Option B · Include all 6 (D22–D27) in M4" icon="stack">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Put all six families (<code>D22–D27</code>) into M4.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Complete parity with desktop/CLI workflows inside M4.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Doubles M4 vertical slice count and pulls chunked attachment upload (<code>R50</code>) into M4.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>M4 schedule pays (~2x longer before M4 ships).</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes you want zero refusal notices for attachments/compact/export in M4.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen if M4 timeline matters more than first-cut completeness.</p></section>
+      </section>
+      <section id="p4-opt-c" label="Option C · Minimal M4 (D22 new session only; defer D23–D27)" icon="rocket">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Put only <code>D22</code> (new session from TUI for Part 2 Person auth) in M4; defer <code>D23–D27</code> with refusal notices.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Fastest possible M4 cutover.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Cannot switch model/effort or trigger skills/slash commands from the TUI in M4.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Daily TUI ergonomics pay until M5.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes M4 is primarily read/reply/approve + launch with fixed defaults.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen as soon as M4 lands.</p></section>
+      </section>
+    </ex-compare>
+
+    <p><strong>Typed M3/M2 links (review on the canonical typed page without duplicating controls here):</strong> <a href="decisions.html#session-stream/D46"><code>session-stream/D46</code></a> (disk-full stop-once) · <a href="decisions.html#approvals/D44"><code>approvals/D44</code></a> (Central approval card fields vs PR <code>#519</code>) · <a href="decisions.html#mac-side/D40"><code>mac-side/D40</code></a> (inbox table schema).</p>
+
+    <ex-choice id="choice-p4" title="P4 · Which M4 TUI daily-use families (gw/D22–D27) should be in M4?">
+      <ex-option id="p4-a" title="Option A (Recommended) · Include `D22` (new session), `D23` (pickers), `D24` (skills); defer `D25–D27`">
+        <template slot="summary">Ships daily-usable TUI + Part 2 Person-attributed `CreateSession` without pulling chunked attachments (`D25`/`R50`), compact (`D26`), or export (`D27`) into M4.</template>
+      </ex-option>
+      <ex-option id="p4-b" title="Option B · Include all six (`D22–D27`) in M4">
+        <template slot="summary">Full feature parity in M4 at ~2x M4 build/verification cost.</template>
+      </ex-option>
+      <ex-option id="p4-c" title="Option C · Minimal M4 (`D22` new session only; defer `D23–D27`)">
+        <template slot="summary">Fastest M4 ship focused purely on Part 2 new-session creation plus M3 read/reply/approve.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== P5 ==================== -->
+    <h2 id="p5">P5 · Remove 28 Tracked-Clean Merge-Proven <code>codex-router</code> Worktrees (Q5)</h2>
+    <p><strong>Decision:</strong> Authorize removing the 28 pre-existing, tracked-clean, merge-proven <code>codex-router</code> worktrees from Sol&rsquo;s 146-worktree audit (archiving any <code>tmp/</code> receipts first and removing via Agent Studio CLI)?</p>
+    <p><strong>Why it is open:</strong> Our standing cleanup policy only removes worktrees created/merged by our own active PRs. Sol (<code>01a24e0f</code>) audited all 146 worktrees and confirmed these 28 have exact merged-PR HEADs or strict <code>origin/main</code> ancestry, clean tracked status, 0 open Agent Studio panes, and 0 active Router sessions (only Agent Studio&rsquo;s background directory-watcher handle on PID 1230).</p>
+
+    <ex-mermaid id="p5-worktrees" data-width="canvas" label="146 audited codex-router worktrees and the 28 safe removal candidates"><script type="text/plain">
+flowchart LR
+  all["146 codex-router worktrees<br/>(Sol 01a24e0f audit)"] --> keep["118 KEPT UNTOUCHED<br/>12 protected · 10 open PR<br/>9 dirty · 10 mismatch · 75 unmerged · 2 other"]
+  all --> clean28["28 TRACKED-CLEAN MERGED<br/>0 open panes · 0 active sessions<br/>only Agent Studio watcher FD"]
+  clean28 -->|"Option A"| rm["Archive tmp/ + remove 28<br/>via Agent Studio CLI"]
+  clean28 -->|"Option B"| hold["Keep all 28 on disk"]
+  class keep slot4
+  class clean28 slot1
+  class rm slot6
+  class hold slot2
+    </script></ex-mermaid>
+
+    <ex-compare label="P5 options: 28 pre-existing merged worktrees" data-width="canvas">
+      <section id="p5-opt-a" label="Option A · Archive tmp/ and remove the 28 merged worktrees (Recommended)" icon="hard-drives">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Archive any <code>tmp/</code> files, verify clean status again, and remove the 28 exact worktrees via Agent Studio CLI (keeping local branch refs and all 118 other worktrees untouched).</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Reclaims substantial disk headroom for parallel Rust M2/M3 builds and removes 28 obsolete entries from Agent Studio.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Any untracked scratch outside archived <code>tmp/</code> inside those 28 merged directories is gone (tracked code is already on <code>origin/main</code>).</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Nobody, provided no unarchived scratch outside <code>tmp/</code> is needed.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes none of the 28 worktrees received new commits or active panes since Dec 6. <em>Falsifier:</em> re-verify <code>git status --porcelain</code> + <code>agentstudio worktree list</code> on each before removal.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Disk currently has <code>108 GiB</code> free; if deferred, re-check if free space dips under <code>50 GiB</code>.</p></section>
+      </section>
+      <section id="p5-opt-b" label="Option B · Keep all 28 untouched until manual prune" icon="folder">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Leave all 28 pre-existing merged worktrees untouched; continue auto-cleaning only newly merged PR worktrees.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Zero risk of touching any older local directory.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Retains 28 obsolete worktrees and their build caches on disk.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Disk headroom and Agent Studio sidebar cleanliness pay.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes <code>108 GiB</code> free is enough for concurrent M0/M1 + M2 + M3 + Verification builds.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen if disk drops below <code>50 GiB</code>.</p></section>
+      </section>
+    </ex-compare>
+
+    <p><strong>Where agents stand:</strong> Initiative Lead recommends <strong>Option A</strong> (every candidate is merge-proven and tracked-clean; re-checked before removal via Agent Studio CLI).</p>
+
+    <ex-choice id="choice-p5" title="P5 · Remove the 28 tracked-clean merge-proven codex-router worktrees?">
+      <ex-option id="p5-a" title="Option A (Recommended) · Archive `tmp/` and remove all 28 via Agent Studio CLI">
+        <template slot="summary">Re-verifies clean status and 0 active sessions on each, archives `tmp/`, and removes only the 28 merge-proven directories (keeps all 118 others + local branch refs).</template>
+      </ex-option>
+      <ex-option id="p5-b" title="Option B · Keep all 28 untouched for now">
+        <template slot="summary">Continue cleaning only newly merged PR worktrees (`108 GiB` currently free).</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== P6 ==================== -->
+    <h2 id="p6">P6 · Staging Verification &amp; Router Release Cadence (<code>a02</code>/<code>a03</code> + Homebrew + Prod Router)</h2>
+    <p><strong>Decision:</strong> Should we wait for M0/M1/M2/M2b code to finish before running one consolidated <code>a02</code>/<code>a03</code> staging pass + Homebrew release + prod Router cutover, or cut an intermediate Router release once PRs <code>#532</code>, <code>#533</code>, and work-root diagnostics merge so live agents get the fixes right away?</p>
+    <p><strong>Why it is open:</strong> Production Router is still on <code>v0.1.181</code> (which has the buggy <code>claude-local</code> bash hook, the MCP PendingBind 401 race, and opaque <code>permissionRejected</code> errors). Meanwhile <code>main</code> already holds <code>DEL-04</code> (<code>#530</code>), <code>DEL-10</code> (<code>#531</code>), and <code>DEL-09</code> (<code>#534</code>, <code>v0.1.187</code>), with <code>#532</code>, <code>#533</code>, work-root diagnostics, and <code>link-calls/DEL-14</code> landing today. Staging verification, Homebrew tags, production deploys, and restarting prod Router are strictly owner-gated.</p>
+
+    <ex-mermaid id="p6-release-cadence" data-width="canvas" label="Current prod 0.1.181 versus intermediate or consolidated staging cutover"><script type="text/plain">
+flowchart LR
+  prod["Prod Router Now<br/>v0.1.181<br/>(old bash hook + 401 race)"] -->|"Option A (Intermediate)"| stg1["Stage a02 + a03 after<br/>#532 + #533 + diagnostics<br/>-> tag + Homebrew + restart"]
+  stg1 --> stg2["Final M0–M2b staging pass<br/>after DEL-01/16/17 + M2c"]
+  prod -->|"Option B (Consolidated)"| stgall["Keep prod on 0.1.181 until<br/>ALL M0/M1/M2/M2b PRs merge<br/>-> single a02 + a03 pass"]
+  class prod slot5
+  class stg1 slot1
+  class stg2 slot6
+  class stgall slot2
+    </script></ex-mermaid>
+
+    <ex-compare label="P6 options: staging verification &amp; Router release cadence" data-width="canvas">
+      <section id="p6-opt-a" label="Option A · Intermediate staging + Router release after #532, #533, diagnostics (Recommended)" icon="rocket">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Once PR <code>#532</code>, PR <code>#533</code>, and the <code>permissionRejected</code> diagnostics PR merge, verify on <code>a02</code> + <code>a03</code> staging, tag &amp; publish Homebrew, and ask for your explicit <code>replace the production Codex router process</code> go-ahead — then do the final M0–M2b staging pass when <code>DEL-01</code>/<code>DEL-16</code>/<code>DEL-17</code>/M2c finish.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Eliminates <code>0.1.181</code>&rsquo;s <code>claude-local</code> hook crashes, opaque permission denials, and MCP 401 races for all 5 active Leads + enables live staging verification of <code>#532</code>/<code>#533</code> immediately.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Two staging/Homebrew cycles instead of one (~30–45 min extra verification + one brief planned prod Router restart).</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>Release verification pays one extra staging pass; all 5 Leads benefit immediately after.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes <code>#532</code> + <code>#533</code> + work-root diagnostics land cleanly today before M0/M1 <code>DEL-16</code>/<code>DEL-17</code> complete. <em>Falsifier:</em> if M0/M1 closes at the same time, both collapse into one release naturally.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Prod Router stays on <code>0.1.181</code> and agents continue working around the old hook until you authorize a release.</p></section>
+      </section>
+      <section id="p6-opt-b" label="Option B · Single consolidated a02/a03 staging pass after ALL M0–M2b close" icon="shield-check">
+        <section data-compare-row="change"><p><strong>Change to current model</strong></p><p>Hold all staging passes, Homebrew tags, and prod Router replacement until M0/M1 (<code>DEL-01</code>, <code>DEL-16</code>, <code>DEL-17</code>, Class-B tests) and M2/M2b are 100% merged on <code>main</code>.</p></section>
+        <section data-compare-row="gains"><p><strong>Gains</strong></p><p>Only one staging pass, one Homebrew release, and zero mid-flight Router restarts.</p></section>
+        <section data-compare-row="costs"><p><strong>Costs</strong></p><p>Active Leads stay on <code>0.1.181</code> (old bash hook, opaque <code>permissionRejected</code>, no <code>DEL-09</code> <code>dmAddress</code>) for the rest of M0–M2b closure.</p></section>
+        <section data-compare-row="who-pays"><p><strong>Who pays</strong></p><p>All 5 active Leads (especially Verification Lead and M3 Lead) keep paying <code>0.1.181</code> friction.</p></section>
+        <section data-compare-row="assumption"><p><strong>Load-bearing assumption &amp; falsifier</strong></p><p>Assumes M0/M1 + M2 closure finishes within hours rather than days.</p></section>
+        <section data-compare-row="deferred"><p><strong>Revisit / if deferred</strong></p><p>Reopen if another Lead hits a hard <code>0.1.181</code> hook/401 blocker.</p></section>
+      </section>
+    </ex-compare>
+
+    <p><strong>Where agents stand:</strong> Initiative Lead recommends <strong>Option A</strong> once <code>#532</code>, <code>#533</code>, and work-root diagnostics land — still strictly gated on staging pass first and your explicit authorization before any prod deploy, Homebrew tag, or prod Router restart.</p>
+
+    <ex-choice id="choice-p6" title="P6 · Staging verification and Router release cadence?">
+      <ex-option id="p6-a" title="Option A (Recommended) · Run an intermediate `a02`/`a03` staging pass + Router release after `#532`, `#533`, and work-root diagnostics merge">
+        <template slot="summary">Gets the fixed bash hook, PendingBind 401 fix, `DEL-09` `dmAddress`, and explicit denial diagnostics onto prod Router sooner (still gated on staging pass + your explicit restart approval).</template>
+      </ex-option>
+      <ex-option id="p6-b" title="Option B · Wait for ALL M0/M1/M2/M2b PRs to merge, then run one single consolidated `a02`/`a03` pass">
+        <template slot="summary">Minimizes release cycles and restarts; keeps prod Router on `0.1.181` until full M0–M2b code closure.</template>
+      </ex-option>
+    </ex-choice>
+  </ex-document>
+</body>
+</html>

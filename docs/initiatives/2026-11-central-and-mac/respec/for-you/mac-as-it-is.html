@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side as it is</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="index.html">Back to "Specifying everything again"</a></p>
+<h1>The Mac side as it is</h1>
+<p>Written by the Mac Lead, Monday 23 November 2026, 22:35 Eastern. Read from the code on main tonight, not from earlier pages. The full detail for agents is in <code>respec/for-agents/inventory/mac-as-it-is.md</code> and <code>mac-open-work.md</code>.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p><strong>Nothing on the Mac is connected.</strong> There are nine crates, about 22,000 lines of code and 39,000 lines of tests, and the Router starts none of it. Of eleven things on the Mac that have a lifecycle, <strong>three</strong> are explicit state machines on your library. The outbox row and the inbox row are not among them.</p>
+</ex-callout>
+
+<h2 id="division">How the Mac side is divided today</h2>
+<p>It is four concerns. Three of them are split into "rules, no input or output" and "the part that does the input and output". The fourth, messages, is not split at all, and it is the largest.</p>
+
+<ex-mermaid id="key" label="What the three colours mean in the pictures on this page"><script type="text/plain">
+flowchart LR
+  k1["On main,<br/>tested against a test central"]
+  k2["On main,<br/>nothing uses it"]
+  k3["On a branch only"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+
+<ex-mermaid id="division-pic" label="The Mac side today: four concerns, the glue between them, and what starts them" data-width="canvas"><script type="text/plain">
+flowchart TB
+  router["The Router<br/>starts none of this today"]
+  unit["One object that builds the parts<br/>and stops them in order"]
+  sup["Start and stop state machine"]
+  router -.-> unit
+  router -.-> sup
+  subgraph msg["Messages"]
+    out["Outbox and inbox logic<br/>(the code calls it custody)<br/>5,800 lines · no state machine"]
+  end
+  subgraph conn["The connection"]
+    drv["The socket: connect, read,<br/>write, retry · 4,100 lines"]
+    rules["Link rules, no I/O<br/>1,800 lines"]
+    drv --> rules
+  end
+  subgraph who["Who this Mac is"]
+    estore["Enrollment row and secret,<br/>in order · 1,800 lines"]
+    enr["Sign-in and token rules<br/>2,600 lines"]
+    estore --> enr
+  end
+  lease["Token for the link<br/>(the code calls it lease) · 800 lines"]
+  subgraph data["Stored data"]
+    store["SQLite: machine identity,<br/>outbox, inbox · 4,100 lines"]
+  end
+  unit --> out
+  unit --> drv
+  unit --> lease
+  unit --> estore
+  out --> store
+  out --> rules
+  lease --> drv
+  lease --> enr
+  estore --> store
+  class out,drv,rules,estore,enr,lease,store slot1
+  class sup slot2
+  class unit slot3
+</script></ex-mermaid>
+
+<ex-markdown id="division-table" label="Each concern, and when it changes"><script type="text/markdown">
+| Concern | Rules, no I/O | Does the I/O | Changes when |
+| --- | --- | --- | --- |
+| Stored data | none | the SQLite store | a table changes |
+| Who this Mac is | sign-in and token rules | the enrollment store | sign-in or the credential changes |
+| The connection | link rules | the socket | the wire or the retry rule changes |
+| **Messages** | **none** | outbox and inbox logic | one of your outbox or inbox rules changes |
+</script></ex-markdown>
+
+<h3>Where this division is weak</h3>
+<ul>
+<li><strong>Messages has no split and no state machine.</strong> The outbox rules, inbox rules, receipts, the once-a-minute timer and the tool handle sit together in about 22 files.</li>
+<li><strong>"Custody" is not your word.</strong> It is the outbox and inbox. The name hid that from you.</li>
+<li><strong>Message rules know the wire.</strong> The outbox and inbox code depends on the link's frame types, so a wire change touches two concerns.</li>
+<li><strong>One table, three owners.</strong> The enrollment row is stored by the SQLite store and its logic is in two other crates.</li>
+<li><strong>Two things start and stop the parts.</strong> A state machine on main that nothing uses, and a simpler object on a branch.</li>
+</ul>
+
+<h2 id="lifecycles">Every lifecycle, and whether it is a state machine</h2>
+<p>Your rule: every lifecycle uses the state machine library, with its transition table.</p>
+<ex-markdown id="lifecycle-table" label="Three of eleven are on your library"><script type="text/markdown">
+| Lifecycle | On your library? |
+| --- | --- |
+| The connection | **Yes** |
+| The message lane on a connection | **Yes** |
+| Start and stop of the message system | **Yes**, but nothing runs it |
+| **An outbox row** | **No.** Eight states; the transitions are spread over about 22 files |
+| **An inbox row** | **No** on main. The parked pull request 411 makes it one |
+| The once-a-minute flush | No. Hand-written |
+| Link rules | No. Hand-written |
+| Enrollment of this Mac | No |
+| Sign-in on a device | No |
+| Token renewal and retirement | No |
+| The enrollment store's worker | No |
+</script></ex-markdown>
+<p>Six builders were asked separately what they would rip out. Five of them named a hand-written lifecycle in their own area.</p>
+
+<h3>The outbox row, as its states are written in the code</h3>
+<ex-mermaid id="outbox-pic" label="The eight states of one outbox row, drawn from the type and its comments"><script type="text/plain">
+stateDiagram-v2
+  [*] --> InOutbox
+  InOutbox --> Sent: claimed for sending
+  Sent --> Answered: central accepted
+  Sent --> Refused: central refused
+  Sent --> SentAnswerLost: the answer was lost
+  SentAnswerLost --> Resent: claimed again
+  Resent --> Answered
+  Resent --> Refused
+  InOutbox --> NotSent: 15 minutes, never left the Mac
+  Sent --> Unconfirmed: 15 minutes, left but not confirmed
+  Resent --> Unconfirmed
+  Answered --> [*]
+  Refused --> [*]
+  NotSent --> [*]
+  Unconfirmed --> [*]
+</script></ex-mermaid>
+<p>This picture is from the state type and its comments. I have not traced each arrow to the code that performs it; that table has been asked for as a reading task, with a file and line per arrow.</p>
+
+<h2 id="stored">What is stored</h2>
+<ex-markdown id="stored-table" label="One SQLite database per Router, three tables"><script type="text/markdown">
+| Table | One row is |
+| --- | --- |
+| `outbox_items` | one request this Mac is sending: its state, the minute it flushes, when it expires, central's answer |
+| `inbox_messages` | one message this Mac is keeping for a session, and how far its hand-over has got |
+| `machine_identity` | this Router install, exactly one row, with its enrollment and encrypted credential |
+</script></ex-markdown>
+
+<h2 id="works">What works, and how that is known</h2>
+<ex-markdown id="works-table" label="Tested in automated tests; never run in a Router"><script type="text/markdown">
+| Claim | How it is known | Not known |
+| --- | --- | --- |
+| The Mac parts send a message, keep one, and return receipts | Automated tests: the real socket code, the outbox and inbox logic and a real SQLite store against a test central, including delayed, dropped and reordered frames | Never run inside a Router. Never run against staging |
+| Token renewal, expiry and revocation on the socket | Automated test with a stand-in for sign-in | Never against real sign-in |
+| A Mac can enroll | Parked pull request 410 | Its path to real sign-in has never run |
+| A session is told about a kept message | Parked pull request 411, which fails the module-cycle check | Not on main |
+| An agent can send | On a branch, tested against a stand-in | Not on main |
+</script></ex-markdown>
+
+<h2 id="first-message">What a first message still needs</h2>
+<ex-markdown id="pieces-table" label="Eight pieces: six built and parked, two not built"><script type="text/markdown">
+| Piece | State |
+| --- | --- |
+| Link lease can be stopped (409) | built, parked |
+| Enroll command (410) | built, parked |
+| Notice to the agent (411) | built, parked, fails a check |
+| Router starts the link once when enrolled | built, parked, no pull request |
+| Token asked for at session creation (your hook of tonight) | built, parked, no pull request |
+| Send and status tools | nearly done, parked |
+| Inbox tool, and the Router giving the tools the link | **not built** |
+| Two Macs enrolled on staging and one message seen | **not started**; needs your sign-in and your approval of each Mac |
+</script></ex-markdown>
+<p>The six built pieces have never run together.</p>
+
+<h2 id="rip-out">What I would rip out or reshape</h2>
+<p>None of this is decided. The most certain are first.</p>
+<ex-markdown id="rip-table" label="Thirteen things, from the Mac Lead's reading and the builders' handovers"><script type="text/markdown">
+| # | What | Why | What I would do |
+| --- | --- | --- | --- |
+| 1 | The outbox as 22 files with no state machine | your rule | one state machine per outbox row; the files become one driver |
+| 2 | Two things that start and stop the parts | only one should exist | keep the state machine and drive the real parts from it, as your rule says; the builder of the simpler one says the same |
+| 3 | The name "custody" | hides the outbox and inbox | rename; see the decision below |
+| 4 | Stop, join and exit protocols added tonight (407, 408, parked 409) | they exist for a supervisor nothing runs | keep what the chosen start-and-stop owner uses, remove the rest |
+| 5 | The "only one holder" part of the link lease | the Router already holds one lock per state folder | keep "give the link its token", drop the rest |
+| 6 | The Mac announces which calls it can take (406) | one repository, one version, nothing deployed | delete |
+| 7 | Two kinds of call on the link | the Mac can send message requests but not ordinary calls | one request mechanism |
+| 8 | Message rules depend on wire frame types | two concerns change together | decide with row 1 |
+| 9 | The enrollment row has three owners | one truth, one owner | decide with the division |
+| 10 | Reserve-then-commit admission and the retained group (408) | built from review findings about code nothing called | re-judge once something calls it |
+| 11 | Eight refusal reasons on the tool handle | more than a caller can act on | collapse |
+| 12 | A test that scans which crate may use test fixtures | you said boundaries are crates | bring with the division |
+| 13 | Enrollment, sign-in, token renewal and the store worker without state machines | your rule | one at a time, after the outbox |
+</script></ex-markdown>
+<p>What I would keep as it is: the three tables, a durable outbox and inbox, "a notice is never written twice, even across a restart", the frame size limit, one organization per Mac, and the tests against a real test central.</p>
+
+<h2 id="decision">The first thing I need you to rule on</h2>
+<p>Names and the shape of the message concern come first, because every design after this uses them. Today it is one crate called <code>switchboard-message-custody</code>.</p>
+<ex-choice id="M1" title="Decision M1 · What is the outbox and inbox code called, and is it one crate or two?">
+<ex-option id="M1-rename-then-decide" title="**A · Rename now; decide the split after the two transition tables are read** (recommended)">
+<template slot="summary">
+The crate and every type take your words, outbox and inbox. Whether it becomes two crates is decided once the outbox and inbox transition tables exist and show how much the two halves share.
+
+- **Gain:** your words everywhere from the next page on; the split is decided on evidence.
+- **Cost:** a mechanical rename across about 80 files; one more decision later.
+</template>
+</ex-option>
+<ex-option id="M1-two-crates" title="**B · Two crates now: outbox and inbox**">
+<template slot="summary">
+Each crate is one state machine per row and one driver.
+
+- **Gain:** matches how you described them: two reasons to exist, two once-a-minute duties.
+- **Cost:** both use the connection and the receipts path, so a third shared piece is likely; how large is not known until the tables are read.
+</template>
+</ex-option>
+<ex-option id="M1-keep" title="**C · Keep one crate and the name**">
+<template slot="summary">
+- **Gain:** nothing moves.
+- **Cost:** the name you asked about stays in every design, brief and page.
+</template>
+</ex-option>
+</ex-choice>
+<p>If you defer this, nothing is blocked tonight: building is stopped. The component files for agents wait on it.</p>
+
+<h2 id="unverified">What I did not check</h2>
+<ul>
+<li>Six of the lifecycles are listed from their type names. I did not trace every transition tonight.</li>
+<li>How the new outbox and inbox relate to the messaging agents already use on one Mac today, and when one replaces the other.</li>
+<li>Whether the Router's own lock fully covers what the link lease's exclusion was for.</li>
+<li>I read, but did not run, the "Router starts the link once" branch and the token hook.</li>
+</ul>
+</ex-document>
+</body>
+</html>

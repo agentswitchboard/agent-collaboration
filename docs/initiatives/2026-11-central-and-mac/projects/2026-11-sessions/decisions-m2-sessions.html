@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>For you: Sessions decisions (D53, D80, D81, Q2)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a> · <a href="overview.html">Sessions overview</a> · <a href="session-persistence-step-2.html">Session row &amp; start (D77/D78 settled)</a></p>
+    <h1>For you: Sessions decisions (M2)</h1>
+    <p>All four remaining open <code>sessions</code> choices in one place, each with a picture and interactive choice box. None blocks M1; settle <code>D53</code>, <code>D80</code>, and <code>D81</code> before M2's Sessions implementation begins (<code>Q2</code> is optional and non-blocking).</p>
+
+    <ex-section id="open-sessions-m2" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent-sessions-m2" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled-sessions-m2" title="You decided" holds="settled"></ex-section>
+
+    <h2 id="D53-context">D53 · Who owns a session's start and its saved record?</h2>
+    <ex-mermaid id="d53-pic" data-width="canvas" label="Option A (harness controller owns start + row) vs Option B (separate start machine beside controller)."><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A · Harness Controller owns everything"]
+    cA["Harness Controller<br/>(one per session, behind unified trait)"] --> rowA[("sessions row")]
+  end
+  subgraph optB["Option B · Separate Start Machine beside Controller"]
+    smB["Start Machine"] --> rowB[("sessions row")]
+    cB["Harness Controller"] --> rowB
+  end
+  classDef note fill:var(--tone-note-surface),stroke:var(--tone-note),stroke-width:2px
+  classDef ask fill:var(--tone-question-surface),stroke:var(--tone-question),stroke-width:2px
+  class cA note
+  class smB,cB ask
+</script></ex-mermaid>
+    <ex-section-item record="D53">
+      <ex-choice>
+        <template data-record-body>
+          <p>On 24 Nov you flagged a mental-model break when a separate start machine was built beside the harness controller. Your confirmed Router plan (<code>D11, D17, D26, D33</code>) gives one harness controller per session as the sole writer of its records, with each harness behind the unified provider trait. The Mac Lead already deleted the unused <code>switchboard-session-start</code> crate (PR #439) and expects Option A.</p>
+        </template>
+        <ex-option data-option="harness-controller">
+          <template slot="summary"><strong>Recommended:</strong> One harness controller per session owns the start, lifecycle, and saved row behind the unified provider trait (matches <code>D11, D17, D26, D33</code> and removes duplicate writers).</template>
+        </ex-option>
+        <ex-option data-option="start-machine-beside-controller">
+          <template slot="summary">Keep a separate start machine, record, and effect code beside the controller as drafted on 24 November.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <h2 id="D80-context">D80 · Central delegate schema</h2>
+    <ex-mermaid id="d80-pic" data-width="canvas" label="Option A (dedicated delegates table + 1-to-many mapping) vs Option B (single common delegate_relations table in Central)."><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A · Separate delegates + mapping"]
+    dA["delegates<br/>(extra metadata)"] --> mA["delegate_mappings<br/>(1-to-many)"]
+  end
+  subgraph optB["Option B · Single delegate_relations table"]
+    rB["delegate_relations<br/>(parent_actor, child_session, role/meta)"]
+  end
+  classDef note fill:var(--tone-note-surface),stroke:var(--tone-note),stroke-width:2px
+  classDef ask fill:var(--tone-question-surface),stroke:var(--tone-question),stroke-width:2px
+  class rB note
+  class dA,mA ask
+</script></ex-mermaid>
+    <ex-section-item record="D80">
+      <ex-choice>
+        <template data-record-body>
+          <p>In Review 8 (19 Nov), you chose a single common <code>delegate_relations</code> table across all harnesses and wondered whether extra delegate metadata warranted a dedicated <code>delegates</code> table plus a 1-to-many mapping table. Later rulings (<code>D5</code>, <code>D76</code>) placed session/delegate truth exclusively in Central.</p>
+        </template>
+        <ex-option data-option="delegate-relations-only">
+          <template slot="summary"><strong>Recommended:</strong> Keep one simple <code>delegate_relations</code> table in Central (parent actor, child session, relation metadata). Split only if concrete multi-parent or distinct delegate entity metadata emerges.</template>
+        </ex-option>
+        <ex-option data-option="dedicated-plus-mapping">
+          <template slot="summary">Build two tables up front: a dedicated <code>delegates</code> entity table plus a 1-to-many mapping table in Central.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <h2 id="D81-context">D81 · Working folders and scratch folders per session</h2>
+    <ex-section-item record="D81">
+      <ex-choice>
+        <template data-record-body>
+          <p>Today's proposed <code>sessions</code> row already has <code>working_folder</code>, <code>work_roots_json</code>, and <code>scratch_folder</code>. Confirm whether a session may hold one or more working folders and scratch folders (multi-root workspaces / worktrees) or stays strictly one of each.</p>
+        </template>
+        <ex-option data-option="one-or-more">
+          <template slot="summary"><strong>Recommended:</strong> Support one or more working folders and scratch folders per session (matches multi-workspace sessions and worktrees cleanly).</template>
+        </ex-option>
+        <ex-option data-option="single-each">
+          <template slot="summary">Keep strictly one working folder and one scratch folder per session.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <h2 id="Q2-context">Q2 · Optional (non-blocking): May a person be a delegate's parent?</h2>
+    <ex-section-item record="Q2">
+      <ex-choice>
+        <template data-record-body>
+          <p>Nothing waits on this; Central's actor model already treats both people and sessions as actors, so switching later requires no schema rebuild — only routing turn-end notices to a person if enabled.</p>
+        </template>
+        <ex-option data-option="session-only">
+          <template slot="summary"><strong>Recommended for now:</strong> Only a session can be a delegate's parent today (zero extra notice routing needed; schema still allows adding person parents later).</template>
+        </ex-option>
+        <ex-option data-option="person-parent">
+          <template slot="summary">Allow a person to be recorded as a delegate's parent directly.</template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+  <p id="D80-answer">Decision sessions/D80. Your words, 2026-11-28, in review 44a72fc9-2947-44b6-8df6-55fda434ec7c: "dlegates will never have mlkit parents.  i dont know about metadta what metdat acan we want /f"</p>
+  <p id="D53-answer">Decision sessions/D53. Your words, 2026-11-28, in review 44a72fc9-2947-44b6-8df6-55fda434ec7c: "did i nto decide this?"</p>
+  </ex-document>
+</body>
+</html>

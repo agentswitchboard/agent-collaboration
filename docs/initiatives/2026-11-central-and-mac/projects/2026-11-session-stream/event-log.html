@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session stream · The event log</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>The event log: what is saved, streamed and searched</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<p>Written on 2 December 2026 by the M3 Design Lead (Claude Fable 5.2, session <code>b6c5a046</code>) for your review, after you asked for an event-log based system with the search materialized from it. This page is the picture and the evidence. The rules it leads to are on the <a href="specification.html">specification</a>; the tables and code homes are the program design, which is redrawn next and is yours to take part in.</p>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>The Router saves one numbered log of events per session. The view a client reads and the search are derived from that log in the same save. Readers stream it through the daemon, the gateway and the TUI, get text as additions while it is written, and continue from the last event number they saw, even after a Router restart. Event bodies are plain JSON now; every event names its encoding, so compression can come later, when sessions are shipped, without rewriting anything.</p>
+</ex-callout>
+
+<h2 id="problems">What was wrong with the design this replaces</h2>
+<ex-mermaid id="problems-picture" label="The design this replaces, with its faults numbered"><script type="text/plain">
+flowchart TB
+  agent["Agent<br/>sends text in small pieces"]
+  proj["Harness<br/>② copies the whole item at every piece"]
+  hub["Hub, in memory<br/>③ numbers start again at 1 on every run"]
+  rows[("Kept view (designed, not built)<br/>① one row per item, latest state only")]
+  reader["Reader"]
+  agent --> proj --> hub
+  hub -->|"④ the whole item again at every piece"| reader
+  hub -.->|"a batch every 0.1 s"| rows
+  reader -.->|"⑤ after a restart: start again"| hub
+  class agent slot1
+  class proj slot2
+  class hub slot5
+  class rows slot4
+  class reader slot6
+</script></ex-mermaid>
+<ex-markdown id="problems-table" label="Each problem, and where I checked it"><script type="text/markdown">
+| Problem | What I found, and where |
+| --- | --- |
+| ① It saved the answer, not the facts | One row per item at its latest state. Everything a log gives had to be added back: a stamp, two state machines and an "in doubt" rule, both still open questions (D19, D24). |
+| You were never shown this option | The 26 November page offered a file of changes, a table of latest states, or both (`storage-what-the-router-keeps.html`). A numbered log inside the database was not on it. |
+| ④ The live stream was never designed | No rule defined it. The only "0.1 s" in the design was how often the disk writer saved a batch. |
+| ③ ⑤ A reader could not drop off and on across a restart | Reading positions lived only in memory (`provider_session_event_hub.rs:76` starts every run at 1), so every restart meant "start again". |
+| ② ④ Every piece of text resent the whole item | `provider_item_projection.rs:313-321` clones the whole text at each piece and the hub sends each one (`provider_session_event_hub.rs:284-330`). |
+| The "1.5 GB" figure was not grounded | It assumed a 384 KB reply. D22 sets no limit on reply text, and your real replies are small: 1,992 replies, middle 167 bytes, largest 25.9 KB. The waste is megabytes at worst. |
+| It was measured on Claude alone | The storage numbers came from Claude Code logs only. The numbers below use Claude, Codex and Cursor. |
+</script></ex-markdown>
+<p>Code references are to codex-router at <code>62286940b</code>.</p>
+
+<h2 id="picture">The whole system</h2>
+<ex-mermaid id="event-log-system" data-width="canvas" label="From the agent to the TUI: what is saved, what is derived, and what is only live"><script type="text/plain">
+flowchart TB
+  subgraph agents["Agents"]
+    acp["Claude · Cursor · Antigravity<br/>over ACP"]
+    codex["Codex<br/>native until it is behind the harness contract"]
+  end
+  harness["Harness<br/>builds the typed item body<br/>(unchanged: steps A and B)"]
+  subgraph save["One save"]
+    log[("Session log<br/>event 1, 2, 3 … per session")]
+    view[("View<br/>latest state of every item")]
+    search[("Search<br/>the person's words · replies · tool text")]
+  end
+  fan["Fan-out<br/>each saved event, with its number"]
+  live["Additions<br/>only the new text, about ten sends a second,<br/>never saved"]
+  daemon["Daemon"]
+  gateway["Gateway"]
+  tui["OpenCode TUI"]
+  ship["Later: shipped off the Mac<br/>in compressed frames"]
+  acp --> harness
+  codex -.-> harness
+  harness -->|"lasting events:<br/>turn admitted, sent, ended ·<br/>item opened, finished"| log
+  log --> view
+  log --> search
+  harness -->|"text while an item is open"| live
+  log --> fan
+  fan --> daemon
+  live --> daemon
+  daemon --> gateway --> tui
+  tui -.->|"continue from event N"| log
+  tui -.->|"read a page"| view
+  tui -.->|"find words"| search
+  log -.-> ship
+  class acp,codex slot1
+  class harness slot2
+  class log slot3
+  class view,search slot4
+  class fan,live slot5
+  class daemon,gateway,tui slot6
+  class ship slot1
+</script></ex-mermaid>
+<ex-markdown id="picture-notes" label="How to read the picture"><script type="text/markdown">
+| Part | What it is | Why it is this way |
+| --- | --- | --- |
+| Session log | The only thing saved as fact. One row per event, numbered per session. | One truth. The rest can be thrown away and rebuilt. |
+| View and search | Derived, written in the same save as the event. | A kill leaves all three or none, so they never disagree. Reading a page is a query, not a replay. |
+| Additions | Text added to an open item, sent a few times a second. Never saved. | The finished item holds all of it. Saving each piece would be hundreds of rows a second. |
+| Fan-out | Each saved event goes to every reader with its number. | The number is the reader's place, and it survives a restart because it is saved. |
+| Daemon, gateway, TUI | Carry events in order with their numbers; the TUI's shim turns them into the OpenCode screen's events. | Their design is the daemon, gateway and TUI project's. This project fixes what the Router hands them. |
+</script></ex-markdown>
+
+<h2 id="flows">How the main flows run</h2>
+<h3 id="flow-turn">A turn</h3>
+<ex-mermaid id="flow-turn-seq" label="One turn with a tool call: what is saved and what is only live"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant L as Log + view + search
+  participant T as Reader (TUI)
+  R->>L: 1 · turn admitted
+  R->>L: 2 · turn may have been sent
+  R->>A: prompt
+  A->>R: tool call starts
+  R->>L: 3 · item opened
+  L->>T: event 3
+  A->>R: output, in many small pieces
+  R-->>T: additions, batched (not saved)
+  A->>R: tool call finishes
+  R->>L: 4 · item finished, whole (search updated)
+  L->>T: event 4
+  A->>R: reply text, in many small pieces
+  R->>L: 5 · item opened
+  L->>T: event 5
+  R-->>T: additions, batched (not saved)
+  A->>R: turn ends
+  R->>L: 6 · item finished · 7 · turn ended
+  L->>T: events 6, 7
+</script></ex-mermaid>
+<p>This draws "saved, then shown". Whether a lasting event may be shown first is your open choice (<a href="specification.html#D28">D28</a>).</p>
+
+<h3 id="flow-join">A reader joins while an item is being written</h3>
+<ex-mermaid id="flow-join-seq" label="A reader arrives mid-item: saved events, the text so far once, then additions"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant T as Reader (TUI)
+  Note over R: item 5 has been open for a while, 3,000 characters so far
+  T->>R: watch, after event 4
+  R->>T: event 5 · item opened
+  R->>T: text so far for item 5, once (3,000 characters)
+  A->>R: more pieces
+  R-->>T: addition, starting at 3,000
+  A->>R: the item finishes
+  R->>T: event 6 · item finished, whole
+  Note over T: the finished item replaces the joined text
+</script></ex-mermaid>
+<p>The counts are an example. The rule is <a href="specification.html#R37">R37</a>: missed additions are never replayed one by one.</p>
+
+<h3 id="flow-restart">A restart in the middle of a tool</h3>
+<ex-mermaid id="flow-restart-seq" label="The Router is killed while a tool runs"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent
+  participant R as Router
+  participant L as Log
+  participant T as Reader (TUI)
+  R->>L: 3 · item opened
+  L->>T: event 3
+  Note over R,A: Router killed · its agents die with it
+  Note over R: Router starts
+  R->>L: 4 · item interrupted · 5 · turn interrupted
+  T->>R: continue from 3
+  R->>T: events 4, 5
+  Note over T: the row reads "interrupted"
+  T->>R: open the session
+  R->>A: load (the agent replays its history)
+  R->>L: 6 · refilled from the first interrupted turn
+  L->>T: event 6 and the refilled items
+</script></ex-mermaid>
+<p>The rule is <a href="specification.html#R40">R40</a>. A replay only ever fills interrupted turns; it never replaces what is saved.</p>
+<h3 id="flow-compaction">Why a replay must never replace the log</h3>
+<ex-mermaid id="flow-compaction-picture" label="After the agent compacts, its replay holds less than the Router's log"><script type="text/plain">
+flowchart TB
+  r0["Agent's replay<br/>a summary in place of turns 1 to 37"]
+  r2["Agent's replay<br/>turns 38 to 40"]
+  r3["Agent's replay<br/>turn 41"]
+  l1[("Router's log · turns 1 to 37<br/>now the only full copy")]
+  l2[("Router's log · turns 38 to 40")]
+  l3[("Router's log · turn 41<br/>interrupted by the restart")]
+  r0 -.->|"never replaces saved events"| l1
+  r2 -.->|"already saved: left alone"| l2
+  r3 ==>|"fills the interrupted turn"| l3
+  class l1,l2 slot3
+  class l3 slot5
+  class r0,r2,r3 slot1
+</script></ex-mermaid>
+<ul>
+  <li><strong>Measured on 2 December:</strong> eight Claude sessions loaded after a compaction returned 268 to 1,631 messages, where their files held 2,100 to 7,617. The turn numbers in the picture are an example.</li>
+  <li><strong>Today's Router does the opposite when a replay begins:</strong> it clears its in-memory history and refills it from the replay (<code>provider_session_event_hub_inbox.rs:366-367</code>, <code>:433-455</code>). On a rebase without a replay it clears only when the session's view was displaced or the agent has no history to give (<code>:462</code>).</li>
+  <li><strong>Not proven for any agent:</strong> that a replay lines up with the saved turns (<a href="#A13">A13</a>). When it does not, nothing is filled.</li>
+</ul>
+
+<h2 id="streaming-cost">What a reader receives</h2>
+<ex-mermaid id="stream-cost-chart" label="Bytes one reader receives for one reply, as a multiple of the reply's own size"><script type="text/plain">
+xychart-beta
+  title "Bytes a reader receives, as a multiple of the reply's own size"
+  x-axis ["167-byte reply", "4.3 KB reply", "25.9 KB reply"]
+  y-axis "Times the reply's size" 0 --> 270
+  bar "Today" [2.4, 44, 259]
+  line "Additions" [1.8, 2.0, 2.0]
+</script></ex-mermaid>
+<ex-markdown id="stream-cost-table" label="Bytes one reader receives for one reply, today and with additions"><script type="text/markdown">
+| Reply | Pieces (about 50 bytes each) | Today: the whole item at every piece | With additions |
+| --- | --- | --- | --- |
+| 167 bytes (your middle reply) | 4 | about 0.4 KB | about 0.3 KB |
+| 4.3 KB (your 99th in a hundred) | 87 | about 190 KB | about 8.7 KB |
+| 25.9 KB (your largest of 1,992) | 518 | about 6.7 MB | about 52 KB |
+</script></ex-markdown>
+<p>The left column is arithmetic on measured reply sizes; the piece size is an assumption. One measurement of pieces exists (26 November, assumption A1 on <a href="index.html">the project home</a>): Claude sent 47 pieces a second at 23 bytes each, Cursor 363 a second under 5 bytes each. Smaller pieces make today's column worse and leave the right column unchanged.</p>
+
+<h2 id="tui-formats">What the TUI and the gateway use today</h2>
+<p>Read on 2 December in the <code>agentswitchboard-tui</code> repository (working tree, not yet committed there). The OpenCode screen is used unchanged, and it only talks to an OpenCode server, so the TUI's shim pretends to be one. That is the gateway project's decision D1, a lead's call.</p>
+<h3 id="formats-today">One more piece of a reply, today</h3>
+<ex-mermaid id="formats-today-seq" label="Today: every piece of text crosses every hop as the whole item"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant G as Gateway
+  participant S as Shim
+  participant O as OpenCode screen
+  Note over R: the agent sends one more piece of a reply
+  R->>G: itemUpdated, with the whole item text
+  G->>S: item frame, cursor of epoch and sequence, the whole record
+  Note over S: the transcript entry is replaced whole, by id
+  S->>O: session.text.ended, with the full text
+  Note over O: the text is replaced
+  Note over R,O: the same four steps repeat at every piece
+</script></ex-mermaid>
+<h3 id="formats-next">The same reply, with the event log</h3>
+<ex-mermaid id="formats-next-seq" label="With the event log: numbered events for what lasts, unnumbered additions for text"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant G as Gateway
+  participant S as Shim
+  participant O as OpenCode screen
+  R->>G: event 5 · item opened
+  G->>S: item frame, numbered
+  R-->>G: addition, only the new text, no number
+  G-->>S: addition frame
+  S-->>O: session.text.delta
+  Note over O: the delta is appended
+  Note over R,O: additions repeat, about ten a second at most
+  R->>G: event 6 · item finished, whole
+  G->>S: item frame, numbered
+  S->>O: session.text.ended, the full text, once
+  Note over O: the text is replaced by the finished item
+</script></ex-mermaid>
+<p>The Router reaches the gateway through the daemon, which is left out of both pictures.</p>
+<ex-markdown id="tui-formats-table" label="The format at each hop today, and what the event log changes"><script type="text/markdown">
+| Hop | Format today | Where | What changes |
+| --- | --- | --- | --- |
+| Router to gateway | Router session events (`itemStarted`, `itemUpdated`, `itemCompleted`, `turnStarted`, `turnEnded`); every update carries the whole item text | `apps/agentswitchboard-tui/gateway-attachment.ts:118-170` | Numbered events for what lasts; unnumbered additions for text being written |
+| Gateway to TUI | Server-sent frames: `item` (phase history or live, a cursor of `epoch` and `sequence`, the record), `snapshotEnd`, `gap`, `ended`, `heartbeat`; at most 1 MiB a frame | `crates/agentstudio-gateway/src/local_wire.rs` | The cursor's shape already fits: history number and event number, now saved. An addition frame is new |
+| In the TUI, first | A transcript entry (id, kind, text, completed), replaced whole by id; a sequence that is not exactly the last plus one invalidates the session | `session-projection.ts:27` | Additions must carry no number, or each would read as a gap (rule R37) |
+| In the TUI, second | OpenCode's HTTP answers and events. Text is sent as `session.text.ended` with the full text at every update; `session.text.delta` is never used. No tool rows yet | `open-code-stream.ts:86-109` | Additions become `session.text.delta`; the finished item becomes `session.text.ended` |
+</script></ex-markdown>
+<p>The OpenCode screen itself appends each delta with no offset and replaces the text when the item ends (<code>vendors/opencode/packages/client/src/solid/data.ts:1092-1100</code>). When its connection drops it throws its cache away and fetches the message page again (<code>data.ts:2210-2213</code>). So a reader that was behind is never sent the pieces it missed: it gets the text so far through the message page, then additions.</p>
+<p>Not checked: I have not run the TUI, read the tool-row mapping in the gateway project's design, or traced whether the page fetch and the first live addition can arrive out of order in the shim.</p>
+
+<h2 id="pipeline">The store as a pipeline, with compression in it</h2>
+<p>You asked for the store to be designed as a pipeline with zstd in it from the start, and tested apart from the rest. Four experiments ran on 2 December; their notes, scripts and the prototype's source are in <a href="../../evidence/2026-12-02-event-log-measurements/README.md">the measurement folder</a>. The rules this leads to are <a href="specification.html#stages">on the specification</a>.</p>
+<ex-mermaid id="store-pipeline" data-width="canvas" label="Compress once, use the same frames for storage, catch-up and shipping"><script type="text/plain">
+flowchart LR
+  live["Live<br/>open items, additions<br/>memory only"]
+  hot[("Rows<br/>plain JSON events<br/>in SQLite")]
+  sealed[("Sealed frames<br/>whole ended turns, about 256 KiB,<br/>zstd, one file per session")]
+  shipped["Shipped<br/>the same frames, off the Mac"]
+  index[("Always in SQLite<br/>item index: pointers, no bodies<br/>frame index · search: words only")]
+  live -->|"① an item finishes or a turn event happens<br/>one save, on the write path"| hot
+  hot -->|"② the turn ended and the session is quiet<br/>background, not real time"| sealed
+  sealed -->|"③ log shipping, later"| shipped
+  hot -.-> index
+  sealed -.-> index
+  sealed -->|"catch-up: a frame sent as it is"| reader["Gateway<br/>decompresses"]
+  hot -->|"live events, plain"| reader
+  class live slot5
+  class hot slot3
+  class sealed slot4
+  class shipped slot1
+  class index slot2
+  class reader slot6
+</script></ex-mermaid>
+<ex-mermaid id="pipeline-who-picture" data-width="canvas" label="Who compresses, who decompresses, and who never sees compression"><script type="text/plain">
+flowchart TB
+  w["Router · saving an event<br/>plain rows · never compresses"]
+  s["Router · sealer<br/>compresses once per frame, in the background"]
+  rd["Router · reading old data<br/>decompresses the one frame it needs<br/>about 0.5 ms for a page of 50"]
+  d["Daemon<br/>passes bytes through"]
+  g["Gateway<br/>decompresses catch-up frames"]
+  t["Shim and screen<br/>plain events only"]
+  sh["Shipper, later<br/>copies frames"]
+  w --> s
+  s --> rd
+  s -->|"a catch-up frame, as it is (proposed)"| d --> g --> t
+  s -.-> sh
+  class w slot3
+  class s,rd slot4
+  class d,g,t slot6
+  class sh slot1
+</script></ex-mermaid>
+
+<h3 id="where-events-are">One session at one moment</h3>
+<ex-mermaid id="where-events-are-picture" data-width="canvas" label="Where each range of one session's event numbers lives (example numbers)"><script type="text/plain">
+flowchart TB
+  f1[("Frame 1 · events 1 to 212")]
+  f2[("Frame 2 · events 213 to 480")]
+  f3[("Frame 3 · events 481 to 733")]
+  r1["Rows · ended turns not sealed yet<br/>events 734 to 790"]
+  r2["Rows · the open turn<br/>events 791 to 803"]
+  mem["Memory only<br/>the text of the open item"]
+  f1 --- f2 --- f3
+  f3 ---|"the seal boundary: sealed through 733"| r1
+  r1 --- r2
+  r2 ---|"the last saved event: 803"| mem
+  class f1,f2,f3 slot4
+  class r1,r2 slot3
+  class mem slot5
+</script></ex-mermaid>
+<p>The seal boundary is an event number. Everything at or below it is in a frame; everything above it is a row.</p>
+
+<h3 id="when-sealed">When an event is sealed</h3>
+<ex-mermaid id="when-sealed-flow" label="What has to be true before a saved event moves into a frame"><script type="text/plain">
+flowchart TB
+  e["A saved event, a row"] --> q1{"Has its turn ended?"}
+  q1 -->|"no"| stay1["Stays a row"]
+  q1 -->|"yes"| q2{"Has the session gone quiet?<br/>how long is not set yet"}
+  q2 -->|"no"| stay2["Stays a row<br/>sealing is never part of a save"]
+  q2 -->|"yes"| take["The sealer takes whole ended turns, oldest first,<br/>until about 256 KiB of plain text"]
+  take --> q3{"Is one turn bigger<br/>than a frame?"}
+  q3 -->|"no"| one["One frame"]
+  q3 -->|"yes · 1.4 to 1.6 MB seen"| cut["One frame, or cut into several<br/>not chosen yet"]
+  class e,stay1,stay2 slot3
+  class take,one,cut slot4
+</script></ex-mermaid>
+<p>The rule is <a href="specification.html#R44">R44</a>.</p>
+
+<h3 id="seal-steps">Sealing, step by step, and where a kill can land</h3>
+<ex-mermaid id="seal-steps-seq" data-width="canvas" label="One seal: the frame reaches the disk before any row is removed"><script type="text/plain">
+sequenceDiagram
+  participant S as Sealer, in the background
+  participant F as Frame file
+  participant W as The one writer
+  participant DB as SQLite
+  S->>DB: read the rows of ended turns after the last frame
+  Note over S: compress them into one frame
+  S->>F: cut off what nothing points at, then append the frame
+  Note over S,F: ⓐ killed here · half a frame on disk · the rows still hold the events
+  S->>F: flush to disk
+  Note over S,F: ⓑ killed here · a whole frame nothing points at · the rows still hold the events
+  S->>W: frame 4 holds events 734 to 790
+  W->>DB: one transaction · add the index row, delete the rows
+  Note over W,DB: ⓒ killed after this · the frame holds the events
+</script></ex-mermaid>
+<ul>
+  <li><strong>After any kill,</strong> the next seal starts by cutting off whatever nothing points at.</li>
+  <li><strong>Run by the prototype:</strong> 100 kills across these points, 25 sessions each, every event read back once and in order. Process kills only; a power cut was not tested.</li>
+  <li><strong>Not run:</strong> the hand-over to the one writer. The prototype's sealer committed on its own connection. The rule is <a href="specification.html#R43">R43</a>.</li>
+</ul>
+
+<h3 id="read-page">Reading a page, wherever the bodies are</h3>
+<ex-mermaid id="read-page-flow" label="A page of 50 items: the index points, the body comes from a row or a frame"><script type="text/plain">
+flowchart TB
+  ask["Read a page of 50 items"] --> idx["Item index<br/>each item's place, and the event number<br/>of its latest body"]
+  idx --> q{"Is that event<br/>still a row?"}
+  q -->|"yes"| row["Read the row"]
+  q -->|"no"| fr["Frame index<br/>which frame holds it, where it starts in the file"]
+  fr --> dec["Read and decompress that one frame<br/>kept for the rest of this read"]
+  row --> out["The same 50 items either way<br/>0.06 ms as rows · about 0.5 ms sealed"]
+  dec --> out
+  class idx,fr slot2
+  class row slot3
+  class dec slot4
+</script></ex-mermaid>
+
+<h3 id="read-after">Continuing after a number, across the boundary</h3>
+<ex-mermaid id="read-after-seq" label="A reader continues after event 700: part of the answer is sealed and part is rows"><script type="text/plain">
+sequenceDiagram
+  participant T as Reader
+  participant R as Router
+  participant DB as SQLite
+  participant F as Frame file
+  T->>R: continue after event 700
+  Note over R,DB: one read, at one moment
+  R->>DB: which frames end after 700
+  DB->>R: frame 3, events 481 to 733
+  R->>F: read frame 3
+  Note over R: decompress, skip up to 700
+  R->>T: events 701 to 733
+  R->>DB: rows after 733
+  R->>T: events 734 to 803
+  R->>T: then live events and additions
+</script></ex-mermaid>
+<ul>
+  <li><strong>The frame list and the rows must be read at one moment.</strong> With two separate reads the prototype's control run skipped a whole frame that was sealed in between ("expected 18, got 168"). With one read: no gap in 253,531 reads while sealing ran. The rule is <a href="specification.html#R42">R42</a>.</li>
+  <li><strong>Drawn as the prototype ran it:</strong> the Router decompresses. Sending the frame as it is and letting the gateway decompress is a proposal you have not answered.</li>
+</ul>
+
+<h3 id="frame-file">The frame file, and its two indexes</h3>
+<ex-mermaid id="frame-file-picture" label="One file per session; two things can say where a frame starts"><script type="text/plain">
+flowchart TB
+  idx["Frame index in SQLite<br/>frame · the events it holds · where it starts"]
+  a[("Frame 1")]
+  b[("Frame 2")]
+  c[("Frame 3")]
+  t["Seek table · written last<br/>also lists every frame"]
+  a --- b --- c --- t
+  idx -.->|"points into the file"| b
+  class a,b,c slot4
+  class t slot5
+  class idx slot2
+</script></ex-mermaid>
+<ul>
+  <li><strong>Two indexes for one fact.</strong> The store prototype used the database's frame index and wrote plain zstd frames. The frame-size experiment used the seekable format, which keeps its own table at the end of the file (<code>zeekstd</code> 0.6.3: one frame read from the middle of 63 without touching the rest; the ordinary <code>zstd</code> tool still reads the whole file).</li>
+  <li><strong>They were never run together,</strong> and appending a frame to a file that already ends in a seek table was not tried. Which of the two is the truth, and what the other is for, is open for the program design.</li>
+</ul>
+
+<h3 id="compression">What was measured</h3>
+<ex-mermaid id="frame-chart" data-width="canvas" label="How much smaller, by how events are grouped before compressing (zstd level 3)"><script type="text/plain">
+xychart-beta
+  title "Times smaller, by how events are grouped before compressing"
+  x-axis ["Event", "Event+dict", "Turn", "64 KiB", "256 KiB", "1 MiB", "Session"]
+  y-axis "Times smaller" 0 --> 6
+  line "Claude" [2.8, 3.3, 3.6, 3.8, 4.1, 4.3, 4.4]
+  line "Codex" [3.2, 3.6, 4.1, 4.4, 4.7, 5.0, 5.2]
+  line "Cursor" [1.7, 2.7, 3.4, 4.1, 4.4, 4.5, 4.5]
+</script></ex-mermaid>
+<ex-markdown id="frame-table" label="How much smaller, by frame policy (zstd level 3; 90 sessions, about 34,000 events)"><script type="text/markdown">
+| Frame policy | Claude | Codex | Cursor |
+| --- | --- | --- | --- |
+| Each event alone | 2.8x | 3.2x | 1.7x |
+| Each event, with one shared trained dictionary | 3.3x | 3.6x | 2.7x |
+| One frame per turn | 3.6x | 4.1x | 3.4x |
+| Whole turns, closed at 64 KiB | 3.8x | 4.4x | 4.1x |
+| **Whole turns, closed at 256 KiB** | **4.1x** | **4.7x** | **4.4x** |
+| Whole turns, closed at 1 MiB | 4.3x | 5.0x | 4.5x |
+| The whole session | 4.4x | 5.2x | 4.5x |
+</script></ex-markdown>
+<p>The first two rows are from the morning's smaller sample (48 sessions); the rest from the afternoon's. At 256 KiB the frames reach 90 to 97% of the whole-session ratio. Sealing is not on the write path, so it can use a higher level: level 9 gave 4.5x, 5.2x and 4.7x at about 120 MB a second; level 19 a little more at 3 to 5 MB a second. No dictionary is needed at this frame size, so nothing extra becomes part of the saved format. A <strong>dictionary</strong> would be a small file we train ourselves from sample events; a row compressed with one can only be read with that exact file, which is why it is avoided.</p>
+<ex-mermaid id="size-chart" label="Size on disk for 70.2 MB of events, by what is kept"><script type="text/plain">
+xychart-beta
+  title "MB on disk for 70.2 MB of events"
+  x-axis ["Plain text", "Rows + body copy", "Rows", "Sealed + search", "Sealed"]
+  y-axis "MB" 0 --> 200
+  bar "MB on disk" [70.2, 193.0, 113.7, 60.9, 35.0]
+</script></ex-mermaid>
+<ex-markdown id="size-table" label="Size on disk for 70.2 MB of events (prototype, 90 real sessions)"><script type="text/markdown">
+| What is kept | Size | Against the events as plain text |
+| --- | --- | --- |
+| Everything as rows in SQLite, all tool text searchable | 113.7 MB | 1.6x |
+| Ended turns sealed, all tool text searchable | 60.9 MB (SQLite 44.8 + frames 16.2) | 0.87x |
+| Ended turns sealed, no search index | 35.0 MB | 0.50x |
+| As rows, with the view keeping a second copy of each body | 193.0 MB | 2.7x |
+</script></ex-markdown>
+<ul>
+  <li><strong>The search index is the largest thing kept:</strong> about 26 MB, against 16 MB for all the sealed frames. What is searchable is your choice (<a href="specification.html#D31">D31</a>) and decides most of the saving.</li>
+  <li><strong>It is also most of the cost of a save:</strong> typically 0.09 ms with its insert and 0.04 ms without; the slow one in a hundred about 4.4 ms against 0.13 ms.</li>
+  <li><strong>The view must point, not copy.</strong> A view that keeps bodies doubles the bulk.</li>
+  <li><strong>The pipeline survived every crash tried:</strong> 100 kills at four points during sealing and 50 during saves left every event readable once, in order. Process kills only; a power cut was not tested.</li>
+  <li><strong>The seekable file format works in Rust</strong> (<code>zeekstd</code> 0.6.3): one frame read from the middle of a 63-frame file without touching the rest; the ordinary <code>zstd</code> tool still reads the whole file.</li>
+</ul>
+
+<h3 id="engine">The database engine</h3>
+<p>SQLite, with one writer. The local Turso engine was tested the same day on its stable version (0.8.4): it silently corrupted a SQLite file that had a full-text table (reproduced twice, with a control), its materialized view broke transactions after about 120 commits, and it was slower per save. Its 0.9 pre-release fixed the bugs that were reproduced. No Turso sync is used anywhere; session data leaves a Mac by a reader continuing after an event number, so the two ends never need the same engine.</p>
+
+<h3 id="edges">Edge cases the experiments found</h3>
+<ex-markdown id="edges-table" label="What the prototype and the surveys turned up, and where each is answered"><script type="text/markdown">
+| Edge case | Answer | Where |
+| --- | --- | --- |
+| A late correction to an item in an old turn confuses "seal whole turns" | The seal boundary is an event number, not a turn | R44 |
+| A session with one turn never sealed under "never the newest turn" | "Never a turn that is still open" | R44 |
+| Search kept finding a body that had been replaced | Replaced bodies are removed from the index | R36 |
+| A read that looks at the frame list and the rows at two different moments can skip a frame | A read sees both at one moment | R42; the how is program design |
+| The sealer is a second writer | Its commit goes through the one writer; one seal per session at a time | R43 |
+| A frame is as big as its biggest turn (1.4 to 1.6 MB seen) | A very large turn may be cut into several frames | R44 |
+| A Claude session loaded after a compaction replays only the summary and what followed | A replay never replaces what is saved | R40 |
+| Surviving a power cut on a Mac needs a forced flush: 5 ms a save against 0.13 ms | Open, with your choice on saving before showing | D28 |
+| What an event's body holds exactly, and how a still-open item appears in the view | Not answered yet | Program design |
+</script></ex-markdown>
+
+<h3 id="edge-correction">A late correction, drawn</h3>
+<ex-mermaid id="edge-correction-picture" data-width="canvas" label="An item finished in a sealed turn is corrected much later"><script type="text/plain">
+flowchart TB
+  t1[("Turn 1 · sealed · events 1 to 40<br/>item A finished at event 12")]
+  t2[("Turn 2 · sealed · events 41 to 90")]
+  t3["Turn 3 · rows · events 91 to 120<br/>item A finished again at event 104"]
+  t1 --- t2 --- t3
+  t3 -.-> item["Item A in the view<br/>same place as before · latest body: event 104"]
+  t3 -.-> search["Search<br/>the words of event 12 are removed ·<br/>the words of event 104 are added"]
+  t3 -.-> logr["A reader of the log<br/>still gets both event 12 and event 104"]
+  class t1,t2 slot4
+  class t3 slot3
+  class item,search slot2
+  class logr slot6
+</script></ex-mermaid>
+<p>Event numbers are an example. The correction is saved as a new row and sealed with later events, which is why the seal boundary is a number and not a turn (<a href="specification.html#R44">R44</a>, <a href="specification.html#R36">R36</a>, <a href="specification.html#R42">R42</a>).</p>
+
+<h2 id="tables">The tables, as a proposal for you to mark up</h2>
+<p>You asked to take part in designing the stores. This is a first drawing, not a decision and not yet in typed records. It follows the shapes the 2 December prototype ran with, plus what the rules need that the prototype did not have. You chose on 2 December that it lives in its own database file (<a href="specification.html#D32">D32</a>).</p>
+<ex-mermaid id="tables-picture" data-width="canvas" label="Five tables and one file per session; only the event table and the frame files hold bodies"><script type="text/plain">
+flowchart TB
+  logs["session_logs<br/>one row per session<br/>current history · last event number ·<br/>sealed through · searched through"]
+  events[("session_events<br/>one row per event not yet sealed<br/>HOLDS THE BODY")]
+  frames["session_frames<br/>one row per sealed frame<br/>which numbers · where in the file"]
+  files[("frame file, one per session<br/>HOLDS THE BODIES of sealed events")]
+  items["session_items<br/>one row per item<br/>place · state · which event has its latest body"]
+  turns["session_turns<br/>one row per turn<br/>state · first and last event number"]
+  search["session_search<br/>words only · whose words · which event"]
+  logs --> events
+  logs --> frames --> files
+  events -.->|"derived in the same save"| items
+  events -.->|"derived in the same save"| turns
+  events -.->|"derived"| search
+  items -.->|"points at an event number"| events
+  items -.->|"or, once sealed"| frames
+  class logs slot2
+  class events,files slot3
+  class frames,items,turns slot4
+  class search slot5
+</script></ex-mermaid>
+<ex-mermaid id="tables-fields" data-width="canvas" label="The fields of each table (a proposal; the types are placeholders)"><script type="text/plain">
+erDiagram
+  session_logs ||--o{ session_events : "has, until sealed"
+  session_logs ||--o{ session_frames : "has"
+  session_logs ||--o{ session_items : "has"
+  session_logs ||--o{ session_turns : "has"
+  session_events ||--o| session_search : "its words"
+  session_items }o--|| session_events : "latest body is in"
+  session_logs {
+    text session
+    int history
+    int last_event_number
+    int sealed_through
+    int searched_through
+  }
+  session_events {
+    text session
+    int history
+    int event_number
+    text turn
+    text kind
+    text item_id
+    int format_version
+    text body_encoding
+    json body
+    time saved_at
+  }
+  session_frames {
+    text session
+    int history
+    int frame_number
+    int first_event_number
+    int last_event_number
+    int file_offset
+    int compressed_size
+    int raw_size
+    text encoding
+  }
+  session_items {
+    text session
+    int history
+    text item_id
+    text agent_item_id
+    text agent_family
+    int place
+    text group_id
+    text turn
+    text kind
+    text state
+    int latest_event_number
+  }
+  session_turns {
+    text session
+    int history
+    text turn
+    text state
+    int first_event_number
+    int last_event_number
+  }
+  session_search {
+    words user_text
+    words reply_text
+    words tool_text
+    int event_number
+  }
+</script></ex-mermaid>
+<ex-markdown id="tables-list" label="Each table: what a row is, what it must not hold, and which rule needs it"><script type="text/markdown">
+| Table | A row is | Does not hold | Needed by |
+| --- | --- | --- | --- |
+| `session_events` | One saved event that has not been sealed | Anything about readers | R34, R41 |
+| `session_frames` | One sealed frame | Bodies | R42, R43, R44 |
+| Frame file, one per session | A run of frames | Anything not already saved as a row first | R43, R45 |
+| `session_items` | One item at its latest state | **The body** | R24, R25, R35 |
+| `session_turns` | One turn | Whether the operation succeeded: that stays with the session store | R40, R44 |
+| `session_search` | One searchable piece of text | The text itself | R36 |
+| `session_logs` | One session | | R38, R42 |
+</script></ex-markdown>
+<ul>
+  <li><strong>Two things hold bodies, and never the same event at once:</strong> the event table while an event is a row, the frame file once it is sealed. Everything else is pointers and words, and can be thrown away and rebuilt from those two (measured: 1.6 seconds for 34,000 events).</li>
+  <li><strong>Run by the prototype:</strong> the event table, the frame table and files, the item table as pointers, and the search table. <strong>Not run yet:</strong> the turn table, the per-session row, and the history number as part of every key.</li>
+  <li><strong>Five tables is more than the three you were shown on 1 December.</strong> Two of the five (turns, and the per-session row) could be folded into the others at some cost in clarity; I would rather you see them apart first and say which you want merged.</li>
+</ul>
+
+<h2 id="not-covered">What is not proven</h2>
+<ex-section id="event-log-assumed" title="Assumed" holds="assumed"></ex-section>
+<ex-section-item record="A12">
+  <p>This is what "saved, then shown" (<a href="specification.html#D28">D28</a>) leans on. If a save can stall for seconds, an item's start or finish would reach the screen late, though streaming text would not.</p>
+</ex-section-item>
+<ex-section-item record="A13">
+  <p>Rule <a href="specification.html#R40">R40</a> says what happens when it fails: nothing is filled, nothing saved is replaced, and the interrupted turns stay interrupted. The survey is in <a href="../../evidence/2026-12-02-event-log-measurements/compaction-and-load-survey.md">the measurement folder</a>.</p>
+</ex-section-item>
+<ul>
+  <li><strong>Antigravity is not in the compression numbers.</strong> Its own store is protobuf blobs, which my script does not read.</li>
+  <li><strong>These are harness logs reshaped by a script,</strong> not items the Router produced. Cursor's transcripts hold tool calls without their results.</li>
+  <li><strong>Piece size and pace</strong> for each agent rest on one 26 November measurement.</li>
+  <li><strong>Images</strong> are out of M3 and M4 by a lead's choice on 1 December, not yours. The ACP client drops images an agent sends today. An event log does not change that; it is still a question for you.</li>
+  <li><strong>Codex</strong> joins when it is behind the harness contract (initiative D109; assumption A3).</li>
+  <li><strong>The daemon and gateway side</strong> (what they buffer, how the gateway's own wire carries events) is the daemon, gateway and TUI project's and has not been redrawn for this.</li>
+</ul>
+</ex-document>
+</body>
+</html>

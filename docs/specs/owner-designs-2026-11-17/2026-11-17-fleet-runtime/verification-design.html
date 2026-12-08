@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FleetRuntime · Verification Design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<h1>FleetRuntime · Verification Design (PR 2)</h1>
+<p>Lead A, 2026-11-18. How each requirement in <code>specification.html</code> is shown to hold, on which target, and which wrong build has to fail. It's adapted from the extra-high review's table (section D).</p>
+<ul>
+<li>Every slice handback carries this evidence, and an independent GPT-6.2 Sol Verifier re-runs it at the pinned commit.</li>
+<li>Reviews run on GPT-6.2 Sol xhigh (owner, 11-18).</li>
+<li>Nothing counts as proof without a pinned commit, the exact commands, exit codes and counts.</li>
+</ul>
+
+<div class="ex-table-scroll" data-width="canvas"><table>
+<thead><tr><th>Requirement</th><th>Proof</th><th>Target</th><th>Must fail when</th></tr></thead>
+<tbody>
+<tr><td><strong>R1 · One runtime for every feature; hosts hold no behaviour</strong></td><td>Both hosts call <code>fleet_application::open</code>; no retry or next-mark code in either host (source check plus a test of the alarm path on each host); a third, test-only host composes the same API and runs every in-scope feature</td><td>Native (Tokio), workerd (Cloudflare), test host</td><td>A host-side retry is re-added; a host builds features itself</td></tr>
+<tr><td><strong>R2 · Not tied to Tokio or Cloudflare</strong></td><td><code>cargo tree</code> for <code>fleet-application</code> and every feature: no tokio beyond <code>sync</code> and no <code>worker</code>, in both normal and build graphs, native and wasm32; no Tokio or worker type in any port signature; the wasm build compiles</td><td>Native and wasm32</td><td>A feature imports tokio time or rt, or worker</td></tr>
+<tr><td><strong>R3 · Clear boundaries</strong></td><td>The architecture check enforces section 2's graph (a wrong-direction edge is rejected); the module-cycle ratchet only shrinks; test-support features appear only in dev graphs (cargo tree of the release roots shows none)</td><td>Workspace</td><td>A feature depends on another feature outside the sign-in exception; test-support leaks into production</td></tr>
+<tr><td><strong>R4 · Moved, not rewritten; proof kept</strong></td><td>A case-level mapping before/main → PR 1 (the pinned removal map) → each slice, with the selector, ignores, isolation, observation seam and assertions kept, plus per package the test-name list before and after (PR 1 head versus the slice head) is identical except for the PR 1 removal map's entries; spot-checked assertions are byte-identical; moved source diffs are path and import changes only, with any behaviour change named and justified; migrations byte-identical, and a database migrated at PR 1 reopens with nothing applied; schema fixtures byte-identical where wire parity is promised</td><td>Both hosts, the same proof layer as before</td><td>A test disappears outside the map; an assertion changes; a migration checksum changes</td></tr>
+<tr><td><strong>R5 · Behaviour under random sequences</strong></td><td>The engine's Hegel stateful test (#298) runs unchanged on FleetRuntime on both hosts; each reducer has a Hegel property; generated steps observe the real durable effects, the alarm and the replies; seeds and case counts are recorded</td><td>Native, plus workerd for the both-host claim</td><td>An omitted alarm, a duplicated effect, lost work after a failed repair, or a broken 30 s floor</td></tr>
+<tr><td><strong>R6 · Network faults</strong></td><td>MOVED to PR 3's link proof (record 342). PR 2 must leave PR 3's Turmoil suite green when merged; that suite's design lives in PR 3's verification, which counts approved reconnect resends as allowed input</td><td>PR 3</td><td>n/a for PR 2</td></tr>
+<tr><td><strong>R7 · Green and lighter</strong></td><td>fmt; clippy in every feature mode; the wasm clippy; the architecture check and ratchet; deny; file size; the TypeScript verification package; CI green; central line count and cold build time before and after</td><td>CI</td><td>Any gate red; build time worse without a reason</td></tr>
+</tbody></table></div>
+
+<h2 id="slices">Per-slice evidence</h2>
+<ul>
+<li><strong>Every slice:</strong>
+  <ul>
+  <li>the test-name lists (R4);</li>
+  <li><code>cargo tree</code> for the new crates, native and wasm (R2);</li>
+  <li>the architecture check and ratchet (R3);</li>
+  <li>the gates (R7);</li>
+  <li>a named list of any behaviour change.</li>
+  </ul>
+  A behaviour change must be justified in this design or by Lead A before acceptance.</li>
+<li><strong>S2:</strong>
+  <ul>
+  <li>the alarm-path test on both hosts showing the retry policy now runs in the runtime (R1);</li>
+  <li>the PR 1 database reopen check for <code>fleet-storage-schema</code> (R4);</li>
+  <li>the Observer port carrying the live path (S1 item A2).</li>
+  </ul></li>
+<li><strong>S4/S4b:</strong> each new contracts trait has an in-memory implementation in test support, and a test that fails if the wrong side implements it.</li>
+<li><strong>S6:</strong> core deleted; the third host composes everything; the full Hegel suite on both hosts.</li>
+</ul>
+</ex-document>
+</body>
+</html>

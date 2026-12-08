@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central: where we are and four things to talk through</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-document id="content">
+    <h1>Central: where we are and four things to talk through</h1>
+    <p>Written by the central Lead on 21 November 2026, rewritten at 10:00 EST after you said: "lets please base eveyrthing on evidece in your docukemtn". It stands alone, outside the set's menu. Nothing here is decided by this page.</p>
+
+    <ex-callout title="How to read this page" tone="note">
+      <p>Every claim sits in a table with the evidence beside it and one of four labels for how I know it:</p>
+      <ul>
+        <li><strong>Read today:</strong> I opened the code, the page or the command output myself on 21 November.</li>
+        <li><strong>Measured today:</strong> a time or a count taken from GitHub, a test log, or my own work log.</li>
+        <li><strong>Helper's report:</strong> a Sol session read or ran it and I read its report; I did not re-check it.</li>
+        <li><strong>Not verified:</strong> nobody has checked. It is here so that it is not mistaken for a fact.</li>
+      </ul>
+      <p>An earlier version said the two-Mac proof was "weeks" away. You asked: "weeks is a hallucaination wehre you getting htis?" It had no measurement behind it and is gone. No duration on this page is an estimate; each is a measurement with its source, or it is marked not measured.</p>
+    </ex-callout>
+
+    <ex-callout title="In short" tone="tldr">
+      <p>Today you settled how central is built. The code shows that a direct message between two Macs touches none of the parts we are converting first. You then ruled that the proof runs once, on real code, even if only on a subsection of the system. So I recommend building the direct-message path in its final shape first (mail and machine login in central, the Mac's side, central and sign-in on staging) and proving it once, on staging, with two real Macs. Staging holds nothing of the new central today, and whether sign-in exists there is not verified. The two-Mac proof is not production; production is a separate, later step.</p>
+    </ex-callout>
+
+    <h2 id="where">Where we are</h2>
+    <ex-markdown id="where-table" label="State on 21 November at 10:00 EST"><script type="text/markdown">
+| Claim | Evidence | How I know |
+| --- | --- | --- |
+| Main is at `c172f363b`, workspace version 0.1.157 | `git rev-parse origin/main`; the pull request's title "Sessions: one owner per session, reliable reopen (0.1.157)" | Read today |
+| Central has seven job crates on main: engine, wakes, schedules, mail, notices, workspace access, workspace directory | The crate folders on main: `fleet-engine`, `fleet-wakes`, `fleet-schedules`, `fleet-mail`, `fleet-notices`, `fleet-workspace-access`, `fleet-workspace-directory` | Read today |
+| Nine FleetRuntime pull requests merged between 20 November 17:24 and 21 November 07:14 EST: 318, 319, 320, 322, 324, 325, 326, 327, 328 | GitHub's merge times for each | Measured today |
+| The link's protocol and client crates are on main | Crate folders `central-link-protocol`, `central-link-client` | Read today |
+| Step 1 (the typed call, one real call on both hosts) is built: three commits on main's head, the last `d63c4e6b4` | The commits in its worktree; I read the helper crate, the trait, the service, the repo, core's change, and both corrections' diffs | Read today |
+| The Verifier re-ran step 1's proof table itself at the second commit, `e06c7c844`, and it passed on both hosts | Its observation file: native 3 passed; real Workers runtime 36 passed; 240 tests in the touched crates passed; 3 and 4 compile-fail tests passed | Helper's report |
+| The third commit narrows the reply type so it cannot hold results that never occur. The Verifier has not yet observed it | The commit's diff; the Implementer's own runs (228 tests passed, both hosts' status tests passed) | Read today; helper's report for the runs |
+| The cleanup slice has made its deletions and not yet committed | Its handback file; the worktree's uncommitted changes | Read today |
+| Step 2 (requests inside the workspace object) is ruled on paper, nothing built | `plan.html#r2-ruling` | Read today |
+</script></ex-markdown>
+
+    <h2 id="one">1 · The two-Mac proof does not depend on the conversion, and its own pieces have not moved</h2>
+    <p>The two-Mac proof is one message from a session on one Mac to a session on a second Mac, through central, on your development machines and a test central. Production stays on 0.1.125. The switch to production is a separate, later step.</p>
+    <ex-mermaid id="first-message" data-width="canvas" label="OBSERVED on main at c172f363b. The path of one direct message. Evidence for each box is in the table below"><script type="text/plain">
+flowchart LR
+  macA[Mac A<br/>Router<br/>ON BRANCHES]
+  link1[link<br/>ON MAIN]
+  admit[admission]
+  mail[mail<br/>table]
+  engine[alarm<br/>query]
+  link2[link]
+  macB[Mac B<br/>Router<br/>ON BRANCHES]
+  ws[(workspace objects<br/>steps 1 and 2)]
+  macA --> link1 --> admit --> mail --> engine --> link2 --> macB
+  ws -. "no call from this path" .- mail
+  class macA slot3
+  class macB slot3
+  class link1 slot2
+  class link2 slot2
+  class admit slot2
+  class mail slot2
+  class engine slot2
+  class ws slot4
+</script></ex-mermaid>
+    <ex-markdown id="one-evidence" label="What the evidence shows"><script type="text/markdown">
+| Claim | Evidence | How I know |
+| --- | --- | --- |
+| Only four places in central call a workspace object: the request gate, the request status read, the drain, and the notices' item read | A search of all non-test source on main for the three functions that reach a workspace store (`read_workspace`, `batch_workspace`, `call_workspace`). Callers: `workspace_request_gate.rs` (3 sites), `workspace_request_status.rs`, `workspace_drain.rs`, `fleet-notices/src/window_items.rs`. No other caller | Read today |
+| The code that handles a direct message send makes no such call | The same search finds nothing in `fleet-mail` or in core's mail request handler. I also read the send branch of `central_mail_requests.rs`: it checks the target session is known, plans the mail row, adds a request-log row, and commits both to central's own store with the alarm update | Read today |
+| So step 1 and step 2, which are about the request status read and the request gate, are not on a direct message's path | Follows from the two rows above | Read today |
+| Central's mail code has tests on both hosts | Test files under each host's `tests/integration/workspace_requests/mail/` on main, including `direct_message_cancel.rs` on both | Read today (the file list; I did not run them today) |
+| Delivery and acknowledgement of mail over the link exist in central's code | Files on main that carry delivery and acknowledgement: `fleet-mail/src/acknowledgement.rs`, `collaboration-central-tokio/src/workspace_link.rs`, `collaboration-central-cloudflare/src/workspace_machine_link.rs`, `central-link-protocol/src/link_codec.rs` | Read today (found by search; I did not read those files through) |
+| A whole direct message has passed through central end to end | Not checked. I ran nothing through it | Not verified |
+| The Mac's side of the link is not on main: pull requests 300 ("link (PR 3)") and 307 ("Implement Router inbox, machine identity, and scoped delivery status") are open | GitHub: both open, both last updated 19 November | Measured today |
+| The messages design last changed on 20 November at 13:30; the Mac identity and link design on 20 November at 10:40; the proof's folder on 20 November at 10:12 and holds only an index page | `git log` on each design folder; the folder listings | Read today |
+| The messages design was blocked in review; the Mac's side design failed review with five blockers; the proof has no design | The overview page's progress table, rows 5, 6 and 7, which I wrote on 20 November | Read today. That page is a day old; I did not re-check each review |
+| Whether the Mac Lead is working on the link side somewhere I cannot see | Not checked. I see only that its two link pull requests have not been updated since 19 November | Not verified |
+</script></ex-markdown>
+    <ex-markdown id="pace" label="How fast slices have gone. Every number is a measurement"><script type="text/markdown">
+| What | Measured | Source |
+| --- | --- | --- |
+| Pull request opened to merged, for the last six job slices | 322: 39 min · 324: 1 h 38 min · 325: 13 min · 326: 14 min · 328: 31 min · 327: 5 h 18 min, held on purpose for the Mac Lead | GitHub's created and merged times |
+| Step 1's build: two new crates, both hosts, all gates, one commit | At most 34 minutes: asked at 08:53, commit present at 09:27, including one change of shape at 09:03 | My work log's times, taken from the clock |
+| Step 1's first correction commit | 6 minutes: ruled at 09:34, read and pinned at 09:40 | Same |
+| The Verifier's independent re-run of step 1 | At most 12 minutes: sent at 09:40, back by 09:52, and it finished another task in that time | Same |
+| Test time in that re-run | 240 tests in 26 s; 36 tests through the real Workers runtime in 10.8 s; the module-cycle check 145 s | The Verifier's test logs |
+| Slices left in the conversion | Eight steps on the design page, step 2 in two parts, plus the cleanup: ten pull requests | `checked-queries.html#order`, `plan.html#r2-ruling` |
+| Hand-built SQL statements left in central | 64 by my search today for statement constructions in non-test source; 81 in 42 files by the Implementer's count on 21 November with a wider scope. 11 query files | Read today; helper's report |
+| How long the whole conversion will take | Not measured. The numbers above are the only basis | Not verified |
+</script></ex-markdown>
+    <h3 id="one-rule">Your rule for the proof, given while reading this page</h3>
+    <p>At 10:03 EST you asked: "is this via staging?  is it acutally usign true comicnation we want to test5?  can it be odne ina pralell and validated anf fixed to fidn issues?" and then ruled: "proof needs to rkun on real code even if its a subseciotn of the system. we can t spend time verifing things multiple times."</p>
+    <p>That removes the option I had recommended here, which proved the path on central as it is today and re-ran the proof after each conversion. It is deleted from the choice below.</p>
+    <ex-mermaid id="true-path" data-width="canvas" label="PROPOSED. The proof's path with every piece real: real sessions, real Routers, the real link, real sign-in. Central is run twice, once on Cloudflare staging and once on Tokio. The table below says which pieces exist"><script type="text/plain">
+flowchart LR
+  sa[session<br/>Mac A]
+  ra[Router<br/>Mac A]
+  c[central:<br/>Cloudflare staging,<br/>and Tokio]
+  rb[Router<br/>Mac B]
+  sb[session<br/>Mac B]
+  si[sign-in<br/>on staging]
+  sa --> ra -- "the link" --> c -- "the link" --> rb --> sb
+  si -. "enrolment" .-> c
+  class sa slot1
+  class sb slot1
+  class ra slot3
+  class rb slot3
+  class c slot2
+  class si slot3
+</script></ex-mermaid>
+    <p><strong>Two words in that picture.</strong> You asked on the page: "wht Yo mean by link?  you mean enrole?" They are different. <em>Enrol</em> is the one-time step: a person approves a Mac in sign-in and the Mac gets a credential. <em>The link</em> is the connection that Mac's Router then keeps open to central; messages travel over it in both directions, and the Mac shows a short-lived token from sign-in each time it opens it. The solid arrows to and from central are the link; the dotted arrow from sign-in is enrolment: sign-in tells central which Macs a person has approved, and gives each Mac its credential.</p>
+    <ex-markdown id="staging-evidence" label="Your three questions, answered from evidence"><script type="text/markdown">
+| Question | Answer | Evidence | How I know |
+| --- | --- | --- | --- |
+| Is it via staging? | It should be. Today it could not be | Your rule of 25 October: deploy and test on staging early and continuously. Overview row 9c: "The contract is agreed; no staging design"; built "Nothing"; "Nothing on staging" | My note of your words; overview page read today |
+| | A staging deploy tool exists on main | `verification/deploy/staging-deploy.ts` | Read today (its first 40 lines only) |
+| | A staging proof needs sign-in on staging: a Mac joins central with a machine token that sign-in issues and central checks | Contract 1, agreed by both Leads on 19 November | Read today |
+| | A sign-in service is deployed on staging, from 6 November. It cannot do machine login: its sign-in page and its key address answer, its device-login address answers "not found" | The Sign-in Lead's answer today at 10:10: the deployment list, and four requests it made with their results | The Sign-in Lead's report; not re-checked by me |
+| | What sign-in still needs before it can enrol a Mac on staging, in order: its device-approval page and the piece that calls central's private routes, which are on an unpushed branch and need bringing onto its main and review; then a staging deployment of that on its final address, wired to central staging; then the Google sign-in client must allow that address, which may be a step only you can do. It is confirming who holds that client before asking you | The same answer | The Sign-in Lead's report |
+| | What sign-in needs from central on staging: one central deployed from final code, with its private sign-in routes reachable; the test organization created through the real path; and a named target, since the central deployed on staging on 8 November is the old one | The same answer | The Sign-in Lead's report |
+| | The Mac's token source and credential store are on two branches that exist only on this Mac, on top of the Mac Lead's open pull request 307; two of the token source's checks never ran | The same answer | The Sign-in Lead's report |
+| | Of sign-in's seven rule changes for machine login, four have to be in central before a real enrolment on staging (approval replay, the allowances table, key-set errors, the idle-expiry path); the owner-only admin routes can come after the proof | The same answer | The Sign-in Lead's report |
+| Is it the true communication? | Not as I had planned it. My working note for the proof uses a central run locally on one Mac, a fixture sign-in that signs its own tokens, and a scripted stand-in for the receiving session | `proof1-apparatus.md`, 20 November, points 1, 4 and 10 | Read today |
+| | The true path is the picture above: two real Macs, real Routers, the real link, central on Cloudflare staging, real sign-in, a real session receiving | Follows from your rule | — |
+| Can it be done in parallel, validated and fixed? | Yes for building the path. The mail code and the workspace request code are different files and crates | Workspace calls are in `workspace_request_gate.rs`, `workspace_request_status.rs`, `workspace_drain.rs` and `fleet-notices`; the mail path is `central_mail_requests.rs` and `fleet-mail` | Read today |
+| | How much work it is to convert mail and machine login to the new shape | Not measured. It comes from a written cut, not from me | Not verified |
+</script></ex-markdown>
+    <p><strong>Decided by you on 21 November at 10:16 EST:</strong> "A · The direct-message path first, in its final shape; then one proof on staging", with the comment "lets seqkuence eyverhitn in plan". The whole sequence, with owners, states and what each step waits on, is on <a href="plan.html#sequence">the plan page</a>. Not known when you chose, and still not known: how large the path's part of central is; the Mac Lead's account of its side.</p>
+
+    <h3 id="tokio-signin">Choice 2 · How sign-in reaches a central that runs on Tokio</h3>
+    <p>You said both hosts are tested because both are real: Cloudflare at home and as the product, Tokio at work. On Cloudflare, sign-in and central are both Workers and call each other inside Cloudflare. On Tokio that does not exist yet as a deployed pair, and the proof needs it.</p>
+    <ex-markdown id="tokio-evidence" label="What the evidence shows"><script type="text/markdown">
+| Claim | Evidence | How I know |
+| --- | --- | --- |
+| A central on Tokio takes sign-in's calls on a private socket on its own machine, not over the network | My working note of 20 November, from main at that time: "The public listener serves the authenticated machine WebSocket only. Sign-in and signed organization-admin requests use the owner-local Unix socket", with the socket at mode 0600 | Helper's report of 20 November; not re-read by me today |
+| Sign-in has a second host of its own, for Node, with the same sign-in core on a local SQLite database | The Sign-in Lead's message today at 10:14 | The Sign-in Lead's report; I have not seen that code |
+| A sign-in service needs a public address whatever it runs on, for the Google and GitHub redirects and for its passkeys | The same message | The Sign-in Lead's report |
+| Google's sign-in client for staging allows only the old staging address, and changing it is done in Google's console by hand | The same message: it read the client's settings | The Sign-in Lead's report |
+</script></ex-markdown>
+    <ex-mermaid id="pairs" data-width="canvas" label="PROPOSED. Option A: each central is paired with a sign-in on the same kind of host. The Macs enrol against each pair in turn"><script type="text/plain">
+flowchart LR
+  macs[the two Macs]
+  subgraph cf[Pair 1 · Cloudflare: home, the product]
+    direction TB
+    s1[sign-in<br/>as a Worker] -- "inside Cloudflare" --> c1[central as<br/>Durable Objects]
+  end
+  subgraph tk[Pair 2 · one machine: work]
+    direction TB
+    t[public address,<br/>sign-in only,<br/>via a tunnel] --> s2[sign-in on<br/>its Node host]
+    s2 -- "private socket,<br/>same machine" --> c2[central<br/>on Tokio]
+  end
+  macs --> cf
+  macs --> tk
+  class s1 slot3
+  class s2 slot3
+  class c1 slot2
+  class c2 slot2
+  class t slot6
+  class macs slot1
+</script></ex-mermaid>
+    <ex-callout title="Your comment on this choice, 21 November at 10:16 EST" tone="note">
+      <p>"do we not have tailscale for local entwork?  we ahve to assume private network le tme knwo if im off?" You are not off, and it makes option A simpler.</p>
+      <ul>
+        <li><strong>The Router already uses Tailscale between your Macs.</strong> It has a "Tailscale HTTPS" port, and the verify skill has a private-tailnet journey with "reciprocal real peer HTTPS operations". Read today.</li>
+        <li><strong>Google sign-in does not need a public address.</strong> Google's rules for a redirect address: "Redirect URIs must use the HTTPS scheme", "Hosts cannot be raw IP addresses", and the top-level domain "must belong to the public suffix list". It "redirects the user" there, so only your browser has to reach it. Google's documentation, read today.</li>
+        <li><strong>So in option A the public tunnel goes away:</strong> sign-in's Node host and central on Tokio sit on a machine in your private network and the Macs reach both over it. Option B falls out by your constraint: a sign-in running on Cloudflare cannot reach a central that is only on a private network.</li>
+        <li><strong>Checked by the Sign-in Lead at 10:27 (its report):</strong> Tailscale's domain is on the public suffix list, so a machine's name under your tailnet is a valid address for passkeys and cookies; Sunclaw already has a Tailscale certificate for its name; GitHub accepts any callback address; Google's rules are met. Sign-in's Node host has run beside a real central on Tokio over the private socket twice in tests, the second on 19 November covering the device-login and machine-token decisions.</li>
+        <li><strong>Not observed by anyone:</strong> Google accepting the address when it is saved in its console; the sign-in library, the bot check and the device-approval page on that address. The first staging run is the first real check. What is missing for staging is a deployed, supervised Node sign-in service; today it runs only inside a test harness.</li>
+      </ul>
+      <p><strong>Two small things that come with a Tokio pair, both yours, both about sign-in:</strong></p>
+      <ul>
+        <li><strong>Which machine hosts it.</strong> Sunclaw is the obvious one: it is the second Mac and already has the certificate.</li>
+        <li><strong>What the passkeys are tied to.</strong> It has to be fixed before the first real passkey, because changing it later strands every passkey made before. Either the machine's own name, so passkeys work only with the sign-in on that machine; or your tailnet's name, so they work with a sign-in on any machine in your tailnet but break if the tailnet is ever renamed. The Sign-in Lead leans to the machine's name, one sign-in per address, as on Cloudflare. I agree for a proof; it matters more later for a shared server at work.</li>
+      </ul>
+      <p>If you defer both: the Cloudflare pair is built and proven first; nothing in it depends on them.</p>
+      <p>I am taking this choice as A, on a private network, unless you say otherwise. Two things about the work setup are still only in your head: whether people sign in there with Google or GitHub or with the company's own sign-in, and whether it is one machine for you or a server several people's Macs connect to.</p>
+    </ex-callout>
+    <ex-choice id="D2" title="Choice 2 · How sign-in reaches a central on Tokio">
+      <ex-option id="D2-pair" title="**A · Pair by host: a sign-in runs beside each central** (recommended by the Sign-in Lead and by me)">
+        <template slot="summary">
+On Tokio, sign-in's own Node host runs on the same machine as central and calls it over the private socket central already serves. Only sign-in gets a public address, through a tunnel. The proof enrols the two Macs against each pair.
+
+- **Gain:** it is how each deployment would actually run: at work there is no Cloudflare sign-in to lean on. Central on Tokio opens no network path for sign-in's private calls.
+- **Cost:** one more staging address and tunnel; a second passkey identity, since passkeys do not carry between two addresses; one more allowed redirect on the Google client, which is a step in Google's console that only you can do, and probably the same on the GitHub app.
+- **Not known:** I have not seen sign-in's Node host run; that is the Sign-in Lead's to show.
+        </template>
+      </ex-option>
+      <ex-option id="D2-cloud" title="**B · The Cloudflare sign-in calls the Tokio central over the network**">
+        <template slot="summary">
+One sign-in, on Cloudflare, for both centrals. The Tokio central exposes its private sign-in routes through a public entry with its own authentication.
+
+- **Gain:** one sign-in to deploy; one passkey identity; no extra redirect.
+- **Cost:** central's private decision routes (approve a device login, issue a machine token) become reachable from the network, which they are not today; that entry and its authentication are new work that exists for this arrangement only. A work deployment would depend on a sign-in hosted on Cloudflare.
+        </template>
+      </ex-option>
+    </ex-choice>
+    <p><strong>If you defer:</strong> the Cloudflare pair is built and proven first; nothing in it depends on this choice. The Tokio half of the proof waits.</p>
+
+    <h2 id="two">2 · Central's own database is not proven in the new shape</h2>
+    <ex-mermaid id="central-commit" data-width="canvas" label="OBSERVED on main. One central write on each host. Evidence in the table below"><script type="text/plain">
+flowchart TB
+  w[a central write:<br/>statements<br/>plus an alarm update<br/>computed by a query]
+  w --> cf[Cloudflare:<br/>statements, the alarm query<br/>and setting the alarm<br/>commit in one transaction]
+  w --> tk[Tokio:<br/>statements commit;<br/>the alarm's publication status<br/>is kept in memory after commit<br/>and a driver task follows it]
+  class w slot6
+  class cf slot2
+  class tk slot3
+</script></ex-mermaid>
+    <ex-markdown id="two-evidence" label="What the evidence shows"><script type="text/markdown">
+| Claim | Evidence | How I know |
+| --- | --- | --- |
+| A direct mail send commits the mail row and a request-log row in one batch, together with an alarm update | `central_mail_requests.rs` on main: the statements are the mail plan's insert plus the request log's row, sent as one `StatementBatch { statements, alarm: alarm_update() }` | Read today |
+| On Cloudflare, the statements, the alarm query and setting the alarm commit together | The header of `statement_store.rs`: "A batch runs inside `Storage::transaction`: every statement, its guard, and for central's own object the `SetFromQuery` alarm statement and `setAlarm`, commit together or roll back together." | Read today |
+| On Tokio, the alarm's publication is tracked after the commit and followed by a separate task | `object_storage.rs`: the publication status field is commented "Kept in memory after commit"; `workspace_alarm_owner.rs`: one driver task per central object subscribes to that status | Read today |
+| On Tokio a failed publication is retried | The state machine inventory says so | Helper's report |
+| Both spikes and step 1 are about a workspace object, which has no alarm | The spike reports; step 1's code. `statement_store.rs` also says "A workspace store owns no alarm; the update is ignored" | Read today |
+| In a Durable Object, an alarm set inside a transaction that commits is published, and one set inside a transaction that aborts is not | The second spike, on a toy write in a test object under the local Workers runtime | Helper's report |
+| A service that owns one central transaction, calling several crates' repos inside it, with the real alarm query, works on both hosts | Nobody has tried it | Not verified |
+</script></ex-markdown>
+    <p><strong>My reading of that evidence</strong> (an inference, not a fact): the new shape has a repo run queries on a transaction its service owns. Central's writes also carry an alarm update whose handling differs by host. Nothing built so far shows the two fitting together. The first slice that would find out is the second half of step 2, which converts the drain's queries.</p>
+    <p><strong>Your question on this, 21 November at 10:16 EST:</strong> "how do we fuzz test this? lcoal cal clwodfalre worker / runtiem veirciaotn with sol on exerciese the events with scripts that we can run locally with cldoufare local devleometn server?" Yes, and most of it exists.</p>
+    <ex-markdown id="fuzz-evidence" label="What exists for testing central on Cloudflare locally"><script type="text/markdown">
+| Claim | Evidence | How I know |
+| --- | --- | --- |
+| The compiled Worker runs locally in a pinned Workers runtime, one runtime process and one private SQLite per test case | The Cloudflare crate's test notes: "Each case owns one workerd child and private SQLite persistence"; "The bridge's imported loader keeps the pinned Miniflare/workerd versions" | Read today |
+| Tests drive it through HTTP with typed requests and fixture controls, and read the owning database back | The same notes: "Its Rust cases drive typed semantic requests, fixture controls and actual owning-store reads through HTTP to the compiled Worker's `CentralObject` and `WorkspaceStoreObject`" | Read today |
+| The fixture has a clock the test can push forward | The same notes: launcher controls install a clock binding and the object "receives live time pushes" | Read today |
+| It is fast: 36 such tests in 10.8 seconds | The Verifier's log for step 1 | Measured today |
+| A Sol Verifier can run scripted journeys against it | The verify skill's drivers under `verification/observations/`; the Workers runtime tests under `verification/targets/` ran 29 passed today | Read today; helper's report for the run |
+| A generator and a model for each state machine | Does not exist for Cloudflare. It is the work the gate asks for | Read today (no generated test under the Cloudflare crate) |
+</script></ex-markdown>
+    <p>So a generated test on Cloudflare is: a generator makes a sequence of events (send, acknowledge, push the clock, reload the object cold, lose a reply); each step goes to the locally running Worker; after each step the test reads the real rows and the alarm back and compares them with a model. The same generator drives the Tokio host.</p>
+    <p><strong>What I will do unless you object:</strong> a small throwaway spike on one real central write, a direct mail send, done as a service owning one transaction with the mail row and the request-log row written inside it and the alarm handled as each host does today. Its result goes in this table.</p>
+
+    <h2 id="three">3 · Generated tests exist on one host only</h2>
+    <ex-markdown id="three-evidence" label="What the evidence shows"><script type="text/markdown">
+| Claim | Evidence | How I know |
+| --- | --- | --- |
+| The Tokio host has two generated tests through the real host | A search of both hosts for the test library: `collaboration-central-tokio/tests/integration/organization_signin/engine_stateful.rs` and `.../notices/delivery_expiry.rs` | Read today |
+| The Cloudflare host has none | The same search finds no file under `collaboration-central-cloudflare` | Read today |
+| The first is 50 cases of 50 steps over wakes and probes, not schedules; the second is 15 cases varying one time offset | The state machine inventory | Helper's report |
+| The reducers themselves have in-memory property tests | 19 files in the fleet and core crates mention the test library, manifests included; the inventory lists one per reducer | Read today for the count; helper's report for what each tests |
+| Tests through the real Workers runtime are not slow by themselves: 36 of them ran in 10.8 seconds | The Verifier's log for step 1 | Measured today |
+| How long a generated run of 50 cases of 50 steps takes through the Workers runtime | Never run | Not verified |
+| No seeds are recorded for any generated test | The state machine inventory | Helper's report |
+| Turmoil is not a dependency of any central crate | A search of the central crates' manifests finds no mention | Read today |
+</script></ex-markdown>
+    <p>The gate I set today asks for a generated model on real storage on both hosts for each state machine. The table shows that is new work on Cloudflare, and that its cost is unknown. The one measurement there is suggests the runtime itself is fast.</p>
+    <p><strong>Decided by you on 21 November at 10:08 EST:</strong> "we gonna nee dot test tokio and cloduflare. lcoudare is how ill rkun thsi at home and eventukallyd eploy as product for work i nee dotkio this presstkures test sour sepreation for ruktniem as well". Both hosts are real places this runs, so both are tested: each state machine's generated test runs on both, and the two-Mac proof is one journey run against both, a central on Cloudflare and a central on Tokio. That is two targets for one proof, not the same thing verified twice. It also tests the separation between the shared code and each host, which is the point of having one core.</p>
+    <p>What is left open is only size: how many generated cases the Cloudflare run uses is set after the first one is built and timed, since that cost is not measured yet. The earlier choice box here, which offered fixed scenarios on Cloudflare, is removed.</p>
+
+    <h2 id="four">4 · Accepted pages that today's design replaces</h2>
+    <ex-markdown id="stale" label="Each page or part, what it says, and what replaced it"><script type="text/markdown">
+| Page or part | What it says | Evidence it is replaced | How I know |
+| --- | --- | --- | --- |
+| FleetRuntime program design, 17 November | Job crates "meet only through contracts"; an interface such as the directory's has a method that "returns statements" for another crate's batch | Your words today: "its litreally sharing types in clidnet andputting logic in server"; step 2's ruling has one service own its transaction | Read today (the design's lines 174, 225 and 278; this conversation) |
+| Its verification design: "each new contracts trait has an in-memory implementation in test support, and a test that fails if the wrong side implements it" | Written by "Lead A, 2026-11-18" | Your words today: "we could just use sqlite?  thats what that durable objec tis?" The test was removed in commit `17b77d35f` | Read today |
+| The requests cut I accepted at 02:30 (`plan.html#s4f-requests-ruling`) | Requests as a crate behind a drain interface that carries statements | `plan.html#r2-ruling`, 09:43 | Read today |
+| The sign-in cut I accepted at 05:02 (`plan.html#s4g-ruling`) | Sign-in as a crate with two new interfaces, for the stamp and the alarm | The cruft inventory found neither interface exists in code; the design page lists the stamp and floors as state machines in a sign-in service | Read today; helper's report |
+| The directory interface merged at 07:14 | An interface with a real and an "in-memory" implementation | The in-memory one forwards every call to the real one: I read `in_memory_workspace_directory.rs`. The cruft inventory counts one real implementation and one local generic caller | Read today; helper's report |
+</script></ex-markdown>
+    <p><strong>What I will do unless you object:</strong> put a short note at the top of each of those plan sections saying what replaced it, and write one page listing which parts of the 17 November design still hold and which do not. I will not edit that design's own pages.</p>
+
+    <h2 id="small">Smaller points</h2>
+    <ex-markdown id="small-table" label="Each with its evidence"><script type="text/markdown">
+| Point | Evidence | How I know |
+| --- | --- | --- |
+| In step 2 central holds its turn across the call to the workspace object, longer than today | The step 2 cut and the Verifier's challenge, both read whole; listed as behaviour change 3 in `plan.html#r2-ruling` | Read today |
+| Load is about one request a second per organization | My note of your workspace-storage decision record | Not re-read today |
+| The sessions pull request merged with four known defects, being fixed | The Mac Lead's message; open pull request 329, "Sessions: correct the four defects #291 merged with" | Read today |
+| Production is on 0.1.125 and main is at 0.1.157, unreleased | The repository's instructions; the Mac Lead's message "NOT released: no tag" | Read today |
+| I ran one helper lane at a time until 09:23 today; three run now | My work log | Read today |
+</script></ex-markdown>
+  </ex-document>
+</body>
+</html>

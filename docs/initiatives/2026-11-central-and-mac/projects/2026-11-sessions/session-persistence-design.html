@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session persistence, step 1</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Sessions project</a> · <a href="session-history-explained.html">How history works today</a> · <a href="../../work-logs/worklog-2026-11-26.html">Work log, 26 November</a></p>
+<h1>Session persistence, designed from first principles · step 1</h1>
+<p><strong>Read <a href="session-persistence-requirements.html">the requirements page</a> first;</strong> it is newer and carries your earlier decisions, which this page was first written without.</p>
+<p>Written by the Lead for you on 26 November 2026. We design this together. This page is step 1 only: what the things are, who owns each, what the event log makes possible, and why others chose as they did. It asks you one question. Revised at 06:50 Eastern after your comment that the first version&apos;s pros and cons were not clear.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>What we are designing:</strong> everything about a session that has to outlive a restart. Its record, its start, the work asked of it, and its history.</li>
+<li><strong>Your words so far:</strong> "I do want history", "yes journal is good but I want to design the system", "all the session persistent stuff", "think about it from first principles and learn from their lessons".</li>
+<li><strong>What I propose as the base:</strong> one writer per session, and nothing is told to anyone before it is saved.</li>
+<li><strong>What I need from you today:</strong> <a href="#q1">one answer</a>: must sessions you run in their own terminals be readable in the terminal client and the gateway?</li>
+</ul>
+</ex-callout>
+
+<h2 id="things">The five things, and who owns each</h2>
+<p>Before any table or API, these are the things. Each has exactly one owner, the only part that may write it. Everyone else reads or asks.</p>
+<ex-board id="owners" cols="2" data-width="canvas">
+  <ex-region id="agent" title="The agent · Claude, Codex, Cursor, Antigravity" tone="note" icon="terminal">
+    <ex-card id="thing-conversation" title="The agent's conversation" tone="done" tag="Saved by the agent">
+      <p>The agent's own saved conversation. The agent is the harness; this is its truth. The Router holds only its id.</p>
+    </ex-card>
+  </ex-region>
+  <ex-region id="router" title="The Router on the Mac · one controller per session" tone="note" icon="cpu">
+    <ex-card id="thing-session" title="The session" tone="done" tag="Saved today: one row">
+      <p>The thing with an address that agents and people send to. Where it runs, its folder, its settings, who made it.</p>
+    </ex-card>
+    <ex-card id="thing-operation" title="An operation" tone="done" tag="Saved today">
+      <p>One thing asked of a session (create, load, prompt, steer) and how it ended.</p>
+    </ex-card>
+    <ex-card id="thing-journal" title="A journal entry" tone="planned" tag="Not saved today · new">
+      <p>One thing that happened in a session, in order. This is the history.</p>
+    </ex-card>
+  </ex-region>
+  <ex-region id="central" title="Central" tone="note" icon="globe">
+    <ex-card id="thing-registration" title="The session's registration" tone="planned" tag="Designed, not built">
+      <p>That the session exists, its address, and a secret for it. Never its content.</p>
+    </ex-card>
+  </ex-region>
+  <ex-region id="reader" title="A reader · the terminal client, an agent through a tool" tone="note" icon="code">
+    <ex-card id="thing-position" title="A reader's position" tone="note" tag="Held by the reader">
+      <p>How far this reader has read. The Router does not store it.</p>
+    </ex-card>
+  </ex-region>
+  <ex-arrow from="agent" to="router" label="live events"></ex-arrow>
+  <ex-arrow from="router" to="central" label="started, ended"></ex-arrow>
+  <ex-arrow from="router" to="reader" label="pages, then a live tail"></ex-arrow>
+</ex-board>
+
+<ex-markdown id="things-table" label="The same five things, with what makes two of them the same one"><script type="text/markdown">
+| Thing | Two of them are the same one when… | Its states | Only writer |
+| --- | --- | --- | --- |
+| **Session** | they have the same address (this machine and the agent&apos;s session id), which is one id in Central. It stays the same across a Router restart and an agent restart; a new agent conversation is a new session (your rule of 19 November) | starting, idle, running, waiting on someone, unloaded, closed | its controller |
+| **Agent's conversation** | they have the same id in the agent | the agent's business | the agent |
+| **Operation** | they have the same operation id. Asking again with the same id is the same operation | admitted, sent, ended with a result | the controller |
+| **Journal entry** | same session and same number | written; later, pruned | the controller |
+| **Reader's position** | each reader has its own | — | the reader |
+</script></ex-markdown>
+
+<h2 id="start">The "session start" record in your screenshot, in plain words</h2>
+<p>Starting a session is several steps, and the Router can crash between any two of them. "Who owns a session's start" means: which one part carries these steps through and remembers how far it got.</p>
+<ex-mermaid id="start-pic" label="Starting a session: the steps, and where a crash can leave it half done"><script type="text/plain">
+sequenceDiagram
+  participant C as Caller
+  participant R as Router
+  participant A as Agent
+  participant X as Central
+  C->>R: create a session
+  R->>A: new session
+  A-->>R: the agent's id
+  Note over R: crash here: the agent has a conversation the Router has no row for
+  R->>R: save the session's row
+  R->>X: register this session
+  X-->>R: central's id and a secret
+  Note over R: crash here: Central knows a session the Mac has not finished saving
+  R->>R: save them on the same row
+  R-->>C: created
+</script></ex-mermaid>
+<ex-markdown id="start-story" label="What happened to that question, in order"><script type="text/markdown">
+| When | What happened |
+| --- | --- |
+| 24 Nov | A builder made a separate "start machine" with its own saved record, beside the session's controller. You said "we have serious breaks in our mental models" and opened the question (D53): the controller, or a separate start machine? |
+| 25 Nov | The separate start machine was deleted on your word (pull request 439). You ruled that Central's id and secret are two columns on the session's existing row, not a new table (D56) |
+| This morning | I asked you to close D53 as paperwork. That box had no picture and no context; it could not be understood |
+| Now | You said the session start is part of "all the session persistent stuff". So it is **folded into this design**, and the box in your screenshot is withdrawn. "Starting" becomes a state of the session, owned by the controller like every other state |
+</script></ex-markdown>
+<p>The steps with Central are designed and not built: the call exists on main and nothing uses it yet.</p>
+
+<h2 id="saved-today">The two tables we have: where they came from, and my verdict</h2>
+<p>You said both were put together by another agent with no design, and that you wanted to be part of designing the store. The record agrees with you. One SQLite file, <code>provider-operations.sqlite</code>, two tables. I read the five migrations and the types on main at <code>e4708e909</code>; I did not open the live file.</p>
+<ex-markdown id="saved-today-table" label="Each table: origin, what is right, what is wrong, verdict"><script type="text/markdown">
+| | `provider_operations` | `provider_session_records` |
+| --- | --- | --- |
+| **One row is** | one thing asked: create, load, resume, close, prompt, cancel | one Claude or Cursor session the Router knows |
+| **Added** | 23 Sep, inside pull request 72 ("Add external ACP conversations and collaboration MCP tools") | 25 Sep, inside pull request 79; three more columns on 21 Nov in pull request 291 |
+| **Design behind it** | None | None |
+| **What is right in it** | The caller supplies the operation id, so asking twice is one operation. It records honestly "may have been sent, effect unknown" | It is written in the same transaction as the operation that created it (helper's reading of 24 Nov) |
+| **What is wrong** | Its life is spread over three text fields (stage, effect, reconciliation: 27 combinations, only some valid) instead of one state. The binding is a JSON blob. Six kinds with different lives share one shape. Nothing links an operation to what it produced | No id of its own and no place for Central's id: its key is the address alone (the migration's comment says it predates your UUIDv7 key rule). No state at all. Three JSON blobs. Claude and Cursor only, so "a session" is not one thing across agents |
+| **Verdict** | Keep the idea. Redesign the table | Replace |
+</script></ex-markdown>
+<ex-callout title="Two things I owe you on this" tone="risk">
+<ul>
+<li><strong>On 25 November I asked you to put Central's id and secret on a row of the second table (D56) without showing you what that table was.</strong> What you ruled still stands: no separate start table, and they live on the session's own row. Which table that row is in is now part of this design.</li>
+<li><strong>I find no record of a decision to remove that table.</strong> The cutover design's rule R24 lists "provider sessions" as one of four database files that remain. If you decided it somewhere else, tell me where and I will read it. Either way the new system starts empty by your rule of 22 November, so nothing has to be carried over from these tables.</li>
+</ul>
+</ex-callout>
+<p>You also named the real worry: databases and tables multiplying. So "which file do the session's tables live in, and how many tables" is a step of this design that you decide, not a detail for a builder.</p>
+
+<h2 id="base">The base I propose</h2>
+<ex-flow id="base-flow" cols="3" data-width="canvas">
+  <ex-card id="base-one" title="1 · One writer" tone="planned">
+    <p>For one session, its controller is the only part that writes its row, its operations and its journal.</p>
+  </ex-card>
+  <ex-card id="base-two" title="2 · Save, then tell" tone="planned">
+    <p>An event is saved before any reader or caller hears of it. An answer is sent only after what it says is on disk.</p>
+  </ex-card>
+  <ex-card id="base-three" title="3 · Readers only read" tone="planned">
+    <p>A reader asks for a page from a position, then follows the live tail. It never writes and it keeps its own place.</p>
+  </ex-card>
+  <ex-arrow from="base-one" to="base-two" label="then"></ex-arrow>
+  <ex-arrow from="base-two" to="base-three" label="then"></ex-arrow>
+</ex-flow>
+<p>Rule 2 is what T3 Code and Orca both do, and it is the same rule as the "when the Router says done, is it done?" question (D60). With a journal it has one natural home.</p>
+<p><strong>Which sessions get a journal:</strong> every session the Router runs, on all four agent kinds, because after the harness contract one controller sees every event. A session you run yourself in its own terminal (your Claude Code window, for example) only receives messages through the Router; the Router does not see its turns, so it has no journal and its history stays with the agent. Whether a Codex terminal that connects through the Router should be journaled is not checked yet.</p>
+
+<h2 id="possible">What an event log makes possible</h2>
+<p>You said: "we know we need event log". This is the picture of it, and then what it lets you build.</p>
+<ex-mermaid id="log-pic" label="One event log per session"><script type="text/plain">
+flowchart TB
+  ag["Agent<br/>Claude, Codex, Cursor, Antigravity"]
+  ctl["The session&apos;s controller<br/>the only writer"]
+  log["Event log on the Mac<br/>every event, numbered, saved first"]
+  pic["Picture in memory<br/>built from the log"]
+  tui["Terminal client"]
+  gw["Gateway"]
+  agents["Agents, through tools"]
+  cen["Central<br/>knows the session exists,<br/>never its content"]
+  ag -- "live events" --> ctl
+  ctl -- "1 · save" --> log
+  log -- "2 · apply" --> pic
+  pic -- "3 · pages and a live tail" --> tui
+  pic --> gw
+  pic --> agents
+  ctl -- "started, ended" --> cen
+  class ag,ctl slot6
+  class log slot3
+  class pic,tui,gw,agents slot2
+  class cen slot1
+</script></ex-mermaid>
+<ex-markdown id="possible-table" label="What you can build, today and with the log"><script type="text/markdown">
+| What you want to build | Today | With the event log | Also needs reading the agent's own files |
+| --- | --- | --- | --- |
+| **Terminal client:** open a session an agent ran overnight and read it from the top | Only by making the agent replay everything | Yes, at once, with the agent stopped | |
+| **Terminal client:** scroll back through a long session a page at a time | No | Yes | |
+| **Terminal client:** keep my place after the Router restarts | No, positions die with the Host | Yes | |
+| **Terminal client and gateway:** two readers see the same session the same way | Only while it stays loaded | Yes, same entries, same ids | |
+| **Gateway:** a remote reader catches up on "what happened since I last looked" | No | Yes, from its position | |
+| **Gateway and approvals:** point at one exact step ("this approval is about that tool call") | No, past ids change at every load | Yes | |
+| **Agents:** a Lead reads a helper's work without loading the helper | No | Yes | |
+| **Search** across sessions | No | Possible later; the text is in one place | |
+| **"Done" means done** (D60) | No | Yes: saved, then answered | |
+| **After a crash,** know what was sent and what came back | Partly (operations only) | Yes | |
+| **Read a session you ran in its own terminal** (a Claude Code window, a Codex terminal) | Codex only, a short preview | **No** | **Yes** |
+| **See work done on a Router session from outside the Router** | Only by a full replay | **No**, a marked gap | **Yes** |
+</script></ex-markdown>
+<p><strong>What it costs:</strong> conversation text is stored on the Mac in the Router's database, so it needs a keeping rule and it is one more thing to protect; the tables have to be designed and kept; disk grows with use.</p>
+
+<h2 id="why-others">Why T3 Code and Orca each chose as they did</h2>
+<p>They differ because their users differ. That is the lesson to take, more than either design.</p>
+<ex-compare id="others-compare" label="T3 Code, Orca and us" data-width="canvas">
+  <section id="cmp-t3" label="T3 Code" icon="code">
+    <section data-compare-row="user"><p><strong>Who uses it, how</strong></p><p>People work inside the app. Agents there can also start delegates and subagents (your correction of my first wording; being read from source now).</p></section>
+    <section data-compare-row="thread"><p><strong>What a conversation is</strong></p><p>Its own thing, an "app thread". One thread can use several agent conversations over time.</p></section>
+    <section data-compare-row="why"><p><strong>Why its own log</strong></p><p>Because no single agent conversation equals the thread. The thread has to be saved by the app or it does not exist.</p></section>
+    <section data-compare-row="gets"><p><strong>What it gets</strong></p><p>It can change agent or model mid-thread, and recover with a fresh agent conversation when the old one is lost. History never depends on an agent.</p></section>
+    <section data-compare-row="pays"><p><strong>What it pays</strong></p><p>It cannot show anything done outside the app. It owns an event store with read tables and their migrations.</p></section>
+    <section data-compare-row="outside"><p><strong>The agent's own history</strong></p><p>Ignored. It filters the agent's replay out.</p></section>
+  </section>
+  <section id="cmp-orca" label="Orca" icon="terminal">
+    <section data-compare-row="user"><p><strong>Who uses it, how</strong></p><p>People live in terminals and run the agents' own command-line tools, in and out of Orca.</p></section>
+    <section data-compare-row="thread"><p><strong>What a conversation is</strong></p><p>The agent's own session, wherever it was run. Orca's chat is a view over it.</p></section>
+    <section data-compare-row="why"><p><strong>Why its own log</strong></p><p>For the chat view only: to page, to survive a restart, to read with the agent stopped.</p></section>
+    <section data-compare-row="gets"><p><strong>What it gets</strong></p><p>Every past session of every tool is findable and resumable with no setup, and its chat agrees with what the tool did outside.</p></section>
+    <section data-compare-row="pays"><p><strong>What it pays</strong></p><p>A reader for each tool's private files, which breaks when the tool changes, and a matching step with many checks.</p></section>
+    <section data-compare-row="outside"><p><strong>The agent's own history</strong></p><p>Read. It scans each tool's saved sessions and imports what its log is missing.</p></section>
+  </section>
+  <section id="cmp-us" label="Us" icon="cpu">
+    <section data-compare-row="user"><p><strong>Who uses it, how</strong></p><p>Agents start sessions through the Router. You also run agents in their own terminals. Several readers: terminal client, gateway, agents.</p></section>
+    <section data-compare-row="thread"><p><strong>What a conversation is</strong></p><p>Decided by you on 19 November: one agent conversation, made once through Central; a new conversation is a new session.</p></section>
+    <section data-compare-row="why"><p><strong>Why its own log</strong></p><p>The Router is the agent's only client, so a reader that was not watching can get the past from nowhere else.</p></section>
+    <section data-compare-row="gets"><p><strong>What it gets</strong></p><p>Everything in the table above.</p></section>
+    <section data-compare-row="pays"><p><strong>What it pays</strong></p><p>Text at rest on the Mac, tables to keep, and (only if wanted) a reader per agent's files.</p></section>
+    <section data-compare-row="outside"><p><strong>The agent's own history</strong></p><p>This is the question below.</p></section>
+  </section>
+</ex-compare>
+<ex-callout title="Being read now: sessions that an agent starts" tone="question">
+<p>You pointed out that in both T3 Code and newer Orca an agent can start delegates and subagents. That is our main case: agents start most of our sessions. A helper is reading how each of them models and saves a child session (its own conversation or a part of the parent&apos;s, what links them, who writes its history, what happens to it when the parent ends). It feeds the next step, "what a session is". It does not change today&apos;s question.</p>
+</ex-callout>
+<p>The T3 Code and Orca columns are helpers' readings of their source and documents; I opened the decisive places in each (T3 Code's thread model and its replay filter; Orca's transcript scanning and its import condition). Neither was run.</p>
+
+<h2 id="q1">The one question for today</h2>
+<p>The log itself is settled. The last two rows of the table are the only real fork, and it depends on where you are going, which only you know.</p>
+<ex-mermaid id="p1-pic" label="The fork: where do entries come from?"><script type="text/plain">
+flowchart TB
+  live["Sessions the Router runs<br/>the controller sees every event"]
+  own["Sessions you run in their own terminal<br/>the Router sees nothing"]
+  log["Event log<br/>each entry says where it came from"]
+  imp["A reader of the agent&apos;s own files<br/>one per agent kind, read-only"]
+  live -- "seen live" --> log
+  own -. "only through" .-> imp
+  imp -. "imported, marked" .-> log
+  class live,log slot6
+  class own slot1
+  class imp slot5
+</script></ex-mermaid>
+<p>Green is the log we are building either way. Blue is outside it today. Red is the extra piece the question is about.</p>
+<ex-choice id="P1" title="Must sessions you run in their own terminals be readable in the terminal client and through the gateway?">
+<ex-option id="P1-later" title="**A · Not at first, but keep it possible** (recommended by the Lead)">
+<template slot="summary">
+- **What it is:** build the log for sessions the Router runs. Every entry carries where it came from, so a reader of an agent's own files can be added later for one agent kind at a time, without changing the log.
+- **Enables:** every row of the table except the last two, now. The last two later, when you ask for them.
+- **Does not enable yet:** reading your own Claude Code or Codex terminal sessions in the client.
+- **Cost:** one extra field on each entry.
+- **Who pays:** you, until an importer exists: your own terminal sessions stay readable only in their own terminal.
+</template>
+</ex-option>
+<ex-option id="P1-now" title="**B · Yes, from the start**">
+<template slot="summary">
+- **What it is:** the log plus a read-only reader of each agent's own saved sessions, as Orca does.
+- **Enables:** every row of the table. One place to read every session on the Mac, whoever ran it.
+- **Cost:** a reader for each agent's private files (Claude, Codex, Cursor), each of which breaks when that agent changes its files, and a matching step so nothing is shown twice.
+- **Who pays:** us, per agent kind, for as long as the agents change. It delays the log itself.
+</template>
+</ex-option>
+<ex-option id="P1-never" title="**C · No. Everything real will run through the Router**">
+<template slot="summary">
+- **What it is:** the terminal client becomes how you run agents, so nothing happens outside the Router and the log is complete by itself, as in T3 Code.
+- **Enables:** the simplest system. No readers of other tools' files, ever.
+- **Does not enable:** anything about a session run in an agent's own terminal.
+- **Cost:** you give up working directly in Claude Code's or Codex's own terminal for anything you want recorded.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>If this waits:</strong> nothing being built today is blocked. I would design the log as in A meanwhile, because A keeps both B and C open.</p>
+
+<h2 id="next">What comes after your answer</h2>
+<ex-markdown id="next-steps" label="The rest of the design, one short step at a time"><script type="text/markdown">
+1. **What a session is, on the Mac**: its states with "starting" among them, as one saved state machine, built on what you already decided (its identity, its address, Central first, delegates in Central).
+2. **The session's tables, designed with you**: session, operation, event log. How many tables, in which database file. You raised the multiplying of tables; this is where it is settled.
+3. **An event's shape**: turns, items, and the ids for each agent kind.
+4. **Reading**: a position, a page, the live tail, and "start again".
+5. **Keeping and pruning**: how long, how big, and what a reader sees past the edge.
+6. **Each agent kind**: Claude, Codex, Cursor, Antigravity, one row each.
+
+Each step is a short section with a picture and at most one question. Together they become the Requirements, Specification, Program Design and Verification Design of a project of its own, and a scoped Lead can take the build once the controller has moved out of the Host.
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

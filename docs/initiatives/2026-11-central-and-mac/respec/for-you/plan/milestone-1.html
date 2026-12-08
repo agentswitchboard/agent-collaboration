@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Milestone 1 · The typed relay and its TypeScript are gone</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a></p>
+<h1>Milestone 1 · The typed relay and its TypeScript are gone</h1>
+<ex-callout title="What you can do at the end" tone="tldr">
+<p>Do everything a person does (workspaces, approvals, revoking a Mac) over one websocket, from the command line and from sign-in's pages; the per-operation types, schemas, vectors and generated TypeScript no longer exist.</p>
+</ex-callout>
+<h2 id="order">Its deliveries, in order</h2>
+<p>An arrow means the next delivery cannot start before the one it comes from. Boxes with no arrow between them can be built at the same time.</p>
+<ex-mermaid id="pic" label="Milestone 1: deliveries and the order the code forces"><script type="text/plain">
+flowchart TB
+  d_central_person["1.1 · Central accepts<br/>a person on a<br/>websocket"]
+  d_engine_relay["1.2 · The four engine<br/>calls: relay<br/>deleted"]
+  d_signin_route["1.3 · Sign-in passes a<br/>person's<br/>websocket<br/>through"]
+  d_cli_client["1.4 · A command-line<br/>client for a<br/>person"]
+  d_browser_client["1.5 · A browser client<br/>on sign-in's<br/>pages"]
+  d_calls_workspace["1.6 · Workspace calls<br/>on the<br/>websocket, relay<br/>deleted"]
+  d_calls_revoke["1.7 · Revoke a Mac on<br/>the websocket,<br/>relay deleted"]
+  d_calls_approvals["1.8 · Approval calls<br/>on the<br/>websocket, relay<br/>deleted"]
+  d_contract_file["1.9 · The generated<br/>contract between<br/>central and<br/>sign-in"]
+  d_central_person --> d_cli_client
+  d_signin_route --> d_cli_client
+  d_signin_route --> d_browser_client
+  d_cli_client --> d_calls_workspace
+  d_browser_client --> d_calls_workspace
+  d_calls_workspace --> d_calls_revoke
+  d_calls_revoke --> d_calls_approvals
+  d_calls_approvals --> d_contract_file
+  class d_central_person,d_engine_relay slot1
+  class d_signin_route,d_cli_client,d_calls_workspace slot2
+  class d_browser_client,d_calls_revoke,d_calls_approvals,d_contract_file slot3
+</script></ex-mermaid>
+<ex-mermaid id="key" label="Colours"><script type="text/plain">
+flowchart LR
+  k1["On main today"]
+  k2["Partly built"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+<h2 id="deliveries">The deliveries</h2>
+<ex-markdown id="deliveries-table" label="Tracking: one line per delivery. Design written, built, on main, and how many decisions are yours"><script type="text/markdown">
+| | Delivery | Design page written | Built | On main | Yours to decide | |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1.1 | Central accepts a person on a websocket | yes | yes | yes | none | [open 1.1](delivery-1-1.html) |
+| 1.2 | The four engine calls: relay deleted | **no** | yes | yes | none | [open 1.2](delivery-1-2.html) |
+| 1.3 | Sign-in passes a person's websocket through | yes | partly | no | 2 | [open 1.3](delivery-1-3.html) |
+| 1.4 | A command-line client for a person | **no** | partly | no | 1 | [open 1.4](delivery-1-4.html) |
+| 1.5 | A browser client on sign-in's pages | **no** | no | no | 1 | [open 1.5](delivery-1-5.html) |
+| 1.6 | Workspace calls on the websocket, relay deleted | **no** | partly | no | none | [open 1.6](delivery-1-6.html) |
+| 1.7 | Revoke a Mac on the websocket, relay deleted | **no** | no | no | 1 | [open 1.7](delivery-1-7.html) |
+| 1.8 | Approval calls on the websocket, relay deleted | **no** | no | no | none | [open 1.8](delivery-1-8.html) |
+| 1.9 | The generated contract between central and sign-in | **no** | no | no | 1 | [open 1.9](delivery-1-9.html) |
+</script></ex-markdown>
+<h2 id="accept">What you do to accept this milestone</h2>
+<p>Run one command that creates and lists a workspace; do the same on the page; open the list of deleted files.</p>
+<p>The exact steps, with what you should see at each, are written on this page before the milestone is offered to you. They are not written yet.</p>
+</ex-document>
+</body>
+</html>

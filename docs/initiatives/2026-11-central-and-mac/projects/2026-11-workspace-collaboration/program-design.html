@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Program Design · Multi-Person Workspaces (DEL-04 · M2b)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Multi-workspace collaboration</a> &rsaquo; <strong>Program design (DEL-04 · M2b)</strong></p>
+    <h1>Program Design — Human Workspace Membership (DEL-04 · M2b)</h1>
+    <p class="lead">Structural <strong>How</strong> for <code>DEL-04</code> on <code>origin/main @ 6766fecb1</code>: migration <code>0028</code> with incarnation fencing, fail-closed mixed-version Sign-in activation order, closed <code>WorkspaceMembershipRpc</code> payloads/cursors, complete operation-level enforcement across every real Person seam, and dual-host Tokio + Cloudflare Workerd invariants.</p>
+
+    <ex-callout tone="note" title="Four-document set">
+      <p><a href="requirements.html">Requirements (<code>N3</code>)</a> &middot; <a href="specification.html">Specification (<code>R4</code>&ndash;<code>R9</code>)</a> &middot; <strong>Program design</strong> (this page) &middot; <a href="verification.html#del-04">Verification design (<code>V3</code>&ndash;<code>V6</code>)</a> &middot; <a href="overview.html">Project overview</a>.</p>
+    </ex-callout>
+
+    <h2 id="architecture">1. Trust, Authority &amp; Mixed-Version Rollout Architecture</h2>
+    <ex-mermaid id="del04-architecture" data-width="canvas" label="Two-layer enforcement and safe two-phase rollout between Sign-in and Central"><script type="text/plain">
+flowchart LR
+  subgraph SignIn["Sign-in Issuer (Phase 2 Activation Only)"]
+    Grant["Three-role org grants:<br/>owner: all + JoinAnyWorkspace<br/>manager: ViewOrg, CreateWorkspace, DecideApproval, Allow/WithdrawMachine<br/>member: ViewOrg, DecideApproval<br/>+ bumped permission_policy_digest"]
+  end
+
+  subgraph Link["Person WebSocket Attachment (fleet-signin)"]
+    Attach["PersonSocketAttachment<br/>permissions, revisions, expiry,<br/>optional second_factor_verified_at"]
+    Floors["Live floors read separately:<br/>signin_authorization_floors (policy_digest)<br/>signin_person_authorization_floors"]
+  end
+
+  subgraph Central["Central Applying Transaction (Phase 1 Deploy First)"]
+    Guard["1. Caller standing &amp; org permission<br/>2. Active workspace_members row + membership_generation<br/>(decoded in Rust, no SQL state filter)<br/>3. 900s 2FA (admin writes only)<br/>4. Replay / target / state transition"]
+    Tables[("mig 0028<br/>workspace_members (membership_generation)<br/>workspace_member_events<br/>+ authorized_membership_generation<br/>+ runtime_request_log")]
+  end
+
+  SignIn --> Attach
+  Attach --> Guard
+  Floors --> Guard
+  Guard <--> Tables
+</script></ex-mermaid>
+    <p><strong>Fail-closed two-phase rollout &amp; post-0028 recovery (<code>D3</code>):</strong> (1) Deploy <code>0028</code>-aware Central enforcing <code>JoinAnyWorkspace</code> on Owner-only paths across <strong>all</strong> serving Central instances until zero <code>0027</code> instances remain serving (exclusion of old serving instances is the actual activation gate; <code>permission_policy_digest</code> compares against the stored floor and does not distinguish Central binaries); (2) only after zero <code>0027</code> Central instances serve, activate the Sign-in three-role grant matrix and advance the monotonic org floor revision to invalidate prior attachments; (3) because SQLx and Workerd&rsquo;s <code>sqlx-durable-object</code> reject unknown applied migration versions (<code>VersionMissing</code>), post-<code>0028</code> recovery keeps a <code>0028</code>-aware Central binary and reverts Sign-in non-Owner grants + monotonic floor revision rather than rolling back in place to the <code>0027</code> binary.</p>
+
+    <h2 id="lifecycle">2. Membership State Machine &amp; Incarnation Counter</h2>
+    <ex-mermaid id="del04-lifecycle" data-width="canvas" label="workspace_members lifecycle with monotonic membership_generation preventing remove -> re-add revival"><script type="text/plain">
+stateDiagram-v2
+  [*] --> ActiveManager: CreateOrganizationWorkspace (fresh commit only, gen=1)
+  [*] --> ActiveManager: JoinWorkspaceAsOwner (JoinAnyWorkspace + 900s 2FA, gen=1)
+  [*] --> ActiveMember: AddMember(member) by active Manager + 900s 2FA (gen=1)
+  [*] --> ActiveManager: AddMember(manager) by active Manager + 900s 2FA (gen=1)
+
+  ActiveMember --> ActiveManager: UpdateMemberRole(manager) OR JoinWorkspaceAsOwner (+event)
+  ActiveManager --> ActiveMember: UpdateMemberRole(member) [if another org-active Manager exists]
+  ActiveManager --> ActiveManager: AddMember(manager) or JoinWorkspaceAsOwner [idempotent no-op]
+  ActiveMember --> ActiveMember: AddMember(member) [idempotent no-op]
+
+  ActiveMember --> Removed: RemoveMember (Manager + 900s 2FA) OR LeaveWorkspace (no 2FA)
+  ActiveManager --> Removed: RemoveMember OR LeaveWorkspace [if another org-active Manager exists]
+
+  Removed --> ActiveMember: AddMember(member) [reactivates row, gen = gen + 1, clears removed_*]
+  Removed --> ActiveManager: AddMember(manager) OR JoinWorkspaceAsOwner [reactivates row, gen = gen + 1]
+</script></ex-mermaid>
+
+    <h2 id="storage">3. Storage Contract — Central Migration <code>0028_workspace_members.sql</code></h2>
+    <p>Follows <code>AGENTS.md</code> SQLite rules: UUIDv7 primary keys, <code>created_at</code>/<code>updated_at</code> timestamps, relational FKs and unique indexes, and <strong>zero SQL enum <code>CHECK</code> constraints</strong>. Scoped queries fetch by <code>(workspace_id, person_id)</code>, <code>(workspace_id)</code>, or <code>(person_id)</code> <strong>without</strong> <code>WHERE state = 'active'</code> so Rust decodes every stored row via strict enum codecs and surfaces corrupt values via <code>corrupt(...)</code> instead of silently hiding them.</p>
+
+    <details>
+      <summary>SQL DDL for <code>crates/fleet-storage-schema/migrations/central/0028_workspace_members.sql</code> &amp; Rust codec invariants</summary>
+      <pre><code class="language-sql">-- Human workspace membership owned by Central (workspace-collaboration/DEL-04, D92, D116).
+-- role, state, added_via, action, and origin are validated by Rust enums on every write and read.
+CREATE TABLE workspace_members (
+    membership_id TEXT PRIMARY KEY NOT NULL,
+    workspace_id TEXT NOT NULL REFERENCES directory_workspaces(workspace_id),
+    person_id TEXT NOT NULL,
+    role TEXT NOT NULL,                     -- Rust: 'workspace_manager' | 'workspace_member'
+    state TEXT NOT NULL,                    -- Rust: 'active' | 'removed'
+    membership_generation INTEGER NOT NULL, -- Starts at 1; increments on every Removed -> Active reactivation
+    added_via TEXT NOT NULL,                -- Rust: 'creator' | 'invite' | 'owner_self_join'
+    added_by_person_id TEXT NOT NULL,
+    removed_at TEXT,                        -- Rust invariant: NULL iff state='active', non-NULL iff 'removed'
+    removed_by_person_id TEXT,              -- Rust invariant: NULL iff state='active', non-NULL iff 'removed'
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX workspace_members_pair
+    ON workspace_members (workspace_id, person_id);
+CREATE INDEX workspace_members_by_workspace
+    ON workspace_members (workspace_id, membership_id);
+CREATE INDEX workspace_members_by_person
+    ON workspace_members (person_id, workspace_id);
+
+-- Append-only internal membership audit log (not projected into change_record_projection.rs).
+CREATE TABLE workspace_member_events (
+    event_id TEXT PRIMARY KEY NOT NULL,
+    workspace_id TEXT NOT NULL REFERENCES directory_workspaces(workspace_id),
+    target_person_id TEXT NOT NULL,
+    actor_person_id TEXT NOT NULL,
+    action TEXT NOT NULL,                   -- Rust: 'created' | 'added' | 'role_updated' | 'removed' | 'left' | 'owner_self_joined'
+    prior_role TEXT,                        -- Rust: NULL on created/added/owner_self_joined-from-none; non-NULL on update/remove/leave/promote
+    new_role TEXT,                          -- Rust: non-NULL on created/added/role_updated/owner_self_joined; NULL on removed/left
+    origin TEXT NOT NULL,                   -- Rust: 'creator' | 'invite' | 'owner_self_join' | 'self_leave' | 'manager_action'
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX workspace_member_events_by_workspace
+    ON workspace_member_events (workspace_id, event_id DESC);
+
+-- Pin Person reattachment authorizations to the issuer's active membership_generation so
+-- remove -> re-add -> claim CANNOT revive a pre-removal authorization (NULL on pre-0028 rows fails closed).
+ALTER TABLE actor_session_reattachment_authorizations
+    ADD COLUMN authorized_membership_generation INTEGER;</code></pre>
+      <p><strong>Migration testing note:</strong> <code>crates/fleet-storage-schema/src/workspace_migrations.rs</code> appends its <code>test-support</code> probe fixture at <code>max_version + 1</code> (currently <code>0028</code> when production max is <code>0027</code>; shifts to <code>0029</code> once <code>0028_workspace_members.sql</code> lands). Upgrade check <code>V6</code> therefore builds its pre-upgrade store from the production <code>0001..=0027</code> migrator (without the probe fixture) and reopens it on production <code>0001..=0028</code> on both Tokio and Cloudflare Workerd.</p>
+    </details>
+
+    <h2 id="enforcement">4. Operation-Level Enforcement Matrix (Delta from <code>origin/main @ 6766fecb1</code>)</h2>
+    <p>Every Person-facing path on <code>main</code> is listed below with its authoritative workspace lookup, exact org-permission delta, Central membership &amp; incarnation check, replay/turn ordering, and refusal layer:</p>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">RPC / Path (<code>origin/main</code>)</th>
+            <th scope="col">Workspace Lookup</th>
+            <th scope="col">Org Permission &amp; 2FA Delta</th>
+            <th scope="col">Central <code>workspace_members</code> Check</th>
+            <th scope="col">Replay / Pagination / Refusal Layer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>CreateOrganizationWorkspace</code> (<code>organization_workspace_plans.rs</code>, <code>person_link_admission.rs:267-280</code>)</td>
+            <td>Newly minted <code>workspace_id</code> (derived from <code>operation_id</code>)</td>
+            <td>Keep <code>CreateWorkspace</code> + 900s 2FA (regardless of role in other workspaces).</td>
+            <td>Fresh successful create batch atomically inserts creator as active <code>workspace_manager</code> (<code>gen = 1</code>, <code>added_via = creator</code>) + <code>created</code> event. Never added on replay or retained <code>NameInUse</code>.</td>
+            <td>Uses <code>runtime_request_log</code> (<code>Conflict</code> on mismatch). Switch reply wrapper to <code>committed_write_reply</code> so <code>StoreFailure::AnswerLost</code> stays retryable instead of collapsing to <code>CentralFault</code>.</td>
+          </tr>
+          <tr>
+            <td><code>ListOrganizationWorkspaces</code> (<code>person_link_rpc.rs:37-121</code>)</td>
+            <td>All org workspaces</td>
+            <td>Keep <code>ViewOrganization</code>. Org Owner identified by <code>JoinAnyWorkspace</code>.</td>
+            <td>Filter to caller&rsquo;s active workspaces (or all org workspaces if <code>JoinAnyWorkspace</code>) <strong>before</strong> <code>limit + 1</code> lookahead and cursor computation.</td>
+            <td>Coordinated list-specific cutover: <code>OrganizationWorkspaceListEntry { workspace, callerMembership }</code> (<code>activeManager | activeMember | notMember</code>). <code>Create</code> &amp; <code>Lookup</code> keep plain <code>OrganizationWorkspace</code>.</td>
+          </tr>
+          <tr>
+            <td><code>LookupOrganizationWorkspace</code> (<code>person_link_rpc.rs:245-285</code>)</td>
+            <td><code>request.workspace_id</code></td>
+            <td>Keep <code>ViewOrganization</code>.</td>
+            <td>Active member OR <code>JoinAnyWorkspace</code>.</td>
+            <td>Hidden workspace returns existing <code>LookupOrganizationWorkspaceReply::Absent</code> (indistinguishable from missing).</td>
+          </tr>
+          <tr>
+            <td><code>ListOrganizationMachines</code> (<code>central-person-link/src/lib.rs:223-232</code>, <code>machine_management.rs:191-221</code>)</td>
+            <td>Each machine&rsquo;s <code>allowed_workspaces</code></td>
+            <td>Keep <code>ViewOrganization</code>.</td>
+            <td>For non-Owners (<code>!JoinAnyWorkspace</code>), filter each machine&rsquo;s projected <code>allowed_workspaces</code> to ONLY the caller&rsquo;s active workspaces <strong>before</strong> computing <code>OrganizationMachinePage::fill_within(..., MACHINE_PAGE_BODY_BUDGET_BYTES)</code>.</td>
+            <td>Hides unjoined workspace IDs and names from non-Owners with accurate wire-budget sizing; Org Owners holding <code>JoinAnyWorkspace</code> see full allowances.</td>
+          </tr>
+          <tr>
+            <td><code>WorkspaceMembershipRpc</code> (<strong>new</strong>)</td>
+            <td><code>request.workspace_id</code></td>
+            <td>Admin writes: <code>ViewOrganization</code> + 900s 2FA (<code>JoinWorkspaceAsOwner</code> also requires <code>JoinAnyWorkspace</code>). <code>LeaveWorkspace</code> &amp; <code>ListMembers</code>: <code>ViewOrganization</code>, no 2FA.</td>
+            <td><code>Add</code>/<code>UpdateRole</code>/<code>Remove</code>: active <code>WorkspaceManager</code>; <code>Leave</code>/<code>ListMembers</code>: active member. Archived workspaces refuse <code>Add</code>/<code>UpdateRole</code>/<code>JoinWorkspaceAsOwner</code> (<code>WorkspaceArchived</code>) while allowing <code>Leave</code>/<code>Remove</code>/<code>ListMembers</code>.</td>
+            <td><code>runtime_request_log</code> 24h ledger (<code>created_at &gt; now - 24h</code>). Caller checked before target/replay EXCEPT exact caller-bound <code>LeaveWorkspace</code> lost-reply retry returning minimal <code>Left { workspaceId, personId }</code> (see &sect;6).</td>
+          </tr>
+          <tr>
+            <td><code>WorkspaceCollaborationRpc</code> (<code>person_link_admission.rs:366-434</code>, <code>workspace_collaboration_requests.rs:172-220</code>)</td>
+            <td>Acting workspace from command</td>
+            <td>Reads: keep <code>ViewOrganization</code>. Writes: <strong>replace <code>CreateWorkspace</code></strong> with active <code>WorkspaceManager</code> + keep 900s 2FA + floor guards + bilateral rules.</td>
+            <td>Reads: active member (lists filter to active workspaces before pagination/cursor). Writes: active <code>WorkspaceManager</code> in acting workspace.</td>
+            <td>Check live membership <strong>before</strong> <code>runtime_request_log</code> replay or conflict disclosure; preserve existing refusal layer.</td>
+          </tr>
+          <tr>
+            <td><code>WorkspaceBotRpc</code> (incl. bot approval reads; <code>person_link_admission.rs:435-496</code>, <code>workspace_bot_requests.rs:194-242</code>)</td>
+            <td><code>home_workspace</code> on register; authoritative <code>actor_workspace_bots.workspace_id</code> on bot-ID reads/writes/bot approval lists</td>
+            <td>Reads &amp; bot approval reads: keep <code>ViewOrganization</code>. Writes: <strong>replace <code>CreateWorkspace</code></strong> with active <code>WorkspaceManager</code> + keep 900s 2FA + floor guards.</td>
+            <td>Reads: active member in <code>bot.workspace_id</code> (org-wide lists filter to active workspaces before pagination; unjoined bot-ID lookup returns <code>NotFound</code>). Writes: active <code>WorkspaceManager</code> in <code>bot.workspace_id</code>.</td>
+            <td>Check live membership <strong>before</strong> <code>runtime_request_log</code> replay or conflict disclosure. Bot approvals stay readable solely via <code>WorkspaceBotRpc</code> (not Person approval lifecycle queries).</td>
+          </tr>
+          <tr>
+            <td><code>SetMachineWorkspaceAllowance</code> (<code>machine_management.rs:66-138</code>)</td>
+            <td><code>request.workspace_id</code></td>
+            <td>Keep <code>AllowMachine</code> / <code>WithdrawMachine</code> + 900s 2FA + floor guards.</td>
+            <td>Require active <code>WorkspaceManager</code> in <code>request.workspace_id</code>.</td>
+            <td>Checked <strong>before</strong> <code>prepare_workspace_allowance</code> and retained replay; returns existing <code>NotPermitted</code> refusal.</td>
+          </tr>
+          <tr>
+            <td><code>fleet-approvals</code> Person reads, lists (fixed 100-row page), <code>decide_person_request</code> &amp; <code>replay_person_decision</code></td>
+            <td>Authoritative <code>approval_requests.workspace_id</code> for <code>machine_session</code> provider approvals/questions</td>
+            <td>Keep <code>DecideApproval</code> (no 2FA). Validated parked <code>unproven_call</code> (<code>holder_session_id IS NULL</code>, zero provenance) requires <code>JoinAnyWorkspace + DecideApproval</code>.</td>
+            <td><code>machine_session</code> rows require matching provenance row (missing = <code>corrupt</code>) + active member. <code>unproven_call</code> with non-NULL <code>holder_session_id</code> or provenance fails <code>corrupt</code>. 100-row list pages filter visibility <strong>before</strong> lookahead &amp; cursor.</td>
+            <td>Check live membership <strong>before</strong> conflict or retained-answer disclosure on BOTH <code>decide_person_request</code> (body <code>NotVisible</code>) AND <code>replay_person_decision</code> (preserving link <code>NotPermitted</code>).</td>
+          </tr>
+          <tr>
+            <td><code>RecordOwnerDecision</code> (<code>owner_decision.rs:35-69</code>, <code>owner_decision_application.rs:206-256</code>)</td>
+            <td>Authoritative proposal <code>workspace_id</code> (resolved before locking)</td>
+            <td><strong>Migrate Owner witness</strong> from <code>DecideApproval</code> to <code>JoinAnyWorkspace</code>.</td>
+            <td>Require active member in proposal&rsquo;s <code>workspace_id</code> inside the held Workspace &rarr; Central turn.</td>
+            <td>Once caller passes link/Owner admission, unjoined Owner gets byte-identical body <strong><code>OwnerDecisionReply::NotFound {}</code></strong> for both hidden and missing proposals across read, record, and replay (zero existence leak), preserving Workspace-before-Central turn order.</td>
+          </tr>
+          <tr>
+            <td><code>AuthorizeSessionReattachment</code> &amp; <code>ReattachSession</code> (<code>session_reattachment.rs</code>, <code>session_reattach_service.rs</code>)</td>
+            <td>Stored <code>actor_machine_sessions.workspace_id</code></td>
+            <td><strong>Migrate Owner witness</strong> from <code>DecideApproval</code> to <code>JoinAnyWorkspace</code> + keep 900s 2FA + floor guards.</td>
+            <td>Issue time: resolve stored session&rsquo;s <code>workspace_id</code>, verify active member, and on exact <code>operation_id</code> replay compare retained <code>authorized_membership_generation</code> against caller&rsquo;s current active generation (mismatched or migrated <code>NULL</code> fails <code>NotPermitted</code>, requiring a fresh <code>operation_id</code>); stamp current generation on fresh issue. Claim time: verify <code>authorized_by_person_id</code> is STILL active with exact matching <code>membership_generation</code> (NULL fails closed).</td>
+            <td>Claim-time removal (even if later re-added with bumped generation!) returns <code>ReattachSessionRefusal::OwnerStandingChanged</code>, fencing pre-removal authorizations without killing the session or weakening machine/enrollment/generation checks.</td>
+          </tr>
+          <tr>
+            <td>Person <code>CreateSession</code> (<code>session_create.rs:28-61</code>, <code>central_create_grant.rs:105-121</code>, <code>session_register_service.rs:396-439</code>)</td>
+            <td>Requested <code>workspace_id</code></td>
+            <td><strong>Migrate Owner witness</strong> from <code>DecideApproval</code> to <code>JoinAnyWorkspace</code>.</td>
+            <td>Check active membership at admission AND bind <code>(authorized_by_person_id, membership_generation, organization_revision, person_revision, valid_until_ms)</code> onto the server-side <code>CentralCreateGrant</code> authority (without holding the turn across <code>CallMac</code>), re-verifying BOTH active membership + exact generation AND live org/person floor revisions &amp; deadline inside <code>SessionService::register_with_grants_staged</code>!</td>
+            <td>Unjoined caller refused <code>LinkCallRefusal::NotPermitted</code> at intake; caller who loses either workspace membership OR Owner floor standing in flight is refused at registration commit without creating a session. Internal <code>SessionService</code> org-scoped list/lookup/revoke gain workspace-scope filter helpers for future Person session RPCs.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="wire">5. Closed Wire Contract — <code>WorkspaceMembershipRpc</code> &amp; Directory Summary</h2>
+    <details>
+      <summary>Complete Rust wire types (<code>central-link-protocol</code> &rarr; Person WS, CLI, Specta) with exact <code>camelCase</code> fields &amp; cursor rules</summary>
+      <pre><code class="language-rust">// PersonFrame::WorkspaceMembership { correlation, request: Envelope&lt;OrganizationId, WorkspaceMembershipRequest&gt; }
+#[serde(tag = "operation", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum WorkspaceMembershipRequest {
+    AddMember { operation_id: RequestId, workspace_id: WorkspaceId, target_person_id: PersonId, role: WorkspaceRole },
+    UpdateMemberRole { operation_id: RequestId, workspace_id: WorkspaceId, target_person_id: PersonId, role: WorkspaceRole },
+    RemoveMember { operation_id: RequestId, workspace_id: WorkspaceId, target_person_id: PersonId },
+    LeaveWorkspace { operation_id: RequestId, workspace_id: WorkspaceId },
+    JoinWorkspaceAsOwner { operation_id: RequestId, workspace_id: WorkspaceId },
+    ListMembers { workspace_id: WorkspaceId, after: Option&lt;MembershipCursor&gt;, limit: u16 }, // 1..=100, ordered membership_id ASC
+}
+
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceMemberRecord {
+    pub membership_id: MembershipId,
+    pub workspace_id: WorkspaceId,
+    pub person_id: PersonId,
+    pub role: WorkspaceRole,           // "workspaceManager" | "workspaceMember"
+    pub state: MembershipState,        // "active" | "removed"
+    pub added_via: AddedVia,           // "creator" | "invite" | "ownerSelfJoin"
+    pub added_by_person_id: PersonId,
+    pub created_at: String,            // RFC 3339
+    pub updated_at: String,            // RFC 3339
+}
+// Note: membership_generation stays INTERNAL to Central (not exported as raw u64 on the wire),
+// wrapped in validated MembershipGeneration(NonZeroU64) bounded to 1..=9_007_199_254_740_991
+// (JS MAX_SAFE_INTEGER, matching AttachmentGeneration), with fail-closed corrupt(...) decoding
+// and checked next() failing closed on exhaustion.
+
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MembershipCursor {
+    pub workspace_id: WorkspaceId,     // Must equal ListMembers.workspace_id, else InvalidCursor
+    pub membership_id: MembershipId,
+}
+
+#[serde(tag = "result", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum WorkspaceMembershipReply {
+    Member { membership: WorkspaceMemberRecord },          // AddMember, UpdateMemberRole, JoinWorkspaceAsOwner
+    Removed { workspace_id: WorkspaceId, person_id: PersonId }, // RemoveMember
+    Left { workspace_id: WorkspaceId, person_id: PersonId },    // LeaveWorkspace
+    MembersPage { members: Vec&lt;WorkspaceMemberRecord&gt;, next: Option&lt;MembershipCursor&gt; }, // ListMembers
+    Refused { reason: WorkspaceMembershipRefusal },
+}
+
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum WorkspaceMembershipRefusal {
+    NotPermitted {},
+    SecondFactorRequired { within_seconds: NonZeroU32 }, // JSON: { "kind": "secondFactorRequired", "withinSeconds": 900 }
+    WorkspaceNotFound {},
+    WorkspaceArchived {},
+    NotMember {},
+    NotWorkspaceManager {},
+    LastWorkspaceManager {},
+    TargetPersonInactive {},
+    TargetNotMember {},
+    AlreadyMember {},
+    InvalidCursor {},
+    OperationConflict {},
+}
+
+// ListOrganizationWorkspaces list-specific entry (Create &amp; Lookup keep plain OrganizationWorkspace)
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OrganizationWorkspaceListEntry {
+    pub workspace: OrganizationWorkspace,
+    pub caller_membership: CallerWorkspaceMembership, // "activeManager" | "activeMember" | "notMember"
+}</code></pre>
+      <p><strong>Exact refusal &amp; hidden/missing equivalence:</strong> On all membership-gated operations (<code>AddMember</code>, <code>UpdateMemberRole</code>, <code>RemoveMember</code>, <code>LeaveWorkspace</code>, <code>ListMembers</code>), Central checks caller active membership FIRST (with ONLY the exact caller-bound <code>Left</code> receipt exception on <code>LeaveWorkspace</code>) and returns byte-identical <strong><code>NotMember</code></strong> for BOTH an unknown <code>workspace_id</code> AND an existing unjoined workspace (including archived workspaces) BEFORE exposing archived state, target details, or cursor errors. <code>WorkspaceNotFound</code> is emitted ONLY on <code>JoinWorkspaceAsOwner</code> (where the caller already holds org-wide <code>JoinAnyWorkspace</code> discovery authority). Other variants: <code>NotPermitted</code> (missing org permission); <code>SecondFactorRequired { withinSeconds: 900 }</code> (admin write without fresh 2FA); <code>WorkspaceArchived</code> (<code>AddMember</code>, <code>UpdateMemberRole</code>, or <code>JoinWorkspaceAsOwner</code> on an archived workspace; <code>LeaveWorkspace</code>, <code>RemoveMember</code>, and <code>ListMembers</code> remain permitted); <code>NotWorkspaceManager</code> (active Member attempting Manager mutation); <code>LastWorkspaceManager</code> (demoting/removing/leaving the last active Manager with an active org floor); <code>TargetPersonInactive</code> (<code>AddMember</code>/<code>UpdateMemberRole</code> target unknown, cross-org, or non-active in <code>signin_person_authorization_floors</code>); <code>TargetNotMember</code> (<code>UpdateMemberRole</code> or <code>RemoveMember</code> target absent or already <code>removed</code>); <code>AlreadyMember</code> (<code>AddMember</code> on an already-active member with a different role); <code>InvalidCursor</code> (<code>ListMembers</code> cursor targeting a different <code>workspace_id</code>); <code>OperationConflict</code> (same <code>operation_id</code> within <code>&lt; 24h</code> reused by different actor or different canonical intent digest).</p>
+    </details>
+
+    <h2 id="concurrency">6. Concurrency, Target Standing, Replay &amp; Upgrade Safety</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Edge Case</th>
+            <th scope="col">Deterministic Behavior</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Target validation on <code>AddMember</code> / <code>UpdateMemberRole</code></strong></td>
+            <td>After caller authority passes, read <code>signin_person_authorization_floors</code> for <code>(organization_id, target_person_id)</code>. Unknown person, cross-org person, or non-active floor state returns <code>TargetPersonInactive</code>. Absent or already-removed target on <code>UpdateMemberRole</code>/<code>RemoveMember</code> returns <code>TargetNotMember</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Competing self-leave / self-demotion vs mutual removal</strong></td>
+            <td>Serialized by Central&rsquo;s organization turn. Two managers racing <code>LeaveWorkspace</code> (or self-demotion): first commits, second sees 1 org-active manager remaining &rarr; <code>LastWorkspaceManager</code>. Two managers racing mutual <code>RemoveMember</code>: first removes second; second then fails live caller check (<code>NotMember</code>) <strong>before</strong> the last-manager count.</td>
+          </tr>
+          <tr>
+            <td><strong>Idempotent <code>AddMember</code>, re-add &amp; <code>JoinWorkspaceAsOwner</code></strong></td>
+            <td><code>AddMember</code> on active same role &rarr; idempotent no-op (zero new event). Active different role &rarr; <code>AlreadyMember</code>. Previously <code>removed</code> &rarr; reactivates existing row, increments <code>membership_generation</code>, clears <code>removed_*</code>, sets <code>added_via = invite</code>, appends <code>added</code>. <code>JoinWorkspaceAsOwner</code>: active Manager &rarr; no-op; active Member &rarr; promotes to Manager (appends <code>owner_self_joined</code>); absent/removed &rarr; activates/reactivates (incrementing <code>membership_generation</code> on reactivation) and appends <code>owner_self_joined</code>.</td>
+          </tr>
+          <tr>
+            <td><strong><code>LeaveWorkspace</code> lost-reply idempotency vs non-Leave revocation</strong></td>
+            <td>Membership writes persist 24h receipts in <code>runtime_request_log</code> (<code>created_at &gt; now - 24h</code>; exact <code>24h00m00s</code> expires). For <strong><code>LeaveWorkspace</code> ONLY</strong>, if the caller is currently <code>removed</code> AND an exact same-caller, same-<code>operation_id</code>, same-<code>workspace_id</code> <code>Left</code> receipt exists within <code>&lt; 24h</code>, Central returns that minimal <code>Left { workspaceId, personId }</code> receipt (zero workspace data, zero new effect); a changed-intent retry with that <code>operation_id</code> returns <code>NotMember</code> (never <code>OperationConflict</code>). ALL other workspace, approval, and membership replays strictly require active membership.</td>
+          </tr>
+          <tr>
+            <td><strong>Pre-0028 upgrade &amp; adoption window</strong></td>
+            <td>Zero SQL backfill. Between deploying <code>0028</code> and Org Owners adopting pre-existing workspaces via <code>JoinWorkspaceAsOwner</code> (after Phase 2 Sign-in activation), pre-0028 workspaces remain closed to human callers.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="realizations">7. Realizations (<code>M3</code>&ndash;<code>M7</code>)</h2>
+    <p data-design-record="M3"></p>
+    <p data-design-record="M4"></p>
+    <p data-design-record="M5"></p>
+    <p data-design-record="M6"></p>
+    <p data-design-record="M7"></p>
+
+    <h2 id="decisions">8. Design Decisions for Owner Review (<code>D3</code>&ndash;<code>D5</code>)</h2>
+    <p data-design-record="D3"></p>
+    <p data-design-record="D4"></p>
+    <p data-design-record="D5"></p>
+  </ex-document>
+</body>
+</html>

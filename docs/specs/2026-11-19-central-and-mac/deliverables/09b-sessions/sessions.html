@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sessions in central</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>Sessions in central</h1>
+    <p>One subject on this page: what central knows about an agent session, and why. It replaces the earlier "Sessions: who is where" page, which had this wrong. It is written from the conversation of 19 November and from what you decided about session sign-in on 15 and 16 November. This page is requirements first; the design that follows from them is short. Written by hand on 19 November 2026.</p>
+
+    <ex-callout title="In one paragraph" tone="tldr">
+      <p>Central knows about Router sessions only. A new Router session needs central's go-ahead, and its secret, before it can be used, so central learns of each one as it is created. That one record is what the rest hangs on: finding a session on the other Mac, sending to it, and being sure who a request is from. There is no copying of a Mac's thread list into central and nothing to keep in step. The requirements below are settled. The design under them is a first sketch: a Sol review found five places it is not yet worked out, and they are listed near the end.</p>
+    </ex-callout>
+
+    <h2 id="requirements">What you need (requirements)</h2>
+    <ex-markdown id="requirements-table" label="User requirements"><script type="text/markdown">
+| # | Need | Your words, where there are some |
+| --- | --- | --- |
+| U1 | An agent can send a message to a particular session on a particular Mac | "ok lets always do this session id and machien id" |
+| U2 | An agent can find Router sessions on the other Mac | The two-Mac proof |
+| U3 | A session can hold a role on a project, and others can see and reach who holds it | "When registering roles how we doing it?" |
+| U4 | Every Router session has a secret minted by central, so every Router and session can be sure who a request is from | "No we have auth tokens minted by central"; "i want tokesn i think auth is improtant for agents" |
+| U5 | A session can be started on the other Mac | "its very important after this we are have eveyrhting to create sesions from one comptuer to another yes?" |
+| U6 | Nothing assumes a session lives in only one place. A moved session is a fork with its own id | "I don't want to assume sole ownership etc of a session"; "Let's assume when session moves it forks for now so each one is unique" |
+| U7 | Only Router sessions are known to central | "Routers sessions only. Routers also know which session is who for real." |
+| U8 | No new session starts while central cannot be reached | You chose "no central, no new session" on 16 Nov |
+| U9 | Full access needs your own sign-in, not a session's secret | You chose this on 16 Nov |
+</script></ex-markdown>
+    <p><strong>Out, by your word:</strong> moving a session from one Mac to another ("Move logic is out of scope"); copying every thread on a Mac into central (I counted 52,537 Codex threads on this Mac today; central never hears of them). <strong>Not a requirement for now:</strong> rebuilding who-is-who after central loses its data ("I'm not sure that's a requirement").</p>
+
+    <h2 id="idea">The idea that makes it small</h2>
+    <ex-mermaid id="start-flow" label="A Router session starts"><script type="text/plain">
+sequenceDiagram
+  participant A as Whoever starts it
+  participant R as Router on that Mac
+  participant C as Central
+  A->>R: create a session
+  R->>C: may I create one? who asks, what kind
+  C->>C: reserve a record
+  C-->>R: yes, and its secret
+  R->>R: provider creates it and gives its id
+  R->>C: it is session Y
+  C->>C: complete the record
+  R-->>A: created
+</script></ex-mermaid>
+    <ul>
+      <li><strong>Central's go-ahead comes first.</strong> The Router asks central at once, not on the minute. If central cannot be reached, no new Router session is created (U8). The session's own id only exists after the provider has created it, so the record is completed in a second step.</li>
+      <li><strong>"New" means newly created.</strong> A session that already has its record and is merely opened again is not a new session. Exactly what an already-registered session may do while central is unreachable is one of the open points below.</li>
+      <li><strong>The Router holds the secret, and every call a session makes goes through its Router.</strong> You said: "i wante dtoken for agents to be in th router and eveyrhitn go thorkugh th router".</li>
+      <li><strong>The Router also knows which session is calling from the connection it set up.</strong> That is extra certainty on top of the secret, not instead of it.</li>
+      <li><strong>Nothing is copied or kept in step.</strong> A session is written to central when it is created, and updated when it is renamed or ends.</li>
+    </ul>
+
+    <h2 id="record">What central records for a session</h2>
+    <p><strong>Changed on 20 November, PROPOSED and not yet reviewed.</strong> The first drawing here gave the session its own key and no link to the actor identity central already keeps for it. You said that day: "access_actor_identities probablly rename the prefix? this i spart okf the sesison map / which impacts delgate tables to right /" and "they shokkud all be aled alkong with delgate tables it doesn seem that way". The drawing below ties the three together: a session is an actor, with the same id; a delegate is a session whose kind is delegate and which has a parent. It shows both possible homes for a session's address, the <code>identity</code> text and the two columns, because which one stays is open; it is not a proposal to keep both. The same picture, with what is on main today beside it, is on the <a href="../../data.html#data-actors">data page</a>.</p>
+    <ex-mermaid id="record-entities" data-width="canvas" label="PROPOSED. The session record in central, hanging off the actor identity"><script type="text/plain">
+erDiagram
+  actor_identities ||--o| actor_sessions : "a session is an actor"
+  actor_identities ||--o{ actor_sessions : "creator of, approver for"
+  actor_sessions ||--o{ actor_sessions : "parent of, one layer"
+  actor_identities {
+    text actor_identity_id PK
+    text identity_kind
+    text identity
+    text notice_cadence
+    text created_at
+    text updated_at
+  }
+  actor_sessions {
+    text actor_identity_id PK
+    text machine_id
+    text session_id
+    text provider
+    text name
+    text kind
+    text parent
+    text creator
+    text approver
+    text secret_hash
+    text state
+    text started_at
+    text ended_at
+  }
+</script></ex-mermaid>
+    <p>Parent, creator and approver are three separate references, as in your delegate decision of 19 November ("we probably want delegate system stored on central", relayed by the Station Chief, recorded in the Mac Lead's set as parent, creator, approver, kind and state). A delegate has one parent; other sessions have none. Creator and approver are separate proposed references. The parent line in the sketch is illustrative and does not encode that rule. That decision settles the three meanings; the columns and references drawn for them are my proposal. How the session was started, the start envelope, is left out of the drawing and is open.</p>
+    <p>The machine a session runs on is a row of <code>login_machines</code>, the enrolled-machine table on main. It is left out of the drawing to keep it readable.</p>
+    <ex-markdown id="record-table" label="The fields"><script type="text/markdown">
+| Field | What it is | Serves |
+| --- | --- | --- |
+| Session key | Our own id for this row (UUIDv7). You agreed on 19 Nov: "ok sokudns godo for compsit key and our uuidvk7 for our key in cetnral". PROPOSED: this key is the session's actor identity id, which central already mints as a UUIDv7, so a session has one id in central and not two | Everything |
+| Machine id, session id | The session's address. Unique together, as you decided | U1, U6 |
+| Provider | Codex, Claude or Cursor | U2 |
+| Name | The session's title, so a list is readable | U2 |
+| Kind | Lead or delegate | Approvals |
+| Creator, parent, approver | Three separate things. The creator is who started the session, a session or a person. The parent is the one-layer delegate relation, and only a delegate has one. The approver is where its permission prompts go first. PROPOSED: each points at an actor identity. Whether a person may be a delegate's parent, and where that delegate's turn-end notices then go, is yours to decide and is not decided | U5, approvals |
+| How it was started | The start request as it was made (you called this the start envelope on 16 Nov). Exactly which facts it holds is not settled | U5, U9 |
+| Approver | Where its permission prompts go first. The approved rules for who else may answer are on the Approvals page | Approvals |
+| What ends with it | Ending or revoking a session also ends the sessions it started (the cascade you kept on 16 Nov). Exactly which events cascade is not settled | U4 |
+| Secret, as a hash | Central can check the secret without storing it | U4 |
+| State | Active, ended or revoked | U1, U4 |
+| Dates | Started, ended | Cleanup |
+</script></ex-markdown>
+    <p>Central does not record whether a session is idle or busy, or anything it has said. Those are asked of its Mac when needed. Whether its folder is part of "how it was started" is open.</p>
+
+    <h2 id="decision-address">Decided: a session's address is kept in real columns</h2>
+    <ex-callout title="Decided by the owner on 21 November 2026" tone="decision">
+      <p>"real comlumns". You asked whether this was about central's storage ("you mean for central storage /"); I said yes and listed the three shapes below; you chose. The address, machine id and session id, is held in real columns in central.</p>
+      <p><strong>My reading of the part you did not say, for you to overturn:</strong> this is option B below. The JSON identity text is not kept as a second copy of the address, and a person and a Router component each get their own typed row. Option C would keep the JSON text beside the columns and put the address in two places.</p>
+      <p><strong>Still owed by the design for option B, and being gathered as evidence at 17:09 EST:</strong> the tables and unique rules for each actor kind; the queries and what they cost to read on both hosts; how a session reserved by central is held before its harness has given a session id; and which stores are reset together when central starts from an empty database.</p>
+    </ex-callout>
+    <p>What follows is the section as it stood before the decision, kept for the comparison. Written 20 November. A separate reviewer read my first version of this, which had a choice box and a recommendation, and found its costs incomplete. It was right. The choice box is removed. What follows describes the three shapes and what the design still has to show before this comes to you as a decision. It will be yours, because it is a stored shape.</p>
+    <p><strong>The question:</strong> a session's address is its machine id and its session id. When the session row is added beside the actor row, which of the two holds the address? The three shapes below all assume the session row's key is its actor's id, which is itself only my proposal.</p>
+    <p><strong>Why it is open.</strong> You decided actor identities live only in central, that machine id and session id are unique together, and that the delegate record is part of the session record. None of those says how the actor row and the session row share the address. A requirement of yours from 2 November, written about the Mac's local storage and JSON files, is in the same spirit: "we need to clean up json and consolidate and think about what should be json". It is not a ban on JSON in a SQL column.</p>
+    <p><strong>Today, on main.</strong> The actor row keeps the whole identity as one piece of canonical JSON text in the <code>identity</code> column, for all three kinds: a session (machine id and session id), a person (person id), a Router component (machine id and component name). Central finds an actor by matching the kind and that exact text, and the pair is unique. The drawing shows the lookup columns; the table also stores created and updated times, and the notice cadence defaults to 15 minutes. Six source files in central's core name the table. Four of them handle the identity text; two of those look an actor up by it (<code>workspace_actor_identity.rs</code> and <code>central_mail_store.rs</code>). The other two only read or set the cadence. The table is also named in 30 test files on the Tokio host and 27 on the Cloudflare host, and in the conformance fixture.</p>
+    <ex-mermaid id="address-today" data-width="canvas" label="TODAY, on main. The address is JSON text, used as the lookup key"><script type="text/plain">
+erDiagram
+  access_actor_identities {
+    text actor_identity_id PK
+    text identity_kind "agentSession, routerComponent, person"
+    text identity "JSON text. For a session: machine id and session id"
+    text notice_cadence
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="address-option-a" data-width="canvas" label="OPTION A. The JSON text stays the only place. The session row has no address columns"><script type="text/plain">
+erDiagram
+  actor_identities ||--o| actor_sessions : "a session is an actor"
+  actor_identities {
+    text actor_identity_id PK
+    text identity_kind
+    text identity "JSON text, the address"
+    text notice_cadence
+  }
+  actor_sessions {
+    text actor_identity_id PK
+    text provider
+    text kind
+    text parent
+    text creator
+    text approver
+    text state
+  }
+</script></ex-mermaid>
+    <ex-mermaid id="address-option-b" data-width="canvas" label="OPTION B. The address is real columns on the session row. The JSON column goes"><script type="text/plain">
+erDiagram
+  actor_identities ||--o| actor_sessions : "a session is an actor"
+  actor_identities ||--o| actor_persons : "a person is an actor"
+  actor_identities {
+    text actor_identity_id PK
+    text identity_kind
+    text notice_cadence
+  }
+  actor_sessions {
+    text actor_identity_id PK
+    text machine_id "unique with session_id"
+    text session_id
+    text provider
+    text kind
+    text parent
+    text creator
+    text approver
+    text state
+  }
+  actor_persons {
+    text actor_identity_id PK
+    text person_id "unique"
+  }
+</script></ex-mermaid>
+    <p>Option B has a third small table of the same kind for a Router component, holding its machine id and component name. It is left out of the drawing for width.</p>
+    <p>Shape C, keeping the JSON text and adding the columns too, has no drawing of its own: it is what the proposed drawing at the top of this section shows, which is why that drawing is an illustration and not a chosen shape.</p>
+    <ex-markdown id="address-shapes" label="The three shapes, as far as they are understood. Not yet a comparison you can choose from"><script type="text/markdown">
+| Shape | What it is | What it gains | What it costs, as known so far |
+| --- | --- | --- | --- |
+| A. Keep the JSON text as the only place | The session row carries no address. The existing key and its decoding stay as they are | The smallest change to behaviour: lookups keep their meaning; only the SQL's table name changes if the rename goes ahead | Anything that asks by machine has to read inside the text or use an index built on an expression. A session cannot have an ordinary reference to its machine |
+| B. Real columns, JSON column removed | Machine id and session id as columns on the session row, unique together. A person and a Router component each get their own small table with their own unique key | By-machine queries are plain, and a session can reference its machine | Lookup, insert, read and validation of actors are all replaced, in the two files that look up by the text and the two more that decode it, and in the tests on both hosts that query, insert or corrupt the JSON. Each actor kind needs exactly the right typed row. An actor can exist before it is enrolled or registered, because central creates one when an identity is resolved, including a session someone else names: that case, and a registration that starts before the harness has given a session id, both have to be designed. An "unregistered" state is one way, not something main already has |
+| C. Keep the JSON text and add the columns | Lookups keep their meaning and the session row also has the two columns | By-machine queries are plain without replacing the lookups | The address is in two places. "Written once and never updated" is not enough: the actor row and the registration are created at different times and can disagree unless one is the authority and the other is derived from it, bound in one step, with a stated answer for a mismatch |
+</script></ex-markdown>
+    <p><strong>What every shape must keep.</strong> The actor ids already referenced by workspace rows: role holders, thread members, posts, work log entries, changes and read marks, and the ids used in the request log and in notice windows. Those rows store the id and central resolves it in code, so a shape that keeps the same ids keeps their schema; removing or re-keying an actor breaks their readers.</p>
+    <p><strong>What the design owes before this is a decision for you.</strong></p>
+    <ul>
+      <li>For each actor kind and each shape: where each value goes, the keys, what may be empty, and the actual queries and indexes on both storage hosts.</li>
+      <li>The same four cases walked through all three shapes: creating an actor, asking for a machine's sessions, revoking a machine, and showing the author of an old post after its session has ended.</li>
+      <li>First use against reservation: binding, a retry, two creations at once, a lookup, and a status read that must not create anything.</li>
+      <li>The cutover. Your 18 November record says central starts fresh, so no conversion is planned. Still to list: which development, staging and proof stores already hold actor and workspace rows, and whether they are reset together. Resetting central alone while keeping workspace ids would leave references pointing at nothing.</li>
+      <li>How the changed tests would show the behaviour is the same, and how a kind that disagrees with its typed row is detected.</li>
+    </ul>
+    <p><strong>Where the agents stand.</strong> My leaning is B, and it is a leaning, not a recommendation: the reviewer showed B's cost is larger than I first wrote. The Mac Lead has said the one-group shape does not conflict with its delegates design and has not been asked about the three shapes. The rename of the table is a separate proposal from this question.</p>
+    <p><strong>What this blocks.</strong> The session table waits for it. The first proof of a message between two Macs can go ahead without it as long as it keeps main's actor behaviour as it is.</p>
+
+    <h2 id="uses">How each need is met</h2>
+    <ex-markdown id="uses-table" label="Needs and how they are met"><script type="text/markdown">
+| Need | How |
+| --- | --- |
+| U1 Send | A message is addressed to machine id and session id and passed to that Router. Proposed, not yet your decision: central refuses a message to a session it has no active record of |
+| U2 Find | An agent asks central for the registered sessions and gets names and addresses. It is only Router sessions, so the list is short |
+| U3 Roles | Unchanged from today: a role is held by an entry in central's lasting record of who has acted or been named, which can be a person or a session. The session record adds only whether, and on which Mac, a session that holds a role can be reached. A person's role is not affected, and a role is not lost when a session ends |
+| U4 Be sure | A request carries the session's secret through its Router, and the Router's doors check it (the Mac Lead's side). Central checks it against the record |
+| U9 Full access | A session's secret never unlocks full access. Claude's bypass mode, Codex full access and Cursor's run-everything stay refused for Router sessions until a request can be proved to be yours by your own sign-in |
+| U5 Start elsewhere | "Start a session on Mac 2" goes through central to Mac 2's Router, which registers it the same way |
+| U6 No sole place | A session that turns up on another Mac registers there as a new session with its own address. Central never treats two records as the same session |
+| U8 No central, no start | The start waits on central's answer; without it there is no session |
+</script></ex-markdown>
+
+    <h2 id="open">What is not worked out yet</h2>
+    <p>These are the Lead's to work out with the Mac Lead and bring back to you as a finished design. None is a question for you today.</p>
+    <ex-markdown id="open-table" label="Open points for the design"><script type="text/markdown">
+| Case | What has to be settled |
+| --- | --- |
+| The reply from central is lost, or the provider fails, half-way through creating a session | A retry must end with at most one usable session and one record |
+| Central is unreachable for hours | No new Router session can be created: you chose that cost on 16 Nov. Still to settle: what you see, and whether the request waits or fails at once |
+| A registered session is reopened after the Router restarts, or its secret is missing | Whether it may reopen while central is unreachable, and what it can do locally meanwhile |
+| A session that existed before this was built, or one the Router adopts from its provider | Whether it can be registered as it is, or must be created afresh to use central |
+| A delegate, and a provider's own subagent | A delegate is its own session with one parent. A provider's subagent stays inside its parent and gets no record. Who the parent is when you, a person, start a delegate |
+| A registered session whose Mac no longer has it | What that Router answers, and what the sender is told |
+| The first two-Mac proof, if this is not built yet | How the receiving session is known to central for that proof |
+| A Codex session's settings (access mode, private scratch folder), found 20 Nov | The old message store is gone on main. Codex resume inputs still need a durable local home. The "resume inputs" migration in pull request 291 adds columns to provider session records for Claude and Cursor. Codex writes operation evidence to the same database and has no session record there. The writer, reader and storage home for Codex resume inputs remain to be designed. Unsafe reopen of an old read-only thread is a separate switch gate |
+</script></ex-markdown>
+
+    <h2 id="decisions">What needs you</h2>
+    <ex-callout title="Nothing to choose today; three things are open" tone="note">
+      <p>The requirements above are what I needed from you, and you gave them. Three things here will come to you, each with its own picture, when the design has done its part: <a href="#decision-address">where a session's address is kept</a>; whether the actor's id may serve as the session's key; and whether a person may be a delegate's parent. They are listed on this set's <a href="decisions.html#open">Decisions page</a>. There is no choice box here until then.</p>
+    </ex-callout>
+
+    <h2 id="lead-calls">Proposals from the Lead (overturn any)</h2>
+    <ex-markdown id="lead-table" label="Lead proposals"><script type="text/markdown">
+| Proposal | Why |
+| --- | --- |
+| A session's secret stops working when the session ends for good, when its Router is revoked, or when you revoke that session. Central refuses it at once, even if that Mac is offline and has not heard yet | The secret should not outlive what it stands for |
+| How long ended and revoked rows are kept, and what cleanup may erase while old roles and posts still point at a session, comes with the design | Sixty days was your choice for the inbox, not for this |
+| Who may read the list, and which fields, comes with the design. The least it needs is address and name for sessions that may write to each other | A session must be findable to be written to |
+| A session started before this exists has no record and no secret; it cannot use central until it is started again | No migration of old sessions, as with everything else on the way to the switch |
+</script></ex-markdown>
+
+    <h2 id="lanes">Who builds what</h2>
+    <ex-markdown id="lanes-table" label="Lanes"><script type="text/markdown">
+| Part | Lane |
+| --- | --- |
+| Central mints, records and revokes the secret; the session table; the list; sending the secret and any revocation to the Router | This Lead |
+| How a session presents its secret and how each Router door checks it; starting, opening and closing sessions; which session is a delegate | Mac Lead. You said on 16 Nov the door side is theirs |
+| The Router's own sign-in, which the session's registration rides on | Sign-in Lead (agreed and merged) |
+</script></ex-markdown>
+    <p>You parked the detailed token design on 16 November until it could be decided with you. This page restarts it from the requirements. The design set, with every failure case, is written next and comes to you before anything is built. It is not needed for the first two-Mac message proof unless you say so: until it exists, a Router vouches for its sessions, as it does today.</p>
+  </ex-document>
+</body>
+</html>

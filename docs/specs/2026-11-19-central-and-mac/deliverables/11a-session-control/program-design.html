@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control and delegates: program design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Program Design</h1>
+<p><strong>In one sentence:</strong> keep PR 291's session layer, delete the mode hold, and make every restore and session-control call return one report, a summary plus per-setting differences, all the way from the harness to the MCP tool and the CLI. Delegates are then added on top: a recorded parent, each delegate's last turn outcome in status, and a nudge to the parent. Wakes are automation, so this lane builds none (D15). Central stores the delegate record; this lane owns delegate behaviour behind a narrow port (<a href="decisions.html#d8">D8</a>).</p>
+<p>Built over the <a href="specification.html">Specification</a> (R30–R41, E1–E7). The current-system facts are from the inventory at PR 291's local head <code>6c3429097</code> (<code>codex-router.feat-sessions/tmp/d1/inventory/report.md</code>), with its key anchors re-opened by the Lead.</p>
+
+<section id="structure">
+<h2>What changes, and what stays</h2>
+<ex-mermaid id="component-view" label="Who does what" data-width="canvas"><script type="text/plain">
+flowchart TB
+  CALLER["Agent or person<br/>MCP tool / CLI"] --> MCP["collaboration-mcp + agent-collaboration<br/>KEEP · render the report (R33, R41)"]
+  MCP --> HOST["codex-router-host<br/>supervisor + runtime<br/>CHANGE · return the restore report, not ()"]
+  HOST --> ACP["acp-client-runtime<br/>restore + setting application<br/>CHANGE · build one report per attempt"]
+  ACP --> MACH["provider-session-machines<br/>REMOVE · mismatch states"]
+  ACP --> ADP["acp-provider-adapters<br/>REMOVE · mode ranking"]
+  HOST --> REC["collaboration-runtime<br/>provider_session_records<br/>KEEP · saved setup (E2)"]
+  HOST --> DEL["Delegate relation + last turn outcome<br/>NEW · storage home is D8"]
+  ACP --> H1["Claude · Cursor (ACP)"]
+  HOST --> H2["Codex app-server"]
+</script></ex-mermaid>
+<p><strong>Read it top-down.</strong> A call enters through the MCP tool or the CLI and reaches the Host, which runs sessions, and the ACP runtime, which talks to Claude and Cursor. Codex goes through its own app-server. What changes:</p>
+<ol>
+<li>The restore path builds one report per attempt, and the Host passes it back instead of dropping it (today it returns <code>()</code>, at <code>external_provider_runtime.rs:410–431</code>).</li>
+<li>The mode hold's states and ranking are deleted.</li>
+<li>Delegates are new.</li>
+</ol>
+<p>Everything else in PR 291 stays: run ownership, the generation fences, the per-session mode order, and the cancellation and late-callback fixes.</p>
+<aside class="design-item" id="D10" data-design-item="decision" data-authority="author">
+<p>Keep PR 291 as the base and change it, rather than start again. The inventory shows the session layer's run ownership, fences and ordering are needed with or without the hold (inventory §1, §6 "keep"). Only the hold is wrong. Starting again would throw away fixes for real races. This would be reopened if the deletions in R40 turn out to need changes outside the listed modules.</p>
+</aside>
+</section>
+
+<section id="pipeline">
+<h2>The report is one transform</h2>
+<ex-mermaid id="report-pipeline" label="asked + harness reply → answer" data-width="canvas"><script type="text/plain">
+flowchart LR
+  A["asked<br/>(caller's request, or saved setup E2)"] --> T["diff_settings(asked, observed)<br/>pure function"]
+  O["observed<br/>ACP config options / mode reply,<br/>or Codex permission fields, ids as sent"] --> T
+  T --> D["differences<br/>only where asked ≠ observed"]
+  D --> S["summary<br/>one line from the differences"]
+  S --> R["answer = existing result + summary + differences?"]
+</script></ex-mermaid>
+<p>One pure function per call, with no state and no lookups, that copies ACP's ids straight through. Every session-control call (start, send, steer, restore, change a setting, close, status) runs the same step on its own asked and observed values. The only harness-specific part is reading <em>observed</em> out of the harness's reply: ACP config options and mode for Claude and Cursor, and permission fields for Codex. A unit test can drive it with recorded ACP replies alone.</p>
+<h3 id="pipeline-inputs">The inputs, exactly (review F3)</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Input</th><th scope="col">Comes from</th><th scope="col">Value shape</th></tr></thead>
+<tbody>
+<tr><td><code>asked</code></td><td>the operation's own request, or the saved setup E2 on restore. The operation owns it</td><td>string | bool | string list</td></tr>
+<tr><td><code>observed</code>, ACP config option</td><td>the adapter's read of the reply: option <code>id</code> plus its current select value id, or its boolean</td><td>string | bool</td></tr>
+<tr><td><code>observed</code>, legacy <code>session/set_mode</code></td><td>the reply carries no value, so it's acknowledged but unconfirmed</td><td>absent, with cause <code>unconfirmed</code></td></tr>
+<tr><td><code>observed</code>, Router-only settings (folders, scratch)</td><td>what the Router actually granted. The Router is the actor, so there's a difference only when it couldn't grant</td><td>string list</td></tr>
+<tr><td><code>observed</code>, Codex</td><td>its own field names, used as ids once and listed in one place (for example <code>sandbox</code>, <code>network</code>, <code>writableRoots</code>)</td><td>string | bool | string list</td></tr>
+<tr><td>refusal</td><td>the vendor's refusal message, kept</td><td><code>detail</code>: short string, only when cause is <code>refused</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>A difference is <code>{ setting, asked, actual?, reason, detail? }</code> with <code>reason = notOffered | refused | noAnswer | unconfirmed | reportedOther | fellBack</code>. <code>noAnswer</code> means no reply came. <code>unconfirmed</code> means a reply came but didn't state a value. A setting that doesn't apply to a harness produces no difference. Router actions (a close the Router did itself, a cancel requested but not yet confirmed) aren't differences: they go in <code>summary</code> (<a href="specification.html#R33-stages">R33 stages</a>). <strong>The diff is built once</strong>, by the session-control operation that owns <code>asked</code>, after the adapter has read <code>observed</code>.</p>
+<aside class="design-item" id="A6" data-design-item="decision" data-authority="contract" data-source="Schema Lead codex-local 01a1edc4, Router push 01a1f483-7bc4-7ce2-9141-db5b0fd50023, 2026-11-19">
+<p>The schema Lead owns the port shapes and answered "use your shape as-is". So the report's type lives in <code>collaboration-protocol</code>, next to today's result types, for the schema Lead to adopt. The vendor schema types the adapters read come from the schema Lead's package.</p>
+<blockquote>use your shape as-is</blockquote>
+<p>Depends on it: <a href="#pipeline">the pipeline</a>, <a href="specification.html#R31">R31</a>, <a href="specification.html#R33">R33</a>.</p>
+</aside>
+<aside class="design-item" id="D13" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~08:14 ET">
+<blockquote>this is good its a schema and shokuld be succint like a pipeline transform</blockquote>
+</aside>
+</section>
+
+<section id="alternatives">
+<h2>The one real structural choice: where the report is built</h2>
+<p><strong>A · build it once, at the restore and setting step, and carry it up (chosen).</strong> The ACP runtime already knows what it asked, what the harness answered, and why they differ (<code>PermissionModeReport { requested, actual, reason }</code>, at <code>permission_mode_plan.rs:176</code>). It becomes a report covering every setting, and it travels up unchanged. <strong>B · let each surface rebuild it from the catalog.</strong> That is today's way, and it's why answers go stale (inventory §2). B is rejected: it is exactly the stale-actual bug.</p>
+<aside class="design-item" id="D11" data-design-item="decision" data-authority="author">
+<p>Choose A: one report per attempt, built where the harness answered, carried up unchanged. Reopened if Codex's app-server can't produce asked and actual values at its own seam.</p>
+</aside>
+<aside class="design-item" id="D12" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~08:10 ET">
+<p>The report is succinct, and shaped so the conversion from ACP's schema is a pass-through: ACP's own option ids and value ids, a difference only where something differs, and one summary line.</p>
+<blockquote>htis is good keep it succint for returns and strucutre schema to be efficient with transforms from acp schema ok?</blockquote>
+</aside>
+</section>
+
+<section id="bindings">
+<h2>Where each noun lives</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th scope="col">Entity</th><th scope="col">Owner and home</th><th scope="col">Shape at its boundaries</th><th scope="col">Stored?</th></tr></thead>
+<tbody>
+<tr><td><a href="specification.html#E1">E1 Session</a></td><td>Host supervisor · existing <code>codex-router-host::external_provider_supervisor</code></td><td>Unchanged <code>SessionRef</code>. The machine-ID cutover belongs to PR 3 and is deferred (inventory §5).</td><td>persisted (existing <code>provider_session_records</code>; Codex has its own route record)</td></tr>
+<tr><td><a href="specification.html#E2">E2 Saved setup</a></td><td>existing <code>collaboration-runtime::provider_session_record::ProviderSessionResumeInputs</code></td><td><code>{ requested_mode?, work_roots?, scratch_folder? }</code>: no change</td><td>persisted, existing (SQLite, sqlx migrations; migration <code>202611170001</code>)</td></tr>
+<tr><td><a href="specification.html#E3">E3 Restore attempt</a></td><td>existing <code>acp-client-runtime</code> restore (<code>provider_session_restore.rs</code>); for Codex, existing <code>codex-acp-adapter</code> load adoption</td><td>Built by the session owner as the immutable <code>RestoreResult</code> in <a href="session-owner.html#restore">session-owner T4</a>:
+  <ul>
+  <li>a phase, preflight or attempted;</li>
+  <li>an outcome, either <code>Restored</code> or one of the failures <code>Lost | Refused{code, safe_detail} | ProviderError{code} | Disconnected | NoAnswer | LocalPrerequisite{stage}</code>;</li>
+  <li>the local disposition and the remote effect;</li>
+  <li>the observed settings.</li>
+  </ul>
+  Codex keeps its own adoption route and feeds the same answer shape.</td><td>in memory; the operation row records stage and terminal (existing)</td></tr>
+<tr><td><a href="specification.html#E4">E4 Difference</a></td><td>new type in existing <code>collaboration-protocol</code> (session-control contract)</td><td><code>SettingDifference { setting, asked, actual?, reason }</code>, present only when asked ≠ actual. <code>id</code> and the values are ACP's own identifiers, passed through unchanged: the session config option <code>id</code> (or <code>"mode"</code> for the legacy mode API) and its value ids, as the harness sent them. There's no Router-side setting enum and no renaming. Codex's permission differences use its own field names the same way. <code>actual</code> is absent when unconfirmed. <code>reason = notOffered | refused | noAnswer | unconfirmed | reportedOther | fellBack</code> (closed). An optional <code>detail</code> carries the harness's safe refusal text. Example on the wire: <code>{"setting":"mode","asked":"auto","actual":"acceptEdits","reason":"fellBack"}</code></td><td>derived per call</td></tr>
+<tr><td><a href="specification.html#E5">E5 Session-control answer</a></td><td>existing result types in <code>collaboration-protocol</code> (<code>provider_conversation_contract.rs</code>, <code>conversation_create_outcome.rs</code>); rendered by existing <code>collaboration-mcp</code> and <code>agent-collaboration</code></td><td>Each session-control result variant gains <code>summary</code> (one short line) and <code>differences</code> (omitted when empty). Nothing else is added, and existing fields aren't duplicated. A clean restore reads <code>{"summary":"restored as saved"}</code>. The CLI JSON is the same type (R41)</td><td>derived per call</td></tr>
+<tr><td><a href="specification.html#E6">E6 Delegate relation</a></td><td>new; Host supervisor at create admission</td><td>Port <code>DelegateRelations { register(delegate, parent), parent_of(delegate), delegates_of(parent) }</code>. The stored record (parent, creator, approver, kind, state) lives in central's session record (<a href="decisions.html#d8">D8, superseded</a>). The Router holds the parent and kind in memory after registration.</td><td>persisted in central, not on the Mac. Until central's record exists, an in-memory stand-in is used and recorded as unverified.</td></tr>
+<tr><td><a href="specification.html#E7">E7 Delegate turn outcome</a></td><td>For ACP sessions, the session owner's <code>SessionSnapshot</code>: a live turn end updates it, and replay never does (<a href="session-owner.html#hub">session-owner T6</a>). The Host aggregates it for the parent's status and nudge. Native Codex keeps its own route and reports the same field.</td><td><code>lastTurn: { outcome: completed | failed | cancelled | lost, at }</code> on the delegate's status</td><td>in memory only, per live session (D8 keeps storage simple). After a restart it reads "unknown" until the next live turn</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="restore-path">
+<h2>What happens on a restore</h2>
+<ex-callout title="Superseded for concurrency and ownership" tone="note">
+<p>Who decides restore, close, input admission, settings and publication, and how those steps are ordered and bounded, is now specified in <a href="session-owner.html">One owner per session</a>, tables T1–T8. It binds these responsibilities:</p>
+<ul>
+<li>the session owner (in <code>provider-session-machines</code> and <code>acp-client-runtime</code>): lifecycle, attempts, admission, settings, and the observed part of the report;</li>
+<li>the Host registry and store lane: owner lifetime and row ordering;</li>
+<li>the Host operation supervisor: reservation, custody and the composed answer;</li>
+<li>the event hub: history.</li>
+</ul>
+<p>Where this section's flow differs from that page, the page wins. The report pipeline and cleanup sections below still hold. The delegates section and the trace below are bound to the owner snapshot (E7) and to T4–T8.</p>
+</ex-callout>
+<ex-mermaid id="restore-flow" label="Restore, current and proposed" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant C as MCP / CLI
+  participant H as Host runtime
+  participant R as ACP restore
+  participant A as Harness (Claude/Cursor)
+  C->>H: load / resume / send (cold)
+  H->>R: load_session_with_setup(saved setup)
+  R->>A: session/load
+  A-->>R: current mode + offered modes
+  R->>A: set mode (only if offered and different)
+  A-->>R: confirmed / refused / no answer / other
+  Note over R: TODAY: may set the hold, report dropped<br/>PROPOSED: summary + differences (ACP ids), no hold
+  R-->>H: Restored { report }
+  Note over H: TODAY returns ()<br/>PROPOSED returns the report
+  H-->>C: providerLoad / resumed { …, report }
+</script></ex-mermaid>
+<p><strong>Changed edges:</strong></p>
+<ul>
+<li><code>with_mode_hold</code> and the rank check are removed (<code>provider_setting_application.rs:477–527</code>).</li>
+<li>The connection task no longer sets a mismatch state before activation (<code>provider_connection_task.rs:553–559</code>).</li>
+<li>The Host returns the report instead of <code>()</code> (<code>external_provider_runtime.rs:410–431</code>).</li>
+<li>The load and resume settlements stop rebuilding settings from the catalog and use the report (<code>provider_conversation_backend.rs:437–474</code>).</li>
+</ul>
+<p><strong>Unchanged, and must stay:</strong> the saved mode is set only when it's offered; an unoffered mode is never sent; the restore wait is 30 s on the injected clock; the response correlation still fences a late answer.</p>
+<p><strong>Codex:</strong> its <code>CodexLoad.permissionDifferences</code> gains asked and actual values, and passes through as the same <code>differences</code>, using its own field names as ids.</p>
+</section>
+
+<section id="failure">
+<h2>When things go wrong</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th scope="col">Failure</th><th scope="col">Detected by</th><th scope="col">Result</th><th scope="col">Session state after</th></tr></thead>
+<tbody>
+<tr><td>Saved mode not offered</td><td>restore planning</td><td><code>Restored</code> with a difference (<code>NotOffered</code>)</td><td>live, accepts prompts</td></tr>
+<tr><td>Set refused</td><td>an RPC error</td><td><code>Restored</code> with a difference (<code>Refused</code>, the harness's reason kept)</td><td>live</td></tr>
+<tr><td>Set unanswered</td><td>the 30 s injected-clock wait</td><td><code>Restored</code> with a difference (<code>NoAnswer</code>, actual <code>Unconfirmed</code>). The fence holds until the reply or teardown</td><td>live. A late reply updates the last confirmed mode, nothing else</td></tr>
+<tr><td>Load: harness lost the session</td><td>ACP resource-not-found</td><td><code>LoadFailed { SessionLost }</code>, with the next step "start a new session with the same setup" (A3)</td><td>not loaded</td></tr>
+<tr><td>Load unanswered</td><td><strong>gap:</strong> today it waits on shutdown only (inventory §7)</td><td><code>LoadFailed { NoAnswer }</code> after a bounded wait on the injected clock</td><td>not loaded; other sessions unaffected</td></tr>
+</tbody>
+</table>
+</div>
+<aside class="design-item" id="A5" data-design-item="assumption" data-authority="author">
+<p>An unanswered load gets the same bounded wait as a mode set, on the injected clock. Today a load waits on shutdown only. The length of the wait is a mechanism choice; today's restore wait for a setter is 30 s.</p>
+<p>Depends on it: <a href="specification.html#R32">R32</a>.</p>
+</aside>
+</section>
+
+<section id="delegates">
+<h2>Delegates</h2>
+<ex-mermaid id="delegate-flow" label="A delegate's turn ends" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant P as Parent session
+  participant H as Host
+  participant D as Delegate session
+  P->>H: start delegate (relation stored by central, D8)
+  H-->>P: created { summary incl. nudge: keep your own wake, check status } (R39)
+  D->>D: its session owner records lastTurn from a live turn end (not replay)
+  P->>H: status / list my delegates
+  H->>D: read each delegate's owner snapshot
+  H-->>P: lastTurn { outcome, at } (R38)
+  Note over H: no wake is sent; delivery is automation (D15)
+</script></ex-mermaid>
+<ul>
+<li><strong>Relation (R37).</strong> It's recorded at create admission when the creator is an agent session asking for a delegate. A delegate asking to create a session is refused at the same admission point.</li>
+<li><strong>Last turn outcome (R38).</strong> A live <code>TurnEnded</code> updates it; the replay projection is excluded (<code>provider_session_restore.rs:248–267</code> makes synthetic history). No wake is sent: automation, which another lane owns, can read it.</li>
+<li><strong>Nudge (R39).</strong> One line in the accepted result's summary when the target is a delegate and the caller is its parent. Text only.</li>
+</ul>
+</section>
+
+<section id="decisions">
+<h2>Decisions that need you</h2>
+<p><strong>D8, where a delegate&#39;s parent is stored, is on the <a href="decisions.html#d8">Decisions page</a>.</strong></p>
+<p><em>Withdrawn 19 Nov: D9 (where an owed wake is kept). Wakes are automation, not this lane (D15).</em></p>
+</section>
+
+<section id="cleanup">
+<h2>Cleanup (R40)</h2>
+<p>From the inventory's §6, with its proof for each:</p>
+<ul>
+<li>delete <code>permission_rank</code> and its overrides;</li>
+<li>delete the <code>RestoreModeMismatch</code> and <code>RepairingRestoreMode</code> states and their table rows;</li>
+<li>delete the mismatch refusal text and its delivery and content checks;</li>
+<li>delete the Keep repair handling;</li>
+<li>move the test-only <code>load_session</code> and <code>resume_session</code> wrappers into test support;</li>
+<li>collapse the duplicate load and resume settings projection, once the report is threaded through.</li>
+</ul>
+<p>Each deletion swaps its hold-asserting test for one that asserts the session runs and the difference is visible.</p>
+</section>
+
+<section id="trace">
+<h2>Trace</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th scope="col">U</th><th scope="col">R</th><th scope="col">E</th><th scope="col">Owner</th><th scope="col">Interface</th><th scope="col">Shape and home</th><th scope="col">State</th><th scope="col">Failure</th><th scope="col">Proof seam</th></tr></thead>
+<tbody>
+<tr><td>U14</td><td>R30 loaded = usable</td><td>E1, E3</td><td>Session owner (session-owner T4)</td><td>restore commit → Live</td><td><code>RestoreResult</code>, then <code>summary</code> + <code>differences?</code> in collaboration-protocol</td><td>no mismatch state</td><td>none blocks</td><td>scripted agent + live Claude/Cursor: the next prompt is dispatched once</td></tr>
+<tr><td>U14, U15</td><td>R31 mode put back or reported</td><td>E2, E3, E4</td><td>ACP setting application</td><td>set mode / config option</td><td><code>SettingDifference</code></td><td>E2 unchanged</td><td>not offered / refused / no answer / other</td><td>five cases × Claude, Cursor</td></tr>
+<tr><td>U14</td><td>R32 load fails plainly</td><td>E3</td><td>Session owner (T4, T8)</td><td>session/load or resume</td><td><code>RestoreResult</code> failure variant (T4)</td><td>not loaded</td><td>lost / refused / failed / no answer (A5)</td><td>a peer that never answers, on the injected clock; a second session progresses</td></tr>
+<tr><td>U15</td><td>R33 summary + differences</td><td>E4, E5</td><td>Owner (observed), Host supervisor (composes), MCP/CLI (render)</td><td>every session-control result</td><td><code>summary</code> + <code>differences?</code> (ACP ids), collaboration-protocol</td><td>none</td><td>none</td><td>each answer through MCP and the CLI, with and without a difference</td></tr>
+<tr><td>U15</td><td>R34 status no guess</td><td>E2, E4</td><td>Owner <code>SessionSnapshot</code>, read by Host inspection</td><td>session inspect</td><td>saved / lastConfirmed {mode, at} / unknown</td><td>last confirmed is kept in memory per run</td><td>stale value never shown as current</td><td>inspect across unload, restart and refusal</td></tr>
+<tr><td>U14</td><td>R35 only confirmed change rewrites E2</td><td>E2</td><td>Host settings control</td><td>settings set</td><td><code>ProviderSessionResumeInputs</code></td><td>persisted</td><td>a refusal or Keep doesn't write</td><td>the record before and after each case</td></tr>
+<tr><td>U5</td><td>R37 delegate relation</td><td>E6</td><td>Host create admission</td><td>conversation create</td><td><code>DelegateRelation</code> in central (D8)</td><td>persisted by central</td><td>a delegate creating a session is refused</td><td>restart, then inspect; a refused create</td></tr>
+<tr><td>U5</td><td>R38 last turn outcome visible</td><td>E7</td><td>Owner <code>SessionSnapshot</code> (T6); Host aggregates</td><td>live turn end → status</td><td><code>lastTurn { outcome, at }</code> in the snapshot</td><td>replaced by each live turn</td><td>replay doesn't change it</td><td>each outcome, a replay, a restart, then status</td></tr>
+<tr><td>U5</td><td>R39 parent nudge</td><td>E5, E6</td><td>Host supervisor</td><td>accepted start/send/queue/steer/restart</td><td>one line in <code>summary</code></td><td>none</td><td>absent for plain sessions</td><td>delegate versus plain, each kind of acceptance</td></tr>
+<tr><td>U16</td><td>R40 cleanup</td><td>none: removal</td><td>each module in the cleanup list</td><td>none</td><td>none</td><td>no hold states</td><td>none</td><td>hold-asserting tests replaced; kept fixes keep their tests</td></tr>
+<tr><td>U12</td><td>R41 CLI = MCP</td><td>E5</td><td>agent-collaboration + collaboration-mcp</td><td>shared typed result</td><td><code>summary</code> + <code>differences?</code></td><td>none</td><td>none</td><td>parity for each R30–R39 case</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

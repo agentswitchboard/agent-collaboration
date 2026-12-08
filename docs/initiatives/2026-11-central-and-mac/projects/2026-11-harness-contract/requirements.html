@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One contract for every harness · Requirements</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>One contract for every harness · Requirements</h1>
+<p>Written by the Lead, 25 November 2026; revised the same day after the independent review. This page says who needs this project and what they need, in your words. It decides nothing about how it is built.</p>
+<p><strong>In one sentence:</strong> you run agents on several harnesses, and you want the Router to treat them as one kind of thing, so that anything built on top (messages, sessions, approvals, the interface) is built once.</p>
+
+<h2 id="who">Who this is for</h2>
+<ex-mermaid id="req-who" label="Who depends on the harness layer, and what each needs from it"><script type="text/plain">
+flowchart LR
+  you["You<br/>run agents on Claude, Codex,<br/>Cursor, Antigravity"] --> layer(["The harness layer"])
+  msg["Messages<br/>needs: send, steer"] --> layer
+  ses["Sessions<br/>needs: open, close"] --> layer
+  apr["Approvals<br/>needs: answer a request"] --> layer
+  interface["The interface and<br/>the terminal client<br/>needs: all of them, one way"] --> layer
+  class layer slot1
+</script></ex-mermaid>
+<ex-markdown id="req-people" label="The people and parts this project serves"><script type="text/markdown">
+| Who | Their job | What hurts today |
+| --- | --- | --- |
+| **You** | Run and steer agents on whichever harness suits the work | Each harness behaves differently through the Router: a message reaches Claude and Cursor and cannot reach Codex at all; a steer interrupts Claude |
+| **The parts built on top** (messages, sessions, approvals, the interface) | Ask a session to do something without knowing which harness runs it | Claude and Cursor go one way and Codex another, so each feature is built twice or works for some harnesses only |
+| **Whoever adds the next harness** | Add one harness without touching the rest | Today that means changing the controller and the Host |
+</script></ex-markdown>
+
+<h2 id="needs">What you need</h2>
+<p>Each need is yours, with the day you said it. Where the words are mine and you accepted them, it says so.</p>
+<ex-markdown id="req-needs" label="The needs, each with its source"><script type="text/markdown">
+| # | Need | Your words | When |
+| --- | --- | --- | --- |
+| <span id="U1">U1</span> | One harness service talks to every harness | "our harness service talks to all harness" | 21 Nov |
+| <span id="U2">U2</span> | A core, then traits, then what each model injects; an abstraction that does not assume ACP | "we want core -> traits -> model specific injections ... i want us to have good abstraction here, for the core and traits"; "later even cursor acp will use sdk" | 25 Nov |
+| <span id="U3">U3</span> | The harnesses are Claude through its SDK, Codex through its app-server, and ACP for Cursor and Antigravity | "claude code sdk, codex app server, acp (agy and cursor)" | 25 Nov |
+| <span id="U4">U4</span> | When something cannot be done, nothing is done in its place: the caller is told it is invalid, why, and what is valid | "not do magic in state transition, and tell the caller its invalid, why, what the right state transitions are" | 25 Nov |
+| <span id="U5">U5</span> | A steer never interrupts; it is added after the next tool call. A message notice is never queued: it starts a turn or steers into one. If a harness cannot steer, the sender is refused and told what is possible | "steer means dont interrupt but add after next tool call"; "I don't want to use a queue. I want to start the thread and steer the message"; "we refuse and tell [the sender] what the right possibilities are" | 24 and 25 Nov |
+| <span id="U6">U6</span> | The Host holds no logic | "the host should have no logic, nothing"; "its not supposed to [do] anything other than orchestrate other processes and start them up" | 21 Nov |
+| <span id="U7">U7</span> | Harnesses stay global as they are today; Codex is reached over the global app-server socket; only the settings already planned are overridden | "global Claude code and a global app server socket like we do now ... global acp cursor and acp agy"; "I only said override some settings like we planned" | 24 Nov |
+| <span id="U8">U8</span> | The trait and its types exist as compiling code, in a crate of their own, before anything is built on them | "the types are necessary to build well. How do you build well if you don't have types?"; you selected "a small crate underneath the controller and every harness" | 22 Nov |
+| <span id="U9">U9</span> | A connection is not a session, and a lost connection does not stop or stall work a harness is doing | "connection != session ... to make things more resilient"; "I don't want transient connection to the router dropping off harness work and harness sessions" | 25 Nov |
+| <span id="U10">U10</span> | The ACP harness is not written for one agent. An agent is a parameter: some are built in, and any other can be passed in from configuration. Antigravity works on it, with its Neon model | "ACP for Gemini and ACP for Claude should not be hardcoded for Cursor anyway"; "it should take a parameter and be open and pluggable. I should be able to have certain ones built in, as a discriminated union, or passed in in custom form from config"; "what's the point of ACP if everything is custom to one implementation?"; "make sure ACP is also working with AGY ... I want to be able to use the Neon model" | 27 Nov |
+</script></ex-markdown>
+<ex-callout title="Settled by you on 25 November" tone="changed">
+<p><strong>U9 and harness connections.</strong> You said a connection is not a session, about websockets. I asked whether it also governs the connection to a harness, and asked it badly: my question assumed that work in flight is lost with the connection, which is true only of a harness that is the Router's own child process. Your answer that evening is decision D46, and you meant connections <em>to</em> the Router, a client's and the link to central: none of them stops or stalls a turn. What a harness adapter does about its own transport is my decision D56. Specification R11 states both and is no longer proposed.</p>
+</ex-callout>
+
+<h2 id="boundary">What this project is, and is not</h2>
+<ex-markdown id="req-boundary" label="The boundary"><script type="text/markdown">
+| In this project | Not in this project |
+| --- | --- |
+| The contract between the controller and a harness, and its types | What a message is, and how it is kept and handed over (project: messages) |
+| The controller living outside the Host | Registering a session with central (project: sessions) |
+| Three implementations: ACP, Codex, Claude through its SDK; then Antigravity on ACP | Deciding an approval (project: approvals). This project only carries the request and its answer |
+| A steer that does not interrupt, on Claude | The interface and the terminal client (project: interface) |
+| | Changing what your harnesses load or how they are configured, beyond the settings already planned |
+
+**What already exists and is kept:** the session machine that decides what happens to a session; ACP's working mechanics for Claude and Cursor; the saved record of sessions and of operations in flight; the generated bindings for Codex's calls. (I had written "the record of every create since September". That was wrong: the table has existed since September, and the Router removes finished rows after a set time.)
+
+**What you will accept it by:** one real send crosses the contract on each of the four harnesses, and a steer on Claude is added after the next tool call without cutting an answer short.
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

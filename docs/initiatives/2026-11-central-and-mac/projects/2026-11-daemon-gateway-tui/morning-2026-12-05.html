@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Morning of 5 December: remote sessions that feel local, after the night</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Daemon, Gateway, and TUI</a> · <a href="transport-paths.html">The full report</a> · <a href="../../evidence/2026-12-04-session-path/README.md">Evidence of 4 December</a></p>
+<h1>Morning of 5 December: remote sessions that feel local, after the night</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="../2026-11-session-stream/m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<p>A short page for the owner, as of 04:52 on 5 December. It shows what worked in tests and the choices still open. Some tests used the real terminal client, some used real carrier code, and three rounds of joined tests used both with a test machine. <strong>No test ran on a phone, through the Router or with Central,</strong> and the same steps have not been compared with local Claude Code or Rex. The challenger, a helper from a different model family, audited this page at 02:10 and its corrections are applied. Six results landed after that audit; it audited those too at 04:18 and those corrections are also applied.</p>
+
+<ex-callout title="Where it stands, in one paragraph" tone="tldr">
+<p>In the pinned terminal client on one Mac, typing and moving through a view the device already holds stayed quick, also while ordinary text streamed at real rates. A long unbroken paragraph slowed some keys. So the shape that helps most is: show the held view at once and say when it may be behind. Through a real QUIC connection on a simulated phone link, over ten patterns of loss, opening took 1.07 s typically and coming back on the same connection after a ten-second cut 3.2 s. A larger first send and changes to how we confirm and catch up brought those to 0.75 s and 0.40 s, and 8 of 10 runs met all three test targets; the return used a "network is back" signal made by the test. When the test forced a new connection, all 40 runs recovered the transcript's checked tail and kept the draft, usually about a second after the path was usable. A real phone and the Router still have to run this together, including what happens if you act before the app knows a silent link is gone.</p>
+</ex-callout>
+
+<ex-callout title="Waiting on you: one decision" tone="question">
+<p><strong>When may a device say a lasting change is confirmed?</strong></p>
+<ex-markdown id="m-d28" label="The three promises, side by side"><script type="text/markdown">
+| | What the person gets | What it costs |
+|---|---|---|
+| **A: show first** | The view keeps moving even when a save is slow or stalls | After a Router restart every device rechecks its view, and something that looked finished can be taken back |
+| **B: save what lasts first; live text at once** | A place the device can safely resume from after a restart, if the record is intact | A wait on every lasting change, on the machine, before it is sent: the Router's own save. No network is in this figure; the trip to the device comes after and is the same for A, B and C. In a test store on one Mac: under 2 ms typically, 8 to 31 ms for the slow one in a hundred across runs, 169 ms once. Live text is not saved as it streams, so it does not wait |
+| **C: show a finish marked pending, confirm later** | The finish appears before the save, and is honest about it | The shim holds two states, and a pending finish can be withdrawn |
+</script></ex-markdown>
+<p>I lean to B, on two conditions: you agree how long a person may wait, and killing the real Router at the save brings the right view back with no action lost or repeated. Neither has been tested on the real Router. If you leave it open, work on the client, the transport and action status continues; what a device may call confirmed, where it can resume, and what may be taken back stay open. <a href="transport-paths.html#d28">The full brief, each option drawn.</a></p>
+<p>Eight more decisions are yours or will be reported to you, <a href="transport-paths.html#yours">listed in order</a>. None is asked today, including the library.</p>
+</ex-callout>
+
+<h2 id="local">How close to local, by kind of step</h2>
+<ex-mermaid id="m-local" label="The unchanged OpenCode client with a test far side. First number: everything on one computer. Second: the same client with a phone link's wait scripted in. Medians of three runs. The waits are scripted, not a network"><script type="text/plain">
+flowchart TB
+  k1["THE DEVICE ANSWERS ALONE<br/>about the same in both<br/>type a character: 22 ms, 24 ms<br/>scroll history it holds: 22 ms, 22 ms<br/>switch back to a session it holds: 32 ms, 33 ms"]
+  k2["NEEDS THE MACHINE'S REPLY<br/>later by the wait put in<br/>prompt confirmed: 73 ms, 378 ms<br/>interrupt confirmed: 65 ms, 473 ms<br/>permission settled: 33 ms, 349 ms"]
+  k3["NEEDS BYTES THE DEVICE LACKS<br/>the big gaps<br/>open a session cold: 0.08 s, 0.94 s<br/>switch to a session not held: 0.03 s, 2.5 s<br/>Home on a long session: 0.04 s, 35 s"]
+  fix["In a separate test of a held window:<br/>a labelled view in 31 to 90 ms,<br/>checked current about 0.3 to 1 s after the switch"]
+  k1 ~~~ k2 ~~~ k3
+  k3 --> fix
+  class k1 slot6
+  class k2 slot4
+  class k3 slot2
+  class fix slot6
+</script></ex-mermaid>
+<ul>
+  <li><strong>The first box holds while text streams at real rates</strong> (47 and 363 pieces a second, from two real answers): typing 18 ms, scrolling 13 ms, a held switch 20 ms in my rerun. One case slows the client itself, whatever the link: a single unbroken paragraph growing to 200 KB, where PageDown took 35 ms against 14 and a switch back 85 ms against 27 in my rerun. <a href="transport-paths.html#stream-rates">Section.</a></li>
+  <li><strong>Three things must stay separate on the device:</strong> the picture it holds, proof that the picture is current, and permission to act on it. While a held view was being checked, two unguarded key presses reached the test machine against the old state; with the guard, one was refused and the other suppressed. The shim has to be the last check.</li>
+  <li><strong>Joined to a real QUIC connection</strong> (the real client, our test shim and plugin, two real QUIC endpoints, a software link, a test machine, all on one Mac), on one pattern of phone-link loss, run by a helper and again by me: opening took 1.69 and 1.74 s against 0.52 s predicted from the separate tests; an interrupt confirmed in 1.06 and 1.20 s against 0.40; back after a ten-second cut in 3.06 and 2.92 s against 1.10. The helper's second pattern opened in 1.0 s and came back in 3.0 s. Live text, a prompt's first appearance and held switches were near their predictions. <a href="transport-paths.html#end-to-end">The joined run.</a></li>
+  <li><strong>Then over ten patterns of loss, with four changes</strong> (a larger first flight from the machine; the interrupt's two facts in one reply; asking the moment the network is back; the answer carrying what changed): open 1.07 s to 0.75 s typically, an interrupt's slow one in ten 1.8 s to 0.43 s, back after the cut 3.2 s to 0.40 s. Eight of ten journeys met all three limits, with the transcript exact in every one. Two still opened slowly (0.9 and 1.4 s). I reran one pattern both ways and recalculated the table. <a href="transport-paths.html#end-to-end-gaps">The gaps.</a></li>
+  <li><strong>When the connection itself was lost</strong> (a 45 s cut, the device's address gone at once, the machine restarted): 40 of 40 journeys came back by themselves to the transcript's checked tail with the draft kept, typically 0.7 to 1.3 s after the test's path was usable, the slowest 6.1 s; 8 of 40 were inside the bet's time. Enter was not pressed before a silent loss was known. I reran three of the four. A machine that came back as a different record was recognised and the view reloaded. <a href="transport-paths.html#connection-lost">Section.</a></li>
+  <li><strong>During that cut the screen behaved as promised:</strong> "waiting, input held" at 1 s, "no response, stale view, read-only" at 5 s, Enter did nothing, the draft stayed, and the view recovered by itself.</li>
+</ul>
+
+<h2 id="forks">The open paths, and what the night says about each</h2>
+<ex-markdown id="m-forks" label="Each fork, its paths, what the tests showed, and who pays. Made-up sessions throughout; each row links to its section"><script type="text/markdown">
+| Fork | The paths | What the tests showed | What it costs | Whose |
+|---|---|---|---|---|
+| **How the Router keeps a session.** <a href="transport-paths.html#record-shapes">Section</a> | A numbered log of every saved change. Each item as it stands, with a version. A saved view plus a short tail. No record: ask the provider again | Both test devices ended agreeing after all 21 process kills, with any of the four. Only the full log can give back an old change once a short tail has run out: rows showed a permission as "answered" and could not say it had been asked. With tool progress saved, rows used 5.2 MB and the log 23 MB; saving only finished items, 5.2 against 6.0 (the helper's figure) | Full log: disk. Rows: no "what was it before". Short tail: a reset beyond it. No record: no new view when the provider cannot answer | Yours: every saved change in order, or the current view and the fate of your own actions |
+| **What the device holds.** <a href="transport-paths.html#held-switch">Held window</a> · <a href="transport-paths.html#held-copy">Held copy</a> | Newest window only. A recent window per session plus pages ahead. Whole sessions | A held window gave a labelled first view in 31 to 90 ms. Three pages ahead hid the wait at a reading pace on a link with no loss; faster gestures and lossy links still waited. A device that is offline cannot hear that access was withdrawn; a cooperating app can stop serving held text when the permission it already has runs out | Disk (two made-up windows took 12 and 60 KB). A time limit that is at once how long a withdrawn device can read and how long you can read offline | The promise is yours; the sizes are mine |
+| **Keeping history from crowding live text.** <a href="transport-paths.html#holdback">Section</a> | One shared budget of bytes. QUIC's own flow control. A cap from measured speed | A 64 KB budget held unstaged history to that limit and live text's slow one in a hundred at 0.74 to 1.03 s in my phone-link reruns. It does not limit other traffic already handed to the library. The measured-speed rule tried lost. No budget rule replaced our own scheduler on the phone link: a fixed 64 KB budget with extra room for the session switched to took 1.6 to 3.6 times as long to switch, the self-sizing rule 2.0 to 2.4 times (<a href="transport-paths.html#self-sizing">section</a>) | History took about 1.4 to 2 times as long. A budget also needs a small piece of our own code choosing who sends next | Mine |
+| **Which QUIC library.** <a href="transport-paths.html#address-change">Section</a> | quinn. quiche. quiche with a small local patch | Old address gone with a page in flight: quinn as shipped 24 of 24, quiche as shipped 0 of 24, patched quiche 12 of 12. Six harder kinds: 72 of 72 and 71 of 72. Three moves in a row, and a move just after the first packet: quinn 12 of 12 each, patched quiche 0 of 12 each (its log says no connection id to spare; why is open). For quiche: it re-ranks waiting streams at once, has BBR v2, and unpatched it can still fetch the rest of a page on a new stream, slower | quinn: its own BBR was only usable with our budget in that test. quiche: a C and C++ dependency, our own code to move a socket, and a patch to carry or a slower repair | quinn is my reference for the first integration, quiche beside it. Not asked today |
+| **How fast to send (the controller).** <a href="transport-paths.html#outage-controllers">Section</a> | Cubic. BBR in quinn. BBR v2 in quiche | With history capped, the BBR runs moved 3 MB of history in 18 to 19 s against 32 to 36 s on the phone link in the first run. After an outage, over 51,200 simulated trials: BBR often showed the first text sooner at the median; the Cubics were steady sooner after short cuts; BBR v2 after 30 s. quinn's BBR showed no fresh text within 30 s in 644 of 3,200 long cuts | No controller is chosen | Mine. BBR v2 has earned a test on a real phone |
+| **When a network blocks UDP.** <a href="transport-paths.html#tcp-swap">Section</a> | Say so and stop. TCP with TLS as second choice | In a test, when UDP went silent a TCP connection to the same machine kept what the device had staged and gave the original result of an action. Fresh view 5.2 and 6.4 s after the cut at the median with a 5 s trigger; 0.2 and 1.3 s if dialled at once. A forced failure while moving back to QUIC stalled the session. Real blocked networks and loss on TCP were not tested | One more carrier to build and test. It still needs a direct path to the machine | Which networks must work is yours |
+| **A link worse than a phone's.** <a href="transport-paths.html#link-floor">Section</a> · <a href="transport-paths.html#our-share">Fixes</a> | Promise the same targets. Promise less, and say what | First set: 0 of 12 journeys met every target, 12 of 12 with random loss switched off. The same bytes sent alone met 13 of the 17 first targets the journey missed; four misses shared one pattern of loss. With more patterns and three fixes together: 4 of 48 | Work on our side, and an agreed meaning of "works" | The meaning is yours |
+| **Jump to the first message.** <a href="transport-paths.html#home-honest">Section</a> | Hold whole sessions. Load it and say so. A separate view of the start | The unchanged client already says "loading" and keeps the old view. In one rerun End answered in 35 ms and stopped the fetch | A cancel that reaches the machine; whole sessions on disk if it must be instant | Mine unless you want it instant |
+| **Several machines in one client.** <a href="transport-paths.html#many-machines">Section</a> | Pass each machine's ids through. Give every session an id of its own in the shim | With three stand-in machines, the unchanged client showed one list and nine actions reached their intended machine. Raw ids sent a prompt to the wrong machine. One machine marked unreachable did not stop the other two | A mapping that survives restarts (not tested), and a chosen order for the merged list | The order is a design question I will bring you |
+| **Two machines sharing one phone link.** <a href="transport-paths.html#two-machines-link">Section</a> | Each machine paces itself. The phone grants each a rate. The phone grants bytes and counts those not yet applied | Switching from one machine's session to the other's just after the link slowed tenfold: On a clean link (nine seeds): 384 ms with no other machine; 682 ms self-paced; 728 ms with a rate (my proposal, and the worst); 208 ms with the byte credit, 13 ms more (paired) than the same rule with the other machine absent. On the lossy phone link (six seeds) the credit added 409 ms and nothing tested passed, not even a scheduler at the queue, so that test gives no verdict there | Under the credit, history before the slowdown ran at 26% of the unrestricted one-machine rate (target: half); no answer yet for a lossy link | Mine; open |
+| **A second device on a session.** <a href="transport-paths.html#two-devices">Section</a> | Watch only. Watch and draft. Act from both | Two local clients watched and drafted against one test machine. When both acted, the tested sends, answers, interrupts and reverts each needed a defined target and a check; the prototype fixes passed their cases | Rules on the machine for who may act | Yours, action by action |
+</script></ex-markdown>
+
+<h2 id="sure">How sure</h2>
+<ex-markdown id="m-sure" label="Three lists. The challenger drew them at 01:18 and corrected them at 02:10; I checked the facts under them"><script type="text/markdown">
+| Safe to build on | Worked only in a test setup | Still a guess |
+|---|---|---|
+| **Keep the held picture, proof it is current, and permission to act apart.** Removing those checks let stale test data or actions through | **The whole journey, simulated.** In the latest run, 27 of 48 journeys on the phone link and 4 of 48 on the worse one met every target. One older passing run took 114 simulated seconds to reach Home | **Whether it feels like Claude Code locally, or like Rex, on a real phone** |
+| **An action's outcome is its own fact.** Keep its id and target, make the status check read-only, and allow the answer "may have happened" | **Saving and crashing.** Real files and real process kills on one Mac with chosen disk settings. No real Router under load, no screen, no power cut | **Which library, controller, budget size and repair wait to ship** |
+| **The pinned client already does a lot.** It says Home is loading; a plugin added two independent status notices and an offer to restore one refused draft. 34 data checks guard an upgrade | **The real client over real QUIC, ten patterns of loss.** Opening typically twice the prediction and coming back three times; with four changes, 8 of 10 journeys inside 1.5 times on all three steps | **What still works on a worse link or with no direct path,** what a held copy may show after access is withdrawn, what survives a power cut |
+| **Carry the history budget across a change of connection,** with a small reserve for recovery. It worked in the named cases | | |
+</script></ex-markdown>
+
+<h2 id="status">What I ran again, what I recalculated, what is a helper's</h2>
+<ex-markdown id="m-status" label="As of 04:52 on 5 December. Four different levels of checking, kept apart"><script type="text/markdown">
+| Result | I ran it again | I recalculated it from raw results | Left as the helper's |
+|---|---|---|---|
+| Saved before shown | All 32 crash cases, one timing setup | | |
+| Did my action run | All 96 cases (92 identical, 4 differ in a timing field) | | |
+| The way back to live text; when to repair | Three return cases to the millisecond; named repair cases | | |
+| What the screen can say about the link | Three cells | The headline rows | The hourly rates |
+| How far from local; held window; Home; drafts; real streaming rates | Selected cells of each in the real client | | Most cells |
+| Several machines | Five cells in the real client; five source places read | | Fourteen other cells |
+| The joined run | The whole journey: no delay with a short watch, and the phone link's headline pattern with the full watch | | The other profiles and the second pattern |
+| Closing the joined run's three gaps | One pattern, with and without the changes | The ten-pattern table, from 30 runs' result files | Which single change did most |
+| The joined run when the connection is lost | Three of the four ways, one pattern each; labels read off my screens | | The forty-run table (read, equal to its file) |
+| A held copy when access is withdrawn | All nine cases and the timing | | The platform documents (read as fetched) |
+| Four shapes of record | The main comparison, 21 kills, the controls | | Finish-only and other-layout figures |
+| TCP fallback and the live move | The earlier controls; eight live-move cells | Medians from 640 raw rows | Four removed-guard controls |
+| The whole journey, three times; the fixes | Named cells each time | Every score, from the step files | Ratios to the same bytes alone |
+| The controllers, first matrix | | | Read four of its result sets; real clock, not rerun |
+| A self-sizing budget | | The headline table, from 232 run records (real clock, not rerun) | The fault cells |
+| Outage recovery by controller | 1,200 of the trials (identical) | All 51,200 | The four recovery fixes |
+| Hard address changes | 10 first cells, 8 patch cells, 8 of the ten-kinds cells | The ten-kinds table from its raw logs | The patch (the challenger compared it with the project's proposal) |
+| Two machines on one phone link, first pass | | Every gate from 270 runs' summaries (clean and lossy links); five clean-link runs from raw rows | Seed 10 on the clean link |
+| Live text on streams or datagrams, second pass. After a 5 s cut a stop-on-silence rule showed no clear gain, and streams still covered earlier text 0.3 to 0.4 s later than datagrams | | Every table from 659 runs' summaries; six runs from raw rows | The reading of why; a five-seed screen of other settings |
+| A newer upstream client against the 34 checks | | | 28 pass, 5 fail, 1 to review |
+</script></ex-markdown>
+<p><strong>Still running at 04:52:</strong> on the spare Mac only: more seeds of two machines sharing a lossy phone link, and the remaining stop-rule settings. All eight helper sessions on this Mac have finished.</p>
+
+<h2 id="notrun">Not run</h2>
+<ul>
+  <li><strong>Real session sizes.</strong> Session content and sizes were made up for the tests, some informed by earlier counts. No private transcript was read; I did not do that without you.</li>
+  <li><strong>The product on a handset with the Router and Central.</strong> The test that would say most about the library is the two libraries in one handset journey, with a change of network and no overlap, a page in flight and an action's reply lost, and the pass rule written first.</li>
+  <li><strong>Sign-in and how a device is introduced to a machine.</strong> Out of scope by your ruling.</li>
+</ul>
+
+<h2 id="guard">One thing to know about the helpers</h2>
+<p>Four helper sessions on the library work (hard address changes, the quiche patch) kept ending. Their session logs show fifteen turns ended by their model provider: some with a message that the session was not authenticated with your hardware key, some flagged as a possible security risk. I stopped that assignment, did not reword it, and checked the rows that already existed myself. I restarted those sessions for about three hours and guessed at the cause before reading the logs; that was my mistake. What is missing because of it: why patched quiche ran out of connection ids. I do not know what would unblock that work.</p>
+
+<p>What I had wrong overnight and corrected is listed in <a href="transport-paths.html#honest">the report</a>; the audits that found it are <a href="../../evidence/2026-12-04-session-path/research/breadth/challenger/ROUND-11.md">round 11</a> and <a href="../../evidence/2026-12-04-session-path/research/breadth/challenger/ROUND-12.md">round 12</a>. Everything is local; nothing new was published.</p>
+</ex-document>
+</body>
+</html>

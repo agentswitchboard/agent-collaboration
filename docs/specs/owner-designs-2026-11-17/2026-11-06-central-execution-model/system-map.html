@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: System map</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>System map: every request, its timing, and what can wait</h1>
+
+<p><strong>Every piece of work is one of four kinds, and nothing waits in memory for a later event.</strong> Most requests are <strong>answered now</strong>, in the event that received them. Work that must survive is <strong>owed</strong>: sent at once, paced by flow control, retried until done. Work tied to a time is <strong>due</strong>. A few <strong>long operations</strong> run in steps on today's engine. The only waits are inside a single event, each with a deadline: calls between objects, and a long operation's step. The tables below are checked against every variant of the wire enums.</p>
+
+<h2 id="kinds">The four kinds of work</h2>
+<table>
+<thead><tr><th>Kind</th><th>When it runs</th><th>How long</th><th>If something fails</th></tr></thead>
+<tbody>
+<tr><td><strong>🟢 Answered now</strong></td><td>In the event that received the request</td><td>Milliseconds, plus any object call it awaits (with a deadline)</td><td>The request gets an error answer; nothing else is affected</td></tr>
+<tr><td><strong>🔵 Owed</strong></td><td>Sent at once when its receiver can take it; retried by its kind's rule (<a href="owed-work.html#kinds">four kinds</a>)</td><td>Until done. Retries at 30 s, 1 min, 2 min… capped at 10 min. Mail kept up to 60 days; notices 7 days</td><td>The row keeps its retry time and last error; health shows it stuck after 3 failed attempts</td></tr>
+<tr><td><strong>🟠 Due</strong></td><td>Selected at its due time; run by the next event, or the alarm if the object is quiet</td><td>Up to 30 s of cadence after its time, then the platform's alarm delivery (not exact during maintenance); 500 items per source per batch</td><td>That item gets a stored backoff in the failures table; everything else continues</td></tr>
+<tr><td><strong>🟣 Long operation</strong></td><td>In steps on durable-steps, unchanged until design 1</td><td>Seconds to minutes; each step bounded</td><td>The engine retries the step. The engine runs at most 8 operations at once (<code>operation_engine.rs:20</code>), so a ninth waits for a slot</td></tr>
+</tbody>
+</table>
+
+<h2 id="map">The map</h2>
+<p>Solid arrows never wait. Red dashed arrows are waits inside one event, each with a deadline.</p>
+<ex-mermaid id="system-map" label="Systems, requests and the waits"><script type="text/plain">
+flowchart LR
+  RA["Router A<br/>(sender / any machine)"]
+  RB["Router B<br/>(recipient, or project holder)"]
+  OW["Owner / admin / Edge"]
+  subgraph central["Central (one org)"]
+    F["Fleet object<br/>sessions · mail · notices ·<br/>boards · leases"]
+    C["Copy object<br/>(one per project)"]
+    AL(["Alarm<br/>next due time only"])
+    LO["durable-steps<br/>long operations, ≤ 8 at once"]
+  end
+  RA -- "🟢 Hello, reads, board ops, renew,<br/>mail submit, settle, report, answers" --> F
+  F -- "🔵 batches of mail push / status<br/>(≤ 32 items in flight per connection)" --> RB
+  F -- "🔵 notices (outside the window)" --> RB
+  RB -- "🟢 answer batch (send ids) = new event" --> F
+  F -. "Copy read/write/replication;<br/>Hello: Copy status per held lease" .-> C
+  C -. "🔵 directory summary" .-> F
+  F -- "🟢 forwarded post (stored row, ≤ 30 s)" --> RB
+  OW -- "🟢 preview, end sessions,<br/>revoke, readmit, import" --> F
+  AL -- "🟠 retries, expiry, retention" --> F
+  AL -- "🟠 staged parts, summary retries" --> C
+  F -- "🟣 register, claim / move,<br/>seed, install" --> LO
+  LO -. "step: holder release,<br/>Copy ack (bounded)" .-> RB
+  LO -- "lowers the alarm" --> AL
+  classDef sys fill:#eef3fb,stroke:#5b7bb5;
+  classDef obj fill:#eefaf0,stroke:#4f9a5f;
+  classDef alarm fill:#fff4e5,stroke:#d08a2e;
+  classDef long fill:#f5eefb,stroke:#8a5bb5;
+  class RA,RB,OW sys;
+  class F,C obj;
+  class AL alarm;
+  class LO long;
+  linkStyle 4,5,11 stroke:#c0392b,stroke-width:2px,stroke-dasharray:6 4;
+</script></ex-mermaid>
+
+<h2 id="waits">What can wait, and what it holds up</h2>
+<table>
+<thead><tr><th>What waits</th><th>For what</th><th>Bound</th><th>What it holds up</th><th>What it never holds up</th></tr></thead>
+<tbody>
+<tr><td>Copy read, write or replication (Fleet → Copy)</td><td>The Copy object's answer</td><td>Event deadline</td><td>That request; the Fleet object can't sleep meanwhile</td><td>Other frames, other machines; no transaction is held</td></tr>
+<tr><td>Hello, for a machine holding leases</td><td>Copy status for each held lease before Welcome (<code>core_host.rs:192</code>), one after another</td><td>Event deadline per call</td><td>That machine's Welcome; a failed read reports that lease Unavailable in Welcome</td><td>Other machines</td></tr>
+<tr><td>Directory summary (Copy → Fleet)</td><td>Fleet's answer (<code>copy_followup.rs:70</code>)</td><td>Event deadline; then a stored retry</td><td>That Copy event</td><td>Everything else</td></tr>
+<tr><td>Forwarded post</td><td>The holder's answer</td><td>30 s, stored as a row, ≤ 16 per machine</td><td>Only that post; nothing is held in memory</td><td>Everything; the object may sleep</td></tr>
+<tr><td>Register, claim, move, import, enrollment requests</td><td>Their own operation only (<code>drive_one</code>)</td><td>Event deadline</td><td>That request</td><td>Other operations: today these handlers drive every due operation, so one request could wait behind another's move</td></tr>
+<tr><td>Long operation step</td><td>The old holder's release; a Copy ack</td><td>Event deadline (the step's timeout)</td><td>That operation and its engine slot (with 8 held, a ninth waits). On a quiet object it also delays other due work until the step's deadline, because the platform runs one alarm event at a time</td><td>Requests and frames (they never use the engine)</td></tr>
+<tr><td>Mail to a Router with a backlog</td><td>Free window slots</td><td>That Router's own answers</td><td>Only mail and status to that Router</td><td>Notices (outside the window), other Routers</td></tr>
+</tbody>
+</table>
+<p><strong>Gone from today:</strong> a push or status publication waiting in memory for its answer, cleanup before every event, a stale alarm blocking every wake, and requests, owed and due work sharing the engine's 8 slots.</p>
+
+<h2 id="router-to-central">Websocket requests from a Router to central</h2>
+<p>Every <code>OperationRequest</code>, <code>LeaseRequest</code>, <code>DeliveryRequest</code> and <code>BoardConsumerRequest</code> variant, plus the session frames.</p>
+<table>
+<thead><tr><th>Request (wire variant)</th><th>Kind</th><th>Time frame</th><th>What central does</th><th>Waits on</th></tr></thead>
+<tbody>
+<tr><td>Hello (<code>ClientFrame::Hello</code>)</td><td>🟢</td><td>One event</td><td>Records the opening connection; calls the schema registry; gathers Copy status for held leases; attaches; Welcome; then sends notices since the Router's cursor and its waiting owed rows</td><td>Registry and Copy calls, with deadlines</td></tr>
+<tr><td>Answer (<code>ClientFrame::Answer</code>)</td><td>🟢</td><td>Answered now</td><td>Finds the attempt row by the echoed <code>send_id</code>; closes it; sends the next waiting row if a slot freed</td><td>Nothing</td></tr>
+<tr><td>Mail submit (<code>BoardConsumerRequest::MailSubmit</code>)</td><td>🟢 + 🔵</td><td>Answered now</td><td>Checks provenance and epoch; stores custody; answers accepted; owes the push to the recipient</td><td>Nothing</td></tr>
+<tr><td>Raw <code>DeliveryRequest::Submit</code></td><td>🟢</td><td>Answered now</td><td>Refused, as today (<code>session_scope/operations.rs:78</code>)</td><td>Nothing</td></tr>
+<tr><td>Delivery report (<code>DeliveryRequest::Report</code>)</td><td>🟢 + 🔵</td><td>Answered now</td><td>The recipient Router reports an outcome; central acks it and owes the sender a status publication</td><td>Nothing</td></tr>
+<tr><td>Status fetch, status ack, query (<code>DeliveryRequest::StatusFetch / StatusAck / Query</code>)</td><td>🟢</td><td>Answered now</td><td>Reads, or retires the acked status position</td><td>Nothing</td></tr>
+<tr><td>Mail settlement (<code>DeliveryRequest::Settle</code>)</td><td>🟢</td><td>Answered now</td><td>Settles a sender's mail item (mailbox, item, digest), with Query as a sender mail request</td><td>Nothing</td></tr>
+<tr><td>Lease renew (<code>LeaseRequest::Renew</code>)</td><td>🟢</td><td>Answered now</td><td>Extends the lease; stores the next renewal time</td><td>Nothing</td></tr>
+<tr><td>Lease register (<code>LeaseRequest::Register</code>)</td><td>🟣</td><td>Answered when the operation completes</td><td>Starts or resumes the registration and drives only that operation. Answers <code>Registered</code> or <code>Refused</code>; while still running the answer is lost and the Router retries the same attempt, as today (<code>registry_lease_calls.rs:126</code>)</td><td>The operation</td></tr>
+<tr><td>Lease claim (<code>LeaseRequest::Claim</code>)</td><td>🟣</td><td>Answered now</td><td>Starts the holder change and drives only that operation; answers <code>Pending{transfer}</code>, or the granted / refused outcome if already decided</td><td>Nothing</td></tr>
+<tr><td>Board operations (<code>BoardConsumerRequest::Fleet</code>)</td><td>🟢 + 🔵</td><td>Answered now</td><td>One Fleet transaction; notices owed to machines that must hear of it</td><td>Nothing</td></tr>
+<tr><td>Board reads (<code>BoardConsumerRequest::Read</code>): installation peer(s), request effects, fleet records, fleet snapshot, directory, notices</td><td>🟢</td><td>Answered now</td><td>Reads from the Fleet object</td><td>Nothing</td></tr>
+<tr><td>Archive seen (<code>BoardConsumerRequest::ArchiveSeen</code>)</td><td>🟢</td><td>Answered now</td><td>Records it</td><td>Nothing</td></tr>
+<tr><td>Forwarded post (<code>BoardConsumerRequest::ForwardedPost</code>)</td><td>🟢 + stored row</td><td>Answered when the holder answers, or "unanswered" at 30 s</td><td>Stores a pending forward; sends it to the holder; relays the holder's answer</td><td>The holder, stored</td></tr>
+<tr><td>Replication (<code>ReplicationRequest::Piece / SeedBegin / SeedPage / SeedComplete / SnapshotManifest / SnapshotPage / CopyStatus</code>)</td><td>🟢</td><td>Answered after the Copy answers</td><td>Calls the project's Copy object and relays its answer</td><td>The Copy object, deadline</td></tr>
+</tbody>
+</table>
+
+<h2 id="calls">Calls from owners, admin and other objects</h2>
+<table>
+<thead><tr><th>Call</th><th>From</th><th>Kind</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td>Takeover preview</td><td>Owner (Edge call)</td><td>🟢</td><td>Reads the Copy, then one transaction records the preview</td></tr>
+<tr><td>End sessions</td><td>Owner / admin</td><td>🟢 + 🔵</td><td>Ends sessions; physical closes are owed local actions</td></tr>
+<tr><td>Revoke machine</td><td>Owner / admin</td><td>🟢 + 🔵</td><td>Revocation and session end commit together; closes retried until confirmed</td></tr>
+<tr><td>Readmit machine</td><td>Owner / admin</td><td>🟢</td><td>Reservation and activation in one transaction</td></tr>
+<tr><td>Admin import, retire</td><td>Admin</td><td>🟣</td><td>Long operations, unchanged</td></tr>
+<tr><td>Directory summary</td><td>Copy object</td><td>🔵 object call</td><td>Fleet applies it; Copy retries at its stored time on failure</td></tr>
+<tr><td>Health</td><td>Admin route</td><td>🟢</td><td>Computed from central_work_attempts and the owners' rows</td></tr>
+</tbody>
+</table>
+
+<h2 id="central-to-router">What central sends to a Router</h2>
+<table>
+<thead><tr><th>Send (wire)</th><th>Kind</th><th>Time frame</th><th>Done when</th></tr></thead>
+<tbody>
+<tr><td>Mail push (<code>ServerCall::Push</code>)</td><td>🔵 socket request</td><td>At once if a slot is free; retry 30 s → 10 min; kept 60 days</td><td>The recipient's <code>Pushed</code> answer on the stored frame</td></tr>
+<tr><td>Status publication (<code>ServerCall::PublishStatus</code>), machine or project</td><td>🔵 socket request</td><td>Same</td><td><code>Published</code> for that revision</td></tr>
+<tr><td>Notices: <code>Notice::LeaseChanged</code>; board notices <code>ProjectListChanged</code>, <code>LeaseGranted</code>, <code>LeaseSuperseded</code></td><td>🔵 notice, outside the window</td><td>Live on change; caught up on every Welcome</td><td>Retention (7 days); or "applied through N" with decision 4</td></tr>
+<tr><td>Forwarded post to the holder (<code>BoardServerRequest::ForwardedPost</code>)</td><td>stored row</td><td>Up to 30 s</td><td>The holder answers, or the deadline passes</td></tr>
+<tr><td>Release / withdraw release (<code>ServerCall::Release / WithdrawRelease</code>)</td><td>🟣 step</td><td>Bounded by the step's deadline</td><td>The old holder answers</td></tr>
+</tbody>
+</table>
+
+<h2 id="due">Work that runs at a time</h2>
+<table>
+<thead><tr><th>Due work</th><th>Object</th><th>When</th></tr></thead>
+<tbody>
+<tr><td>Resend of a socket request</td><td>Fleet</td><td><code>next_attempt_at</code>, while still on the machine's current connection</td></tr>
+<tr><td>Retry of an object call or local action</td><td>Fleet, Copy</td><td><code>next_attempt_at</code>, whatever the sockets</td></tr>
+<tr><td>Failing cleanup, backed off</td><td>Fleet, Copy</td><td><code>central_work_attempts.next_attempt_at</code> (retired after 24 h)</td></tr>
+<tr><td>Notice expiry</td><td>Fleet</td><td>7 days after the notice</td></tr>
+<tr><td>Mail retention</td><td>Fleet</td><td>60 days after the item</td></tr>
+<tr><td>Forward expiry</td><td>Fleet</td><td>30 s after the forwarded post</td></tr>
+<tr><td>Lease renewal / expiry</td><td>Fleet</td><td>The lease's deadline</td></tr>
+<tr><td>Fleet feed retention</td><td>Fleet</td><td>30-day contiguous floor</td></tr>
+<tr><td>Copy staged-part expiry</td><td>Copy</td><td>1 day after the part</td></tr>
+<tr><td>Long operation's next step</td><td>Fleet, Copy</td><td>The engine's next due time</td></tr>
+</tbody>
+</table>
+
+<h2 id="flow">Flow control: the limits that stop floods</h2>
+<table>
+<thead><tr><th>Limit</th><th>Value</th><th>Protects</th><th>How it's counted</th></tr></thead>
+<tbody>
+<tr><td>Unanswered socket requests per connection</td><td>32 (proposed)</td><td>A Router coming back to a large backlog</td><td>Rows marked in flight on that connection, counted from storage each time</td></tr>
+<tr><td>Notices</td><td>Outside the window</td><td>Mail held up by notices that never get an answer</td><td>Sent on change and on Welcome</td></tr>
+<tr><td>Status before mail</td><td>Within the window</td><td>Status stuck behind a mail backlog</td><td>Picked first</td></tr>
+<tr><td>Mail order per sender→recipient</td><td>1 in flight per pair, if you choose option A</td><td>A conversation out of order</td><td>Same rows, grouped by pair</td></tr>
+<tr><td>Waiting rows are never due</td><td>Always</td><td>A full window waking the object every 30 s</td><td>Sent only by an accept, a Welcome or a freed slot</td></tr>
+<tr><td>Pending forwarded posts per machine</td><td>16 (today)</td><td>One machine filling central with forwards</td><td>Stored rows</td></tr>
+<tr><td>Due items per source per batch</td><td>500</td><td>One huge pass delaying other events</td><td>The rest run next batch</td></tr>
+<tr><td>Batches per object</td><td>At most one per 30 s (proposed)</td><td>Many small batches close together</td><td>Memory hint; losing it costs one extra batch</td></tr>
+<tr><td>Long operations at once</td><td>8 (today's engine)</td><td>Engine overload</td><td>Unchanged until design 1</td></tr>
+</tbody>
+</table>
+</ex-document>
+</body>
+</html>

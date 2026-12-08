@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M2 Priority Roadmap (Wakes -> Create Sessions), Actor Schema, Approvals &amp; Settings (4 Dec 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Initiative Overview</a> &middot; <a href="milestones.html">Milestones</a> &middot; <a href="work-logs/2026-12-04-initiative-worklog.html"><strong>4 Dec Full System Work Log</strong></a> &middot; <a href="decisions.html">All Decisions</a></p>
+
+    <h1>M2 Priority Plan (Wakes First &rarr; Create Sessions), Exact Schema &amp; Rules</h1>
+    <p><strong>Updated:</strong> 4 December 2026, 09:03 EST &middot; <strong>Audience:</strong> Owner &middot; <strong>Status:</strong> Re-ordered strictly to your priority (<em>"no point releasing if none of the features I want is ready — Wakes first, then Create Sessions"</em>) and updated to answer all 6 comments from review <code>3d081b48</code>.</p>
+
+    <ex-callout title="Your Priority Order &amp; All 6 Comments Answered Below" tone="decision" icon="shield-check">
+      <p><strong>No pointless release:</strong> We will NOT cut a prod release or Homebrew <code>v0.1.180</code> until your #1 feature (<strong>Wakes working on real sessions</strong>) — and, if you want one combined cut, #2 (<strong>Create Sessions locally &amp; on another Mac</strong>) — actually work end-to-end on staging.</p>
+    </ex-callout>
+
+    <ex-flow id="flow-toc-6" cols="5" data-width="canvas">
+      <ex-card id="toc-1" title="1. Wakes -> Create Plan" tone="done" icon="rocket">
+        <p><a href="#priority-plan"><strong>Your exact order:</strong></a> Goal 1 Wakes &rarr; Goal 2 Create Sessions (any Mac) &rarr; Release.</p>
+      </ex-card>
+      <ex-card id="toc-2" title="2. Auto vs. Approval" tone="risk" icon="shield-check">
+        <p><a href="#approval-rules"><strong>Exact conditions:</strong></a> What is automatic, what needs approval, &amp; how Parent &rarr; Delegate works.</p>
+      </ex-card>
+      <ex-card id="toc-3" title="3. Real Actor Tables" tone="note" icon="database">
+        <p><a href="#actor-schema"><strong>SQL columns (not JSON):</strong></a> Exact ER diagram of Central's actor tables.</p>
+      </ex-card>
+      <ex-card id="toc-4" title="4. Central vs. Mac DBs" tone="note" icon="stack">
+        <p><a href="#data-map"><strong>Storage split:</strong></a> Encrypted secrets, metadata vs. content, inbox/outbox.</p>
+      </ex-card>
+      <ex-card id="toc-5" title="5. Mode, Fast &amp; Bots" tone="question" icon="code">
+        <p><a href="#settings-fix"><strong>Your catches:</strong></a> <code>fast</code> as text, <code>mode</code> vs. permission mixing, &amp; Bots.</p>
+      </ex-card>
+    </ex-flow>
+
+    <!-- ==================== SECTION 1: WAKES FIRST -> CREATE SESSIONS ==================== -->
+
+    <h2 id="priority-plan">1. Priority-Driven Plan: Wakes First &rarr; Create Sessions &rarr; Real Release</h2>
+    <p>You are 100% right: <strong>there is zero point cutting a prod release before the features you actually want work.</strong> Here is the shortest, cleanest sequence (with <strong>zero temporary local-socket hacks</strong> and <strong>Approvals staying 100% Central</strong>) ordered strictly around <strong>Goal 1: Wakes</strong> &rarr; <strong>Goal 2: Create Sessions (this Mac &amp; another Mac)</strong>:</p>
+
+    <ex-mermaid id="priority-roadmap" data-width="canvas" label="New priority-driven roadmap: Goal 1 Wakes working -> Goal 2 Create Sessions on any Mac -> Real v0.1.180 release"><script type="text/plain">
+flowchart LR
+  subgraph already["ALREADY MERGED ON origin/main (0a049403d)"]
+    doneM2["Wakes + Keep-Warm (#509,#512,#517)<br/>Schedules (#515) · Notices (#518)<br/>Central Approvals (DEL-01..06, 09, 14)<br/>CallMac Central->Mac RPC (#487)<br/>Session Registrar code (#510, mig 0017-0026)"]
+    pr519["PR #519 (Open Now)<br/>approvals/DEL-12 Mac Core<br/>(Finishing CI fixes)"]
+  end
+
+  subgraph g1["GOAL 1: WAKES WORKING FOR REAL"]
+    w1["1a. Wire Authenticated Session Registration<br/>Signed-in Owner or Parent Session -> Central verifies<br/>real identity -> Mac create_admitted() mints<br/>encrypted session secret (no unproven bypass!)"]
+    w2["1b. Add Antigravity to Registrar<br/>Enable ProviderKind::Antigravity in<br/>switchboard-session-registration<br/>(+ interactive agy / Codex if chosen)"]
+    w3["1c. Staging Proof: Live Wakes on a02 + a03<br/>Two Macs, real registered sessions,<br/>wakes fire, keep-warm works, reconnects clean"]
+  end
+
+  subgraph g2["GOAL 2: CREATE SESSIONS ON ANY MAC"]
+    c1["2a. Cross-Mac CreateSession RPC<br/>Caller (Owner or Parent) -> Central checks<br/>workspace allowance &amp; policy -> CallMac -> Target Mac<br/>create_admitted() -> spawns &amp; registers session"]
+    c2["2b. Staging Proof: Create + Delegate Across Macs<br/>Sunbook creates Claude/Cursor/Antigravity<br/>session on Sunclaw -> wakes &amp; messages it"]
+  end
+
+  subgraph rel["REAL PROD RELEASE (Only When Ready!)"]
+    v180["Fresh Prod Central Cutover (0001-0026+)<br/>+ Homebrew v0.1.180 + Owner Router Swap<br/>Wakes + Remote Create BOTH work Day 1!"]
+  end
+
+  subgraph g3["GOAL 3: AFTER WAKES &amp; CREATE"]
+    later["approvals/DEL-08 (runtime tool asks)<br/>M2b Multi-Person · M3/M4 TUI (b6c5a046)<br/>External Bots Design (DEL-03)"]
+  end
+
+  doneM2 --> w1
+  pr519 -. "merges cleanly in parallel" .-> g3
+  w1 --> w2 --> w3
+  w3 --> c1 --> c2 --> v180 --> later
+
+  class doneM2 slot6
+  class pr519,later slot3
+  class w1,w2,w3 slot1
+  class c1,c2 slot4
+  class v180 slot2
+    </script></ex-mermaid>
+
+    <ex-question id="decision-release-gate" question="Decision A: When should we cut the prod Central cutover &amp; Homebrew v0.1.180 release?" required>
+      <ex-option value="release-after-wakes-and-remote-create" recommended>
+        <strong>Recommended (One Real Cut):</strong> Finish <strong>Goal 1 (Wakes working on real sessions)</strong> AND <strong>Goal 2 (Create Sessions locally &amp; on another Mac)</strong> first, prove both on <code>a02</code> + <code>a03</code> staging, then do one clean prod cutover &amp; Homebrew <code>v0.1.180</code> release.
+      </ex-option>
+      <ex-option value="release-after-wakes-then-create">
+        <strong>Two Cuts:</strong> Cut <code>v0.1.180</code> right after <strong>Goal 1 (Wakes working)</strong> is proven on staging, then cut <code>v0.1.181</code> once <strong>Goal 2 (Cross-Mac Create Sessions)</strong> lands.
+      </ex-option>
+    </ex-question>
+
+    <!-- ==================== SECTION 2: AUTOMATIC VS APPROVAL-REQUIRED ==================== -->
+
+    <h2 id="approval-rules">2. Exact Conditions for Approval: What Is Automatic vs. What Needs Approval (Including Parent &rarr; Delegate)</h2>
+    <p>You asked: <em>"What are the conditions for approval? What is automatic, what needs approval? If a parent wants to make a delegate, how does that work?"</em> Here are the exact rules grounded in <code>approvals/N2, N4, R10, R11</code> and <code>sessions/D57, D97</code>:</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th>Action</th>
+            <th>Automatic or Needs Approval?</th>
+            <th>Exact Conditions Checked by Central</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. You (Signed-in Owner) create a session</strong><br/><small>(on this Mac or another Mac, normal mode)</small></td>
+            <td><ex-badge tone="done">AUTOMATIC</ex-badge></td>
+            <td>Your Owner sign-in token is valid (<code>actor_persons</code>) AND target Mac is allowed for that workspace (<code>login_machine_allowances</code>). No extra approval popup.</td>
+          </tr>
+          <tr>
+            <td><strong>2. Live Parent Session creates a Delegate</strong><br/><small>(same workspace or active collaborating workspace, normal mode)</small></td>
+            <td><ex-badge tone="done">AUTOMATIC</ex-badge></td>
+            <td>Parent presents its live encrypted session secret (<code>actor_machine_sessions</code>, <code>state = active</code>), parent is NOT itself a delegate (1-level parent rule), target workspace is parent's workspace OR has an <code>active</code> bilateral row in <code>workspace_collaborations</code>, target Mac is allowed for that workspace, and mode is NOT full-access. Central writes <code>actor_delegates (delegate_session_id, parent_session_id)</code> automatically!</td>
+          </tr>
+          <tr>
+            <td><strong>3. Unproven caller tries to create a session</strong><br/><small>(no Owner login AND no valid live session secret)</small></td>
+            <td><ex-badge tone="risk">NEEDS OWNER APPROVAL</ex-badge></td>
+            <td>Per <code>approvals/N2</code> &amp; <code>R11</code>: an unproven call never runs on its own. It is parked on the Mac and raised in Central's <code>approval_requests</code> for the Owner to Allow or Decline.</td>
+          </tr>
+          <tr>
+            <td><strong>4. Any caller asks for Full-Access (skip all checks)</strong><br/><small>(e.g. Claude <code>bypassPermissions</code>)</small></td>
+            <td><ex-badge tone="risk">NEEDS OWNER SIGN-IN</ex-badge></td>
+            <td>Even a live Parent Session CANNOT grant full-access automatically. Turning on full-access ALWAYS requires the Owner's own sign-in.</td>
+          </tr>
+          <tr>
+            <td><strong>5. Running agent asks a runtime permission or question</strong><br/><small>(e.g. "run bash command X?" or clarifying question)</small></td>
+            <td><ex-badge tone="question">APPROVAL IN CENTRAL</ex-badge></td>
+            <td><strong>If top-level session:</strong> goes straight to Owner in Central (Web UI / CLI / mobile).<br/><strong>If Delegate session:</strong> goes to its <strong>Parent Session first</strong> (<code>actor_delegates.parent_session_id</code>); Parent can answer it directly OR <em>pass it on</em> up to the Owner!</td>
+          </tr>
+          <tr>
+            <td><strong>6. Unallowed workspace or unallowed machine</strong><br/><small>(e.g. Mac not allowed for Finance workspace, or no bilateral collab)</small></td>
+            <td><ex-badge tone="risk">HARD REFUSED</ex-badge></td>
+            <td>Refused immediately (not even turned into a runtime approval) — Owner must first update the machine's workspace allowance or activate bilateral workspace collaboration.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Sequence Diagram: How a Parent Session Automatically Creates a Delegate (Even on Another Mac)</h3>
+    <ex-mermaid id="parent-delegate-seq" data-width="canvas" label="Exact flow when a Parent Session on Mac A creates a Delegate on Mac B — automatic when checks pass; runtime asks route back to Parent first"><script type="text/plain">
+sequenceDiagram
+  autonumber
+  participant Parent as Live Parent Session (Mac A)
+  participant Central as Central Server
+  participant MacB as Target Mac B (Sunclaw)
+  participant Del as New Delegate Session (Mac B)
+
+  Parent->>Central: CreateDelegate(target_machine=MacB, workspace=W, provider, cwd, settings)<br/>+ Parent's live session secret
+  Central->>Central: Verify AUTOMATIC rules:<br/>1. Parent secret valid &amp; active (actor_machine_sessions)<br/>2. Parent is NOT itself a delegate<br/>3. W == parent's workspace OR active workspace_collaborations<br/>4. MacB allowed for W (login_machine_allowances)<br/>5. NOT full-access (bypassPermissions)
+  Note over Central: All 5 pass -> AUTOMATIC (no owner popup!)
+  Central->>MacB: CallMac(AdmittedDelegateCreate + Central grant)
+  MacB->>Del: Spawn agent process
+  MacB->>Central: RegisterSession(machine=MacB, parent=Parent, kind=delegate, secret_hash)
+  Central->>Central: Commit 1 transaction:<br/>INSERT actor_identities + actor_machine_sessions + actor_delegates(Del, Parent)
+  MacB->>MacB: Encrypt session secret with Keychain -> save in provider-operations.sqlite
+  Central-->>Parent: Ready! Delegate SessionRef (can now receive DMs, Wakes, Schedules)
+  Note over Del,Parent: Later, if Delegate asks a tool permission -> Central routes to Parent FIRST (Parent answers or passes on to Owner)
+    </script></ex-mermaid>
+
+    <!-- ==================== SECTION 3: EXACT CENTRAL ACTOR SCHEMA (TABLES & COLUMNS) ==================== -->
+
+    <h2 id="actor-schema">3. Exact Central Actor Data Structure: Relational SQLite Tables &amp; Typed Columns (NOT JSON)</h2>
+    <p>You asked: <em>"What's the data structure here — is it JSON or tables or columns?"</em> Answer: <strong>Every actor record is a proper relational SQLite table with typed columns, primary keys, and foreign keys</strong> (no JSON blobs!). Below is the <strong>exact schema from migrations <code>0011</code>, <code>0017</code>, and <code>0024</code> on <code>origin/main</code></strong>:</p>
+
+    <ex-mermaid id="actor-er-diagram" data-width="canvas" label="Exact relational SQLite schema of Central's actor tables on origin/main (migrations 0011, 0017, 0024 — zero JSON blobs)"><script type="text/plain">
+erDiagram
+  ACTOR_IDENTITIES {
+    text actor_id PK "UUIDv7 root identity for every actor"
+    text actor_kind "person | machine_session | switchboard_bot"
+    text notice_cadence "default m15"
+    text created_at
+    text updated_at
+  }
+
+  ACTOR_PERSONS {
+    text actor_id PK,FK "-> actor_identities.actor_id"
+    text person_id UK "Unique human person ID"
+    text created_at
+    text updated_at
+  }
+
+  ACTOR_MACHINE_SESSIONS {
+    text central_session_id PK,FK "-> actor_identities.actor_id"
+    text machine_id "Which Mac owns it"
+    text enrollment_id "Immutable enrollment"
+    text agent_session_id "Provider session ID on Mac"
+    text workspace_id FK "-> directory_workspaces"
+    text agent_program "claude | cursor (+ antigravity)"
+    text session_kind "ordinary | delegate"
+    text creator_kind "router_operator | session"
+    text creator_actor_id FK "-> actor_machine_sessions (nullable)"
+    text secret_hash "One-way hash of session secret"
+    text secret_binding_state "unconfirmed | confirmed"
+    text session_state "active | ended"
+    text registered_at
+    text settled_cause
+    text settled_at
+  }
+
+  ACTOR_DELEGATES {
+    text delegate_session_id PK,FK "-> actor_machine_sessions"
+    text parent_session_id FK "-> actor_machine_sessions (its 1 parent)"
+    text created_at
+    text updated_at
+  }
+
+  ACTOR_SWITCHBOARD_BOTS {
+    text bot_id PK,FK "-> actor_identities.actor_id"
+    text workspace_id FK "-> directory_workspaces (1 home workspace)"
+    text display_name
+    text harness_kind
+    text bot_state "active | revoked"
+    text registered_by_person_id
+    text revoked_by_person_id
+    text revoked_at
+  }
+
+  SWITCHBOARD_BOT_INTERNAL_SESSIONS {
+    text bot_session_id PK
+    text bot_id FK "-> actor_switchboard_bots.bot_id"
+    text workspace_id FK "-> directory_workspaces"
+    text session_state "active | ended"
+    text started_at
+    text ended_at
+  }
+
+  ACTOR_IDENTITIES ||--o| ACTOR_PERSONS : "subtype: human"
+  ACTOR_IDENTITIES ||--o| ACTOR_MACHINE_SESSIONS : "subtype: Mac agent session"
+  ACTOR_IDENTITIES ||--o| ACTOR_SWITCHBOARD_BOTS : "subtype: Switchboard bot"
+  ACTOR_MACHINE_SESSIONS ||--o| ACTOR_DELEGATES : "is delegate"
+  ACTOR_MACHINE_SESSIONS ||--o{ ACTOR_DELEGATES : "is parent of"
+  ACTOR_SWITCHBOARD_BOTS ||--o{ SWITCHBOARD_BOT_INTERNAL_SESSIONS : "isolated bot runs"
+    </script></ex-mermaid>
+
+    <!-- ==================== SECTION 4: CENTRAL VS MAC DATA OWNERSHIP MAP ==================== -->
+
+    <h2 id="data-map">4. Central vs. Mac Data Ownership Map (Plain Terms: Encrypted Secrets, Metadata vs. Content)</h2>
+    <p>Updated per your comment (<strong>"encrypted secret"</strong> instead of jargon "sealed secret"): the Mac encrypts each session's Central secret using <strong>AEAD encryption</strong> with your Mac's Keychain data key, cryptographically bound to that exact <code>(machine_id, enrollment_id, agent_session_id, central_session_id)</code> row so copying the encrypted bytes anywhere else fails decryption. Session metadata stays separate from M3 session content (still being co-designed with <code>b6c5a046</code>).</p>
+
+    <ex-mermaid id="data-ownership-map" data-width="canvas" label="Exact data ownership boundary between Central DB (migrations 0001-0026) and your Mac's local SQLite files"><script type="text/plain">
+flowchart LR
+  subgraph central["CENTRAL DATABASE (Cloudflare D1 / Tokio SQLite · migs 0001-0026)"]
+    cActors[("1. Actors &amp; Auth (Relational Columns)<br/>actor_identities, actor_persons<br/>actor_machine_sessions (metadata + secret_hash)<br/>actor_delegates, actor_switchboard_bots<br/>login_machines, login_machine_allowances")]
+    cBoard[("2. Workspaces &amp; Board<br/>directory_workspaces, workspace_collaborations<br/>workspace_shared_threads, workspace_threads<br/>workspace_posts, workspace_work_log_entries")]
+    cAuto[("3. Messages, Notices &amp; Automation<br/>mail_messages (DMs), mail_notification_windows<br/>automation_wakes, automation_schedules<br/>automation_schedule_runs, keep_warm_overrides")]
+    cApp[("4. Approvals (Authoritative State)<br/>approval_requests (title, choices, provenance)<br/>approval_request_destinations<br/>approval_owner_decision_proposals<br/>NO raw args, NO outputs, NO secrets")]
+  end
+
+  subgraph mac["YOUR MAC (~/.codex-router/ · 4 Existing SQLite DBs + Keychain + M3 Under Design)"]
+    mKey["macOS Keychain<br/>Data encryption key + OAuth tokens"]
+    mMeta[("DB 1: provider-operations.sqlite<br/>SESSION METADATA ONLY<br/>provider_session_records (ID, cwd,<br/>Keychain-encrypted session secret, reg state)<br/>provider_operations (create/load/close)<br/>ZERO chat transcripts here")]
+    mCore[("DB 2: machine_local.sqlite<br/>INBOX / OUTBOX / LOCAL CUSTODY<br/>inbox_messages (delivered DMs &amp; notices)<br/>outbox_items (reliable outbound sends)<br/>machine_identity, schedule_run_attempts")]
+    mProxy[("DB 3: provider-proxy.sqlite<br/>MODEL PROXY &amp; QUOTA<br/>accounts, quota_snapshots, leases<br/>affinity pins, credit observations")]
+    mUi[("DB 4: agent-proxy-ui.sqlite<br/>LOCAL TUI PREFERENCES<br/>ui_preferences (display grouping)")]
+    mM3[("M3 UNDER DESIGN WITH b6c5a046<br/>SESSION CONTENT / STREAM<br/>Transcripts, tool turns, interactions,<br/>search index + zstd segments<br/>SEPARATE from session metadata!")]
+  end
+
+  mMeta <-->|"Registers ID + secret_hash<br/>(metadata only)"| cActors
+  mCore <-->|"Delivers DMs / Notices /<br/>Wakes / Schedule Runs"| cAuto
+  mCore <-->|"Approval raise/answer<br/>(raw args stay on Mac!)"| cApp
+  mKey -. "AEAD-encrypts secrets in" .-> mMeta
+
+  class cActors,cBoard,cAuto,cApp slot1
+  class mMeta,mCore,mProxy,mUi slot2
+  class mKey slot6
+  class mM3 slot4
+    </script></ex-mermaid>
+
+    <!-- ==================== SECTION 5: MODE VS PERMISSION, FAST AS TEXT, D76 & BOTS ==================== -->
+
+    <h2 id="settings-fix">5. Your Catches on <code>fast</code>, <code>mode</code> vs. Permission Mixing, &amp; Running Session Authority</h2>
+    <p>Both of your catches on the settings cards are <strong>100% spot-on</strong> and expose real things in the current code on <code>origin/main</code>:</p>
+
+    <ex-flow id="flow-settings-catches" cols="2" data-width="canvas">
+      <ex-card id="catch-fast" title="Catch 1: fast Should Be Harness Text (Not a Toggle)" tone="decision" icon="code">
+        <p><strong>Current code bug/limit:</strong> <code>collaboration-protocol</code> hardcoded <code>enum FastSetting { Off, Auto }</code> from a Nov 15 Cursor note, whereas <code>model</code> and <code>effort</code> are <code>Option&lt;String&gt;</code>.</p>
+        <p><strong>Fix:</strong> Make <code>fast</code> a harness-defined text string (<code>Option&lt;String&gt;</code>) validated against what that harness actually advertises (defaulting to off/standard when omitted).</p>
+      </ex-card>
+      <ex-card id="catch-mode" title="Catch 2: Yes — Upstream ACP mode Mixes Mode &amp; Permission!" tone="risk" icon="lock">
+        <p><strong>Why it looks mixed:</strong> Our Router actually has TWO fields: <code>requested_policy.access</code> (<code>WriteRestricted | WorkspaceWrite</code>) AND upstream ACP's <code>settings.mode</code>. Upstream Claude/Cursor/Antigravity cram workflow modes (<code>plan</code>, <code>ask</code>) AND permission modes (<code>default</code>, <code>acceptEdits</code>, <code>bypassPermissions</code>) into one single ACP <code>mode</code> string.</p>
+      </ex-card>
+    </ex-flow>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th>Setting Field in Code Today</th>
+            <th>Current Rust Type</th>
+            <th>What It Actually Controls</th>
+            <th>Action Needed</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>model</code></td>
+            <td><code>Option&lt;String&gt;</code></td>
+            <td>Harness-advertised model ID</td>
+            <td>Clean — keep as harness text</td>
+          </tr>
+          <tr>
+            <td><code>effort</code></td>
+            <td><code>Option&lt;String&gt;</code></td>
+            <td>Harness-advertised reasoning effort</td>
+            <td>Clean — keep as harness text</td>
+          </tr>
+          <tr>
+            <td><code>fast</code></td>
+            <td><code>Option&lt;FastSetting&gt;</code> (<code>Off | Auto</code>)</td>
+            <td>Speed/tier option</td>
+            <td><strong>Change to <code>Option&lt;String&gt;</code></strong> (harness-defined text, per your comment)</td>
+          </tr>
+          <tr>
+            <td><code>mode</code> vs. <code>requested_policy.access</code></td>
+            <td><code>Option&lt;String&gt;</code> + <code>RouterAccess</code></td>
+            <td><strong>Mixed by upstream ACP:</strong> Claude's <code>mode</code> includes both workflow (<code>plan</code>) and permission bypass (<code>bypassPermissions</code>)</td>
+            <td><strong>Decide below:</strong> keep raw harness <code>mode</code> pass-through (blocking only <code>bypassPermissions</code> for non-owners) OR separate Workflow Mode vs. Permission Level cleanly</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <ex-question id="decision-d76-and-settings" question="Decision B: Lock running-session settings authority (D76) + fast as text + mode handling?" required>
+      <ex-option value="owner-all-delegate-safe-fast-text" recommended>
+        <strong>Recommended:</strong> (1) <strong>Owner</strong> can change any setting (<code>model</code>, <code>effort</code>, <code>fast</code>, <code>mode</code>) from any client; (2) <strong>Parent/Delegate sessions</strong> can change <code>model</code>, <code>effort</code>, <code>fast</code>, and non-full-access <code>mode</code>s (cannot enable <code>bypassPermissions</code>); (3) widen <code>fast</code> to harness-defined text (<code>Option&lt;String&gt;</code>); (4) keep harness <code>mode</code> pass-through for M2 (blocking full-access escalation) and cleanly separate Workflow Mode vs. Permission Policy in M5 harness trait design.
+      </ex-option>
+      <ex-option value="split-mode-and-permission-in-m2">
+        Same Owner/Delegate authority + <code>fast</code> as text, AND split Workflow Mode vs. Permission Policy inside M2 now (adds a protocol migration before Wakes/Create).
+      </ex-option>
+    </ex-question>
+
+    <ex-question id="decision-m2-agents-and-bots" question="Decision C: Confirm which harnesses get Central session secrets for Goal 1 (Wakes) &amp; defer External Bots + Unscoped Bot Mode until after Goal 2?" required>
+      <ex-option value="claude-cursor-agy-now-bots-after" recommended>
+        <strong>Recommended:</strong> For <strong>Goal 1 (Wakes) &amp; Goal 2 (Create Sessions)</strong>: register <strong>Claude + Cursor + Antigravity ACP</strong> (and tell me in a comment if you also need <strong>Codex</strong> or interactive <code>agy</code> CLI in Goal 1!). Defer <strong>External Bot grants (<code>DEL-03</code>, Model A per-workspace capability grants)</strong> and your new <strong>Unscoped Switchboard Bot mode</strong> until right after Goal 1 &amp; Goal 2 ship.
+      </ex-option>
+      <ex-option value="include-codex-and-interactive-agy-in-goal1">
+        Include <strong>ALL 4 harnesses</strong> (Claude, Cursor, Antigravity ACP + interactive <code>agy</code>, AND Codex <code>codex-local</code>) in Goal 1 before cutting the release; defer External Bots &amp; Unscoped Bot mode until after Goal 2.
+      </ex-option>
+    </ex-question>
+
+  </ex-document>
+</body>
+</html>

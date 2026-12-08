@@ -1,0 +1,664 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "capture": "00-initial"
+    },
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Looking "
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "at the "
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "example module."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Looking at the example module."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.reasoning.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.reasoning.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Thinking about which files to check."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.reasoning.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Thinking about which files to check."
+        }
+      }
+    },
+    {
+      "capture": "01-text-and-reasoning"
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_1",
+          "name": "shell"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_1",
+          "input": {
+            "command": "echo hello",
+            "workdir": "src",
+            "description": "Print a greeting"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "02-mid-shell-running"
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "hello"
+            },
+            {
+              "type": "text",
+              "text": "Exit code: 2"
+            }
+          ],
+          "metadata": {
+            "status": "exited",
+            "truncated": false,
+            "exit": 2
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_patch_1",
+          "name": "apply_patch"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_patch_1",
+          "input": {
+            "patchText": "*** Begin Patch\n*** Update File: src/example.ts\n@@\n-  return \"hi\"\n+  return \"hello\"\n*** Add File: src/example-two.ts\n+export const two = 2\n*** End Patch"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "03-mid-patch-running"
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_patch_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "Success. Updated the following files:\nM src/example.ts\nA src/example-two.ts"
+            }
+          ],
+          "metadata": {
+            "files": [
+              {
+                "file": "src/example.ts",
+                "patch": "Index: src/example.ts\n===================================================================\n--- src/example.ts\n+++ src/example.ts\n@@ -1,3 +1,3 @@\n export function greet() {\n-  return \"hi\"\n+  return \"hello\"\n }\n",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1
+              },
+              {
+                "file": "src/example-two.ts",
+                "patch": "Index: src/example-two.ts\n===================================================================\n--- src/example-two.ts\n+++ src/example-two.ts\n@@ -0,0 +1,1 @@\n+export const two = 2\n",
+                "status": "added",
+                "additions": 1,
+                "deletions": 0
+              }
+            ]
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_read_1",
+          "name": "read"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_read_1",
+          "input": {
+            "path": "src/example.ts",
+            "offset": 1,
+            "limit": 40
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_read_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "1: export function greet() {\n2:   return \"hello\"\n3: }"
+            }
+          ],
+          "metadata": {
+            "truncated": false,
+            "loaded": [
+              "src/AGENTS.md"
+            ]
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_grep_1",
+          "name": "grep"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_grep_1",
+          "input": {
+            "pattern": "greet",
+            "path": "src"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_grep_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "src/example.ts:1: export function greet() {"
+            }
+          ],
+          "metadata": {
+            "matches": 3,
+            "truncated": false
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_glob_1",
+          "name": "glob"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_glob_1",
+          "input": {
+            "pattern": "src/**/*.ts"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_glob_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "src/example.ts\nsrc/example-two.ts"
+            }
+          ],
+          "metadata": {
+            "count": 2,
+            "truncated": false
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_fetch_1",
+          "name": "webfetch"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_fetch_1",
+          "input": {
+            "url": "https://example.com/docs",
+            "format": "markdown"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_fetch_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "# Example docs"
+            }
+          ],
+          "metadata": {
+            "contentType": "text/markdown"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_todo_1",
+          "name": "todowrite"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_todo_1",
+          "input": {
+            "todos": [
+              {
+                "content": "Write the example module",
+                "status": "completed"
+              },
+              {
+                "content": "Run the example checks",
+                "status": "in_progress"
+              },
+              {
+                "content": "Summarise the result",
+                "status": "pending"
+              }
+            ]
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_todo_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "3 todos"
+            }
+          ],
+          "metadata": {
+            "todos": [
+              {
+                "content": "Write the example module",
+                "status": "completed"
+              },
+              {
+                "content": "Run the example checks",
+                "status": "in_progress"
+              },
+              {
+                "content": "Summarise the result",
+                "status": "pending"
+              }
+            ]
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_agent_1",
+          "name": "subagent"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_agent_1",
+          "input": {
+            "description": "Explore the example module",
+            "agent": "explore",
+            "prompt": "Look at src"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_agent_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "The example module exports greet()."
+            }
+          ],
+          "metadata": {
+            "sessionID": "ses_exp_child01",
+            "status": "completed"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_custom_1",
+          "name": "custom_probe"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_custom_1",
+          "input": {
+            "target": "src/example.ts",
+            "depth": 2
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_custom_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "probe ok"
+            }
+          ],
+          "metadata": {},
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "04-tools-done-before-step-end"
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1,
+          "text": "All checks done."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "finish": "stop",
+          "cost": 0.0421,
+          "tokens": {
+            "input": 2500,
+            "output": 500,
+            "reasoning": 100,
+            "cache": {
+              "read": 1000,
+              "write": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.succeeded",
+        "data": {}
+      }
+    },
+    {
+      "capture": "05-end"
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "capture": "06-end-pageup-1",
+      "delay": 600
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "capture": "06-end-pageup-2",
+      "delay": 600
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "capture": "06-end-pageup-3",
+      "delay": 600
+    },
+    {
+      "keys": [
+        "PageUp"
+      ]
+    },
+    {
+      "capture": "06-end-pageup-4",
+      "delay": 600
+    },
+    {
+      "keys": [
+        "End"
+      ]
+    },
+    {
+      "capture": "07-final",
+      "delay": 600
+    }
+  ],
+  "name": "S1medium",
+  "sessionID": "ses_exp0001",
+  "config": {
+    "session": {
+      "verbosity": "medium"
+    }
+  }
+}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Decisions: 8c · Approvals and questions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Decisions: 8c · Approvals and questions</h1>
+    <p>These are your decisions for this deliverable, with quotes as recorded.</p>
+    <h2 id="decided">Decided</h2>
+    <ex-markdown id="decided-table" label="Decided"><script type="text/markdown">
+| What | Your decision | Where it is detailed |
+| --- | --- | --- |
+| 19 November · How long an unanswered approval waits | One hour | [Approvals](approvals.html#decision-1) |
+| 19 November · The approval tables in central | One request table with a kind column, plus a destinations table. Kinds are enumerated in code, with no database checks | [Approvals](approvals.html#decision-2) |
+| 19 November · Questions from Codex sessions | Build it with the approvals work | [Approvals](approvals.html#decision-3) |
+</script></ex-markdown>
+    <h2 id="open">Open</h2>
+    <p>Nothing is open for this deliverable on the overview's list.</p>
+
+    <h2 id="asked">You asked</h2>
+    <ul>
+      <li><strong>"Is approval always blocking?  How it works in different harnesses?"</strong> A blocking callback can hold the action. The draft expires a pending request in central after one hour. A connected Router can answer the exact callback if it is still live, and the provider determines what happens next. Loss, stop and restart are separate cases. A session only asks when its mode makes it ask. The table is on the <a href="approvals.html#blocking">Approvals page</a>.</li>
+      <li><strong>"It s a current our code shortcoming?"</strong> Yes. Codex can ask the user for input; the Router's Codex adapter handles only Codex's three approval prompts and treats any other as unsupported. The fix is in the Codex adapter, which is the Mac Lead's code, and goes into the contract with them.</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

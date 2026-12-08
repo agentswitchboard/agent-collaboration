@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S8-d3 · Audit</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="ex-design-collection" content="1:690d3443266065a3ae310323afa59bace11a2014a27945dfa22258cd56fd416d"></head>
+<body>
+<ex-nav for="doc">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Home</a>
+    <a href="audit.html">1 · Audit</a>
+    <a href="requirements.html">2 · Requirements</a>
+    <a href="specification.html">3 · Specification</a>
+    <a href="program-design.html">4 · Program Design</a>
+    <a href="verification.html">5 · Verification Design</a>
+    <a href="plan.html">6 · Plan</a>
+    <a href="decisions.html">7 · Decisions</a>
+    <a href="inventory.html">8 · Inventory</a>
+  </nav>
+</ex-nav>
+<ex-document id="doc">
+<h1>S8-d3 · Alarm on the 5-minute cadence, with quarantine: Audit</h1>
+<ex-mermaid data-width="canvas" id="coverage-pic" label="What this deliverable covers"><script type="text/plain">
+flowchart TB
+  N["Needs: U3, U4, U5"] --> R["Obligations: R3, R5"]
+  R --> P["Design parts: P3"]
+  P --> V["Checks: V3"]
+  V --> G["Gate, then the next deliverable"]
+</script></ex-mermaid>
+<h2 id="plain">In plain words</h2>
+<p>In <code>collaboration-central-core</code>, replace <code>EARLIEST_DUE</code> with one <code>min()</code> over a scalar subquery per machine table (no UNION limit), excluding failing and retired items. The next alarm is always a future 5-minute mark. Setting a row aside also takes it out of the alarm query, in the same batch.</p>
+<h2 id="exists">What exists today</h2>
+<p>Today's code it starts from: <code>central_mail_store.rs</code> <code>EARLIEST_DUE</code> is replaced. The full wake audit (what central lacks and why) is on the <a href="../2026-11-15-central-s4a-wakes/audit.html">S4a Audit page</a>.</p>
+<h2 id="fixes">What this deliverable fixes, and what "fully fixed" means</h2>
+<table><thead><tr><th>Obligation</th><th>Fully fixed means</th></tr></thead><tbody>
+<tr><td><a href="specification.html#r3">R3</a> The alarm on the cadence</td><td>its check (V3) passes on both hosts</td></tr>
+<tr><td><a href="specification.html#r5">R5</a> Both hosts behave the same</td><td>its check (V3) passes on both hosts</td></tr>
+</tbody></table>
+</ex-document>
+<script type="application/json" data-ex-design-collection>
+{"version":1,"identity":"690d3443266065a3ae310323afa59bace11a2014a27945dfa22258cd56fd416d","records":[{"record":{"kind":"need","id":"U3","title":"Central wakes only on 5-minute marks","capability":"core","bodyRef":"u3-body","summaryRef":"u3-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u3\">U3 · Central wakes only on 5-minute marks\u003c/h3>\u003cp id=\"u3-summary\">Central's next alarm is always a future 5-minute mark, so it sleeps between marks.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"for next alarm why woul dwe allow past also why woudl we not jus tkeep teh cadence?\"\u003c/td>\u003ctd>owner, 2026-11-15\u003c/td>\u003c/tr>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"we allow a fidelity of 5 min\"\u003c/td>\u003ctd>owner-decisions 2026-11-14\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Central's next alarm is always a future 5-minute mark, so it sleeps between marks."},{"record":{"kind":"need","id":"U4","title":"Event-driven, never stuck","capability":"core","bodyRef":"u4-body","summaryRef":"u4-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u4\">U4 · Event-driven, never stuck\u003c/h3>\u003cp id=\"u4-summary\">Central does work only when an event arrives. All work catches its errors and logs them, so one failure never stops the rest.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"its a fucking event loop\"\u003c/td>\u003ctd>2026-11-06-central-execution-model requirements\u003c/td>\u003c/tr>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"all work is in try catch or that doesnt fail and logs\"\u003c/td>\u003ctd>2026-11-06-central-execution-model requirements\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Central does work only when an event arrives. All work catches its errors and logs them, so one failure never stops the rest."},{"record":{"kind":"need","id":"U5","title":"The same on both hosts","capability":"core","bodyRef":"u5-body","summaryRef":"u5-summary"},"page":"requirements.html","bodyHtml":"\u003ch3 id=\"u5\">U5 · The same on both hosts\u003c/h3>\u003cp id=\"u5-summary\">Central behaves the same on Cloudflare and on the self-hosted Tokio central.\u003c/p>\n\u003ctable>\u003cthead>\u003ctr>\u003cth>Row\u003c/th>\u003cth>Your words\u003c/th>\u003cth>Source\u003c/th>\u003c/tr>\u003c/thead>\u003ctbody>\u003ctr>\u003ctd>owner\u003c/td>\u003ctd>\"launchable Rust central + non-Cloudflare sign-in\"\u003c/td>\u003ctd>owner, 2026-10-26 (self-hosted Tokio central is core)\u003c/td>\u003c/tr>\u003c/tbody>\u003c/table>","summary":"Central behaves the same on Cloudflare and on the self-hosted Tokio central."},{"record":{"kind":"specification","id":"R3","title":"The alarm on the cadence","needs":["U3","U4"],"bodyRef":"r3-body","summaryRef":"r3-summary"},"page":"specification.html","bodyHtml":"\u003ch3 id=\"r3\">R3 · The alarm on the cadence\u003c/h3>\u003cp id=\"r3-summary\" data-ex-part=\"rule\">The next alarm MUST be computed in the same batch that saves a change, as one min() over each machine table's due column, with an empty table counting as no alarm. Failing and retired items MUST NOT count by their old due times. The result MUST always be a future 5-minute mark. A row set aside as broken MUST leave the alarm in the same batch.\u003c/p>\u003cp>\u003cstrong>Reference:\u003c/strong> owner cadence rule, 2026-11-15. \u003cstrong>Serves:\u003c/strong> U3, U4.\u003c/p>","summary":"The next alarm MUST be computed in the same batch that saves a change, as one min() over each machine table's due column, with an empty table counting as no alarm. Failing and retired items MUST NOT count by their old due times. The result MUST always be a future 5-minute mark. A row set aside as broken MUST leave the alarm in the same batch."},{"record":{"kind":"specification","id":"R5","title":"Both hosts behave the same","needs":["U5"],"bodyRef":"r5-body","summaryRef":"r5-summary"},"page":"specification.html","bodyHtml":"\u003ch3 id=\"r5\">R5 · Both hosts behave the same\u003c/h3>\u003cp id=\"r5-summary\" data-ex-part=\"rule\">Every obligation above MUST hold on Cloudflare (workers-rs) and on the self-hosted Tokio central, proven by the same test cases on both.\u003c/p>\u003cp>\u003cstrong>Reference:\u003c/strong> owner, 2026-10-26. \u003cstrong>Serves:\u003c/strong> U5.\u003c/p>","summary":"Every obligation above MUST hold on Cloudflare (workers-rs) and on the self-hosted Tokio central, proven by the same test cases on both."},{"record":{"kind":"program-design","id":"P3","title":"Alarm query and quarantine","specifications":["R3"],"bodyRef":"p3-body","summaryRef":"p3-summary"},"page":"program-design.html","bodyHtml":"\u003ch3 id=\"p3\">P3 · Alarm query and quarantine\u003c/h3>\u003cp id=\"p3-summary\">Alarm query and quarantine.\u003c/p>\u003cp>In \u003ccode>collaboration-central-core\u003c/code>: \u003ccode>min(coalesce(q1, NO_ALARM), coalesce(q2, NO_ALARM), …)\u003c/code>, one scalar subquery per machine table, rounded up to the next mark. It replaces \u003ccode>EARLIEST_DUE\u003c/code>.\u003c/p>","summary":"Alarm query and quarantine."},{"record":{"kind":"scenario","id":"V3","title":"Alarm cadence","specifications":["R3","R5"],"bodyRef":"v3-body","summaryRef":"v3-summary"},"page":"verification.html","bodyHtml":"\u003ch3 id=\"v3\">V3 · Alarm cadence\u003c/h3>\u003cp id=\"v3-summary\">Proven by tests on both hosts (\u003ccode>-p collaboration-central-tokio\u003c/code>, and \u003ccode>-p collaboration-central-cloudflare\u003c/code> through the workerd bridge).\u003c/p>\u003cp>\u003cstrong>Passes when:\u003c/strong> Every alarm lands on a future mark. An empty table doesn't hide others. A corrupt row is set aside and the rest still fire.\u003c/p>","summary":"Proven by tests on both hosts (-p collaboration-central-tokio, and -p collaboration-central-cloudflare through the workerd bridge)."}]}
+</script></body>
+</html>

@@ -1,0 +1,319 @@
+[
+  {
+    "offsetMin": -10,
+    "target": "P",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [
+      "U1",
+      "A1"
+    ],
+    "oracleKept": [
+      "U1",
+      "A1"
+    ],
+    "pendingKept": [],
+    "oraclePending": [],
+    "ok": true,
+    "idTextOrder": [
+      "U1",
+      "A1",
+      "A2",
+      "U2",
+      "A3",
+      "P",
+      "Q"
+    ]
+  },
+  {
+    "offsetMin": -10,
+    "target": "U2",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [
+      "U1",
+      "A1"
+    ],
+    "oracleKept": [
+      "U1",
+      "A1",
+      "P",
+      "A2"
+    ],
+    "pendingKept": [],
+    "oraclePending": [],
+    "ok": false,
+    "idTextOrder": [
+      "U1",
+      "A1",
+      "A2",
+      "U2",
+      "A3",
+      "P",
+      "Q"
+    ]
+  },
+  {
+    "offsetMin": -10,
+    "target": "U1",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [],
+    "oracleKept": [],
+    "pendingKept": [],
+    "oraclePending": [],
+    "ok": true,
+    "idTextOrder": [
+      "U1",
+      "A1",
+      "A2",
+      "U2",
+      "A3",
+      "P",
+      "Q"
+    ]
+  },
+  {
+    "offsetMin": 0,
+    "target": "P",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [
+      "U1",
+      "A1"
+    ],
+    "oracleKept": [
+      "U1",
+      "A1"
+    ],
+    "pendingKept": [],
+    "oraclePending": [],
+    "ok": true,
+    "idTextOrder": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ]
+  },
+  {
+    "offsetMin": 0,
+    "target": "U2",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [
+      "U1",
+      "A1",
+      "P",
+      "A2"
+    ],
+    "oracleKept": [
+      "U1",
+      "A1",
+      "P",
+      "A2"
+    ],
+    "pendingKept": [],
+    "oraclePending": [],
+    "ok": true,
+    "idTextOrder": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ]
+  },
+  {
+    "offsetMin": 0,
+    "target": "U1",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [],
+    "oracleKept": [],
+    "pendingKept": [],
+    "oraclePending": [],
+    "ok": true,
+    "idTextOrder": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ]
+  },
+  {
+    "offsetMin": 10,
+    "target": "P",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [],
+    "oracleKept": [
+      "U1",
+      "A1"
+    ],
+    "pendingKept": [],
+    "oraclePending": [],
+    "ok": false,
+    "idTextOrder": [
+      "P",
+      "Q",
+      "U1",
+      "A1",
+      "A2",
+      "U2",
+      "A3"
+    ]
+  },
+  {
+    "offsetMin": 10,
+    "target": "U2",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [
+      "U1",
+      "A1",
+      "P",
+      "A2"
+    ],
+    "oracleKept": [
+      "U1",
+      "A1",
+      "P",
+      "A2"
+    ],
+    "pendingKept": [
+      "Q"
+    ],
+    "oraclePending": [],
+    "ok": false,
+    "idTextOrder": [
+      "P",
+      "Q",
+      "U1",
+      "A1",
+      "A2",
+      "U2",
+      "A3"
+    ]
+  },
+  {
+    "offsetMin": 10,
+    "target": "U1",
+    "before": [
+      "U1",
+      "A1",
+      "P",
+      "A2",
+      "U2",
+      "A3",
+      "Q"
+    ],
+    "pendingBefore": [
+      "Q"
+    ],
+    "kept": [],
+    "oracleKept": [],
+    "pendingKept": [
+      "Q"
+    ],
+    "oraclePending": [],
+    "ok": false,
+    "idTextOrder": [
+      "P",
+      "Q",
+      "U1",
+      "A1",
+      "A2",
+      "U2",
+      "A3"
+    ]
+  }
+]

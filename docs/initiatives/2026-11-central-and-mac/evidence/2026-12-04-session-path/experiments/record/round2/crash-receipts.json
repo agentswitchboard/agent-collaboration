@@ -1,0 +1,2436 @@
+[
+  {
+    "config": {
+      "point": "mid-text",
+      "policy": "show-first",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 2,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "live:VOLATILE ALPHA"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 51,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "item-end",
+      "policy": "show-first",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end"
+    ],
+    "clickable": false,
+    "firstReply": "ahead",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": false,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 142,
+      "confirm": 0,
+      "resume": 121,
+      "response": 36
+    }
+  },
+  {
+    "config": {
+      "point": "tool-result",
+      "policy": "show-first",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "tool-result"
+    ],
+    "clickable": false,
+    "firstReply": "ahead",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "tool-result"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": false,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 142,
+      "confirm": 0,
+      "resume": 121,
+      "response": 36
+    }
+  },
+  {
+    "config": {
+      "point": "permission",
+      "policy": "show-first",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "permission-open"
+    ],
+    "clickable": true,
+    "firstReply": "ahead",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "permission-open"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": false,
+    "permissionAfterKill": "permission-unknown",
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 158,
+      "confirm": 0,
+      "resume": 121,
+      "response": 36
+    }
+  },
+  {
+    "config": {
+      "point": "action-outcome",
+      "policy": "show-first",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome"
+    ],
+    "clickable": false,
+    "firstReply": "ahead",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": false,
+    "permissionAfterKill": null,
+    "retry": "stale-turn",
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 175,
+      "confirm": 0,
+      "resume": 121,
+      "response": 36
+    }
+  },
+  {
+    "config": {
+      "point": "mid-text",
+      "policy": "boot-reset",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 2,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "live:VOLATILE ALPHA"
+    ],
+    "clickable": false,
+    "firstReply": "reset",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "reset",
+    "replayedA": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "reset",
+    "replayedB": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 51,
+      "confirm": 0,
+      "resume": 121,
+      "response": 284
+    }
+  },
+  {
+    "config": {
+      "point": "item-end",
+      "policy": "boot-reset",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end"
+    ],
+    "clickable": false,
+    "firstReply": "reset",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "reset",
+    "replayedA": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "reset",
+    "replayedB": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 142,
+      "confirm": 0,
+      "resume": 121,
+      "response": 284
+    }
+  },
+  {
+    "config": {
+      "point": "tool-result",
+      "policy": "boot-reset",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "tool-result"
+    ],
+    "clickable": false,
+    "firstReply": "reset",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "reset",
+    "replayedA": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "reset",
+    "replayedB": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 142,
+      "confirm": 0,
+      "resume": 121,
+      "response": 284
+    }
+  },
+  {
+    "config": {
+      "point": "permission",
+      "policy": "boot-reset",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "permission-open"
+    ],
+    "clickable": true,
+    "firstReply": "reset",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "reset",
+    "replayedA": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "reset",
+    "replayedB": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": "permission-unknown",
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 158,
+      "confirm": 0,
+      "resume": 121,
+      "response": 284
+    }
+  },
+  {
+    "config": {
+      "point": "action-outcome",
+      "policy": "boot-reset",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome"
+    ],
+    "clickable": false,
+    "firstReply": "reset",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "reset",
+    "replayedA": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "reset",
+    "replayedB": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": "stale-turn",
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 175,
+      "confirm": 0,
+      "resume": 121,
+      "response": 284
+    }
+  },
+  {
+    "config": {
+      "point": "mid-text",
+      "policy": "split",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 2,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "live:VOLATILE ALPHA"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 51,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "item-end",
+      "policy": "split",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 0,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "tool-result",
+      "policy": "split",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 0,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "permission",
+      "policy": "split",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": "permission-unknown",
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 0,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "action-outcome",
+      "policy": "split",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": "stale-turn",
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 0,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "mid-text",
+      "policy": "provisional",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 2,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "live:VOLATILE ALPHA"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 51,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "item-end",
+      "policy": "provisional",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "pending:assistant-end"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 141,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "tool-result",
+      "policy": "provisional",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "pending:tool-result"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 141,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "permission",
+      "policy": "provisional",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "pending:permission-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": "permission-unknown",
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 157,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "action-outcome",
+      "policy": "provisional",
+      "barrier": "uncommitted",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "pending:action-outcome"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": "stale-turn",
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 174,
+      "confirm": 0,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "mid-text",
+      "policy": "show-first",
+      "barrier": "uncommitted",
+      "numberDraft": true
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "numbered-draft"
+    ],
+    "clickable": false,
+    "firstReply": "ahead",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "numbered-draft"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": false,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 135,
+      "confirm": 0,
+      "resume": 121,
+      "response": 36
+    }
+  },
+  {
+    "config": {
+      "point": "item-end",
+      "policy": "split",
+      "barrier": "committed-unsent",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "assistant-end"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "assistant-end"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "assistant-end"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 0,
+      "confirm": 0,
+      "resume": 121,
+      "response": 170
+    }
+  },
+  {
+    "config": {
+      "point": "item-end",
+      "policy": "provisional",
+      "barrier": "committed-unsent",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "pending:assistant-end"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "assistant-end"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "assistant-end"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "assistant-end"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 141,
+      "confirm": 0,
+      "resume": 121,
+      "response": 170
+    }
+  },
+  {
+    "config": {
+      "point": "tool-result",
+      "policy": "split",
+      "barrier": "committed-unsent",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "tool-result"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "tool-result"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "tool-result",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "tool-result"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "tool-result",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 0,
+      "confirm": 0,
+      "resume": 121,
+      "response": 170
+    }
+  },
+  {
+    "config": {
+      "point": "tool-result",
+      "policy": "provisional",
+      "barrier": "committed-unsent",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "pending:tool-result"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "tool-result"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "tool-result"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "tool-result",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "tool-result"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "tool-result",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 141,
+      "confirm": 0,
+      "resume": 121,
+      "response": 170
+    }
+  },
+  {
+    "config": {
+      "point": "permission",
+      "policy": "split",
+      "barrier": "committed-unsent",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "permission-open"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "permission-open"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "permission-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "permission-open"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "permission-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": "pending",
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 0,
+      "confirm": 0,
+      "resume": 121,
+      "response": 186
+    }
+  },
+  {
+    "config": {
+      "point": "permission",
+      "policy": "provisional",
+      "barrier": "committed-unsent",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "pending:permission-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "permission-open"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "permission-open"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "permission-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "permission-open"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "permission-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": "pending",
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 157,
+      "confirm": 0,
+      "resume": 121,
+      "response": 186
+    }
+  },
+  {
+    "config": {
+      "point": "action-outcome",
+      "policy": "split",
+      "barrier": "committed-unsent",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "action-outcome"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "action-outcome"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "action-outcome"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 0,
+      "confirm": 0,
+      "resume": 121,
+      "response": 203
+    }
+  },
+  {
+    "config": {
+      "point": "action-outcome",
+      "policy": "provisional",
+      "barrier": "committed-unsent",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "aPre": 2,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "pending:action-outcome"
+    ],
+    "clickable": false,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "action-outcome"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        3,
+        "action-outcome"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "action-outcome"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 174,
+      "confirm": 0,
+      "resume": 121,
+      "response": 203
+    }
+  },
+  {
+    "config": {
+      "point": "permission",
+      "policy": "provisional",
+      "barrier": "confirmed",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "permission-open"
+    ],
+    "clickable": true,
+    "firstReply": "suffix",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "permission-open"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "suffix",
+    "replayedA": [
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "permission-open",
+      "interrupted"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "permission-open"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "permission-open",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": "pending",
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": "committed",
+    "wire": {
+      "publication": 157,
+      "confirm": 80,
+      "resume": 121,
+      "response": 105
+    }
+  },
+  {
+    "config": {
+      "point": "action-outcome",
+      "policy": "show-first",
+      "barrier": "ledger-only",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 2,
+    "privateLedger": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome"
+    ],
+    "clickable": false,
+    "firstReply": "ahead",
+    "firstHead": 2,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ]
+    ],
+    "repairedHead": 3,
+    "aFinalN": 3,
+    "bFinalN": 3,
+    "resumedA": "suffix",
+    "replayedA": [],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "action-outcome"
+    ],
+    "resumedB": "suffix",
+    "replayedB": [
+      [
+        3,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "interrupted"
+    ],
+    "converged": false,
+    "permissionAfterKill": null,
+    "retry": "accepted-for-turn 019b0000-0000-7000-8000-00000000034e",
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 175,
+      "confirm": 0,
+      "resume": 121,
+      "response": 36
+    }
+  },
+  {
+    "config": {
+      "point": "item-end",
+      "policy": "boot-reset",
+      "barrier": "confirmed",
+      "numberDraft": false
+    },
+    "childSignal": "SIGKILL",
+    "privateHead": 3,
+    "privateLedger": null,
+    "aPre": 3,
+    "bPre": 2,
+    "shown": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end"
+    ],
+    "clickable": false,
+    "firstReply": "reset",
+    "firstHead": 3,
+    "logAfterKill": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "assistant-end"
+      ]
+    ],
+    "repairedHead": 4,
+    "aFinalN": 4,
+    "bFinalN": 4,
+    "resumedA": "reset",
+    "replayedA": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "assistant-end"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "aFinal": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end",
+      "interrupted"
+    ],
+    "resumedB": "reset",
+    "replayedB": [
+      [
+        1,
+        "turn-admitted"
+      ],
+      [
+        2,
+        "item-open"
+      ],
+      [
+        3,
+        "assistant-end"
+      ],
+      [
+        4,
+        "interrupted"
+      ]
+    ],
+    "bFinal": [
+      "turn-admitted",
+      "item-open",
+      "assistant-end",
+      "interrupted"
+    ],
+    "converged": true,
+    "permissionAfterKill": null,
+    "retry": null,
+    "oldMark": "old-attachment",
+    "missingPreviewMark": "missing-prefix",
+    "markResult": null,
+    "wire": {
+      "publication": 142,
+      "confirm": 0,
+      "resume": 121,
+      "response": 349
+    }
+  }
+]

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Focus 2 · Messages work the way you designed them</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../overview.html">Project overview</a> · <a href="../index.html">The project</a></p>
+<h1>Focus 2 · Messages work the way you designed them</h1>
+<p>Chosen by you on 24 November 2026. Written by the Lead on Tuesday 24 November 2026, 19:58 Eastern. Each item says what it is, the decision of yours it comes from, where it stands, what will be done, and how you check it. Where an item is not in your typed files it says so; nothing has been added to them for this page.</p>
+<ex-callout title="What you check" tone="tldr"><p>The journey in your First message design passes on staging, and the departures from your decisions go to zero.</p></ex-callout>
+<h2 id="order">The items and their order</h2>
+<p>An arrow means the next item cannot start before the one it comes from. No arrow means they can be worked at the same time.</p>
+<ex-mermaid id="f2-pic" data-width="canvas" label="Focus 2 · Messages work the way you designed them: its items, with an arrow only where one cannot start before another"><script type="text/plain">
+flowchart LR
+  f2_1["2.1 · The sender is<br/>told at fifteen<br/>minutes"]
+  f2_2["2.2 · A slow answer<br/>cannot cost the<br/>next batch its<br/>minute"]
+  f2_3["2.3 · One short entry<br/>per sender per<br/>minute"]
+  f2_4["2.4 · The notice<br/>arrives in a<br/>Claude session<br/>the Router<br/>runs, on<br/>staging"]
+  f2_5["2.5 · The whole<br/>journey from<br/>your First<br/>message design,<br/>on staging"]
+  f2_6["2.6 · This week's<br/>work is<br/>recorded<br/>against your<br/>deliverables"]
+  f2_4 --> f2_5
+  class f2_1 slot3
+  class f2_2 slot3
+  class f2_3 slot3
+  class f2_4 slot3
+  class f2_5 slot2
+  class f2_6 slot3
+</script></ex-mermaid>
+<ex-mermaid id="key" label="Colours"><script type="text/plain">
+flowchart LR
+  k1["Done"]
+  k2["Partly done"]
+  k3["Not started"]
+  class k1 slot1
+  class k2 slot2
+  class k3 slot3
+</script></ex-mermaid>
+<h2 id="f2_1">2.1 · The sender is told at fifteen minutes</h2>
+<p><ex-badge tone="risk">not started</ex-badge></p>
+<p>When a message did not make it within fifteen minutes, the sending session is told, once.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your decision of 19 November: one limit of 15 minutes; then it expires for good and the sender is told why. <a href="../projects/2026-11-messages/index.html#DEL-03">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-messages/index.html#DEL-03">link-and-mac-core/DEL-02</a> (dependency blocked)</td></tr>
+<tr><th scope="row">Where it stands</th><td>Central records the outcome. On the Mac the ending is produced only by the status tool, when the sender asks; nothing writes it into the sending session. I checked this in the code on 24 November.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>design how the outcome reaches the sending session, once (a short page for you first: it is a new notice to a session)</li><li>build it</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>A message that cannot be delivered: fifteen minutes later the sending session is told, without asking.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f2_2">2.2 · A slow answer cannot cost the next batch its minute</h2>
+<p><ex-badge tone="risk">not started</ex-badge></p>
+<p>All messages waiting at a minute mark leave within that mark's window, even when central is slow to answer the first frame.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your Mac side decision D43 (23 November): on a minute mark every waiting write leaves, in as many frames as it takes. Your words there: &quot;I did not ask for any limits.&quot; <a href="../projects/2026-11-mac-side/index.html">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-messages/index.html#DEL-03">link-and-mac-core/DEL-02</a> (dependency blocked)</td></tr>
+<tr><th scope="row">Where it stands</th><td>The code sends one write frame at a time and prepares the next only when the first is answered (custody_task.rs: a new batch needs no write in flight). I checked this on 24 November. It matters only when more than 64 messages wait at one mark and central is slow to answer the first frame: the rest then leave at a later mark.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>send every waiting frame within the mark, without waiting for the previous answer</li><li>a test with more than 64 waiting writes and a slow first answer</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>A test with a slow central where the second batch still leaves on the same mark.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f2_3">2.3 · One short entry per sender per minute</h2>
+<p><ex-badge tone="risk">not started</ex-badge></p>
+<p>Each minute a sender gets one short entry: how many were accepted, and each refusal or ending.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>A rule in your Link and Mac core design (R13). <a href="../projects/2026-11-link-and-mac-core/index.html#rules">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-messages/index.html#DEL-03">link-and-mac-core/DEL-02</a> (dependency blocked)</td></tr>
+<tr><th scope="row">Where it stands</th><td>Not built.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>build it as the rule says</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>After a minute with three sends, the sender sees one entry.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f2_4">2.4 · The notice arrives in a Claude session the Router runs, on staging</h2>
+<p><ex-badge tone="risk">not started</ex-badge></p>
+<p>A session the Router runs gets one short line, &quot;You have 1 new message&quot;, and reads the text from the inbox. This is your decision of 19 November, and the code matches it.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>You picked the short notice on 19 November: the agent gets a short notice and reads the text from the inbox. <a href="../projects/2026-11-messages/index.html#DEL-04">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-messages/index.html#DEL-04">link-and-mac-core/DEL-03</a> (dependency blocked)</td></tr>
+<tr><th scope="row">Where it stands</th><td>Does not work on staging. On 24 November at 14:30 UTC one message was sent from Sunclaw to a Claude session that this Mac’s debug Router runs, with a watcher on that session. Central accepted it and this Mac’s Router refused it. Cause, confirmed three ways (the sender’s structured status, the Router’s own reads, the code): the Mac counts that one session twice, once among the sessions it runs itself and once among Claude Code sessions in terminals, so it answers &quot;two sessions match&quot; and refuses. The sender’s plain status says only &quot;Refused by the recipient’s Mac.&quot;; the reason is held and not printed. It passes local tests because they use a stand-in for the Mac’s list of sessions. Also open with you: whether a read before any notice counts as seen.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>a failing test that uses the real three sources of sessions (being written)</li><li>count a session the Router runs once</li><li>print the reason a message was refused (your First message rule R7)</li><li>send one message again on staging and see the one line arrive</li><li>restart the Router while the notice is being written and see no second notice</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>You watch the one line arrive in the session.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f2_5">2.5 · The whole journey from your First message design, on staging</h2>
+<p><ex-badge tone="note">partly done</ex-badge></p>
+<p>A session on one Mac sends; the other session is shown the notice; the sender reads &quot;seen&quot;; a reply comes back naming the message it answers; a message to a session that does not exist is refused by the receiving Mac.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your First message design (21 November): the proof runs once, on real code. <a href="../projects/2026-11-first-message/index.html">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-messages/index.html#DEL-05">first-message/DEL-01</a> (dependency blocked)</td></tr>
+<tr><th scope="row">Where it stands</th><td>This morning, 06:34 to 06:36: one message crossed from Sunclaw to this Mac through staging and the sender read &quot;seen&quot;. Not run: the reply, and the refusal. Sunclaw's debug Router has no model accounts, so no model session can run there.</td></tr>
+<tr><th scope="row">Needs first</th><td><a href="#f2_4">2.4 The notice arrives in a Claude session the Router runs, on staging</a></td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>the notice (item above)</li><li>a reply that names its message</li><li>a refusal for a session that does not exist</li><li>record what each step returned</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>The journey's steps with the time and the exact line returned at each.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="f2_6">2.6 · This week's work is recorded against your deliverables</h2>
+<p><ex-badge tone="risk">not started</ex-badge></p>
+<p>For each task and check in Link and Mac core and the Mac's half of Messages: what is done, with the commit and the evidence, written into your typed files.</p>
+<div class="ex-table-scroll">
+<table>
+<tbody>
+<tr><th scope="row">Your decision</th><td>Your rule that the typed files are the record. <a href="../projects/2026-11-link-and-mac-core/index.html#delivery">open</a></td></tr>
+<tr><th scope="row">In your typed files</th><td><a href="../projects/2026-11-messages/index.html#DEL-03">link-and-mac-core/DEL-02</a> (dependency blocked)</td></tr>
+<tr><th scope="row">Where it stands</th><td>The progress rings for these deliverables read zero. The row-by-row reading of what is built is filed with the milestone; nothing is recorded as done yet.</td></tr>
+<tr><th scope="row">Needs first</th><td>nothing</td></tr>
+<tr><th scope="row">What will be done</th><td><ul><li>I go through each task against the code</li><li>record tasks done and checks passed, no more than is true</li></ul></td></tr>
+<tr><th scope="row">How you check it</th><td>The rings on the overview move, and each links to its evidence.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="questions">Waiting on your word</h2>
+<ul>
+<li>A session that reads a message from the inbox before any notice was written is recorded as &quot;seen&quot; and gets no notice. The Lead ruled that on 24 November without you. Does a read before any notice count as seen?</li>
+</ul>
+</ex-document>
+</body>
+</html>

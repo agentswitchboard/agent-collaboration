@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Full Work-Trail Account — Central &amp; Mac Initiative (6 December 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="2026-12-06-initiative-worklog.html"><strong>&larr; Back to Work-Log View (6 Dec)</strong></a> &middot; <a href="2026-12-04-initiative-worklog.html">Prior View (4 Dec)</a> &middot; <a href="../index.html">Initiative Overview</a> &middot; <a href="../milestones.html">Milestones</a></p>
+
+    <h1>Full Work-Trail Account &mdash; Central &amp; Mac Initiative</h1>
+    <p><strong>Date &amp; Cutoff:</strong> 6 December 2026, <strong>05:45 EST</strong> (<code>10:45Z</code>) &middot; <strong>Sources:</strong> (1) Initiative Lead local trace <code>codex-router.feat-acp-cli-actions/tmp/initiative-lead-trace.md</code> (lines 1&ndash;47) and direct GitHub, staging, and Sol receipt captures across 5&ndash;6 Dec 2026; (2) M2 Milestone Lead work trail <code>/Users/shravansunder/dev/memory-logs/work-trails/codex-router/2026-12-05-m2-lead-approvals-and-designs/entries-lead.jsonl</code> (rows 31&ndash;40 of 40 read verbatim) plus exact Sol Reviewer reports <code>del15-reviewer-round5-report.md</code> and <code>r1a-reviewer-round4-report.md</code>; (3) M3/M4 Design Lead overnight proposal pages and <code>m3-m4-lead-notes/TODO.md</code>.</p>
+    <p><strong>Coverage limits &amp; gaps:</strong> (1) Central Switchboard project <code>Central &amp; Mac</code> (<code>01a22d5b-789d-7e50-847c-b70986cde086</code>, workspace <code>01a22cbe-5137-73dd-920f-768512de55a1</code>) timed out after 30s on <code>thread list</code>, <code>thread show</code>, <code>project show</code>, and <code>work-trail show</code> (<code>unavailable: collaboration API request timed out; no request was replayed</code>) for both Initiative Lead and Web UI Lead, while <code>workspace list</code>, <code>area list</code>, <code>inbox fetch</code>, peer DMs (<code>message send</code>), and <code>Sunstack Workflows</code> (<code>01a22e91</code>) responded cleanly. Central project work-trail rows for 5&ndash;6 Dec are therefore unread in this snapshot. (2) Earlier M2 trail rows 1&ndash;30 in <code>entries-lead.jsonl</code> were not re-read in full here; rows 31&ndash;40 and both final Sol Reviewer reports cover the final state.</p>
+
+    <h2 id="group-decide">For you to decide</h2>
+
+    <details id="entry-il-d118">
+      <summary>IL-01 &middot; [decision-needed] D118 MVP2 Decision 1: Storage and lifecycle family for interactive join approvals</summary>
+      <p><strong>Row ID:</strong> <code>il-d118</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-05T23:35Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:initiative-lead, decision-needed, who:owner, state:open</code></p>
+      <pre>Underlying gap: #523 (v0.1.181) registers directly-opened chats via `codex-router session admit` -> crates/switchboard-session-registration/src/interactive_session_credentials.rs:392 (`RegisterFleetSession { creator: SessionCreator::RouterOperator {}, ... }`) without Owner browser approval or single-use `CentralGrant`. `admit_creator` at crates/fleet-actor-identity/src/session_register_service.rs:364 accepts `RouterOperator {}` (sole non-test caller across 5,273 Rust files).
+
+Open one-way-door Decision 1 (briefed in chat):
+- Option A (Initiative Lead recommendation): Dedicated Central `session_join_approvals` family per 2026-11-approvals/program-design.html §2.2 — independent of `approval_router_runs` (survives Mac Router restarts without `RequesterGone` cancellation), mints single-use `CentralGrant { grant }` upon Owner browser decision at `/approvals/&lt;id&gt;`.
+- Option B: Reuse `UnprovenCall` / `approval_lifecycle_requests` (`RouterRunId`-coupled, 1h deadline, `RegisterRun(Run #2)` retires as `RequesterGone`).
+- Option C: Status quo (keep `#523` `RouterOperator {}` indefinitely).
+
+Queued behind Decision 1: Decision 2 (authority/step-up: `machine:enroll` + `SECOND_FACTOR_WINDOW_SECONDS` vs `D16` signed-in `DecideApproval` + workspace membership) and Decision 3 (retire `SessionCreator::RouterOperator {}` + clickable `&lt;SignInTrustSettings::allowed_web_origin&gt;/approvals/&lt;id&gt;` + CLI `--wait`).
+Other agents: M2 Lead (`b3e98084`), Sol Verifier, and Sol Reviewer have not yet weighed in on D118 MVP2.</pre>
+    </details>
+
+    <details id="entry-il-sb-59-60">
+      <summary>IL-02 &middot; [owner-ask] Switchboard PR #60 and PR #59 held OPEN and CLEAN awaiting Owner merge authorization</summary>
+      <p><strong>Row ID:</strong> <code>il-sb-59-60</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-06T00:33Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:switchboard-ui, owner-ask, who:owner, state:open</code></p>
+      <pre>Owner's Station Chief merge authorization (`01a24839`, 22:01:01Z) covered `#524` and Switchboard `#56/#57/#58` ("Review and run everything against staging, then merge").
+Two subsequent Switchboard PRs are now 5/5 CI green, Sol Reviewer APPROVED (0/0/0), and MERGEABLE/CLEAN, held OPEN awaiting explicit Owner merge authorization (prod `auth.getagentswitchboard.com` remains untouched):
+1. PR #60 (`fix/request-bar-gated-close-settlement-race` @ `94928ef06fc23645d3cfb30ee72212acb9ef8fd6`): fixes the 3x 900s Linux Chromium hang in `request-bar.host.e2e.test.ts` (including main run `47581277432`), touching `packages/sign-in-test-support/**` only. Sol Reviewer (`01a248ac`) Round 2 APPROVED; CI `47586451080` 5/5 SUCCESS.
+2. PR #59 (`feat/live-browser-approvals-r1` @ `e425fe286aefbd0fa9cb740e562628f1d635085e`): Release 1 Live Browser `/approvals` route (MVP2 D118 `/approvals/&lt;id&gt;` deeplinks excluded). Retargeted onto `main`, Sol Round 4 APPROVED (`cb8cb66b`; `cb8cb66b..e425fe28` contains only `#56/#57/#58` main delta), CI `47581354338` 5/5 SUCCESS, and already live-verified on isolated `a03` `staging-auth` (`00e0dbfa-3b08-43b5-9dd3-07b0e4004c38`).
+Recommended merge order upon Owner go: #60 -> #59.</pre>
+    </details>
+
+    <details id="entry-il-pr524-ruleset">
+      <summary>IL-03 &middot; [owner-ask] Ruleset 22754804 (default) on agentswitchboard/agent-collaboration does not enforce CI Gate yet</summary>
+      <p><strong>Row ID:</strong> <code>il-pr524-ruleset</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-05T23:24Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:ci, owner-ask, who:owner, state:open</code></p>
+      <pre>Checked `gh api repos/agentswitchboard/agent-collaboration/rulesets/22754804` read-only: active rules are `deletion`, `non_fast_forward`, and `pull_request` (no required status check rule enforcing `CI Gate`). Left completely untouched per Owner boundary ("do not alter shared GitHub rulesets without approval"). Ready to add `CI Gate` if Owner authorizes.</pre>
+    </details>
+
+    <details id="entry-il-m3-m4-proposals">
+      <summary>IL-04 &middot; [owner-ask] M3/M4 Design Lead overnight second-draft proposals ready for Owner review before initiative integration</summary>
+      <p><strong>Row ID:</strong> <code>il-m3-m4-proposals</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-06T05:45Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:m3-m4-tui, owner-ask, who:owner, state:open</code></p>
+      <pre>Observed overnight outputs from M3/M4 Design Lead (`5e86b0c6`, untouched during its unattended run &lt;= 23:59 ET) served at http://127.0.0.1:8782/:
+- `projects/2026-11-daemon-gateway-tui/gateway-design-proposal.html` (HTTP 200, Dec 5 23:02 EST): second draft rebuilt after xhigh Sol partner attack; covers Gateway link, device session copy, and OpenCode adapter/shim.
+- `projects/2026-11-session-stream/session-design-proposal.html` (HTTP 200): second draft covering Session project, Router storage, and device requests.
+- `projects/2026-11-session-stream/milestone-design-proposal.html` (HTTP 200): M3-M6 milestone proposal and proposed hardening steps.
+Core decision recorded in `handoffs/m3-m4-lead-notes/TODO.md`: daemon sending path (a) stock tokio-quiche everywhere, (b) own loop on raw quiche everywhere, (c) stock on Linux + own loop on Mac, or (d) quinn with own scheduler. Integration into `initiative.ts` and typed design records is held until after Owner review.</pre>
+    </details>
+
+    <h2 id="group-done-next">What&apos;s done / what&apos;s next</h2>
+
+    <ex-trace id="trace-pr524" title="PR #524 (ci/wave-graph-skip): verification, review, merge, and worktree cleanup" data-width="canvas">
+      <details icon="code" tone="done" tag="Observed">
+        <summary>1. Closed all verifier and reviewer blockers at HEAD <code>7cc1f2a13</code></summary>
+        <p>Four commits on <code>ci/wave-graph-skip</code> closed <code>V1&ndash;V4</code>, <code>R2-B1</code> (CI guard closure across <code>wasm-builder</code> / <code>worker-shards</code>), <code>R2-B2</code> (<code>__proto__</code> cloning and <code>TomlDate</code> sub-millisecond precision), and <code>R3-B1</code> (<code>parseToml(text, { integersAsBigInt: true })</code> and <code>NaN</code> mismatch). Local Lead suite: <code>pnpm --dir verification run test</code> 1,548/1,548 pass, <code>tooling</code> 599/599, gate probes 32/32, <code>review/</code> 86/86, Rust architecture 131 passed / 1 skipped.</p>
+      </details>
+      <details icon="shield-check" tone="done" tag="Observed">
+        <summary>2. Signed Sol Verifier PASS, Sol Reviewer Round 4 APPROVED, and hosted CI green</summary>
+        <p>Sol Verifier (<code>01a24849</code>) issued PASS at <code>7cc1f2a13</code> (<code>tmp/pr524-receipts/pr524-verifier-verdict.md</code>); Sol Reviewer (<code>01a247f9</code>) Round 4 issued <code>APPROVED</code> with 0 blockers (<code>tmp/pr524-receipts/pr524-sol-review-round4.md</code>). Hosted <code>Release</code> dry run <code>#47576219939</code> (<code>macos-15</code>) succeeded, and <code>Validate changes #47579702885</code> passed all 10 active jobs including <code>CI Gate</code>.</p>
+      </details>
+      <details icon="git-branch" tone="done" tag="Observed">
+        <summary>3. Squash-merged to <code>main</code>, verified post-merge CI, and removed worktree</summary>
+        <p>Squash-merged at <code>2026-12-05T23:24:06Z</code> to <code>4bada3459b077b68c10293d8d25376ac6322a198</code>; post-merge <code>main</code> <code>Validate changes #47582228233</code> passed. Closed Claude worker <code>aca3acfa</code>, archived <code>77,507</code> files from <code>tmp/</code> to <code>codex-router/tmp/codex-router.ci-wave-graph-skip</code>, saved small receipts in <code>codex-router.feat-acp-cli-actions/tmp/pr524-receipts/</code>, and removed the merged worktree (disk free <code>182Gi</code> &rarr; <code>188Gi</code>).</p>
+      </details>
+    </ex-trace>
+
+    <ex-trace id="trace-switchboard-a03-pr60" title="Switchboard #56–#58 staging/merge, main CI failure detection, and PR #60 fix" data-width="canvas">
+      <details icon="rocket" tone="done" tag="Observed">
+        <summary>1. Deployed combined #56+#57+#58+#59 to isolated a03 staging and merged #57, #58, #56</summary>
+        <p>Web UI Lead (<code>f680c58d</code>) deployed <code>staging-auth</code> version <code>00e0dbfa-3b08-43b5-9dd3-07b0e4004c38</code> (prod untouched), verified <code>islandShaMatch: true</code>, <code>/sign-in 200</code>, <code>/api/auth/jwks 200</code>, <code>/.well-known/fleet-login 200</code>, <code>/api/ui/compose 401</code>, and <code>/approvals 303 &rarr; /sign-in</code> (receipt <code>2026-12-05-pr56-59-signin.md</code>), then squash-merged <code>#57</code> (<code>0a27892e</code>), <code>#58</code> (<code>86e3af23</code>), and <code>#56</code> (<code>3600024a</code>).</p>
+      </details>
+      <details icon="bug" tone="risk" tag="Observed">
+        <summary>2. Caught 3rd 900s Chromium timeout on main (#47581277432) and alerted Web UI Lead</summary>
+        <p>During the <code>23:57Z</code> check-in, Initiative Lead spotted post-<code>#56</code> <code>main</code> CI run <code>47581277432</code> failing with the exact same 900s timeout in <code>request-bar.host.e2e.test.ts</code> plus 300s <code>onTestFinished</code> hook timeout as earlier runs on <code>#56</code> and <code>#59</code>. Alerted <code>f680c58d</code> via DM <code>01a248a4</code>.</p>
+      </details>
+      <details icon="shield-check" tone="planned" tag="Observed · Held OPEN">
+        <summary>3. PR #60 root-caused the race, passed Sol review &amp; 5/5 CI, held OPEN with PR #59</summary>
+        <p><code>f680c58d</code> fixed <code>mock-composer-upstream.ts</code> (<code>bindGatedCloseSettlement</code> + <code>AbortSignal</code>) in <code>PR #60</code> (<code>94928ef0</code>, test-support only), passing Sol Reviewer <code>01a248ac</code> Round 2 <code>APPROVED</code> and CI <code>47586451080</code> 5/5 green. PR <code>#59</code> (<code>e425fe28</code>) also finished CI <code>47581354338</code> 5/5 green. Both are held OPEN &amp; CLEAN for Owner merge authorization.</p>
+      </details>
+    </ex-trace>
+
+    <ex-trace id="trace-m2-r1a-del15" title="M2 Release 1a and approvals/DEL-15 convergence to Sol Verifier + Reviewer approval" data-width="canvas">
+      <details icon="shield-check" tone="done" tag="Observed">
+        <summary>1. Release 1a (<code>feat/m2-r1a-approvals @ 5d96891f9</code>) cleared Verifier Round 6 &amp; Reviewer Round 4</summary>
+        <p>13 commits over <code>293bba907</code> closed dual-host V3/V12 SIGKILL and Workerd guard witnesses, passed Sol Verifier Round 6 (<code>VERIFIED</code>) and fresh Sol Reviewer (<code>01a248f9</code>) Round 4 (<code>APPROVED</code>, 0 open findings; G43 excerpt truncation noted in dossier).</p>
+      </details>
+      <details icon="shield-check" tone="done" tag="Observed">
+        <summary>2. <code>approvals/DEL-15</code> (<code>feat/m2-del15-parent-approvals @ 1d0363ced</code>) cleared Verifier Round 9 &amp; Reviewer Round 5</summary>
+        <p>Slices 3&ndash;13 closed <code>rmcp</code> <code>operationId</code> preservation, 2-stage notice-flush shutdown, Stage 2 physical-intake abandonment (<code>close_mac_call_intake</code>), <code>BusyRace</code> owner-busy classification, and <code>SessionSnapshot::setting_in_progress</code> wake liveness; passed Sol Verifier Round 9 (<code>VERIFIED</code>) and fresh Sol Reviewer (<code>01a2497e</code>) Round 5 (<code>APPROVED</code>, 0 open findings). Temporary verification worktree <code>cr-d15</code> removed cleanly (disk free <code>110Gi</code>).</p>
+      </details>
+    </ex-trace>
+
+    <details id="entry-il-pr524-merged">
+      <summary>IL-05 &middot; [action] PR #524 squash-merged to main and merged worktree removed cleanly</summary>
+      <p><strong>Row ID:</strong> <code>il-pr524-merged</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-05T23:26Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:ci, action, who:lead</code></p>
+      <pre>PR #524 (`ci/wave-graph-skip` @ `7cc1f2a1317d74863285ae54e4c49bde22f97d6a`) passed Validate changes #47579702885 (all 10 active jobs incl. CI Gate SUCCESS; Prune superseded main caches &amp; Proof SKIPPED), Release dry run #47576219939 (macos-15, dry_run=true, success), Sol Verifier (01a24849) PASS, and Sol Reviewer (01a247f9) Round 4 APPROVED.
+Squash-merged at 2026-12-05T23:24:06Z -> commit `4bada3459b077b68c10293d8d25376ac6322a198`, remote branch deleted. Post-merge `main` Validate changes #47582228233 completed/success.
+Cleanup: closed Claude Implementer `aca3acfa-741f-4b42-b50c-a750110cc20d`, copied small receipts to `/Users/shravansunder/code/projects/codex-router.feat-acp-cli-actions/tmp/pr524-receipts/`, removed `/Users/shravansunder/code/projects/codex-router.ci-wave-graph-skip` via `agentstudio worktree remove --archive-to-main --no-fetch` (77,507 files archived to `/Users/shravansunder/code/projects/codex-router/tmp/codex-router.ci-wave-graph-skip`, free disk 182Gi -> 188Gi).</pre>
+    </details>
+
+    <details id="entry-il-sb-merged">
+      <summary>IL-06 &middot; [action] Switchboard a03 staging verified and PRs #57, #58, #56 squash-merged into main</summary>
+      <p><strong>Row ID:</strong> <code>il-sb-merged</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-05T23:15Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:switchboard-ui, action, who:lead</code></p>
+      <pre>Verified Web UI Lead (`f680c58d`) isolated a03 staging receipt `/Users/shravansunder/dev/fleet-ops/attempts/2026-12-02-staging-pair-a03p1/2026-12-05-pr56-59-signin.md` (`staging-auth` version `00e0dbfa-3b08-43b5-9dd3-07b0e4004c38`, combined `#56+#57+#58+#59`, `islandShaMatch: true`, `/sign-in 200`, `/api/auth/jwks 200`, `/.well-known/fleet-login 200`, `/api/ui/compose 401`, `/approvals 303 -> /sign-in`; prod `auth.getagentswitchboard.com` untouched).
+Verified GitHub squash merges on `agentswitchboard/switchboard`:
+- #57 -> `0a27892e71434613e8d8bc15fe5a8082ffa32ce5` (23:13:10Z)
+- #58 -> `86e3af238475a9dbf7d755dd2d303f88ed4e2836` (23:13:29Z)
+- #56 -> `3600024a0203bfa7c4e036d1ae22346961a83616` (23:13:45Z)</pre>
+    </details>
+
+    <details id="entry-m2-40">
+      <summary>M2-40 &middot; [action] ALL 5/5 independent M2 tracks complete and independently verified/reviewed (awaiting Owner)</summary>
+      <p><strong>Row ID:</strong> <code>m2-40</code> &middot; <strong>Author:</strong> M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>Time:</strong> 2026-12-06T07:34:00Z &middot; <strong>Tags:</strong> <code>m2, stream:m2-milestone-lead, action, who:lead</code></p>
+      <pre>{"ts":"2026-12-06T07:34:00Z","role":"lead","session":"b3e98084-7399-4b93-b2d6-d99678ca474a","event":"m2_milestone_independent_tracks_complete_awaiting_owner","r1a_commit":"5d96891f93fd9d0cc53a11fa8e97196841e3f8b5","del15_commit":"1d0363ced91d98207a4eee4b34e7f77db729831b","summary":"ALL 5/5 independent M2 tracks complete and independently verified/reviewed: (1) Doc split settled (D42, D43, D87, D6, D7; DEL-15 canonical plan); (2) R1a feat/m2-r1a-approvals @ 5d96891f9 (v0.1.181) Sol Verifier R6 VERIFIED + Fresh Sol Reviewer R4 APPROVED; (3) DEL-15 feat/m2-del15-parent-approvals @ 1d0363ced (v0.1.182) Sol Verifier R9 VERIFIED + Fresh Sol Reviewer R5 APPROVED (zero open findings; cr-d15 removed cleanly); (4) Track 2 Timed Leases design set reviewed (held for T2-1..T2-5); (5) Org &amp; Workspace Data &amp; Access Spec Round 4 PASS 7/7 (held for D8..D10). Both code branches clean, unpushed, un-rebased; Initiative Lead (f5afce79) notified; 25m wake cron task-14874 cancelled; docs HTTP server live at 127.0.0.1:8782."}</pre>
+    </details>
+
+    <h2 id="group-changed-why">What changed and why</h2>
+
+    <details id="entry-il-central-gap">
+      <summary>IL-07 &middot; [decision] Local trace and Router peer DMs used while Central Switchboard board reads time out at 30s</summary>
+      <p><strong>Row ID:</strong> <code>il-central-gap</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-05T23:30Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:initiative-lead, decision, door:two-way, who:lead</code></p>
+      <pre>Observed Central gap on workspace Switchboard (`01a22cbe-5137-73dd-920f-768512de55a1`):
+- `agent-collaboration whoami --json`: `endpointRegistered: true` (`f5afce79`, `peerId: 01a22cdd-5051-7692-8e18-1c165a87e34e`).
+- `workspace list`, `area list`, and `inbox fetch` (`readThrough: 0`) return immediately, and `Sunstack Workflows` (`01a22e91`) `thread list` / `post list` return immediately.
+- `thread list`, `thread show` (`01a22f16`, `01a22d5b-abbc`), `project show` (`01a22d5b-789d`), and `work-trail show` on `01a22cbe` all time out at 30s (`unavailable: collaboration API request timed out; no request was replayed`), matching Web UI Lead (`f680c58d`)'s observation at 20:15Z.
+Choice: keep trace locally in `tmp/initiative-lead-trace.md` and route cross-lead coordination via Router DM (`message send`) until Central board reads recover.
+Authority: `practices-show-me-your-work/references/no-board-trace.md` and `practices-collaboration/SKILL.md` (two-way operational fallback).
+Keep-warm: Central `keep-warm` supports `claude|codex|cursor` only; Antigravity prompt-cache keep-warm runs via local cron `task-12042` (`*/25 * * * *`, `isDaemon: true`, renewed after `task-10363` reached its 16-iteration cap at `01:07Z`).</pre>
+    </details>
+
+    <details id="entry-il-pr524-changes">
+      <summary>IL-08 &middot; [decision] PR #524 planner and TOML comparator fixes before merge</summary>
+      <p><strong>Row ID:</strong> <code>il-pr524-changes</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-05T22:57Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:ci, decision, who:lead</code></p>
+      <pre>Changes landed on `ci/wave-graph-skip` (`28a4cd39`, `d2391f10`, `d06228b6`, `7cc1f2a13`) to close Verifier and Sol Reviewer blockers before merge:
+- `verification/tooling/select-ci-plan.ts`: `collectCiGuardRoots` parses `.github/workflows/ci.yml` `jobs:` for `wasm-builder` and `worker-shards`, propagating `isWorkerGuardInput` through `forwardClosure(workerGuardRoots, imports)` so all 4 `check-central-worker-bundle.ts` marker modules keep Worker routing while `prepare-sqlx.ts` stays Worker-off.
+- `verification/tooling/workspace-version-change.ts`: `cloneContainer` uses `Object.create(null)` + `Object.defineProperty` to preserve `"__proto__"` own keys; `hasUnsafeTemporalPrecision` guards `TomlDate` and sub-millisecond timestamps; `parseToml(text, { integersAsBigInt: true })` preserves integer vs float &amp; 64-bit precision; `Number.isNaN(left)` returns `false` matching Rust `f64` `PartialEq`.
+Authority: Owner authorization via Station Chief (`01a24839`) to review, verify, and merge `#524`.</pre>
+    </details>
+
+    <details id="entry-il-pr60-change">
+      <summary>IL-09 &middot; [decision] PR #60 settles mock-composer-upstream on TCP reset and honors AbortSignal</summary>
+      <p><strong>Row ID:</strong> <code>il-pr60-change</code> &middot; <strong>Author:</strong> Web UI Lead (<code>f680c58d</code>), inspected by Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-06T00:25Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:switchboard-ui, decision, who:lead</code></p>
+      <pre>Before: After PR #56 propagated client disconnects (`req.destroy()`), `request-bar.host.e2e.test.ts` step 4d raced `upstream.releaseNextGate()` against TCP reset: `res.end()` synchronously set `writableEnded=true`, reset skipped the `res.end()` callback, and `res.once("close", () => { if (!res.writableEnded) settle("client-closed"); })` skipped settling; without `AbortSignal` on `waitForGatedCloseSettlement()`, the test hung 900s and `onTestFinished` hung 300s (3 hits across #56, #59, and main `47581277432`).
+After (proposed, OPEN in PR #60 @ `94928ef0`): Extracted per-response `bindGatedCloseSettlement(...)` in `packages/sign-in-test-support/src/test-fixtures/mock-composer-upstream.ts` settling unconditionally on `close` (`writableFinished ? "late-written" : "client-closed"`), `error`, and `close()`, wired `AbortSignal` in `waitForGatedCloseSettlement(signal)` and `request-bar.host.e2e.test.ts`, and added deterministic tests in `mock-composer-upstream.integration.test.ts`.
+Authority: Diagnostic repair inside Web UI Lead scope; merge held for explicit Owner authorization.</pre>
+    </details>
+
+    <details id="entry-m2-del15-changes">
+      <summary>M2-31..39 &middot; [decision] DEL-15 Slices 11–13: physical-intake abandonment, BusyRace typing, and setting-end snapshot wake</summary>
+      <p><strong>Row ID:</strong> <code>m2-del15-changes</code> &middot; <strong>Author:</strong> M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>Time:</strong> 2026-12-06T05:47Z&ndash;07:28Z &middot; <strong>Tags:</strong> <code>m2, stream:del-15, decision, who:lead</code></p>
+      <pre>Row 31 (05:47Z): Sol Reviewer R2 closed B1, B2, B3, M1, M2, M3, N1; requested S2 (physical intake close) and M4 (64-ID BusyRace + Clippy).
+Row 32 (05:59Z): Slice 11 (`5a7c31233`) closed S2 by calling `lane.close_mac_call_intake()` before `flush_answered_mac_calls()`; M2 Lead ruled `DrainSettlement::Uncertain` stays proven at classifier-unit + 400-history Hegel reducer level (no synthetic production fault hook in stdio ACP).
+Row 34 (06:15Z): Sol Reviewer R3 closed S2 and accepted Lead rulings #6 (`Uncertain`) &amp; #7 (offline review script), catching one classifier regression where `DirectWhenIdle` owner-busy refusals lost `BusyRace`.
+Row 35 (06:42Z): Slice 12 (`86893ae64`) added typed `ObservedRunSubmissionError { OwnerBusy, Other }`.
+Row 37 (07:01Z): Sol Reviewer R4 closed Round 3 classifier defect and caught real liveness bug M4: during `SettingWait::Store`, `SessionSnapshot` omitted `self.setting.is_some()`, so `setting_recorded` could fail to wake `snapshots.changed()`.
+Row 38 (07:19Z): Slice 13 (`1d0363ced`) split `owner_ports.rs` (874L -> 560L) into `owner_snapshot.rs` (151L) and `owner_pending_ports.rs` (208L), added `SessionSnapshot::setting_in_progress = self.setting.is_some()`, aligned `run_state` with all 3 `DirectWhenIdle` blockers (`turn`, `setting_in_progress`, `queue`), and added pure reducer + joined held-`SaveMode` regression tests.
+Authority: M2 Milestone Lead inside DEL-15 scope; push/PR/merge held for Owner go.</pre>
+    </details>
+
+    <h2 id="group-verified-missed">What was verified, and what was missed</h2>
+
+    <details id="entry-ver-pr524">
+      <summary>VER-01 &middot; [proof] PR #524 local suites, Sol Verifier PASS, Sol Reviewer R4 APPROVED, hosted CI &amp; Release dry run</summary>
+      <p><strong>Row ID:</strong> <code>ver-pr524</code> &middot; <strong>Author:</strong> Initiative Lead (<code>f5afce79</code>), Sol Verifier (<code>01a24849</code>), Sol Reviewer (<code>01a247f9</code>) &middot; <strong>Time:</strong> 2026-12-05T23:24Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:ci, proof</code></p>
+      <pre>Target: `agentswitchboard/agent-collaboration#524` at `7cc1f2a1317d74863285ae54e4c49bde22f97d6a` -> merged `4bada3459b077b68c10293d8d25376ac6322a198`.
+Checks &amp; results:
+- Lead local: `pnpm --dir verification run check/lint/format:check/test` (1,548/1,548, 0 failed, 0 skipped), `tooling` 599/599, gate probes 32/32, `review/` 86/86, Rust architecture 131 passed / 1 skipped + positive/negative ratchet controls.
+- Sol Verifier (`01a24849`): PASS at `7cc1f2a13` (`tmp/pr524-receipts/pr524-verifier-verdict.md`).
+- Sol Reviewer (`01a247f9`): Round 4 APPROVED, 0 blockers (`tmp/pr524-receipts/pr524-sol-review-round4.md`).
+- Hosted CI: `Validate changes #47579702885` all 10 active jobs incl. `CI Gate` SUCCESS (`Prune superseded main caches` &amp; `Proof` SKIPPED); `Release` dry run `#47576219939` (`macos-15`, `dry_run=true`) SUCCESS; post-merge `main` `#47582228233` SUCCESS.
+Not covered: Ruleset `22754804` still does not enforce `CI Gate` (held for Owner go); real Release publish/Homebrew tap push (dry run only).</pre>
+    </details>
+
+    <details id="entry-ver-sb">
+      <summary>VER-02 &middot; [proof] Switchboard a03 staging (00e0dbfa), #56–#58 merges, main failure #47581277432, and PRs #59 &amp; #60</summary>
+      <p><strong>Row ID:</strong> <code>ver-sb</code> &middot; <strong>Author:</strong> Web UI Lead (<code>f680c58d</code>), verified by Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-06T00:33Z &middot; <strong>Tags:</strong> <code>central-and-mac, stream:switchboard-ui, proof</code></p>
+      <pre>Target: `agentswitchboard/switchboard` combined `#56+#57+#58+#59` on isolated `a03` `staging-auth`, merged `#57/#58/#56`, and open `#59` (`e425fe28`) + `#60` (`94928ef0`).
+Checks &amp; results:
+- Isolated `a03` staging deploy (`2026-12-05-pr56-59-signin.md`): `staging-auth` version `00e0dbfa-3b08-43b5-9dd3-07b0e4004c38`, `workerSha256: 64064eec...`, `islandShaMatch: true`, `GET /sign-in 200` (no Turnstile CSP), `GET /api/auth/jwks 200` (1 key), `GET /.well-known/fleet-login 200`, `POST /api/ui/compose 401`, `GET /approvals 303 -> /sign-in`.
+- Post-merge `main` CI: `#47581229729` (`#57`) SUCCESS, `#47581255914` (`#58`) SUCCESS, `#47581277432` (`#56`, `3600024a`) FAILED in `E2E (host 2/3)` (900s timeout in `request-bar.host.e2e.test.ts` + 300s hookTimeout at `playwright-browser.ts:46`).
+- PR #59 (`e425fe28`): CI `#47581354338` 5/5 SUCCESS (after E2E 3/3 rerun), Sol Round 4 APPROVED at `cb8cb66b` (`cb8cb66b..e425fe28` contains only `#56/#57/#58` main delta).
+- PR #60 (`94928ef0`): CI `#47586451080` 5/5 SUCCESS, Sol Reviewer (`01a248ac`) Round 2 APPROVED (0/0/0), Initiative Lead inspected full 3-file diff (`packages/sign-in-test-support/**` only).
+Not covered: Production `auth.getagentswitchboard.com` deploy untouched; PRs `#60` and `#59` unmerged; authenticated live browser `/approvals` click-through against live prod Central not executed.</pre>
+    </details>
+
+    <details id="entry-ver-m2">
+      <summary>VER-03 &middot; [proof] M2 Release 1a (5d96891f9) and approvals/DEL-15 (1d0363ced) Verifier &amp; Reviewer verdicts</summary>
+      <p><strong>Row ID:</strong> <code>ver-m2</code> &middot; <strong>Author:</strong> M2 Lead (<code>b3e98084</code>), Sol Verifier (<code>01a2491a</code> / <code>01a24966</code>), Sol Reviewer (<code>01a248f9</code> / <code>01a2497e</code>), reports read by Initiative Lead (<code>f5afce79</code>) &middot; <strong>Time:</strong> 2026-12-06T07:34Z &middot; <strong>Tags:</strong> <code>m2, stream:m2-milestone-lead, proof</code></p>
+      <pre>Release 1a (`feat/m2-r1a-approvals @ 5d96891f93fd9d0cc53a11fa8e97196841e3f8b5`, 13 commits over `293bba907`):
+- Sol Verifier Round 6 VERIFIED (`591/591` tooling, live `G05` &amp; `G83`, audited `12/12` Workerd guard receipt, `476/476` &amp; `4/4` deep-87B TMPDIR Tokio, `336/336` `fleet-approvals`, `27/27` Workerd Node, `3/3` Workerd V12 SIGKILL, B2 fresh release scans, `1/1` ratchet, `27/27` added files &lt;= 589 lines).
+- Fresh Sol Reviewer (`01a248f9`) Round 4 APPROVED (`r1a-reviewer-round4-report.md`, 0 open findings).
+- Retained limits: archived `G43` excerpts are truncated (`approval-guard-tap.ts:230-233`, not independent raw field evidence); hosted CI, release publish, `Case 8 / D44`, and staging `Case 9` excluded.
+
+approvals/DEL-15 (`feat/m2-del15-parent-approvals @ 1d0363ced91d98207a4eee4b34e7f77db729831b`, `v0.1.182`, 13 commits over `293bba907`):
+- Sol Verifier Round 9 VERIFIED (`145/145` `provider-session-machines`, `61/61` x2 Host joined incl. 64-ID BusyRace + joined Definite + held-SaveMode wake retry, `372/372` component + `5/5` Hegel stress, `13/13` telemetry `--lib`, `17/17` client/CLI/MCP, `1/1` signed CLI, full `--workspace --all-targets` Clippy, `129/129` arch, fresh `1/1` module-cycle ratchet, `0/11` Worker default &amp; link closure, `112/112` Rust files &lt;= 592 lines).
+- Fresh Sol Reviewer (`01a2497e`) Round 5 APPROVED (`del15-reviewer-round5-report.md`, 0 open findings).
+- Retained limits: `Uncertain` stays at classifier/reducer boundary (no stdio ACP production fault hook), shared-intake S2 fixture boundary, pending automated pre-merge `review/` command, unpushed / no hosted CI or Homebrew `v0.1.182` release run yet.</pre>
+    </details>
+  </ex-document>
+</body>
+</html>

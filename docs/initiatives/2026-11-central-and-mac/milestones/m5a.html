@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M5a · Harness Trait &amp; Controller Core (Shared Gate · D109) — Central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="demistify-reader-page" content="ex-milestone-overview:M5a"></head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <h1>M5a · Harness Trait &amp; Controller Core (Shared Gate · D109) — Central and the Mac</h1><div><p><strong>Outcome &amp; Proof of Done (<code>initiative/D109</code>):</strong> Finishes and accepts the shared harness trait boundary (<code>harness-contract/DEL-07</code>, closing <code>piece-2c</code>, assumptions <code>A4</code>/<code>A5</code>, and the <code>harness-contract/D86</code> clean crate layout), extracts the session controller out of the Host (<code>DEL-06</code>), decouples the store/hub interface (<code>DEL-10</code>), completes Antigravity ACP sign-in &amp; Neon <code>V10</code> proof (<code>DEL-12</code>), and joins Mac sessions on the refactored controller (<code>sessions/DEL-14</code>). Acceptance of <strong><code>harness-contract/DEL-07</code></strong> unlocks <strong>M5b (Claude Native SDK)</strong> and <strong>M5c (Codex App-Server)</strong> in parallel. <strong>Verification Gate (<a href="../verification-standard.md">Verification Standard</a>, 2026-12-07):</strong> Before commissioning M5a–M5c builds, uplift <code>projects/2026-11-harness-contract/design.ts</code> with <code>ReachTracker</code>/<code>hegel-review H1–H12</code> gates + <code>.agents/skills/verify-codex-router/</code> Tier&nbsp;5 bindings, and fold archived Router PR&nbsp;2c Option&nbsp;B (4-endpoint cheap-model live harness smoke inside <code>codex-router-host</code> <code>[dev-dependencies]</code>) in right after M2 <code>D119</code> (PR <code>#542</code>).</p><p><a href="../milestones.html#M5a">Earlier milestone detail and evidence</a> · <a href="../milestones-directory.html">All milestones</a></p></div>
+<nav class="ex-project-links" aria-label="Related initiative directories">
+<a href="../index.html"><i class="ph ph-rocket" aria-hidden="true"></i><span>Initiative Overview</span></a>
+<a href="../projects-directory.html?milestone=M5a"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects Directory</span></a>
+<a href="../milestones-directory.html"><i class="ph ph-flag" aria-hidden="true"></i><span>Milestones Directory</span></a>
+<a href="../decisions-directory.html?milestone=M5a"><i class="ph ph-scales" aria-hidden="true"></i><span>Decisions Directory</span></a>
+<a href="../work-log-directory.html?milestone=M5a"><i class="ph ph-clock" aria-hidden="true"></i><span>Work Log Directory</span></a>
+</nav><div id="delivery-progress" class="ex-project-overview-status">
+<strong>Core deliveries</strong>
+<div class="ex-badge-row"><ex-progress compact label="Core deliveries accepted" value="0" max="5"></ex-progress></div>
+<strong>Status key</strong>
+<div class="ex-badge-row"><ex-badge tone="planned">Not started</ex-badge> <ex-badge tone="note">In progress</ex-badge> <ex-badge tone="risk">Blocked</ex-badge> <ex-badge tone="done">Done</ex-badge> <ex-badge>Later</ex-badge></div>
+</div>
+<ex-tabs label="Milestone overview" data-width="canvas">
+<section label="Diagrams" icon="stack"><h2 id="delivery-graph">Deliverables by project</h2><p>Select a deliverable to inspect its work and evidence. Rounded nodes are prerequisites outside this milestone.</p><ex-mermaid id="delivery-diagram" label="Harness Trait &amp; Controller Core (Shared Gate · D109) delivery dependencies"><template>
+flowchart LR
+subgraph project_harness_2d_contract["One contract for every harness"]
+delivery_harness_2d_contract_2f_DEL_2d_07["DEL-07 · One interface between the&lt;br/>controller and a harness; the controller&lt;br/>stops using the ACP client directly"]
+class delivery_harness_2d_contract_2f_DEL_2d_07 current
+delivery_harness_2d_contract_2f_DEL_2d_06["DEL-06 · The controller and the request&lt;br/>code leave the Host for a crate of their&lt;br/>own, as they are"]
+class delivery_harness_2d_contract_2f_DEL_2d_06 risk
+delivery_harness_2d_contract_2f_DEL_2d_10["DEL-10 · An interface for the store, and&lt;br/>the event hub stops reading it"]
+class delivery_harness_2d_contract_2f_DEL_2d_10 planned
+delivery_harness_2d_contract_2f_DEL_2d_12["DEL-12 · Antigravity through ACP"]
+class delivery_harness_2d_contract_2f_DEL_2d_12 risk
+end
+subgraph project_sessions["Sessions in central"]
+delivery_sessions_2f_DEL_2d_14["DEL-14 · D · Join and prove: sessions&lt;br/>through central, on the Mac"]
+class delivery_sessions_2f_DEL_2d_14 risk
+end
+delivery_mac_2d_foundation_2f_DEL_2d_01(["DEL-01 · The session store and the session&lt;br/>events become crates of their own"])
+class delivery_mac_2d_foundation_2f_DEL_2d_01 done
+delivery_sessions_2f_DEL_2d_01(["DEL-01 · Central's half of sessions"])
+class delivery_sessions_2f_DEL_2d_01 risk
+delivery_sessions_2f_DEL_2d_16(["DEL-16 · A · One register call, both sides:&lt;br/>central registers a session, and the Mac&lt;br/>registers and ends it on its existing link"])
+class delivery_sessions_2f_DEL_2d_16 risk
+delivery_mac_2d_foundation_2f_DEL_2d_01 --> delivery_harness_2d_contract_2f_DEL_2d_06
+delivery_harness_2d_contract_2f_DEL_2d_07 --> delivery_harness_2d_contract_2f_DEL_2d_06
+delivery_mac_2d_foundation_2f_DEL_2d_01 --> delivery_harness_2d_contract_2f_DEL_2d_10
+delivery_harness_2d_contract_2f_DEL_2d_07 --> delivery_harness_2d_contract_2f_DEL_2d_12
+delivery_sessions_2f_DEL_2d_01 --> delivery_sessions_2f_DEL_2d_14
+delivery_harness_2d_contract_2f_DEL_2d_06 --> delivery_sessions_2f_DEL_2d_14
+delivery_harness_2d_contract_2f_DEL_2d_07 --> delivery_sessions_2f_DEL_2d_14
+delivery_sessions_2f_DEL_2d_16 --> delivery_sessions_2f_DEL_2d_14
+classDef done fill:var(--tone-added-surface),stroke:var(--tone-added)
+classDef current fill:var(--tone-note-surface),stroke:var(--accent)
+classDef risk fill:var(--tone-risk-surface),stroke:var(--tone-risk)
+classDef planned fill:var(--surface-content),stroke:var(--ink-soft)
+</template></ex-mermaid></section>
+<section label="Deliverables Directory" icon="package"><h2 id="deliverables">Deliverables directory</h2><section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-harness-contract/overview.html">One contract for every harness</a></strong> <span>(0/4)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><code>DEL-07</code> <a href="../projects/2026-11-harness-contract/../2026-11-mac-side/del-07-provider-interface.html#DEL-07">One interface between the controller and a harness; the controller stops using the ACP client directly</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-06</code> <a href="../projects/2026-11-harness-contract/../2026-11-mac-side/del-06-controller-crate.html#DEL-06">The controller and the request code leave the Host for a crate of their own, as they are</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: harness-contract/DEL-07.</small></th></tr>
+<tr><td><ex-badge tone="planned">Not started</ex-badge></td><th scope="row"><code>DEL-10</code> <a href="../projects/2026-11-harness-contract/moved-records.html#DEL-10">An interface for the store, and the event hub stops reading it</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-12</code> <a href="../projects/2026-11-harness-contract/program-design.html#acp-agents">Antigravity through ACP</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: harness-contract/DEL-07.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-sessions/overview.html">Sessions in central</a></strong> <span>(0/1)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-14</code> <a href="../projects/2026-11-sessions/index.html#DEL-14">D · Join and prove: sessions through central, on the Mac</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: sessions/DEL-01, harness-contract/DEL-06, harness-contract/DEL-07, sessions/DEL-16.</small></th></tr></tbody>
+</table></div>
+</section></section>
+</ex-tabs>
+
+<h2 id="pending-decisions">Pending decisions</h2>
+<div class="ex-table-scroll ex-reader-table" id="pending-decisions-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-scales" aria-hidden="true"></i><span>Decision</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">The Mac&#39;s session store and events</ex-badge><ex-badge icon="kanban">One contract for every harness</ex-badge><ex-badge icon="kanban">Approvals</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-mac-foundation/index.html#D23">mac-foundation/D23 · No crate of state machines; each machine moves with the code that drives it</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M0</ex-badge><ex-badge icon="flag">M5a</ex-badge><ex-badge icon="flag">M2</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">One contract for every harness</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-harness-contract/moved-records.html#D21">harness-contract/D21 · The two mode rules are scoped by cause</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M5a</ex-badge></div></th></tr></tbody>
+</table></div>
+<nav class="ex-project-links" aria-label="Related decisions">
+<a href="../decisions-directory.html?milestone=M5a"><i class="ph ph-scales" aria-hidden="true"></i><span>Open Decisions Directory</span></a>
+</nav>
+<h2 id="work-logs">Work logs</h2>
+<p>No work logs registered.</p>
+<nav class="ex-project-links" aria-label="Related work logs">
+<a href="../work-log-directory.html?milestone=M5a"><i class="ph ph-clock" aria-hidden="true"></i><span>Open Work Log Directory</span></a>
+</nav>
+<div hidden><ex-overview-details id="delivery_harness_2d_contract_2f_DEL_2d_07" label="DEL-07 · One interface between the controller and a harness; the controller stops using the ACP client directly"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-harness-contract/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>One contract for every harness</span></a>
+</nav>
+<ex-badge tone="note">In progress</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Route work calls through the ACP contract</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">A steer with no running turn is refused</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Move the remaining ACP contract out of the harness</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Declare Router bookkeeping as shared state machines</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The build refuses a crate that crosses a boundary</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Generated sequences against a separately written oracle</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V2">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Simulated loss, delay and reordering between the controller and a provider</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V3">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">A debug install observed from outside, by script</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V4">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The send rule, recovery, go-live and two scripted harnesses, each at its real boundary</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V9">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-harness-contract/../2026-11-mac-side/del-07-provider-interface.html#DEL-07">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_harness_2d_contract_2f_DEL_2d_06" label="DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-harness-contract/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>One contract for every harness</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: harness-contract/DEL-07.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-foundation/../2026-11-mac-side/del-01-store-and-events.html#DEL-01">DEL-01 · The session store and the session events become crates of their own</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-harness-contract/../2026-11-mac-side/del-07-provider-interface.html#DEL-07">DEL-07 · One interface between the controller and a harness; the controller stops using the ACP client directly</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="10"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Inject one clock across shipping entries and test timers</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Move model list types out of the Router&#39;s old interface</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Scratch folder preparation given to the controller by the host</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Request snapshot function moved beside the record</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Cache warming setting type owned by the controller</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Keep route tests in the host; gate hooks by feature</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Create the controller crate and limit its public surface</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Controller crate in the closed comparison with two refused graphs</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Point scheduling and stored source anchors to the new crate</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Journeys and restart check run on the final build</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The controller move loses no test, no behaviour and no boundary</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V6">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-harness-contract/../2026-11-mac-side/del-06-controller-crate.html#DEL-06">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_harness_2d_contract_2f_DEL_2d_10" label="DEL-10 · An interface for the store, and the event hub stops reading it"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-harness-contract/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>One contract for every harness</span></a>
+</nav>
+<ex-badge tone="planned">Not started</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-foundation/../2026-11-mac-side/del-01-store-and-events.html#DEL-01">DEL-01 · The session store and the session events become crates of their own</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Put store types and contract in a shared crate</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Store crate implements the store contract</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Event hub four read paths answer from memory only</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Join saved and live data in each read path</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Build refuses the event hub reaching the store</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The build refuses a crate that crosses a boundary</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Generated sequences against a separately written oracle</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V2">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-harness-contract/moved-records.html#DEL-10">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_harness_2d_contract_2f_DEL_2d_12" label="DEL-12 · Antigravity through ACP"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-harness-contract/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>One contract for every harness</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: harness-contract/DEL-07.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-harness-contract/../2026-11-mac-side/del-07-provider-interface.html#DEL-07">DEL-07 · One interface between the controller and a harness; the controller stops using the ACP client directly</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Parameterize ACP harness for built-in and configured agents (D82)</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run Antigravity on ACP with Neon model, stdio MCP injection, load model re-apply, and steer handling (D83, D87)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Parameterized ACP harness, Antigravity on Neon, and config-only agent</th><td>Record an outcome for this check.</td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">A debug install observed from outside, by script</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V4">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The send rule, recovery, go-live and two scripted harnesses, each at its real boundary</th><td>Record an outcome for this check. <a href="../projects/2026-11-harness-contract/moved-records.html#V9">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-harness-contract/program-design.html#acp-agents">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_sessions_2f_DEL_2d_14" label="DEL-14 · D · Join and prove: sessions through central, on the Mac"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-01, harness-contract/DEL-06, harness-contract/DEL-07, sessions/DEL-16.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-01">DEL-01 · Central&#39;s half of sessions</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-harness-contract/../2026-11-mac-side/del-06-controller-crate.html#DEL-06">DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-harness-contract/../2026-11-mac-side/del-07-provider-interface.html#DEL-07">DEL-07 · One interface between the controller and a harness; the controller stops using the ACP client directly</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Join A, B, and C</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Send the first message on staging for each harness</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Nothing starts without central, and nothing is reachable before it is opened</th><td>Record an outcome for this check. <a href="../projects/2026-11-sessions/index.html#V14">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-14">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_mac_2d_foundation_2f_DEL_2d_01" label="DEL-01 · The session store and the session events become crates of their own"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-mac-foundation/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The Mac&#39;s session store and events</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-mac-foundation/../2026-11-mac-side/del-08-observation-cut.html#DEL-08">DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="9" max="9"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Land hub clock repairs and tests in a separate change</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Create two crates and move six files, tests, and migrations</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Test features on both crates wired for tests only</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Query preparation entry fixtures and migration path renamed</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Both crates in the closed comparison with four refused graphs</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Recorded module cycle relocated by hand and ratchet run normally</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Fixture database from the pinned build opens with history unchanged</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Stored source paths updated</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Run restart, load, attach, and Codex create on final build</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The store and events move loses no test, no data and no boundary</th><td>An independent Verifier ran the live journey on a signed debug Router at 724604244, against a debug root that already held 72 saved sessions: the same database file across a Host restart, the five migration rows unchanged through both Host runs, the saved Claude session back with its exact setup, the earlier exchange on the kept side of the end-of-history marker after a reload and the new one live, and a Codex create read back by its operation id through the interface and in the store. One assertion of its probe was wider than the rule and failed: a live session-title record carries the earlier marker word, because the title is taken from the first message; no earlier message was replayed live. The commits after 724604244 change tests and audit tooling only and merge main; the checks on 6861af829, whose content the merge commit 91d824757 carries, were green. I compared the five migration files with main by SHA-256 myself. The two clock repairs landed as their own commits inside the same pull request, not as a separate one. Cursor was not run live. <a href="../projects/2026-11-mac-foundation/../2026-11-mac-side/index.html#DEL-01">Read evidence</a> <a href="../projects/2026-11-mac-foundation/index.html#V5">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-mac-foundation/../2026-11-mac-side/del-01-store-and-events.html#DEL-01">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_sessions_2f_DEL_2d_01" label="DEL-01 · Central&#39;s half of sessions"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Confirm assumption sessions/A17 before acceptance.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-18">DEL-18 · Central&#39;s half of the message contract</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-03">DEL-03 · Machine login, with the typed close code</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add actor tables and indexes beside the old table</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Make the session state machine the sole writer</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Expose state as a read function</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Create a repository of checked statements</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="2" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Central actor tables, sole-writer reducer, read function, and checked repository</th><td>Verified and accepted on candidate cd0659f220316dc1373e07f8cbeb9d8cf53343c5 on 30 November 2026: Central actor tables and indexes, sole-writer session state machine, read function, and checked-statement repository hold. <a href="../projects/2026-11-sessions/../../work-logs/2026-11-30-prod-cutover-and-m2-kickoff.html#receipt-sessions-del-01">Read evidence</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">What each query reads, on both hosts</th><td>Verified and accepted on candidate cd0659f220316dc1373e07f8cbeb9d8cf53343c5 on 30 November 2026 (see 2026-11-30 work log). <a href="../projects/2026-11-sessions/../../work-logs/2026-11-30-prod-cutover-and-m2-kickoff.html#receipt-sessions-del-01">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V2">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-01">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_sessions_2f_DEL_2d_16" label="DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-sessions/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Sessions in central</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: sessions/DEL-01.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-sessions/index.html#DEL-01">DEL-01 · Central&#39;s half of sessions</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">DEL-04 · K4 · One link driver, admitted and renewed</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="7" max="7"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement Central single-call register, end (no-op on unseen address per D103 Option B), and ended-since transaction keyed by session address (no operation id or attempt, D57, F9 single-tx Unconfirmed -&gt; Confirmed)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Retire legacy Create/Bind link calls and tests (including session_calls.rs Create/Bind) under D57</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Send Mac register, end, and ended-since over the existing link (link-calls/DEL-04)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add forward migrations (0017 before wakes 0018 per wakes/D1, plus 0025 and 0027 per initiative/D111) keying actor_machine_sessions by stable central_session_id (UUIDv7) with mutable current host attachment columns (current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation) and Owner-authorized AuthorizeSessionReattachmentRpc + ReattachSessionRpc (rotating secret_hash and fencing prior hosts without killing portable identity), all core launch columns strictly NOT NULL (D103 Option B), one-way secret_hash + SecretBindingState::Unconfirmed|Confirmed enum (D95), keeping access_actor_identities until DEL-03 (D96), creating workspace_collaborations early (D97), and zero tombstone table (D98 Option A, D103 Option B)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement R50 + initiative/D110 dedicated chmod 0600 credentials.sqlite (owning machine_identity + universal session_credentials for Claude, Cursor, Antigravity ACP, and Codex; zero secrets in provider-operations.sqlite or machine_local.sqlite) backed by async DataKeyCustody injection (Keychain/VM KMS), crate-private sealed_envelope, v1 byte-identical EnrollmentRowSealer, typed SessionSecretSealer (MustExist/fail-closed), and D95 CrashRecovery rotation of Unconfirmed secrets</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Require explicit workspace_id on register with typed actionable refusals, honor D79 (no default_workspace_id in Central or Welcome per D98 Option A), and enforce live Workspace W allowance checks + AllowanceEvent::WorkspaceWithdrawn (D85, D98)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Enforce delegate workspace inheritance and bilateral W &lt;-&gt; W2 override checks on actor_delegates (D86)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Central D57 session lifecycle on both hosts, against an independently written description</th><td>Verified on PR #523 (293bba907, v0.1.181) across Tokio and Cloudflare hosts: single-call D57 register/end/ended-since, CrashRecovery rotation, and workspace allowance/delegate checks pass. Note: Mac ReattachSession claim caller remains a tracked follow-up. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Register, end, and ended-since on a real link (D57)</th><td>Verified on PR #523 (293bba907) over the live machine link with no legacy Create/Bind retries. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/verification.html#V3">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Nothing starts without central, and nothing is reachable before it is opened</th><td>Verified on PR #523 (293bba907) and v0.1.180 cutover readiness: dedicated chmod 0600 credentials.sqlite, fail-closed start without Central, and Hop 1 per-session MCP bearer pickup. <a href="../projects/2026-11-sessions/../2026-11-staging/v0.1.180-cutover-readiness.md">Read evidence</a> <a href="../projects/2026-11-sessions/index.html#V14">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Portable actor_machine_sessions migrations (0017/0027), credentials.sqlite (D110), ReattachSession (D111), and SessionSecretSealer fail-closed checks</th><td>Verified on PR #523 (293bba907): explicit workspace_id refusal, live Workspace W allowance enforcement, and delegate workspace inheritance. <a href="../projects/2026-11-sessions/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23ce3-47a2-7492-a520-19e52b6e7d1a">Read evidence</a> <a href="../projects/2026-11-sessions/index.html#V16">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-sessions/index.html#DEL-16">Open deliverable</a></footer>
+</div></ex-overview-details></div>
+  </ex-document>
+</body>
+</html>

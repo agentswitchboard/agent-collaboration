@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control: every state machine and where it lives</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Every state machine, and where it lives</h1>
+<p><strong>In one sentence:</strong> nine state machines are declared on our state machine crate, all nine sit in one crate named for machines and not in the crate whose logic they are, three more lifecycles are pure code that isn't declared on the crate, and six are still hidden in ordinary code.</p>
+<p>Read from the code of pull request 291 at <code>70c38fff8</code> on 21 November 2026, by searching for every implementation of the crate's <code>StateMachine</code> trait and every generated-order test. What each machine does is on the <a href="session-owner.html">session-owner page</a>; how each is tested is on the <a href="verification.html#state-machines">verification page</a>.</p>
+
+<section id="rule">
+<h2>Your rule, and where the code stands against it</h2>
+<ex-callout title="Owner, 21 November" tone="tldr">
+<p>"We have a state machine crate which is the library. Where do the actual state machines live? They should live in the service or crate which actually is related to their logic."</p>
+</ex-callout>
+<ex-mermaid id="homes-now" label="Pull request 291 as of round 7: the Host's machines are in the Host; the session machines are not yet with their owner" data-width="canvas"><script type="text/plain">
+flowchart TB
+  lib["state-machine-core<br/>THE LIBRARY: the trait, the transition check"]
+  subgraph psm["provider-session-machines (a crate named for machines)"]
+    s["Session machines (6, declared):<br/>run, turn, setting, session cell,<br/>waiting line, queued entry"]
+    r["Session owner reducer,<br/>tool ownership<br/>(pure, not declared)"]
+  end
+  subgraph host["codex-router-host: admits and settles operations"]
+    h["Host's machines (4, declared):<br/>custody, operation record,<br/>unknown-outcome hold (operation_machines/)<br/>cache warming (provider_cache_warm/)"]
+  end
+  acr["acp-client-runtime<br/>runs the session owner"]
+  lib --> psm
+  lib --> host
+  s -->|"used by"| acr
+  s -->|"used by"| host
+  r -->|"used by"| acr
+  class h slot1
+  class s,r slot2
+</script></ex-mermaid>
+<p>Before round 7 all of the Host's machines sat in <code>provider-session-machines</code> too, and custody was a hand-written enum. The yellow boxes are what is still in the wrong place.</p>
+<ex-mermaid id="homes-target" label="Target: each machine lives with the code that runs it" data-width="canvas"><script type="text/plain">
+flowchart TB
+  lib["state-machine-core<br/>the library"]
+  subgraph host["codex-router-host"]
+    hm["operation record, custody,<br/>unknown-outcome hold, cache warming"]
+    hs["the supervisor that drives them"]
+  end
+  subgraph owner["the session owner's crate<br/>(the Schema Lead's planned provider-session-runtime)"]
+    sm["run, turn, setting, session cell,<br/>waiting line, queued entry,<br/>owner reducer, tool ownership"]
+    st["the owner task that drives them"]
+  end
+  lib --> host
+  lib --> owner
+  class hm slot1
+  class sm slot3
+</script></ex-mermaid>
+<ul>
+<li><strong>Done in pull request 291 on 21 November (round 7, not yet merged):</strong> the three machines only the Host uses moved into the Host (<code>10802eaf5</code>, a move with no change in behaviour), and custody is a declared machine there with its own generated-order test (<code>d6536e08d</code>). I checked by searching the code afterwards: four declared machines now live in <code>codex-router-host</code> (custody, operation record and unknown-outcome hold in <code>src/operation_machines/</code>; cache warming in <code>src/provider_cache_warm/</code>), and six in <code>provider-session-machines</code>. The first diagram and the tables below show the state before that move; the "where it should live" column for those four is now where they are.</li>
+<li><strong>After the merge:</strong> the session machines are used by two crates today (the owner's runtime and the Host). They move with the owner task into one crate in the Schema Lead's structural pull request, which is already queued behind this merge. The crate named for machines then has nothing left in it.</li>
+</ul>
+</section>
+
+<section id="declared">
+<h2>Declared on the state machine crate (9)</h2>
+<p>The session owner is to be renamed <strong>HarnessSessionController</strong> (owner, 21 November); "the session owner's crate" below means that controller's crate. Each implements the crate's <code>StateMachine</code> trait, declares its transitions, and has one generated-order test (Hegel) in the file beside it.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Machine</th><th scope="col">What it is the lifecycle of</th><th scope="col">File today (in <code>provider-session-machines/src</code>)</th><th scope="col">Who uses it</th><th scope="col">Where it should live</th></tr></thead>
+<tbody>
+<tr><td>SessionLifecycleMachine</td><td>One run of a session: loading, live, closing, retired</td><td><code>session_lifecycle_machine.rs</code></td><td>owner runtime, Host</td><td>the session owner's crate</td></tr>
+<tr><td>SessionTurnMachine</td><td>One turn: provisional, running, cancel sent, ended</td><td><code>session_turn_machine.rs</code></td><td>owner runtime, Host</td><td>the session owner's crate</td></tr>
+<tr><td>SessionSettingMachine</td><td>One setting change: sent, confirmed, unknown, held</td><td><code>session_setting_machine.rs</code></td><td>owner runtime, Host</td><td>the session owner's crate</td></tr>
+<tr><td>SessionCellMachine</td><td>The session's cell: idle, marking, running, waiting</td><td><code>session_cell_machine.rs</code></td><td>the owner reducer</td><td>the session owner's crate</td></tr>
+<tr><td>QueueLineMachine</td><td>The waiting line of inputs for one session</td><td><code>queue_line_machine.rs</code></td><td>the owner reducer</td><td>the session owner's crate</td></tr>
+<tr><td>QueuedEntryMachine</td><td>One queued input: waiting, started, cancelled, not sent</td><td><code>queued_entry_machine.rs</code></td><td>Host</td><td>the session owner's crate, with the line it belongs to</td></tr>
+<tr><td>OperationRecordMachine</td><td>What the Host has recorded about one operation: admitted, possibly sent, settling, settled, dropped</td><td><code>operation_record_machine.rs</code></td><td>Host only</td><td><strong>the Host: moving in this pull request</strong></td></tr>
+<tr><td>CacheWarmMachine</td><td>Keeping an idle Claude session's cache warm</td><td><code>cache_warm_machine.rs</code></td><td>Host only</td><td><strong>the Host: moving in this pull request</strong></td></tr>
+<tr><td>UncertaintyCellMachine</td><td>The unknown-outcome hold for one harness binding: which operations' outcomes are unknown and block others until reconciled. Generic over its keys, which is why my first search missed it; the Schema Lead corrected me</td><td><code>uncertainty_cell_machine.rs</code></td><td>Host only</td><td><strong>the Host: moving in this pull request</strong></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="pure">
+<h2>Pure and tested, but not declared on the crate (3)</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Lifecycle</th><th scope="col">Shape today</th><th scope="col">File</th><th scope="col">Tests</th><th scope="col">What happens to it</th></tr></thead>
+<tbody>
+<tr><td>The session owner's core (T1 to T8)</td><td>A pure reducer over the machines above: state, event in, effects out</td><td><code>provider-session-machines/src/session_owner/</code></td><td>One generated-order test plus named cases</td><td>Stays a reducer. It composes declared machines; it moves with them</td></tr>
+<tr><td>Tool ownership</td><td>A pure reducer function</td><td><code>provider-session-machines/src/tool_ownership.rs</code></td><td>Generated-order test</td><td>Moves with the session machines. Declaring it on the crate is logged, not in this pull request</td></tr>
+<tr><td><strong>Custody of one operation</strong> (T9): is work still held that can change its record</td><td>A hand-written enum in the Host, added on 21 November in review rounds 6 and 7</td><td><code>codex-router-host/src/provider_operation_custody.rs</code></td><td>Two generated-order tests around it</td><td><strong>Declared as a machine on the crate, in the Host, in this pull request</strong>, with its own generated-order test. You asked whether T9 was on the crate; this half was not</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="hidden">
+<h2>Still hidden in ordinary code (6)</h2>
+<p>These are the rows already planned on the <a href="verification.html#machines-planned">verification page</a>. None is written as a machine yet. They are listed here so the count is honest.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Lifecycle</th><th scope="col">Where it hides</th><th scope="col">Crate</th></tr></thead>
+<tbody>
+<tr><td>What the owner task handles next: mailbox, completions, timers</td><td>the owner task's select loop</td><td>acp-client-runtime</td></tr>
+<tr><td>A callback claim: unclaimed, in flight, released</td><td>the callback router (it has a generated-order test, no declared machine)</td><td>acp-client-runtime</td></tr>
+<tr><td>The Host's registry of owners: provisional, adopted, failed, replaced</td><td><code>session_owner_registry</code></td><td>codex-router-host</td></tr>
+<tr><td>A queue plan: proposed, admitted, re-planned</td><td>the delivery route and the owner</td><td>codex-router-host</td></tr>
+<tr><td>The store lane's queue and its hand-over barrier</td><td><code>session_store_lane</code></td><td>codex-router-host</td></tr>
+<tr><td>The event stream's receiving side: apply, gap, rebase</td><td>the session event hub</td><td>collaboration-runtime</td></tr>
+</tbody>
+</table>
+</div>
+<p>The Host's admission of the next request (T9's conflict rule) is a decision, not a lifecycle: it is one pure function with every case tested, and stays a function.</p>
+</section>
+
+<section id="plan">
+<h2>What gets written as a machine, and when</h2>
+<ex-callout title="Owner, 21 November" tone="tldr">
+<p>"I need state machines for major implicit state machines, don't forget this, and Hegel tests."</p>
+</ex-callout>
+<p>Each one below becomes a machine declared on the crate, in the crate that drives it, with one generated-order test (Hegel) that names the wrong build it must reject. "Pure code with tests around it" doesn't count.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Order</th><th scope="col">Machine</th><th scope="col">Crate it lives in</th><th scope="col">When</th><th scope="col">Its generated test must reject</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Custody of one operation (T9)</td><td>codex-router-host</td><td><strong>Now</strong>, in pull request 291, round 7</td><td>Custody ended while a write is still open; a wrong or repeated ticket ending it</td></tr>
+<tr><td>2</td><td>The Host's registry of owners: provisional, adopted, failed, replaced</td><td>codex-router-host</td><td>First pull request after 291 merges</td><td>Two owners for one session; a replaced owner's write landing</td></tr>
+<tr><td>3</td><td>The store lane's queue and its hand-over barrier</td><td>codex-router-host</td><td>Same pull request</td><td>A hand-over overtaking a write; an unknown-outcome hold dropped when the final write fails</td></tr>
+<tr><td>4</td><td>A queue plan: proposed, admitted, re-planned</td><td>codex-router-host</td><td>Same pull request</td><td>A stale plan used twice; admitted input re-planned</td></tr>
+<tr><td>5</td><td>A callback claim: unclaimed, in flight, released</td><td>the session owner's crate</td><td>With the move of the session machines (the Schema Lead's structural pull request)</td><td>A claim never released; a reused id routed to the first turn</td></tr>
+<tr><td>6</td><td>What the owner task handles next: mailbox, completions, timers</td><td>the session owner's crate</td><td>Same</td><td>A command taken ahead of a due timer</td></tr>
+<tr><td>7</td><td>Tool ownership (pure today, declare it)</td><td>the session owner's crate</td><td>Same</td><td>A late tool update creating an item the session never had</td></tr>
+<tr><td>8</td><td>The event stream's receiving side: apply, gap, rebase</td><td>collaboration-runtime</td><td>With the answer-path follow-up, which changes that code</td><td>A batch applied out of order; a restart read as continuity</td></tr>
+</tbody>
+</table>
+</div>
+<p>Why not all of them inside pull request 291: it is in its seventh review round, and each new machine is new code for the reviewer. Number 1 is in because the round is already about that state. Numbers 2 to 4 are one pull request I commission the day 291 merges.</p>
+</section>
+
+<section id="order">
+<h2>Tests that force an order between tasks (Turmoil)</h2>
+<p>Three suites, all in <code>acp-client-runtime/tests/integration/simulated_races/</code>: a session actor exiting during a hand-over; one held session not blocking another; a restore that a newer one replaces. The Host has none; its orders are forced with pause points on the real supervisor and the injected clock.</p>
+</section>
+
+<h2 id="register-proposed">Proposed, 25 November: registering with central is one more state in the session&#39;s lifecycle</h2>
+<ex-callout title="Not built. For you to read first." tone="planned">
+<p>Written by the Lead on the night of 24 November, after reading the code named below. It replaces the separate start machine and table that were built beside the session cell that day and are now parked or being deleted.</p>
+</ex-callout>
+<p><strong>Your decisions it implements.</strong> Sessions D21, 24 November: "I think it&#39;s less complex if we do session and have to register it after with central. Else it&#39;s unauthenticated." Sessions D9: no new Router session starts while central cannot be reached. Sessions D1: central mints the session&#39;s secret and the Router holds it.</p>
+<p><strong>What the code does today</strong> (read on main at f58b21e0d). <code>SessionLifecycleMachine</code> takes a created session from NotLoaded straight to Live in one step and asks for two things, RegisterActor and PublishActivation (<code>crates/provider-session-machines/src/session_lifecycle_machine.rs:261-268</code>). The Host adopts the session the harness returned and publishes it (<code>crates/codex-router-host/src/session_owner_door_creation.rs:241-296</code>). The create itself is already saved, with its stage and whether it took effect, in <code>provider_operations</code>, and the session in <code>provider_session_records</code> (crate <code>switchboard-session-store</code>). Nothing tells central.</p>
+<ex-mermaid id="register-states" label="The same machine, with one state added between created and live"><script type="text/plain">
+stateDiagram-v2
+  [*] --> NotLoaded
+  NotLoaded --> Registering: create admitted<br/>(harness made the session)
+  Registering --> Live: central registered it<br/>then publish as today
+  Registering --> Registering: link to central down,<br/>ask again with the next attempt
+  Registering --> Closing: central refused,<br/>or the enrollment ended
+  NotLoaded --> Loading: load or resume
+  Loading --> Live
+  Live --> Closing
+  Closing --> NotLoaded
+  class Registering slot1
+</script></ex-mermaid>
+<ul>
+<li><strong>The change:</strong> one new state, Registering, in the existing machine. While a session is Registering it is not published and a prompt is refused with the reason and what to do next, the way the machine already refuses a session that is loading or closing.</li>
+<li><strong>What it asks the Router to do:</strong> send central&#39;s one register call (built on the central side, not merged) with the create&#39;s existing operation id. Central&#39;s answer moves the session to Live, where today&#39;s publish happens unchanged.</li>
+<li><strong>No new crate, table, machine or listener.</strong> The saved record of the create stays <code>provider_operations</code>.</li>
+<li><strong>Proof:</strong> the machine&#39;s own generated-order test gains the new state; on staging, a session created while central is unreachable is refused, and one created normally appears in central before it can be prompted.</li>
+</ul>
+<p><strong>Three things I have not settled and will not guess.</strong></p>
+<ol>
+<li><strong>Where central&#39;s id and secret for the session are kept.</strong> My reading is two new columns on the session&#39;s existing row in <code>provider_session_records</code>, the secret encrypted with the key the Router already keeps, the same way your decision of 23 November keeps the enrollment credential on the Machine&#39;s row. It is stored data, so it is yours to confirm.</li>
+<li><strong>Codex.</strong> A Codex create does not go through this machine today; it runs in the Codex adapter and its own recorder (<code>crates/codex-acp-adapter/src/session_setup_task.rs</code>, <code>crates/collaboration-runtime/src/codex_conversation_operation_recorder.rs</code>; the helper&#39;s reading, I have not opened these). Your words for Codex were "start session and send first message. Then bind". Where that step sits for Codex needs its own reading before I propose it.</li>
+<li><strong>A session loaded or resumed later.</strong> It was registered when it was created. I assume loading does not register again; I have not checked what central expects after a Router restart.</li>
+</ol>
+</ex-document>
+</body>
+</html>

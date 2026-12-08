@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M3, whole: your requirements and one picture</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>M3, whole: your requirements and one picture</h1>
+<p>Written on 6 December 2026. This page is small on purpose. It is the list I design M3 from and one picture of the whole system, so you can correct either before anything more is built on them.</p>
+
+<ex-callout title="Provisional design, 6 December" tone="risk">
+  <p>Converging; not ready to build from. Your decisions of 6 December are in. M4's scope waits on D22 to D27 (which TUI commands join M4); building also waits on D46 (a stop when the disk cannot write), your yes on five homes, the compiled app with real agents on two Macs, and Central pieces not designed yet. Reviewed independently throughout 6 December; each pass and its verdict are in the work log.</p>
+</ex-callout>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>M3 is one system: agents write into one typed stream in the Router, the Router saves it as an event log with a readable view and a search index, and the TUI on another Mac reads it through the daemon and the gateway fast enough to feel local. This page draws all of it, from your requirements.</p>
+</ex-callout>
+
+<h2 id="journey">What you can do when M3 is done</h2>
+<ol>
+  <li>Open the TUI on one Mac and see the sessions on the other.</li>
+  <li>Open one and see its newest page, with the tool details the agent reports: commands, output and file changes.</li>
+  <li>Watch its live text as the agent writes.</li>
+  <li>Scroll up, and the older history is there.</li>
+  <li>Switch sessions about as fast as on this Mac (the test is <a href="#fast">below</a>).</li>
+  <li>Search for words and go to that place in the session.</li>
+</ol>
+<p>If the connection drops you are told, and it catches up: saved history comes back without repeats. If the Router crashes, live text that was not yet saved can disappear; the last saved text comes back, marked incomplete. After a restart, the session reads back without starting the agent.</p>
+<p><strong>Not in M3:</strong> typing a prompt or interrupting from the TUI. That is Driving, the next step.</p>
+<details>
+  <summary>Read in the source: what limits these promises</summary>
+  <ul>
+    <li>Long tool output is cut to a fixed size in the saved item (your decision of 1 December, <a href="specification.html#D22">D22</a>). Which tool details each agent on ACP (the agents' protocol) reports is still to be checked on real turns.</li>
+    <li>Going straight to a search hit deep in a session: a script run (part ③) showed the unchanged screen cannot jump to a hit in the middle. Proposed: the hit opens in our plugin's own page, and "open in the transcript" works up to 600 messages from the newest.</li>
+  </ul>
+</details>
+
+<h2 id="requirements">What you asked for</h2>
+<p>The quotes are yours; the requirement headings are my reading of them. In short:</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Group</th><th>What is required</th><th>Rows</th></tr></thead>
+<tbody>
+<tr><td><strong>Saved, searchable history</strong></td><td>A session is an event log in SQLite, with a view and search. Text is saved every X ms while it streams.</td><td>1, 2, 10</td></tr>
+<tr><td><strong>Fast and live</strong></td><td>It streams to the unchanged OpenCode TUI and feels local. Scrolling up brings history. A dropped connection is shown and caught up.</td><td>3, 8, 9</td></tr>
+<tr><td><strong>One writer, typed</strong></td><td>Only the Router writes session history. The shim's types come from Rust.</td><td>4, 5</td></tr>
+<tr><td><strong>The link</strong></td><td>tokio-quiche with BBR v2 (the link's congestion control), no credits, testable state machines, no fork. Compression in the pipeline, limits that adapt within bounds, and room for other applications.</td><td>7, 12, 13, 14</td></tr>
+<tr><td><strong>Scope</strong></td><td>An MVP across the agents, Mac to Mac, with storage. Designed whole, with a stub for everything later.</td><td>6, 11</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+  <summary>All fourteen, with your words</summary>
+  <div class="ex-table-scroll" data-width="canvas">
+  <table>
+  <thead><tr><th></th><th>Requirement</th><th>Your words</th></tr></thead>
+  <tbody>
+  <tr id="q1"><td><strong>1</strong></td><td>A session is an event log, saved and streamed</td><td>"I thought the system should use an event log, persisted and streamed." (2 Dec) "SQLite, good, that's settled." (2 Dec)</td></tr>
+  <tr id="q2"><td><strong>2</strong></td><td>The log is materialized for search</td><td>"An event-log based system that has materialization for searching." "For something like search we care about user messages and assistant messages, but maybe certain types of tools, and not system messages, right?" (2 Dec) "This is core work." (6 Dec)</td></tr>
+  <tr id="q3"><td><strong>3</strong></td><td>It streams through daemon, gateway and the unchanged OpenCode TUI, and it feels local</td><td>"It must allow streaming through daemon, gateway and client (OpenCode TUI) and should be fast." (2 Dec) "We should feel like it is Claude Code with the local computer as much as possible." (26 Nov) "1 second seems very long." (6 Dec)</td></tr>
+  <tr id="q4"><td><strong>4</strong></td><td>Only the Router writes session history; every other copy derives from it, and caches are added only where measured performance justifies them</td><td>"A typed session via the Router … going to any clients of the gateway and our own persistence system." (26 Nov) "One-way dataflows for this daemon system unless there's a performance issue; the Router writes." (2 Dec)</td></tr>
+  <tr id="q5"><td><strong>5</strong></td><td>The shim's types come from the Rust types</td><td>"We create the types for the shim from Rust using Rust specta to TS and JSON schema." "The shim in OpenCode needs to be solid." (2 Dec)</td></tr>
+  <tr id="q6"><td><strong>6</strong></td><td>M3 is the TUI working as an MVP across the agent systems, Mac to Mac, with session storage</td><td>"M3 was about getting the TUI working as an MVP with different session systems." (5 Dec) "Mac to Mac, my own network is M3." (6 Dec) "M3 had session storage, so where is that?" (6 Dec)</td></tr>
+  <tr id="q7"><td><strong>7</strong></td><td>The link is tokio-quiche with BBR v2, the selected design: no credits, a mix, and well-designed state machines testable with Hegel (a generated-case test tool); no fork, public interfaces only</td><td>"Let's settle on that." "So no credits." "A mix is what we want, I think." "But well designed, and a state machine, testable with Hegel and Hegel state machines." (6 Dec) "No fork." "Public interfaces." (5 Dec)</td></tr>
+  <tr id="q8"><td><strong>8</strong></td><td>Scrolling up brings the history; the proposed design pulls pages from the other Mac only on demand</td><td>"When you scroll up in a TUI we kind of want the history there." (6 Dec) "Can you not do optimistic loading with pages?" "This is with demand intent." (4 Dec)</td></tr>
+  <tr id="q9"><td><strong>9</strong></td><td>A dropped connection is shown to you and caught up</td><td>"We have to use OpenCode plugins or other extensions to show [a dropped link], and we catch up, and design that well." "Why does OpenCode's client need to drop? We control the shim now." (4 Dec)</td></tr>
+  <tr id="q10"><td><strong>10</strong></td><td>Text is saved to SQLite while it streams, in batches every X ms, not only when the message ends. After a stop, the last saved text comes back, marked incomplete.</td><td>"I thought we should save the live text at X interval in an intermediate table?" (5 Dec) "Live streaming can live save to SQLite." (6 Dec)</td></tr>
+  <tr id="q11"><td><strong>11</strong></td><td>It is designed whole, and everything left for later has a stub</td><td>"Two projects and your milestone design." (5 Dec) "All of these need to have project or milestone stubs; if not this is a problem." (6 Dec)</td></tr>
+  <tr id="q12"><td><strong>12</strong></td><td>The pipeline is designed with compression in it</td><td>"Think of things as a pipeline with zstd included or we won't be able to design it." (2 Dec)</td></tr>
+  <tr id="q13"><td><strong>13</strong></td><td>The link's limits start from a sensible default for the device or connection, then adapt to live data inside fixed bounds</td><td>"Should this be based on heuristics on live data with sensible defaults?" "We can have heuristics and boundaries and actually use that, and if 16 KiB works for phones we can know the device type and use that too, or the connection type?" (6 Dec)</td></tr>
+  <tr id="q14"><td><strong>14</strong></td><td>The daemon and gateway carry more than one application; sessions is the first</td><td>"Daemon and gateway will have multiple applications; one of them is sessions." (4 Dec)</td></tr>
+  </tbody>
+  </table>
+  </div>
+</details>
+<p><strong>Mine, not yours:</strong> naming the three agents in M3 as Claude through ACP, Cursor and Antigravity (from the milestone you described on 5 Dec); reading "a mix" as live text pushed and history pulled a page at a time; and one page of history per stream, which is my proposal, not your ruling.</p>
+
+<h2 id="parts">The four parts to design</h2>
+<p>These are the parts as you named them. The numbers are on the picture below. Each part has its own page: follow the link in its row.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Part</th><th>What is proposed</th><th>What remains to prove</th></tr></thead>
+<tbody>
+<tr id="part-1"><td><a href="m3-part-1-sessions-and-storage.html"><strong>① Sessions in the Router, their storage, and what the Router gives the daemon</strong></a></td><td>One writer saves each lasting event with its view row and search entry. Text in progress is saved every X ms. The read calls: inspect, search, follow, a page of history (newest, older than a place, or around a place), and waiting approvals. Pages are counted in items, bounded in bytes.</td><td>The writer, the view and search, and the page and follow calls still need a structure tied to the rules, and planned checks of how they behave. How a page joins the live stream is the largest open piece.</td></tr>
+<tr id="part-2"><td><a href="../2026-11-daemon-gateway-tui/m3-part-2-the-link.html"><strong>② The QUIC transport between gateway and daemon</strong></a></td><td>One tokio-quiche connection: live text pushed, pages pulled on demand, commands up. On the session's Mac, the daemon's machine chooses what to send next. On your Mac, the gateway's connection, follow and page machines, and a bounded copy of the open sessions.</td><td>The independent review blocked the link design on five points that span all three technical parts; seven further findings are open. Then the Hegel, simulated-network and real-socket checks.</td></tr>
+<tr id="part-3"><td><a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html"><strong>③ Gateway to the TUI: the shim, the plugins, and how they talk</strong></a></td><td>The shim answers the unchanged screen from the gateway's copy. It asks for item pages until the messages it hands over are whole. Types are generated from Rust. Plugins show a dropped link and its catch-up.</td><td>Tested in a script run of the unchanged TUI: plugins load, tabs refresh, pages must be whole messages, and our plugin sees what the screen holds. Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#applied">see part 3</a>. Landing on a search hit works only through our own plugin page.</td></tr>
+<tr id="part-4"><td><a href="m3-part-4-fit-and-milestones.html"><strong>④ How it fits the whole system, with the Initiative Lead</strong></a></td><td>Central handles sign-in, which sessions you may read, which Mac has each, and approvals; session text never passes through it. The milestone cut is <a href="#cut">below</a>.</td><td>M3 includes session storage and search. You approved the cut at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>); the initiative's milestone page shows it.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="picture">One picture of M3</h2>
+<p>Session data flows down: from the agent, through the Router, to your screen. Your requests (open, scroll, switch, search) go back up the same path, directly between the two Macs. Nothing but the Router writes session data; the copy on your Mac is derived from it. The dotted lines are Central.</p>
+<ex-mermaid id="m3-whole" label="M3 whole: from the agent to the screen on another Mac"><script type="text/plain">
+flowchart TB
+  central["④ Central<br/>sign-in · who may read<br/>which Mac has each · approvals<br/>no session text"]
+  subgraph mac1["The session's Mac"]
+    direction TB
+    agents["Agents<br/>Claude · Cursor · Antigravity"]
+    stream["① Router: one typed stream<br/>each item gets its id once"]
+    hot["① Live text<br/>straight to readers"]
+    ckpt["① Text in progress<br/>saved every X ms"]
+    log["① Session log (SQLite)<br/>events · view · search"]
+    reads["① Read calls<br/>inspect · page · follow · search<br/>waiting approvals"]
+    daemon["② Daemon<br/>relay · chooses what to send next"]
+    agents --> stream
+    stream --> log
+    stream --> ckpt
+    stream --> hot
+    log --> reads
+    ckpt --> reads
+    hot --> reads
+    reads --> daemon
+  end
+  link["② One tokio-quiche connection<br/>data down · requests up<br/>no credits · no fork"]
+  subgraph mac2["Your Mac"]
+    direction TB
+    gateway["② Gateway<br/>connection, follow, page machines<br/>bounded copy of open sessions"]
+    shim["③ Shim and plugins<br/>types generated from Rust"]
+    tui["③ OpenCode TUI<br/>unchanged"]
+    gateway <--> shim <--> tui
+  end
+  central -.->|"introduces the Macs<br/>admits each reader"| mac1
+  central -.->|"sign in · list sessions<br/>approvals, to the app"| mac2
+  daemon <--> link <--> gateway
+  class agents slot1
+  class stream,hot,ckpt,log,reads slot2
+  class daemon slot3
+  class link slot4
+  class gateway slot5
+  class shim,tui slot6
+</script></ex-mermaid>
+<p>Central handles sign-in, which sessions you may read, which Mac has each, and approvals; session text never passes through it.</p>
+<details>
+  <summary>The copy on your Mac</summary>
+  <p>The gateway holds a bounded copy of the sessions that are open on the screen: the pages it has checked and the live text so far. It is derived from the Router, never written by anything else, and thrown away when the app closes. This is the session's copy on the device that you named on 5 December, and the exception for performance in your one-way rule. Its memory counts in the gateway's limit (part ②).</p>
+</details>
+
+<h2 id="met">Where each requirement is met</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Group</th><th>Where</th><th>Proposed</th><th>Still to prove</th></tr></thead>
+<tbody>
+<tr><td><strong>Saved, searchable history</strong> (1, 2, 10)</td><td>①</td><td>One writer; view and search in the same save; lasting events flushed to disk as soon as they wait (your D40); text in progress flushed every 100 ms, a target (your D41).</td><td>Structure and checks for the writer, view and search. Which text is searchable: you decided (messages plus what each tool was asked).</td></tr>
+<tr><td><strong>Fast and live</strong> (3, 8, 9)</td><td>All hops</td><td>The test below; pages on demand; catch-up from the last event the screen has applied.</td><td>How a page joins the live stream. The numbers, on two Macs.</td></tr>
+<tr><td><strong>One writer, typed</strong> (4, 5)</td><td>①, ③</td><td>Only the Router writes; the copy on your Mac is derived; types generated from Rust.</td><td>Plugin contracts; publishing the read calls' types.</td></tr>
+<tr><td><strong>The link</strong> (7, 12, 13, 14)</td><td>②</td><td>One tokio-quiche connection, no credits, state machines; compression later in the pipeline.</td><td>The five blocking points; limits that adapt; a tag for other applications.</td></tr>
+<tr><td><strong>Who may read</strong></td><td>Central, ①</td><td>Workspace permission from day one (your D43): read in M3, drive in M4, checked on the session's Mac against a ticket Central signs.</td><td>Cross-Mac search and private sessions, open with the Initiative Lead.</td></tr>
+<tr><td><strong>Scope</strong> (6, 11)</td><td>④</td><td>The cut below, with a stub for each later milestone.</td><td>Homes named: Many to many in the Gateway project (M5e); the iPhone client in a project of its own, with the link qualified for phones in the Gateway project (M7); holding keys on Linux in the Sessions project (M5d).</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+  <summary>Requirement by requirement</summary>
+  <div class="ex-table-scroll" data-width="canvas">
+  <table>
+  <thead><tr><th>Requirement</th><th>Where</th><th>Proposed</th><th>Still to prove</th></tr></thead>
+  <tbody>
+  <tr><td>1 · Event log, saved and streamed</td><td>Router stream, session log</td><td>One writer saves each lasting event; nothing saved changes.</td><td>The writer's structure, its cost per save, and surviving a kill mid-save, with checks.</td></tr>
+  <tr><td>2 · Search</td><td>Session log; the search read call</td><td>The search entry is written in the same save as its event.</td><td>Structure and checks for the view and search; the path from the TUI to a hit. Which text is searchable: you decided (messages plus what each tool was asked).</td></tr>
+  <tr><td>3 · Feels local</td><td>Every hop</td><td>The test and numbers below.</td><td>Measured on two Macs.</td></tr>
+  <tr><td>4 · One writer</td><td>Router stream; the daemon only relays</td><td>Only the Router writes; the copy on your Mac is derived and thrown away on close.</td><td>That the copy stays inside the gateway's memory limit.</td></tr>
+  <tr><td>5 · Shim types from Rust</td><td>Shim</td><td>Item mapping and generated-client rules.</td><td>Publishing the read calls' types; plugin responsibilities and contracts.</td></tr>
+  <tr><td>6 · MVP with storage, Mac to Mac</td><td>All of it</td><td>The cut below.</td><td>Approved at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>); the Initiative Lead's homes are on <a href="m3-part-4-fit-and-milestones.html#homes">part ④</a>.</td></tr>
+  <tr><td>7 · The link</td><td>The connection, gateway, daemon</td><td>One tokio-quiche connection with state machines and fixed limits.</td><td>The independent review blocked the link design on five points that span all three technical parts; seven further findings are open.</td></tr>
+  <tr><td>8 · Pages on demand</td><td>The page and follow read calls</td><td>Pages pulled only when you scroll or open.</td><td>How a page joins the live stream so that saved history comes back without repeats. This is the largest open piece.</td></tr>
+  <tr><td>9 · Dropped link shown and caught up</td><td>Gateway, shim</td><td>Catch-up starts from which session, which history of it, and the last point our plugin saw the screen's store holding; if that is in doubt, the screen starts again from a fresh first page. On the wire this also names which attachment of the session it is, and pages and live text each carry their own version.</td><td>The plugin sees the store (tested in a script run, store level; not compiled app, not second Mac) and, by design, confirms each batch against a marker (<a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#applied">part ③</a>). Script runs of the unchanged TUI (store level) passed the first page, a tab switch, resuming, and a history load racing a refresh; the compiled app and a second Mac are still open: <a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html#applied">see part 3</a>. The frame actually drawn remains.</td></tr>
+  <tr><td>10 · Text saved every X ms while it streams</td><td>Text in progress, saved every X ms</td><td>One saved row per open part and attempt, marked incomplete, removed when that part finishes.</td><td>The budget for how old the saved text may get, measured on the real Router.</td></tr>
+  <tr><td>11 · Whole, with stubs</td><td></td><td>The cut below.</td><td>Homes named: Many to many in the Gateway project (M5e); the iPhone client in a project of its own, with the link qualified for phones in the Gateway project (M7); holding keys on Linux in the Sessions project (M5d).</td></tr>
+  <tr><td>12 · Compression in the pipeline</td><td>Session log</td><td>Event rows sealed into compressed frames once a turn has ended (<a href="m3-part-1-sessions-and-storage.html#pipeline">part ①</a>); M3 fixes the format so it can be added.</td><td>Sealing itself comes later.</td></tr>
+  <tr><td>13 · Limits that adapt</td><td>The connection</td><td>Fixed bounds for now (part ②).</td><td>A starting default by connection type, then adjusting from live data inside those bounds.</td></tr>
+  <tr><td>14 · More than one application</td><td>The connection</td><td>A small application tag on each stream (the Initiative Lead's proposal).</td><td>Added in <a href="../2026-11-daemon-gateway-tui/m3-part-2-the-link.html#streams">part ②</a>; open: runs on two Macs.</td></tr>
+  </tbody>
+  </table>
+  </div>
+</details>
+
+<h2 id="fast">What "feels local" means as a test</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Action</th><th>Added time over this Mac, p90</th><th>Added time, p99</th></tr></thead>
+<tbody>
+<tr><td>Switch to a session: the new session shown</td><td>+25 ms</td><td>+50 ms</td></tr>
+<tr><td>Scroll to the top: the next page of history</td><td>+50 ms</td><td>+100 ms</td></tr>
+<tr><td>Live text: each piece</td><td>+25 ms</td><td>+50 ms</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>The form is yours (p90 and p99); the values are placeholders</strong> until the first measured two-Mac run (<a href="#yours">yours to set</a>). These numbers are my proposal and are not measured on two Macs yet. Each action is paired, the same workload on this Mac and across the link, cold, warm, with the agent busy and under load; the p90 and p99 are of the added time. A switch or a scroll is timed from the keypress, and live text from when the agent produced it, until the screen's store holds the right result; the drawn frame is reported beside it. A failed or timed-out action counts as slower than any threshold, and is also reported.</p>
+<p>If home Wi-Fi misses the bar, we measure why and decide whether to widen the bar or tune the link.</p>
+<details>
+  <summary>The exact method</summary>
+  <ul>
+    <li>Each action is run many times on both Macs, and the whole spread of times is compared, not one run. The number of runs is recorded with the result.</li>
+    <li>Both the times themselves and the difference from this Mac are recorded, with the slow one in ten (p90) and the slow one in a hundred (p99).</li>
+    <li>Live text crosses two Macs, so their clocks must agree within a known error, or the time is taken on one clock.</li>
+    <li>A switch is counted when the new session is shown and in focus, not when text that was already on the screen is drawn again.</li>
+  </ul>
+</details>
+
+<h2 id="cut">The cut you approved</h2>
+<p>The order of what follows M3 is proposed by the Initiative Lead; you approved it at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>). It is the same picture as on <a href="m3-part-4-fit-and-milestones.html#cut">part ④</a>.</p>
+<ex-mermaid id="m3-cut" label="M3 and what follows it: proposed by the Initiative Lead; you approved it at 13:29 (initiative D127)"><script type="text/plain">
+flowchart TB
+  m3["M3 · Reading, whole"]
+  drive["M4 · Driving"]
+  trait["M5a · Harness trait"]
+  hard["M5d · Hardening, Linux VM"]
+  sdk["M5b · Claude SDK"]
+  codex["M5c · Codex"]
+  many["M5e · Many to many, retention"]
+  final["M6 · Final integration"]
+  phone["M7 · iPhone client"]
+  m3 --> drive
+  drive --> trait
+  drive --> hard
+  trait --> sdk
+  trait --> codex
+  hard --> many
+  sdk --> final
+  codex --> final
+  many --> final
+  final --> phone
+  class m3 slot2
+  class drive,trait,sdk,codex,hard,many,final,phone slot1
+</script></ex-mermaid>
+<p><strong>Amber is M3.</strong> M4 has its own full design page. M5a and later are only sketched.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Milestone</th><th>What you can do when it is done</th></tr></thead>
+<tbody>
+<tr><td><strong>M3</strong></td><td>On two Macs, turns from Claude, Cursor and Antigravity are saved as they happen. In the TUI on the other Mac you open, watch, scroll, switch and search. Viewing, storage and search are to be proven end to end; driving is the named next step.</td></tr>
+<tr><td><strong><a href="m4-driving.html">M4 · Driving</a></strong></td><td>Prompt, steer, interrupt, and answer approvals and questions from the TUI.</td></tr>
+<tr><td><strong>M5a to M5c · More agents</strong></td><td>Claude through its SDK (M5b) and Codex (M5c), after a shared harness trait (M5a).</td></tr>
+<tr><td><strong>M5d · Hardening, Linux VM</strong></td><td>Beside M5a to M5c: the same on poor networks and on a Linux machine on Fly.</td></tr>
+<tr><td><strong>M5e · Many to many</strong></td><td>One TUI on several machines; several TUIs on one machine. Old sessions are let go by your rule.</td></tr>
+<tr><td><strong>M6, then M7</strong></td><td>Final integration: the old paths gone and a clean install. Then the iPhone client on a thin link.</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+  <summary>Every milestone, with its stubs today</summary>
+  <div class="ex-table-scroll" data-width="canvas">
+  <table>
+  <thead><tr><th>Milestone</th><th>What you can do when it is done</th><th>Stub today</th></tr></thead>
+  <tbody>
+  <tr><td><strong>M3</strong></td><td>On two Macs: turns from Claude, Cursor and Antigravity are saved in the session log as they happen. In the TUI on the other Mac you open a session, see its newest page and its live text, scroll back, switch between sessions and search. After the Router restarts, the session reads back without starting the agent. For this approved first milestone (<a href="../../decisions.html#D127">initiative D127</a>), viewing, storage and search are to be proven end to end; driving from the TUI is the named next step.</td><td>Session DEL-11 to DEL-14; Mac cutover DEL-11 and DEL-15; Gateway DEL-01 to DEL-04, DEL-07 and DEL-08; Sessions DEL-22 and DEL-23; Approvals DEL-17 (registered in M3 core per <a href="../../decisions.html#D128">initiative D128</a>, dependency-blocked on <code>approvals/DEL-08</code>; 15 in all)</td></tr>
+  <tr><td><a href="m4-driving.html">M4 · Driving</a></td><td>Type a prompt into a session from the TUI, steer it, interrupt it, answer its approvals and questions; fork and rename (your D42; rewind is later, your D28); large prompts in pieces (your D18).</td><td>Session DEL-15, DEL-16; Gateway DEL-05, DEL-11; approved M4 reservation under <a href="../../decisions.html#D128">initiative D128</a> (pending typed authoring): Mac cutover DEL-16</td></tr>
+  <tr><td>M5a · Harness trait</td><td>The session controller runs outside the Host behind one harness trait, which opens the way for new agent kinds.</td><td>Harness contract DEL-07, DEL-06, DEL-10, DEL-12; Sessions DEL-14</td></tr>
+  <tr><td>M5b · Claude through its SDK</td><td>Claude through its SDK, filling the same item, read calls and commands. After Driving, as you decided on 1 December (initiative D109): a new agent kind has to accept commands as well as report, so the command contract is proven once first.</td><td>Harness contract DEL-11</td></tr>
+  <tr><td>M5c · Codex</td><td>Codex, filling the same item, read calls and commands. After Driving, for the same reason.</td><td>Harness contract DEL-02; Session DEL-19</td></tr>
+  <tr><td>M5d · Hardening</td><td>The same on a poor or changing network, and with the session's machine a Linux VM on Fly. That machine needs a way to hold keys without the Mac keychain, or a test-only setup.</td><td>Gateway DEL-06. Holding keys on Linux: Sessions DEL-24.</td></tr>
+  <tr><td>M5e · Many to many</td><td>Both directions: one TUI on several machines; several TUIs on one machine. Several people on one machine needs workspace membership (M2b) first.</td><td>Gateway DEL-09</td></tr>
+  <tr><td>M5e · Letting go of old sessions</td><td>Old session logs leave this Mac by a rule you set. After reading works; with Many to many in M5e.</td><td>Session DEL-17</td></tr>
+  <tr><td>M6 · Final integration</td><td>The old paths and databases are gone, and a fresh install of the two programs passes the checks of M1 to M5.</td><td>Mac cutover DEL-01, DEL-12, DEL-03, DEL-04, DEL-05</td></tr>
+  <tr><td>M7 · iPhone client</td><td>The same from an iPhone on a thin link.</td><td>Thin-link qualification: Gateway DEL-10. The native client: iPhone client DEL-01, a project of its own.</td></tr>
+  </tbody>
+  </table>
+  </div>
+</details>
+
+<p>M3 only reads: you cannot prompt or interrupt from the TUI. Driving is M4 (<a href="m4-driving.html">M4 · Driving</a>).</p>
+
+<h3 id="driving-needs">What driving asks of the link now</h3>
+<p><strong>Driving comes before hardening, and its needs go into the transport's requirements now.</strong> Commands are the only session traffic that goes up the link and changes something. They ask things of the transport that reading never does:</p>
+<ul>
+  <li><strong>At most once.</strong> A prompt sent just as the link drops takes effect at most once, and you are told its outcome: accepted, refused, or unknown.</li>
+  <li><strong>A receipt.</strong> Each command's answer is kept, and it survives a reconnect.</li>
+  <li><strong>First in line.</strong> An interrupt is sent ahead of other session traffic. (An answer to an approval does not travel on this link: you decided on 23 November that an attached client answers through Central, as the signed-in person. So the TUI answers approvals over its connection to Central.)</li>
+  <li><strong>Size.</strong> A prompt can carry a long paste or an image; it is not a small control message. You decided a prompt larger than one frame is sent in pieces, built in M4 (<a href="../2026-11-daemon-gateway-tui/m3-part-2-the-link.html#yours">gateway D18</a>).</li>
+  <li><strong>Order.</strong> Prompts from one sender are taken in the order they were sent, with Enter as send now (your D20) on M4. An interrupt names the turn it affects, and need not wait behind an upload.</li>
+</ul>
+<details>
+  <summary>Read in the source: the command contract in full</summary>
+  <ul>
+    <li>Before a command runs, the Router keeps its id, who sent it, a hash of what it says, the exact session, history and turn it targets, its order and its expiry. It checks them again when it takes effect.</li>
+    <li>The sender keeps what it sent across a restart, and asks for the status again until it has an answer.</li>
+    <li>"Unknown" or "no record" never allows a new attempt to run. A retry with the same key is allowed only where it is proven safe.</li>
+  </ul>
+</details>
+<p>So the link is designed for commands from the start, even though M3 builds only the reading side. Hardening a link that has never carried a command would harden the wrong thing.</p>
+<p>M3 includes session storage and search. You approved the cut at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>); the initiative's milestone page shows it.</p>
+
+<details>
+<summary>How the cut was checked before you approved it</summary>
+<h3 id="driving-options">Driving in one step or two</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Option</th><th>Who proposes it</th><th>Gain</th><th>Cost</th></tr></thead>
+<tbody>
+<tr><td><strong>One step:</strong> prompt, steer, queue, interrupt and approvals in the TUI, together</td><td>Gemini, the Initiative Lead</td><td>One usable outcome; you never leave the TUI to answer an approval.</td><td>A larger milestone that crosses several new boundaries together: who may write, kept receipts, and approvals.</td></tr>
+<tr><td><strong>Two steps:</strong> first a prompt and an interrupt, with approvals answered where you answer them today; then steer, queue and approvals in the TUI</td><td>Sol</td><td>Commands cross the link sooner, in a smaller step.</td><td>In the first step you answer approvals outside the TUI.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="cut-checked">What three checks said about this cut</h3>
+<ex-callout title="Why driving is not inside M3" tone="risk">
+  <p>I first proposed a prompt and an interrupt inside M3. I took them out after Sol, Gemini and the Initiative Lead all warned that a real prompt soon stops on a tool approval. Without answering approvals in the TUI you would have to answer it elsewhere: Sol accepts that for a first driving step; Gemini and the Initiative Lead do not.</p>
+</ex-callout>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th></th><th>All three agree</th><th>Sol</th><th>Gemini</th><th>Initiative Lead</th></tr></thead>
+<tbody>
+<tr><td><strong>M3</strong></td><td>Reading, whole: storage, search, live text, scroll, switch, restart, on two Macs, all three agents. It is one outcome you can check. The wire and the stored format reserve what commands will need, so driving adds and does not redo.</td><td>Same, with a first stage inside it: sessions saved, reopened and searched on one Mac.</td><td>Same; calls it M3a.</td><td>Same, with two build stages inside it: first one Mac (saved log, view, search, restart), then two Macs.</td></tr>
+<tr><td><strong>Driving</strong></td><td>Directly after M3 and before hardening, the SDK agents and everything else. Approvals are answered through Central, which M2 has already built for the web and the command line.</td><td>Two steps: first a prompt and an interrupt, with approvals answered where you answer them today; then steer, queue and approvals in the TUI.</td><td>One step, all of it: prompt, steer, queue, interrupt and approvals in the TUI. Calls it M3b.</td><td>One step, all of it, as M4. Hardening and the harness work then run side by side.</td></tr>
+<tr><td><strong>What must be fixed now so M3 is not redone</strong></td><td>Ids (the Router's time-ordered id, UUIDv7, with the agent's ids beside it), the stored format including the in-progress text, the page and search read calls, a reserved command message with its target and receipt, and room on the link for large prompts going up.</td><td></td><td>Also: every message names its machine as well as its session, ready for several machines.</td><td>Also: the same machine-and-session address; one shared reader position (which session, which history of it, and the last event the screen has actually applied); a small application tag on each stream; approval answers never on the link.</td></tr>
+<tr><td><strong>What M3 waits on outside these two projects</strong></td><td>The approvals work still open in M2 gates live serving between Macs (your decision of 30 November). Recorded turns, storage and the link can be built before it.</td><td></td><td></td><td>Only live serving waits, on the last M2 approvals item. Workspace membership and named permissions apply from day one (your D43). Where that work sits on the milestone map is the Initiative Lead's to place; it is not on the typed delivery graph yet.</td></tr>
+<tr><td><strong>Hardening</strong></td><td colspan="4">Now M5d, beside M5a to M5c, after M4 (your D109, and your point that driving shapes the transport).</td></tr>
+</tbody>
+</table>
+</div>
+<p>The address is the machine's id from Central plus the session's id. Initiative D124 set that form for the command-line identity call; the same address form is proposed here. I have not checked the three answers line by line yet; I opened the two records behind "approvals go through Central" and they say what is claimed.</p>
+</details>
+
+<h2 id="yours">Your decisions, and what is still open</h2>
+<h3 id="yours-decided">You decided on 6 December</h3>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>The question</th><th>Your answer</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td>Where the daemon's code lives (<a href="../2026-11-daemon-gateway-tui/program-design.html#D12">gateway D12</a>)</td><td>"In the TUI's repository. I think this is what I initiated with the prior TUI code and PRs."</td><td>The daemon and the link code it shares with the gateway live in the TUI's repository, beside the gateway.</td></tr>
+<tr><td>What Enter means (<a href="../2026-11-daemon-gateway-tui/decisions.html#D20">gateway D20</a>)</td><td>Send now: "Enter is steer, or send; queueing is its own key."</td><td>Enter starts a turn if idle and steers the running one; it needs nothing from our plugin.</td></tr>
+<tr><td>The p90 and p99 values (<a href="../2026-11-daemon-gateway-tui/decisions.html#D19">gateway D19</a>)</td><td>The placeholders until the first measured two-Mac run, then you set them.</td><td>The placeholders are in <a href="#fast">the "feels local" table</a>.</td></tr>
+<tr><td>A prompt larger than one frame (<a href="../2026-11-daemon-gateway-tui/decisions.html#D18">gateway D18</a>)</td><td>Sent in pieces, in M4: "based on a heuristic or relation, not some arbitrary 20 MiB."</td><td>The size limit is being derived, not set (<a href="../2026-11-daemon-gateway-tui/m3-part-2-the-link.html#yours">part 2</a>).</td></tr>
+<tr><td>Fork, rename and rewind (<a href="decisions.html#D42">D42</a>; <a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">gateway D28</a>)</td><td>Fork and rename in M4: "I need to actually use the TUI, so it needs to be functional." Then: "Rewind is less important than fork and rename and others, so you can push that to a later milestone."</td><td>Fork and rename are M4 work. Rewind moves to a later milestone; in M4 the TUI's undo, redo and revert are refused with a notice.</td></tr>
+<tr><td>The queue after you stop a turn (<a href="decisions.html#D37">D37</a>)</td><td>They wait until you send.</td><td>After a stop, nothing runs that you did not send.</td></tr>
+<tr><td>A queued prompt after the Router restarts (<a href="decisions.html#D35">D35</a>)</td><td>Kept, and paused until you act.</td><td>Never lost, and never runs unreviewed after a crash.</td></tr>
+<tr><td>Where a command's receipt lives (<a href="decisions.html#D33">D33</a>)</td><td>An event in the session's log.</td><td>The Lead's design from that: flushed before "received", not a message, not searchable.</td></tr>
+<tr><td>Who makes a user message's id (<a href="decisions.html#D44">D44</a>)</td><td>The Router: "Yes, makes sense."</td><td>Your Mac makes the send id; the Router makes the message's id; no outbox in M4.</td></tr>
+<tr><td>Who may read and drive (<a href="decisions.html#D43">D43</a>)</td><td>Workspace membership and permissions, from day one (approved through the Initiative Lead).</td><td>Every read and command is checked against your workspace permissions on that Mac.</td></tr>
+<tr><td>Flush now or on the tick (<a href="decisions.html#D40">D40</a>)</td><td>Flush as soon as a lasting event waits: "Sounds good."</td><td>A reader waits about one flush to disk (a forced save).</td></tr>
+<tr><td>Is your 100 ms a target or a hard limit (<a href="decisions.html#D41">D41</a>)</td><td>"Target."</td><td>When the disk falls behind, recording shows as behind and no new prompt is taken; a running turn finishes.</td></tr>
+<tr><td>Which text is searchable (<a href="specification.html#D31">D31</a>)</td><td>Plus what each tool was asked: "This makes sense to me."</td><td>Search finds what you typed, the agent's replies and what each tool was asked.</td></tr>
+<tr><td>Saved before shown (<a href="specification.html#D28">D28</a>)</td><td>"After is fine, as we have streaming already."</td><td>A lasting event is shown only after it is saved; live text streams before any save.</td></tr>
+<tr><td>How strong a save must be (<a href="decisions.html#D38">D38</a>)</td><td>"Every 100 ms, batched, and 100 ms of data is fine to lose."</td><td>A lasting event is confirmed only after its batch is flushed to disk (proposed, D39).</td></tr>
+</tbody>
+</table>
+</div>
+<details>
+<summary>The save questions as they were asked</summary>
+<p>How strong a save must be: "Ordinary save, then show (recommended); or forced save, batched every X ms, then show". Flush now or on the tick, and a target or a hard limit, both followed from your answer: "A forced save in batches every X ms".</p>
+</details>
+<p>The cut is no longer yours to decide: you approved it at 13:29 (<a href="../../decisions.html#D127">initiative D127</a>).</p>
+<p><strong>Still open, and where:</strong> a stop when the disk cannot write (D46; <a href="m4-driving.html#yours-disk-stop">the M4 page</a>).</p>
+<p>Everything else on this page is design, and mine to get right.</p>
+
+<h2 id="builders">Builders' note: how we got here and what exists today</h2>
+<details>
+  <summary>How we got here</summary>
+  <ul>
+    <li>I had first drawn only the last third of M3: the link and the screen.</li>
+    <li>The link design was written on the morning of 6 December, and the independent review blocked it. Its first blocker is how a page joins the live stream. It also found that pages and whole messages did not line up in the shim, and that catch-up must start from what the screen has applied, not from what the gateway sent.</li>
+    <li>I offered 1 second for "feels local"; you said it is very long. The test above replaces it.</li>
+    <li>The initiative's milestone page put the session log and search after M3. The Initiative Lead answered on 6 December and agrees they belong in M3.</li>
+  </ul>
+</details>
+<details>
+  <summary>What the typed records say today</summary>
+  <ul>
+    <li>Rules written for the log: R34, R35, R40 to R45. For search: R36; R35 also covers search and what a kill mid-save must leave. One export of the read calls' types is in the design (M13), not published yet.</li>
+    <li>One writer is decided (D30). Item mapping and generated-client rules: R1. Dropped link and catch-up: R6, R12, R15.</li>
+    <li>Requirement 10 conflicts with a rule: R37 says live text is never saved (an agent's decision, D29). Your words win; the rule changes.</li>
+  </ul>
+</details>
+</ex-document>
+</body>
+</html>

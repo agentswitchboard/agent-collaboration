@@ -1,0 +1,1402 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M1 · Enrolled Macs &amp; Auth Web UI (Prod Live) — Central and the Mac</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<meta name="demistify-reader-page" content="ex-milestone-overview:M1"></head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <h1>M1 · Enrolled Macs &amp; Auth Web UI (Prod Live) — Central and the Mac</h1><div><p><strong>Outcome &amp; Proof of Done:</strong> Two enrolled Macs exchange cross-Mac messages, run all carried board/work-trail tools over the three domain MCP endpoints (<code>/mcp/session</code>, <code>/mcp/coordination</code>, <code>/mcp/workspace</code>), and all post-auth browser/CLI person calls go directly over the Person WebSocket with the signed relay deleted and both staging pairs (<code>a03</code> Cloudflare + <code>a02</code> Tokio) proven.</p><p><a href="../milestones.html#M1">Earlier milestone detail and evidence</a> · <a href="../milestones-directory.html">All milestones</a></p></div>
+<nav class="ex-project-links" aria-label="Related initiative directories">
+<a href="../index.html"><i class="ph ph-rocket" aria-hidden="true"></i><span>Initiative Overview</span></a>
+<a href="../projects-directory.html?milestone=M1"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects Directory</span></a>
+<a href="../milestones-directory.html"><i class="ph ph-flag" aria-hidden="true"></i><span>Milestones Directory</span></a>
+<a href="../decisions-directory.html?milestone=M1"><i class="ph ph-scales" aria-hidden="true"></i><span>Decisions Directory</span></a>
+<a href="../work-log-directory.html?milestone=M1"><i class="ph ph-clock" aria-hidden="true"></i><span>Work Log Directory</span></a>
+</nav><div id="delivery-progress" class="ex-project-overview-status">
+<strong>Core deliveries</strong>
+<div class="ex-badge-row"><ex-progress compact label="Core deliveries accepted" value="4" max="27"></ex-progress></div>
+<strong>Status key</strong>
+<div class="ex-badge-row"><ex-badge tone="planned">Not started</ex-badge> <ex-badge tone="note">In progress</ex-badge> <ex-badge tone="risk">Blocked</ex-badge> <ex-badge tone="done">Done</ex-badge> <ex-badge>Later</ex-badge></div>
+</div>
+<ex-tabs label="Milestone overview" data-width="canvas">
+<section label="Diagrams" icon="stack"><h2 id="delivery-graph">Deliverables by project</h2><p>Select a deliverable to inspect its work and evidence. Rounded nodes are prerequisites outside this milestone.</p><ex-mermaid id="delivery-diagram" label="Enrolled Macs &amp; Auth Web UI (Prod Live) delivery dependencies"><template>
+flowchart LR
+subgraph project_link_2d_calls["The Mac and central call each other"]
+delivery_link_2d_calls_2f_DEL_2d_04["DEL-04 · K4 · One link driver, admitted and&lt;br/>renewed"]
+class delivery_link_2d_calls_2f_DEL_2d_04 done
+end
+subgraph project_people_2d_without_2d_relay["People reach central without the relay"]
+delivery_people_2d_without_2d_relay_2f_DEL_2d_09["DEL-09 · A person answers on their own&lt;br/>websocket"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_09 current
+delivery_people_2d_without_2d_relay_2f_DEL_2d_17["DEL-17 · Central admits a person and&lt;br/>answers their calls: lookups, change&lt;br/>records, create workspace"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_17 risk
+delivery_people_2d_without_2d_relay_2f_DEL_2d_18["DEL-18 · A command-line client for a&lt;br/>person, with its own login"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_18 risk
+delivery_people_2d_without_2d_relay_2f_DEL_2d_19["DEL-19 · Browser person pages connect&lt;br/>directly to central over the person&lt;br/>WebSocket （no auth-service client routing）"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_19 risk
+delivery_people_2d_without_2d_relay_2f_DEL_2d_20["DEL-20 · Retire central-to-auth-service&lt;br/>push （auth service reads enrollment state&lt;br/>on auth calls per D1）"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_20 done
+delivery_people_2d_without_2d_relay_2f_DEL_2d_16["DEL-16 · Delete generated signed-relay&lt;br/>person types and align remaining generated&lt;br/>types with D1"]
+class delivery_people_2d_without_2d_relay_2f_DEL_2d_16 risk
+end
+subgraph project_staging["Staging"]
+delivery_staging_2f_DEL_2d_01["DEL-01 · Central on the Cloudflare pair,&lt;br/>ready for sign-in"]
+class delivery_staging_2f_DEL_2d_01 current
+delivery_staging_2f_DEL_2d_05["DEL-05 · Sign-in's values for central's&lt;br/>private configuration, per pair"]
+class delivery_staging_2f_DEL_2d_05 risk
+delivery_staging_2f_DEL_2d_02["DEL-02 · Central on the second Mac, ready&lt;br/>for sign-in"]
+class delivery_staging_2f_DEL_2d_02 risk
+delivery_staging_2f_DEL_2d_06["DEL-06 · Sign-in staging, Cloudflare pair,&lt;br/>at the Cloudflare staging address"]
+class delivery_staging_2f_DEL_2d_06 risk
+delivery_staging_2f_DEL_2d_04["DEL-04 · Sign-in staging, Tokio pair: the&lt;br/>Node sign-in service on the second Mac"]
+class delivery_staging_2f_DEL_2d_04 risk
+delivery_staging_2f_DEL_2d_03["DEL-03 · Both pairs accepted together,&lt;br/>through the real sign-in"]
+class delivery_staging_2f_DEL_2d_03 risk
+delivery_staging_2f_DEL_2d_09["DEL-09 · Sign-in's staging-only&lt;br/>Turnstile-off option"]
+class delivery_staging_2f_DEL_2d_09 done
+delivery_staging_2f_DEL_2d_07["DEL-07 · Staging checks that agents run&lt;br/>without the owner"]
+class delivery_staging_2f_DEL_2d_07 risk
+delivery_staging_2f_DEL_2d_08["DEL-08 · Start the self-hosted pair on any&lt;br/>Mac with one command"]
+class delivery_staging_2f_DEL_2d_08 risk
+end
+subgraph project_messages["Messages across the link"]
+delivery_messages_2f_DEL_2d_02["DEL-02 · The Mac's half of the message&lt;br/>contract"]
+class delivery_messages_2f_DEL_2d_02 current
+delivery_messages_2f_DEL_2d_03["DEL-03 · K2 · Sending: the outbox on the&lt;br/>minute mark"]
+class delivery_messages_2f_DEL_2d_03 current
+delivery_messages_2f_DEL_2d_04["DEL-04 · K3 · Receiving: the inbox and the&lt;br/>hand-over to a session"]
+class delivery_messages_2f_DEL_2d_04 current
+delivery_messages_2f_DEL_2d_05["DEL-05 · The journey on the Cloudflare pair"]
+class delivery_messages_2f_DEL_2d_05 risk
+delivery_messages_2f_DEL_2d_06["DEL-06 · The journey on the second Mac's&lt;br/>pair"]
+class delivery_messages_2f_DEL_2d_06 risk
+end
+subgraph project_board_2d_tools["Board and work-log tools"]
+delivery_board_2d_tools_2f_DEL_2d_01["DEL-01 · thread_show MCP and CLI over&lt;br/>CentralToolPort"]
+class delivery_board_2d_tools_2f_DEL_2d_01 done
+delivery_board_2d_tools_2f_DEL_2d_02["DEL-02 · Nine read, list, search, resolve,&lt;br/>leave, work-trail, and workspace tools"]
+class delivery_board_2d_tools_2f_DEL_2d_02 risk
+delivery_board_2d_tools_2f_DEL_2d_03["DEL-03 · thread_post, request_status （#16）,&lt;br/>and R9 pending overlay"]
+class delivery_board_2d_tools_2f_DEL_2d_03 risk
+delivery_board_2d_tools_2f_DEL_2d_04["DEL-04 · thread_create, thread_join,&lt;br/>area_list, Option 2A Workspace+Thread inbox&lt;br/>tools on /mcp/workspace, and 20 Nov&lt;br/>work-log alignment"]
+class delivery_board_2d_tools_2f_DEL_2d_04 risk
+delivery_board_2d_tools_2f_DEL_2d_05["DEL-05 · Remaining Central board write&lt;br/>tools （area_*, project_*, deliverable_*,&lt;br/>issue_*, role_*, dependency_*, backlog_*,&lt;br/>reference_*） over /mcp/workspace and&lt;br/>switchboard-workspace-ports （M2）"]
+class delivery_board_2d_tools_2f_DEL_2d_05 risk
+end
+subgraph project_mac_2d_cutover["The Mac cutover"]
+delivery_mac_2d_cutover_2f_DEL_2d_14["DEL-14 · Three MCP endpoints （/mcp/session,&lt;br/>/mcp/coordination, /mcp/workspace） and thin&lt;br/>domain port crates （pulled into M1）"]
+class delivery_mac_2d_cutover_2f_DEL_2d_14 risk
+end
+delivery_central_2d_foundation_2f_DEL_2d_03(["DEL-03 · Machine login, with the typed&lt;br/>close code"])
+class delivery_central_2d_foundation_2f_DEL_2d_03 done
+delivery_central_2d_foundation_2f_DEL_2d_01(["DEL-01 · Sign-in trust and the organization&lt;br/>stamp"])
+class delivery_central_2d_foundation_2f_DEL_2d_01 done
+delivery_central_2d_foundation_2f_DEL_2d_17(["DEL-17 · Machine login on Switchboard main,&lt;br/>both hosts"])
+class delivery_central_2d_foundation_2f_DEL_2d_17 done
+delivery_central_2d_foundation_2f_DEL_2d_07(["DEL-07 · Central's wire types for&lt;br/>TypeScript"])
+class delivery_central_2d_foundation_2f_DEL_2d_07 done
+delivery_central_2d_foundation_2f_DEL_2d_02(["DEL-02 · One transaction per write and the&lt;br/>checked alarm"])
+class delivery_central_2d_foundation_2f_DEL_2d_02 done
+delivery_central_2d_foundation_2f_DEL_2d_18(["DEL-18 · Central's half of the message&lt;br/>contract"])
+class delivery_central_2d_foundation_2f_DEL_2d_18 done
+delivery_central_2d_board_2f_DEL_2d_01(["DEL-01 · All 43 workspace operations and 6&lt;br/>mail operations on both hosts"])
+class delivery_central_2d_board_2f_DEL_2d_01 current
+delivery_central_2d_foundation_2f_DEL_2d_03 --> delivery_link_2d_calls_2f_DEL_2d_04
+delivery_central_2d_foundation_2f_DEL_2d_01 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_09
+delivery_central_2d_foundation_2f_DEL_2d_17 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_09
+delivery_people_2d_without_2d_relay_2f_DEL_2d_09 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_17
+delivery_people_2d_without_2d_relay_2f_DEL_2d_17 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_18
+delivery_people_2d_without_2d_relay_2f_DEL_2d_17 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_19
+delivery_central_2d_foundation_2f_DEL_2d_17 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_20
+delivery_central_2d_foundation_2f_DEL_2d_07 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_16
+delivery_people_2d_without_2d_relay_2f_DEL_2d_17 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_16
+delivery_people_2d_without_2d_relay_2f_DEL_2d_18 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_16
+delivery_people_2d_without_2d_relay_2f_DEL_2d_19 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_16
+delivery_people_2d_without_2d_relay_2f_DEL_2d_20 --> delivery_people_2d_without_2d_relay_2f_DEL_2d_16
+delivery_central_2d_foundation_2f_DEL_2d_02 --> delivery_staging_2f_DEL_2d_01
+delivery_central_2d_foundation_2f_DEL_2d_03 --> delivery_staging_2f_DEL_2d_01
+delivery_central_2d_foundation_2f_DEL_2d_18 --> delivery_staging_2f_DEL_2d_01
+delivery_central_2d_foundation_2f_DEL_2d_02 --> delivery_staging_2f_DEL_2d_02
+delivery_central_2d_foundation_2f_DEL_2d_03 --> delivery_staging_2f_DEL_2d_02
+delivery_central_2d_foundation_2f_DEL_2d_18 --> delivery_staging_2f_DEL_2d_02
+delivery_staging_2f_DEL_2d_05 --> delivery_staging_2f_DEL_2d_02
+delivery_central_2d_foundation_2f_DEL_2d_17 --> delivery_staging_2f_DEL_2d_06
+delivery_staging_2f_DEL_2d_05 --> delivery_staging_2f_DEL_2d_06
+delivery_staging_2f_DEL_2d_01 --> delivery_staging_2f_DEL_2d_06
+delivery_central_2d_foundation_2f_DEL_2d_17 --> delivery_staging_2f_DEL_2d_04
+delivery_staging_2f_DEL_2d_05 --> delivery_staging_2f_DEL_2d_04
+delivery_staging_2f_DEL_2d_02 --> delivery_staging_2f_DEL_2d_04
+delivery_staging_2f_DEL_2d_01 --> delivery_staging_2f_DEL_2d_03
+delivery_staging_2f_DEL_2d_02 --> delivery_staging_2f_DEL_2d_03
+delivery_staging_2f_DEL_2d_06 --> delivery_staging_2f_DEL_2d_03
+delivery_staging_2f_DEL_2d_04 --> delivery_staging_2f_DEL_2d_03
+delivery_staging_2f_DEL_2d_06 --> delivery_staging_2f_DEL_2d_07
+delivery_staging_2f_DEL_2d_09 --> delivery_staging_2f_DEL_2d_07
+delivery_staging_2f_DEL_2d_04 --> delivery_staging_2f_DEL_2d_08
+delivery_central_2d_foundation_2f_DEL_2d_18 --> delivery_messages_2f_DEL_2d_02
+delivery_link_2d_calls_2f_DEL_2d_04 --> delivery_messages_2f_DEL_2d_03
+delivery_link_2d_calls_2f_DEL_2d_04 --> delivery_messages_2f_DEL_2d_04
+delivery_staging_2f_DEL_2d_06 --> delivery_messages_2f_DEL_2d_05
+delivery_central_2d_foundation_2f_DEL_2d_18 --> delivery_messages_2f_DEL_2d_05
+delivery_messages_2f_DEL_2d_02 --> delivery_messages_2f_DEL_2d_05
+delivery_messages_2f_DEL_2d_03 --> delivery_messages_2f_DEL_2d_05
+delivery_messages_2f_DEL_2d_04 --> delivery_messages_2f_DEL_2d_05
+delivery_central_2d_foundation_2f_DEL_2d_03 --> delivery_messages_2f_DEL_2d_05
+delivery_messages_2f_DEL_2d_05 --> delivery_messages_2f_DEL_2d_06
+delivery_link_2d_calls_2f_DEL_2d_04 --> delivery_board_2d_tools_2f_DEL_2d_01
+delivery_board_2d_tools_2f_DEL_2d_01 --> delivery_board_2d_tools_2f_DEL_2d_02
+delivery_central_2d_board_2f_DEL_2d_01 --> delivery_board_2d_tools_2f_DEL_2d_02
+delivery_board_2d_tools_2f_DEL_2d_02 --> delivery_board_2d_tools_2f_DEL_2d_03
+delivery_board_2d_tools_2f_DEL_2d_03 --> delivery_board_2d_tools_2f_DEL_2d_04
+delivery_board_2d_tools_2f_DEL_2d_04 --> delivery_board_2d_tools_2f_DEL_2d_05
+delivery_link_2d_calls_2f_DEL_2d_04 --> delivery_mac_2d_cutover_2f_DEL_2d_14
+classDef done fill:var(--tone-added-surface),stroke:var(--tone-added)
+classDef current fill:var(--tone-note-surface),stroke:var(--accent)
+classDef risk fill:var(--tone-risk-surface),stroke:var(--tone-risk)
+classDef planned fill:var(--surface-content),stroke:var(--ink-soft)
+</template></ex-mermaid></section>
+<section label="Deliverables Directory" icon="package"><h2 id="deliverables">Deliverables directory</h2><section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-link-calls/overview.html">The Mac and central call each other</a></strong> <span>(1/1)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><code>DEL-04</code> <a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">K4 · One link driver, admitted and renewed</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-people-without-relay/overview.html">People reach central without the relay</a></strong> <span>(1/6)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><code>DEL-09</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-09">A person answers on their own websocket</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-17</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-17">Central admits a person and answers their calls: lookups, change records, create workspace</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: people-without-relay/DEL-09.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-18</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-18">A command-line client for a person, with its own login</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: people-without-relay/DEL-17.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-19</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-19">Browser person pages connect directly to central over the person WebSocket (no auth-service client routing)</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: people-without-relay/DEL-17.</small></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><code>DEL-20</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-20">Retire central-to-auth-service push (auth service reads enrollment state on auth calls per D1)</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-16</code> <a href="../projects/2026-11-people-without-relay/index.html#DEL-16">Delete generated signed-relay person types and align remaining generated types with D1</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: people-without-relay/DEL-17, people-without-relay/DEL-18, people-without-relay/DEL-19.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-staging/overview.html">Staging</a></strong> <span>(1/9)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><code>DEL-01</code> <a href="../projects/2026-11-staging/index.html#DEL-01">Central on the Cloudflare pair, ready for sign-in</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-05</code> <a href="../projects/2026-11-staging/index.html#DEL-05">Sign-in&#39;s values for central&#39;s private configuration, per pair</a><small class="ex-delivery-blocker">staging/V8 is blocked. Recorded: on a02 an agent signed in under the tailnet rpID, Macs were admitted with sign-in-issued tokens and a refresh moved generation 1 to 2; on a03, agent sign-in through the entry and two Macs admitted. Open: V8 case 3 on a03. No receipt records a first machine-token refresh on the Cloudflare pair. That one observation closes this check here and on staging/DEL-03.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-02</code> <a href="../projects/2026-11-staging/index.html#DEL-02">Central on the second Mac, ready for sign-in</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: staging/DEL-05.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-06</code> <a href="../projects/2026-11-staging/index.html#DEL-06">Sign-in staging, Cloudflare pair, at the Cloudflare staging address</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: staging/DEL-05, staging/DEL-01.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-04</code> <a href="../projects/2026-11-staging/index.html#DEL-04">Sign-in staging, Tokio pair: the Node sign-in service on the second Mac</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: staging/DEL-05, staging/DEL-02.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-03</code> <a href="../projects/2026-11-staging/index.html#DEL-03">Both pairs accepted together, through the real sign-in</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: staging/DEL-01, staging/DEL-02, staging/DEL-06, staging/DEL-04.</small></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><code>DEL-09</code> <a href="../projects/2026-11-staging/index.html#DEL-09">Sign-in&#39;s staging-only Turnstile-off option</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-07</code> <a href="../projects/2026-11-staging/index.html#DEL-07">Staging checks that agents run without the owner</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: staging/DEL-06.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-08</code> <a href="../projects/2026-11-staging/index.html#DEL-08">Start the self-hosted pair on any Mac with one command</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: staging/DEL-04.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-messages/overview.html">Messages across the link</a></strong> <span>(0/5)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><code>DEL-02</code> <a href="../projects/2026-11-messages/index.html#DEL-02">The Mac&#39;s half of the message contract</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><code>DEL-03</code> <a href="../projects/2026-11-messages/index.html#DEL-03">K2 · Sending: the outbox on the minute mark</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><code>DEL-04</code> <a href="../projects/2026-11-messages/index.html#DEL-04">K3 · Receiving: the inbox and the hand-over to a session</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-05</code> <a href="../projects/2026-11-messages/index.html#DEL-05">The journey on the Cloudflare pair</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: staging/DEL-06, messages/DEL-02, messages/DEL-03, messages/DEL-04.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-06</code> <a href="../projects/2026-11-messages/index.html#DEL-06">The journey on the second Mac&#39;s pair</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: messages/DEL-05.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-board-tools/overview.html">Board and work-log tools</a></strong> <span>(1/5)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><code>DEL-01</code> <a href="../projects/2026-11-board-tools/index.html#DEL-01">thread_show MCP and CLI over CentralToolPort</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-02</code> <a href="../projects/2026-11-board-tools/index.html#DEL-02">Nine read, list, search, resolve, leave, work-trail, and workspace tools</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: central-board/DEL-01.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-03</code> <a href="../projects/2026-11-board-tools/index.html#DEL-03">thread_post, request_status (#16), and R9 pending overlay</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: board-tools/DEL-02.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-04</code> <a href="../projects/2026-11-board-tools/index.html#DEL-04">thread_create, thread_join, area_list, Option 2A Workspace+Thread inbox tools on /mcp/workspace, and 20 Nov work-log alignment</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: board-tools/DEL-03.</small></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-05</code> <a href="../projects/2026-11-board-tools/index.html#DEL-05">Remaining Central board write tools (area_*, project_*, deliverable_*, issue_*, role_*, dependency_*, backlog_*, reference_*) over /mcp/workspace and switchboard-workspace-ports (M2)</a><small class="ex-delivery-blocker">Blocked by deliverables not yet accepted: board-tools/DEL-04.</small></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-group">
+<h4><strong><a href="../projects/2026-11-mac-cutover/overview.html">The Mac cutover</a></strong> <span>(0/1)</span></h4>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-package" aria-hidden="true"></i><span>Deliverable</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><code>DEL-14</code> <a href="../projects/2026-11-mac-cutover/index.html#DEL-14">Three MCP endpoints (/mcp/session, /mcp/coordination, /mcp/workspace) and thin domain port crates (pulled into M1)</a><small class="ex-delivery-blocker">Assumption mac-cutover/A7 was refuted. Await Lead review.</small></th></tr></tbody>
+</table></div>
+</section></section>
+</ex-tabs>
+
+<h2 id="pending-decisions">Pending decisions</h2>
+<div class="ex-table-scroll ex-reader-table" id="pending-decisions-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-kanban" aria-hidden="true"></i><span>Projects</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-scales" aria-hidden="true"></i><span>Decision</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Central&#39;s engine and machine login</ex-badge><ex-badge icon="kanban">People reach central without the relay</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#D7">central-foundation/D7 · One allowance change record, with named fields</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M0</ex-badge><ex-badge icon="flag">M1</ex-badge><ex-badge icon="flag">M2</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Staging</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-staging/index.html#D2">staging/D2 · Two pairs, each central with its sign-in</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Staging</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-staging/index.html#D3">staging/D3 · New names for everything, and storage is shown to be new</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Staging</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-staging/index.html#D4">staging/D4 · A written procedure with a private record is the safety check, not the deploy wrapper on main</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Staging</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-staging/index.html#D5">staging/D5 · Every stand-up is an attempt, and a rehearsal never becomes the proof&#39;s pair</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Staging</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-staging/index.html#D6">staging/D6 · Where the private record lives and who reads it</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Staging</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-staging/index.html#D10">staging/D10 · The staging Tokio pair runs on the second Mac, with the machine name as its passkey rpID</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Messages across the link</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-messages/index.html#D5">messages/D5 · A row caught mid-write at expiry stays readable</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Messages across the link</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-messages/index.html#D7">messages/D7 · A receiving session needs no registration for this proof</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Messages across the link</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-messages/index.html#D8">messages/D8 · The run claims only what the product can show; no reader is added for the proof</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Messages across the link</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-messages/index.html#D9">messages/D9 · The sessions are Claude and Cursor</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">Messages across the link</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-messages/index.html#D10">messages/D10 · A restart is claimed only at a checkpoint that can be seen</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">People reach central without the relay</ex-badge><ex-badge icon="kanban">Approvals</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#D16">approvals/D16 · What a person must show to answer</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge><ex-badge icon="flag">M2</ex-badge></div></th></tr>
+<tr><td><ex-badge tone="note">Needs review</ex-badge></td><td><div class="ex-badge-row"><ex-badge icon="kanban">People reach central without the relay</ex-badge><ex-badge icon="kanban">Approvals</ex-badge></div></td><th scope="row"><a href="../projects/2026-11-approvals/index.html#D22">approvals/D22 · Only a person can grant something that lasts</a><div class="ex-badge-row"><ex-badge icon="user">Working Lead not recorded</ex-badge><ex-badge icon="flag">M1</ex-badge><ex-badge icon="flag">M2</ex-badge></div></th></tr></tbody>
+</table></div>
+<nav class="ex-project-links" aria-label="Related decisions">
+<a href="../decisions-directory.html?milestone=M1"><i class="ph ph-scales" aria-hidden="true"></i><span>Open Decisions Directory</span></a>
+</nav>
+<h2 id="work-logs">Work logs</h2>
+<p>No work logs registered.</p>
+<nav class="ex-project-links" aria-label="Related work logs">
+<a href="../work-log-directory.html?milestone=M1"><i class="ph ph-clock" aria-hidden="true"></i><span>Open Work Log Directory</span></a>
+</nav>
+<div hidden><ex-overview-details id="delivery_link_2d_calls_2f_DEL_2d_04" label="DEL-04 · K4 · One link driver, admitted and renewed"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-link-calls/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The Mac and central call each other</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-03">DEL-03 · Machine login, with the typed close code</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">One link driver in the host</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Token renewed on the open connection</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Reconnect without an operator</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The connection</th><td>The Verifier&#39;s own runs at 80a012e8d on native central, each case shown failing on a wrong build of the Verifier&#39;s choosing and restored. R21: forged and misbound credentials and a revoked machine are refused, and the real driver configured as one machine with a valid token of another, genuinely enrolled machine never becomes ready (the client refuses the Welcome and the driver closes; no registration, no application frame, no run stored for the local machine). R22: the real driver renews the welcomed socket past its first lifetime, and an unrenewed connection is refused at its next handled frame. R23: two sends submitted during 120 injected seconds of network partition arrive once each after only the network is repaired, on a reconnect the driver makes by itself with the original lease. On Cloudflare the hosted worker conformance passed on the same commit; the Verifier did not run a Worker itself. Follow-up merged PR #476 (bb3fae831, v0.1.168) closed the wrong-machine redial finding: a wrong-machine Welcome now stops the link driver with no redial and the fault persists across a discovery flap (verified by Sol on commits 1-2 and independently reviewed by Neon across all 3 commits; see worklog-2026-11-28.html#link-calls-PR476). <a href="../projects/2026-11-link-calls/evidence/2026-11-27-del-04-verification.md">Read evidence</a> <a href="../projects/2026-11-link-calls/moved-records.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_09" label="DEL-09 · A person answers on their own websocket"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="note">In progress</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-01">DEL-01 · Sign-in trust and the organization stamp</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-17">DEL-17 · Machine login on Switchboard main, both hosts</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="2" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Handle person approval calls on the WebSocket</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Delete the signed approval route and generated types</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Verify the journey on staging</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">A person answers on their own websocket, on staging</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-people-without-relay/index.html#V8">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-09">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_17" label="DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-09.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-09">DEL-09 · A person answers on their own websocket</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="1" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Admit person WebSocket connections and serve workspace list, create, lookup, and change records</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Serve machine removal and engine-repair operations over the person WebSocket</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>Record an outcome for this check. <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-17">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_18" label="DEL-18 · A command-line client for a person, with its own login"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-17.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-17">DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="5"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Store the client login in its own keychain item</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">List workspaces over the person link</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">List, read, and decide approvals over the person link</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Issue approval permission for command-line sign-in</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Verify the journey on staging</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-18">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_19" label="DEL-19 · Browser person pages connect directly to central over the person WebSocket (no auth-service client routing)"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-17.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-17">DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="2" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Move browser person pages directly onto central&#39;s person WebSocket after auth (no client routing through auth service, per D1)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Use hand-written browser WebSocket TypeScript shapes checked against real central (owner decision D1, 28 Nov)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>Case 1 (Switchboard f44e320c1 plus #62 at 38ea3e3, Verifier codex-local 01a24c0b, Reviewer codex-local 01a24ca7): the browser pages (/organization-admin, /approvals, /device) mint a single-use person-ws-web token (60 s, configured centralWebLinkAudience, no cnf) and connect straight to Central&#39;s /ws/web; the auth service does not route client frames. Unit 133/133 and 253/253, host e2e N10 2/2 and person-link 8/8, Switchboard CI green. A live run on the a03 staging pair at tree-identical 359fc360 decided an approval in real Chromium over Central&#39;s /ws/web, and the Mac received the ending. Case 2 (Central main CI 47682116121, product-identical to 959fac3cd, Verifier codex-local 01a24c4b): on both Tokio and workerd, wrong or missing Origin returns 403; missing, expired, replayed or wrong-audience tokens return 401; a non-member returns 401; a non-upgrade request returns 405. Case 3 (DEL-20): no push from Central to sign-in on revocation; a revoked machine&#39;s next token decision returns enrollmentNotActive. Limits: a cnf claim is refused only structurally (PersonLinkClaims uses deny_unknown_fields and has no cnf field, fleet-signin/src/person_proof/link_token.rs:56-88), with no dedicated host test. Replay and non-member refusals are shown on the Web route only, not the CLI route. Switchboard&#39;s 8 real-Central host e2e cases were skipped locally. <a href="../projects/2026-11-people-without-relay/index.html#DEL-19">Read evidence</a> <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-19">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_20" label="DEL-20 · Retire central-to-auth-service push (auth service reads enrollment state on auth calls per D1)"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-17">DEL-17 · Machine login on Switchboard main, both hosts</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Per owner ruling D1 (no central-to-auth-service calls), retire any central-to-sign-in machine-removal push and ensure auth service queries central when needed</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Direct person WebSocket admission, hand-written browser shapes, and zero central-to-auth push verified on both hosts</th><td>DEL-20 owns case 3. No push from Central to sign-in exists on either host&#39;s revocation path: Tokio invalidates its local link registry and workerd closes local sockets. A revoked machine&#39;s next auth-initiated token decision returns enrollmentNotActive, even after reopen, with no state change. Observed on Tokio and workerd locally (2/2 each) and by name in main CI run 47682116121 at product-identical 103dd250. Verifier codex-local 01a24c4b; Reviewer codex-local 01a24c73 ready. Central&#39;s private SIGN_IN_KEYS JWKS read is an authorized pull (staging/D8, D15; D2). Cases 1 and 2 are recorded on DEL-19. Not observed: an installed release&#39;s network traffic, or a deployed sign-in service. <a href="../projects/2026-11-people-without-relay/index.html#DEL-20">Read evidence</a> <a href="../projects/2026-11-people-without-relay/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-20">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_people_2d_without_2d_relay_2f_DEL_2d_16" label="DEL-16 · Delete generated signed-relay person types and align remaining generated types with D1"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-people-without-relay/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>People reach central without the relay</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: people-without-relay/DEL-17, people-without-relay/DEL-18, people-without-relay/DEL-19.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-07">DEL-07 · Central&#39;s wire types for TypeScript</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-17">DEL-17 · Central admits a person and answers their calls: lookups, change records, create workspace</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-18">DEL-18 · A command-line client for a person, with its own login</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-19">DEL-19 · Browser person pages connect directly to central over the person WebSocket (no auth-service client routing)</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-people-without-relay/index.html#DEL-20">DEL-20 · Retire central-to-auth-service push (auth service reads enrollment state on auth calls per D1)</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Classify generated types into internal calls, signed-relay person types, and browser person WebSocket frames</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Unconditionally remove all signed-relay person intent/result types, JSON Schemas, and signature vectors once callers move</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Keep or exclude browser person WebSocket types and scope the drift proof per owner decision D1</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The generated types follow the Rust types</th><td>Record an outcome for this check. <a href="../projects/2026-11-central-foundation/index.html#V7">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-people-without-relay/index.html#DEL-16">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_01" label="DEL-01 · Central on the Cloudflare pair, ready for sign-in"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="note">In progress</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-02">DEL-02 · One transaction per write and the checked alarm</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-03">DEL-03 · Machine login, with the typed close code</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-18">DEL-18 · Central&#39;s half of the message contract</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="5" max="6"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Open the attempt and agree on settings</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Check account identity and both lists</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build declarations from the named commit</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Create the public Worker and read back its trust settings</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Create the private Worker and read it back</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Tear down the rehearsal</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">The right account, and nothing changed but the attempt&#39;s own</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-staging/index.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">No way in to central except through sign-in</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-staging/index.html#V3">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">What runs is what was recorded, and nothing leaked</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-staging/index.html#V6">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">A take-down removes its own and only its own</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-staging/index.html#V7">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-01">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_05" label="DEL-05 · Sign-in&#39;s values for central&#39;s private configuration, per pair"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>staging/V8 is blocked. Recorded: on a02 an agent signed in under the tailnet rpID, Macs were admitted with sign-in-issued tokens and a refresh moved generation 1 to 2; on a03, agent sign-in through the entry and two Macs admitted. Open: V8 case 3 on a03. No receipt records a first machine-token refresh on the Cloudflare pair. That one observation closes this check here and on staging/DEL-03.</p>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Set issuer, audience, JWKS, and service ID per pair</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row">A real sign-in and device approval on each staging pair, run by agents</th><td>Recorded: on a02 an agent signed in under the tailnet rpID, Macs were admitted with sign-in-issued tokens and a refresh moved generation 1 to 2; on a03, agent sign-in through the entry and two Macs admitted. Open: V8 case 3 on a03. No receipt records a first machine-token refresh on the Cloudflare pair. That one observation closes this check here and on staging/DEL-03. <a href="../projects/2026-11-staging/index.html#V8">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-05">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_02" label="DEL-02 · Central on the second Mac, ready for sign-in"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: staging/DEL-05.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-02">DEL-02 · One transaction per write and the checked alarm</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-03">DEL-03 · Machine login, with the typed close code</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-18">DEL-18 · Central&#39;s half of the message contract</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-05">DEL-05 · Sign-in&#39;s values for central&#39;s private configuration, per pair</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Record what must not be touched</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Check the service definition before starting</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Measure WebSocket access over private HTTPS</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build and start by service name</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">The second Mac before, during and after</th><td>Case 1 (T2, 2 Dec): clean pre-state, free ports, a short socket path and absent service labels were verified before the isolated staging folders were created. Case 2: after T4 the listener and private socket were the staging ones; at v0.1.180 the a02 service was restarted by name (PID 48379 to 41299 to 47758), with TLS smoke 200/200/404. Case 3: T1 recorded the production Router&#39;s PIDs, listeners and jobs, and every later run (a02-p1 J0, B1, v0.1.180) found the production PIDs and start times unchanged. Case 4: T3 carried a WebSocket upgrade, echo and a 30-second hold over Tailscale Serve HTTPS from the first Mac. An unauthenticated WebSocket upgrade was refused with 403, and the IL-accepted staging/DEL-03 run carried two-Mac enrollment and delivery over it. Observed by the Staging Lead&#39;s operator and Verifiers; v0.1.180 Verifier codex-local 01a24535. <a href="../projects/2026-11-staging/v0.1.180-cutover-readiness.md">Read evidence</a> <a href="../projects/2026-11-staging/index.html#V5">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-02">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_06" label="DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: staging/DEL-05, staging/DEL-01.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-17">DEL-17 · Machine login on Switchboard main, both hosts</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-05">DEL-05 · Sign-in&#39;s values for central&#39;s private configuration, per pair</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-01">DEL-01 · Central on the Cloudflare pair, ready for sign-in</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Deploy main to the authentication staging host</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Pin the staging passkey RP ID</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Bind the private Central Worker</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Configure the Turnstile hostname</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">Real sign-in and device approval on the Cloudflare staging pair alone</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-staging/index.html#V9">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-06">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_04" label="DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: staging/DEL-05, staging/DEL-02.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-17">DEL-17 · Machine login on Switchboard main, both hosts</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-05">DEL-05 · Sign-in&#39;s values for central&#39;s private configuration, per pair</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-02">DEL-02 · Central on the second Mac, ready for sign-in</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="6" max="6"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Supervise the Node sign-in service</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Serve HTTPS through Tailscale</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Run the Central socket as the same OS user</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Pin the machine name and RP ID</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Prove the person path on a real Node host and Tokio Central pair</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Prove device approval against a real Tokio Central</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="2" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Device approval against real central, on both hosts</th><td>On the Tokio host over loopback: a real approval through signin.sock yields a machine token that refreshes; a repeat with changed bound fields gets 409 requestConflict with Central&#39;s rows unchanged; with Central&#39;s socket gone, approval answers 503, the page state stays recovering, and the device-code poll returns authorization_pending with no token. The machine side is the HTTP device-grant driver; the real codex-router enroll over HTTPS belongs to V8. <a href="../projects/2026-11-staging/plans/2026-12-01-del-04-tokio-pair.html#receipt-del-04-loopback">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V15">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">A real sign-in and device approval on each staging pair, run by agents</th><td>DEL-04 owns V8&#39;s Tokio half (case 2 and a02&#39;s part of case 3). On a02 at deployed switchboard 57897750, which contains this candidate through PR #36&#39;s merge d46a7bc37, the Node sign-in host sat behind Tailscale Serve. The staging verification entry answered 200/401/403 (D17). An agent registered a passkey and signed in with WebAuthn in real Chrome under the tailnet name as rpID, with no owner present. Two Macs (Sunbook and Sunclaw) enrolled through device approval, and a refresh moved generation 1 to 2. A pre-enrollment negative was refused, and Central restart kept data and delivery. Accepted by the Initiative Lead on 3 Dec. Google sign-in is out of V8 per D17. a03&#39;s half is on staging/DEL-03 and DEL-06. <a href="../projects/2026-11-staging/../../work-logs/2026-12-04-initiative-worklog-full-account.html#entry-01a23b17-dd62-7680-bc89-d0ad60cedd7e">Read evidence</a> <a href="../projects/2026-11-staging/index.html#V8">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-04">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_03" label="DEL-03 · Both pairs accepted together, through the real sign-in"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: staging/DEL-01, staging/DEL-02, staging/DEL-06, staging/DEL-04.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-01">DEL-01 · Central on the Cloudflare pair, ready for sign-in</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-02">DEL-02 · Central on the second Mac, ready for sign-in</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-06">DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address</a></th></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-04">DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="2" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Accept the Cloudflare pair</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Accept the second Mac pair</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">One organization, seen through both entries and in the new store</th><td>On a03-p1, the new storage Worker, private link Worker and sign-in database were read back after creation, and the listings differ only by the attempt&#39;s own items. One organization was created through the staging verification entry and reached ready (Central provisioned). Two Macs were admitted on the link, and a board post written on one Mac was read back on the other with matching id and body hash (A2 to A6, all supported; Verifier report tmp/2026-12-02-two-mac-proof-a03p1-report.md). Fresh 0001-0027 stores passed on a03 again at v0.1.180. Not directly queried: the a03 DO internal migration ledger. <a href="../projects/2026-11-staging/index.html#receipt-a03-p1">Read evidence</a> <a href="../projects/2026-11-staging/index.html#V2">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row">Trust, shown by real use</th><td>Case 2 recorded on both pairs: machines approved and admitted with their tokens (a02 B2-B7; a03-p1 A3/A4). Case 3 is evidenced by the D11 owner match and owner-session calls. Open: case 1 (a03 U4 read back sign-in&#39;s configuration, but no receipt compares Central&#39;s running trust settings with the record) and case 4 (machine audience, owner audience and public origin each wrong by one character on a throwaway target). evidence/2026-11-24-stood-up-against-design.md records V4.4 as NOT DONE, and no later receipt shows it. <a href="../projects/2026-11-staging/index.html#V4">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row">A real sign-in and device approval on each staging pair, run by agents</th><td>a02 (D17): an agent signed in through the staging verification entry under the tailnet name as rpID, with passkey registration and WebAuthn login in real Chrome, and approved two-Mac enrollment with refresh generation 1 to 2. a03 (D16): agent-only sign-in through the entry and two Macs enrolled. Open: V8 case 3 on a03. No receipt records a first machine-token refresh on the Cloudflare pair. <a href="../projects/2026-11-staging/index.html#V8">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-03">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_09" label="DEL-09 · Sign-in&#39;s staging-only Turnstile-off option"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add the Turnstile-off kind and the staging host predicate, refused at parse on every other issuer</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build the provider without captcha plugins when Turnstile is off, keeping the silent logger and today&#39;s missing-secret behavior</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Carry the Turnstile mode to the sign-in page: no bootstrap, no challenge CSP, social and passkey starts without a token</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Turnstile off: refused on production hosts, and agents sign in without it on staging</th><td>With Turnstile off, the configuration parses only on exact loopback, *.workers.dev and two-label *.ts.net issuers, and is refused on custom domains, look-alikes, trailing dots, userinfo and generated non-staging hosts. On both the Worker and the Node host, social and passkey sign-in starts succeed without a token when it is off and are refused without one when it is deployed. With it off, the sign-in page loads no widget and names no challenge origin, and a real browser reaches the provider and completes a passkey sign-in. Production-shaped configurations are refused. <a href="../projects/2026-11-staging/plans/2026-12-02-del-09-staging-turnstile-off.html#receipt-del-09">Read evidence</a> <a href="../projects/2026-11-staging/index.html#V11">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-09">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_07" label="DEL-07 · Staging checks that agents run without the owner"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: staging/DEL-06.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-06">DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-09">DEL-09 · Sign-in&#39;s staging-only Turnstile-off option</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="1" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Configure dedicated agent-owned staging account credentials in the agents vault per D11</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Test Turnstile compatibility first and prove agent-run staging sign-in and approval checks</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row">Automated agent-run staging sign-in and approval as the agents&#39; staging person</th><td>Recorded: case 1 (Turnstile off by DEL-09&#39;s option, confirmed live on a02; no CAPTCHA or anti-bot gate crossed on either pair; Google&#39;s automated-browser rejection stopped at once, with no bypass). Case 2 in part: agent sign-in on both pairs under each host&#39;s rpID with zero owner hot path, and on a02 a device login with refresh generation 1 to 2. Open: case 2&#39;s refresh on a03 (no receipt records it), and case 3. Reports state that the per-run secret was never echoed, but no recorded sweep of saved transcripts, logs and reports for vault secrets, authenticator seeds or private staging identifiers exists. v0.1.180-cutover-readiness.md also warns against capturing unredacted ps output. <a href="../projects/2026-11-staging/index.html#V10">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-07">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_staging_2f_DEL_2d_08" label="DEL-08 · Start the self-hosted pair on any Mac with one command"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-staging/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Staging</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: staging/DEL-04.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-04">DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="6" max="6"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Derive both services&#39; settings from the machine&#39;s tailnet name</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Start and stop only the pair&#39;s own services</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Claim and release only the pair&#39;s own HTTPS mappings</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Report status and health without changing anything</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">One runbook, with a key-fetch path that works behind the proxy</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Prove the command on a second Mac with the production Router untouched</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The second Mac before, during and after</th><td>On the first Mac, one command set up, started, checked, restarted by label and stopped the Node sign-in host and Tokio central behind tailnet HTTPS. Each verb repeated changes nothing. Ctrl-C releases the HTTPS mappings, then stops sign-in, then central. A root inside the Router&#39;s folder, a held local port, a foreign HTTPS mapping, a loopback machine name and a dangling symlink are each refused with nothing created. The production Router&#39;s processes, start times, listeners and folders were identical before and after, and the health check passed against the second Mac&#39;s live staging pair. <a href="../projects/2026-11-staging/plans/2026-12-02-del-08-self-hosted-pair-one-command.html#receipt-del-08">Read evidence</a> <a href="../projects/2026-11-staging/index.html#V5">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-staging/index.html#DEL-08">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_messages_2f_DEL_2d_02" label="DEL-02 · The Mac&#39;s half of the message contract"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-messages/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Messages across the link</span></a>
+</nav>
+<ex-badge tone="note">In progress</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-18">DEL-18 · Central&#39;s half of the message contract</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Inbox expiry column</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Guarded hand off to a session</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Receipt frames with resend</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Refuse unknown session</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">One message between two Macs on real final code, on each host</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-messages/index.html#V2">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-messages/index.html#DEL-02">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_messages_2f_DEL_2d_03" label="DEL-03 · K2 · Sending: the outbox on the minute mark"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-messages/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Messages across the link</span></a>
+</nav>
+<ex-badge tone="note">In progress</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">DEL-04 · K4 · One link driver, admitted and renewed</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="7" max="8"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Outbox accepts at once with a receipt</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Flush on the minute mark</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Everything else goes at once</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Fifteen minute endings</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Status of own writes</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Own unsent writes in reads</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">One outcome entry a minute</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Same Mac through Central</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">Sending: the outbox</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-messages/index.html#V3">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-messages/index.html#DEL-03">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_messages_2f_DEL_2d_04" label="DEL-04 · K3 · Receiving: the inbox and the hand-over to a session"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-messages/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Messages across the link</span></a>
+</nav>
+<ex-badge tone="note">In progress</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">DEL-04 · K4 · One link driver, admitted and renewed</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="6" max="6"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Keep durably then acknowledge</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Only two answers</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Exactly once to the agent</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Hand over at most once a minute</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Held for a session not running</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Reoffer only on reconnect</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Receiving: the inbox</th><td>Record an outcome for this check. <a href="../projects/2026-11-messages/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-messages/index.html#DEL-04">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_messages_2f_DEL_2d_05" label="DEL-05 · The journey on the Cloudflare pair"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-messages/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Messages across the link</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: staging/DEL-06, messages/DEL-02, messages/DEL-03, messages/DEL-04.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-staging/index.html#DEL-06">DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-18">DEL-18 · Central&#39;s half of the message contract</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-messages/index.html#DEL-02">DEL-02 · The Mac&#39;s half of the message contract</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-messages/index.html#DEL-03">DEL-03 · K2 · Sending: the outbox on the minute mark</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-messages/index.html#DEL-04">DEL-04 · K3 · Receiving: the inbox and the hand-over to a session</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-03">DEL-03 · Machine login, with the typed close code</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Record the commits and check the builds</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Agree on observations with the Mac and sign-in leads</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run the journey and keep what each read returned</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Before the run: what is running is what was recorded</th><td>Record an outcome for this check. <a href="../projects/2026-11-messages/index.html#V5">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The journey on the Cloudflare pair</th><td>Record an outcome for this check. <a href="../projects/2026-11-messages/index.html#V6">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-messages/index.html#DEL-05">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_messages_2f_DEL_2d_06" label="DEL-06 · The journey on the second Mac&#39;s pair"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-messages/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Messages across the link</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: messages/DEL-05.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-messages/index.html#DEL-05">DEL-05 · The journey on the Cloudflare pair</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="0" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Record the commits and check the builds</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Agree on observations with the Mac and sign-in leads</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Run the journey and keep what each read returned</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Before the run: what is running is what was recorded</th><td>Record an outcome for this check. <a href="../projects/2026-11-messages/index.html#V5">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">The journey on the second Mac&#39;s pair</th><td>Record an outcome for this check. <a href="../projects/2026-11-messages/index.html#V7">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-messages/index.html#DEL-06">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_board_2d_tools_2f_DEL_2d_01" label="DEL-01 · thread_show MCP and CLI over CentralToolPort"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-board-tools/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Board and work-log tools</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">DEL-04 · K4 · One link driver, admitted and renewed</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add shared CentralToolPort and LinkToolOutput contract</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Wire thread_show on MCP and CLI with readiness precedence and removed-input refusals</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Merge PR #477 at v0.1.169 after independent verification</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Served MCP, compiled CLI, and Hegel proofs for thread_show</th><td>Scoped carry-forward from Sol verification at f7b3a5ecc to merged PR #477 (58c1f45fe, v0.1.169) covers the unchanged served MCP/CLI handler path: the four direct request and result handler files are byte-identical across f7b3a5ecc and 58c1f45fe (the full tree diff also includes PR #476 wrong-machine link behavior and message-system status mapping, so joined-link behavior stays outside this claim). At f7b3a5ecc: served MCP, compiled CLI, Hegel property, readiness precedence, removed-input refusal, CLI help, ordinary architecture checks, and the unblessed ratchet passed; the literal blanket switchboard-* check found two pre-existing edges; the six-package run reported 668 passes and two Host prerequisite failures; seven negative controls failed at their intended assertions. Recorded limits: R9 pending fields deferred to DEL-03 and joined live Host-to-Central journey deferred to staging. <a href="../projects/2026-11-board-tools/../../work-logs/worklog-2026-11-28.html#DEL-01-evidence">Read evidence</a> <a href="../projects/2026-11-board-tools/index.html#V1">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-board-tools/index.html#DEL-01">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_board_2d_tools_2f_DEL_2d_02" label="DEL-02 · Nine read, list, search, resolve, leave, work-trail, and workspace tools"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-board-tools/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Board and work-log tools</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: central-board/DEL-01.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-board-tools/index.html#DEL-01">DEL-01 · thread_show MCP and CLI over CentralToolPort</a></th></tr>
+<tr><td><ex-badge tone="note">In progress</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-board/index.html#DEL-01">DEL-01 · All 43 workspace operations and 6 mail operations on both hosts</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build project_show and post_show on MCP and CLI</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build thread_list, post_list, post_search, and work_trail_show</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build thread_resolve and thread_leave with clock-minted UUIDv7 request IDs</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build workspace_list and unified CLI removed-flag refusals</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="planned">Pending</ex-badge></td><th scope="row">Independent verification of the nine board and workspace tools</th><td>Record an outcome for this check. <a href="../projects/2026-11-board-tools/index.html#V2">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-board-tools/index.html#DEL-02">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_board_2d_tools_2f_DEL_2d_03" label="DEL-03 · thread_post, request_status (#16), and R9 pending overlay"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-board-tools/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Board and work-log tools</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: board-tools/DEL-02.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-board-tools/index.html#DEL-02">DEL-02 · Nine read, list, search, resolve, leave, work-trail, and workspace tools</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Wire thread_post through CentralToolPort and the Mac outbox</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Expose request_status (#16) for caller-owned outgoing board and mail writes</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add R9 pending overlay to thread and post listings</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">Submission, pending overlay, and settlement proofs for thread_post and request_status</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-board-tools/index.html#V3">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-board-tools/index.html#DEL-03">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_board_2d_tools_2f_DEL_2d_04" label="DEL-04 · thread_create, thread_join, area_list, Option 2A Workspace+Thread inbox tools on /mcp/workspace, and 20 Nov work-log alignment"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-board-tools/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Board and work-log tools</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: board-tools/DEL-03.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-board-tools/index.html#DEL-03">DEL-03 · thread_post, request_status (#16), and R9 pending overlay</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build thread_create, thread_join, and area_list on /mcp/workspace and CLI</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Build inbox_fetch and inbox_acknowledge on Workspace and Thread scopes mounted on /mcp/workspace (Option 2A, D2)</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Align work-log write and read tools with the 20 November schema</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">End-to-end proofs for create, join, area, Workspace+Thread inbox, and work-log tools</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-board-tools/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-board-tools/index.html#DEL-04">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_board_2d_tools_2f_DEL_2d_05" label="DEL-05 · Remaining Central board write tools (area_*, project_*, deliverable_*, issue_*, role_*, dependency_*, backlog_*, reference_*) over /mcp/workspace and switchboard-workspace-ports (M2)"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-board-tools/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Board and work-log tools</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Blocked by deliverables not yet accepted: board-tools/DEL-04.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row"><a href="../projects/2026-11-board-tools/index.html#DEL-04">DEL-04 · thread_create, thread_join, area_list, Option 2A Workspace+Thread inbox tools on /mcp/workspace, and 20 Nov work-log alignment</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="2" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Wire area_*, project_*, deliverable_*, and issue_* writes over /mcp/workspace and switchboard-workspace-ports</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Wire role_*, dependency_*, backlog_*, and reference_* writes over /mcp/workspace and switchboard-workspace-ports</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Verify /mcp/workspace and unified CLI parity and typed refusals for all remaining Central board write tools</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">End-to-end proofs for remaining Central board write operations on /mcp/workspace</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-board-tools/index.html#V5">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-board-tools/index.html#DEL-05">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_mac_2d_cutover_2f_DEL_2d_14" label="DEL-14 · Three MCP endpoints (/mcp/session, /mcp/coordination, /mcp/workspace) and thin domain port crates (pulled into M1)"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-mac-cutover/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>The Mac cutover</span></a>
+</nav>
+<ex-badge tone="risk">Blocked</ex-badge><p>Assumption mac-cutover/A7 was refuted. Await Lead review.</p>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-link-calls/moved-records.html#DEL-04">DEL-04 · K4 · One link driver, admitted and renewed</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Extract central-tool-port with shared refusal and status leaf enums so the crate graph stays acyclic</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Split switchboard-coordination-ports and switchboard-workspace-ports out of collaboration-protocol and detach switchboard-message-system and REAL_TEST_DEV</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Serve isolated stateless /mcp/session, /mcp/coordination, and /mcp/workspace (ServiceManifest v4, legacy /mcp 404) with workspaceId required on /mcp/workspace request_status</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Route unified agent-collaboration CLI groups to owning endpoints and update all 8 host, client, provider, and inventory seams</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Older build</ex-badge></td><th scope="row">Three isolated MCP endpoints, acyclic thin port crates, and all 8 seams verified</th><td>Recheck this outcome on the current build. <a href="../projects/2026-11-mac-cutover/index.html#V14">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-mac-cutover/index.html#DEL-14">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_central_2d_foundation_2f_DEL_2d_03" label="DEL-03 · Machine login, with the typed close code"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-central-foundation/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Central&#39;s engine and machine login</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-01">DEL-01 · Sign-in trust and the organization stamp</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-10">DEL-10 · The new allowance record on the wire, ahead of what writes it</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-16">DEL-16 · Sign-in reads every change record central writes</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Fleet machine login crate</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Add a typed close code</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Return a request conflict answer</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Remove unused client-disable messages</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The compiler and the prepared-query check</th><td>The Verifier ran the repository&#39;s SQLx preparation against the migrated inputs at 8cc67a223: exit 0, all 152 metadata hashes identical. Removing the workspace-access witness made preparation exit 1; renaming the projected column made the owning witness fail to compile. Its audit of the seven machine-login guard statements and two proof-floor guards found no primary key on the left of an assignment. The builder&#39;s table on the merged head c6d8efdd9 repeats the SQLx metadata check. <a href="../projects/2026-11-central-foundation/index.html#DEL-03">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Generated lifecycles on real storage, both hosts, with a rule removed</th><td>At 8cc67a223 the Verifier ran the pure and host model properties on both hosts (generated inputs, seed 20261122) and six whole-suite removals. Four failed their tests on both hosts. Removing the generation relation survived the Workerd suite; a permanent Workerd test was added and the builder&#39;s control shows it failing under that removal (its log read by the Lead). The Verifier&#39;s own whole-suite Workerd mutation runs at 5100eac70 did not finish; that limit is recorded on the pull request. <a href="../projects/2026-11-central-foundation/index.html#DEL-03">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V2">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">A revoked machine is closed with the code and does not redial</th><td>Central&#39;s half, observed by the Verifier&#39;s own socket probes at 5100eac70 on Tokio and Workerd: twelve scenarios per host across frame entry and the later applying check. A still-enrolled machine whose link lapsed gets the retryable reply and close 4102; an owner-ended or idle-ended enrollment gets the final refusal and 4101 or 4103; every reply correlated, zero writes. Whole suites 793 native and 408 Workerd; 809 and 408 on the merged head. That a Mac does not redial after a final close is the Mac&#39;s link driver (mac-side DEL-13), which does not exist yet. <a href="../projects/2026-11-central-foundation/index.html#DEL-03">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V4">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-central-foundation/index.html#DEL-03">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_central_2d_foundation_2f_DEL_2d_01" label="DEL-01 · Sign-in trust and the organization stamp"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-central-foundation/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Central&#39;s engine and machine login</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Create the Fleet sign-in crate</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Checked stamp queries</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Stamp standing issuer machines</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Shared types to contracts</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="2" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The compiler and the prepared-query check</th><td>The Verifier&#39;s own runs. The full preparation check exits 0 and the checked metadata is byte-identical to the head. A column renamed in the migrated schema without its query fails the owning compile-time check. The new stamp and audit writes use repository-owned SQL files and no statement text is built at runtime; two older inline audit reads moved unchanged and belong to the machine-login unit. Observed at 08416b9fa; the one later commit, f6482c334, changes names only (SQL, prepared-query records, schemas, fixtures and wire byte-identical; the Rust token streams equal after reversing the renames). Three commits follow, none changing the behaviour observed: a2a389366 builds the verifiers through one constructor in the core crate, so the Cloudflare crate compiles for the host target with test support on (the Verifier ran both workspace commands, exit 0); 63b03d400 adds one header to a test fixture&#39;s request and a workaround record (200 of 200 Linux runs pass, against 126 of 200 for its parent); 8711b3044 merges main&#39;s proxy test repair and touches nothing else. <a href="../projects/2026-11-central-foundation/index.html#DEL-01">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Generated lifecycles on real storage, both hosts, with a rule removed</th><td>The Verifier&#39;s own runs. The three generated lifecycles (stamp, cached standing, issuer keys) pass against their separately written descriptions on Tokio storage and on Workerd storage at a recorded seed, 64 cases each. Removing one rule from each machine fails exactly its named permanent test on both hosts, and so does the reviewer&#39;s old-stamp-state removal. Whole packages with no name filter: 683 native, 351 Tokio and 354 Workerd pass against main&#39;s 662, 343 and 347, with every main test matched by name or by a documented move. Counted at f6482c334; the builder&#39;s whole verification package at the final head passes 1,449 tests and the Workerd suite 34 of 34. <a href="../projects/2026-11-central-foundation/index.html#DEL-01">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V2">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-central-foundation/index.html#DEL-01">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_central_2d_foundation_2f_DEL_2d_17" label="DEL-17 · Machine login on Switchboard main, both hosts"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-central-foundation/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Central&#39;s engine and machine login</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-16">DEL-16 · Sign-in reads every change record central writes</a></th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-03">DEL-03 · Machine login, with the typed close code</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Merge the B3 sign-in carrier onto main</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Handle request conflicts on the device approval page</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Run the link carrier on both hosts</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Device approval against real central, on both hosts</th><td>Switchboard PR #13, squash-merged as main 33e445db from head 3948b23e. It is pinned to central main 773ad8fb (machine login). Against REAL central on both pairings (Tokio native and the Workerd private build): device approval with paged ListWorkspaces (101 workspaces); the replay sequence 200, then 409 requestConflict on a changed selection, then 200 for the same selection, with the Switchboard row and central&#39;s change ledger unchanged; the link welcome deadline; and the revoked 4101 close. The Node host has no central socket address beyond its configured one. The decision claim&#39;s release rule cites central&#39;s stored_approval_resolves_after_approver_loses_permission (Tokio and Workerd). Seven review closure checks are closed, and three red-before-fix rounds caught every rule. CI 45129628266 at 3948b23e succeeded with 894 host tests. Real-central witnesses are local receipts, since CI carries no central artifacts. Not observed: browser click-through, and a joined sign-in-issued machine credential admitted on a central link; both are staging. <a href="../projects/2026-11-central-foundation/index.html#DEL-17">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V15">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-central-foundation/index.html#DEL-17">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_central_2d_foundation_2f_DEL_2d_07" label="DEL-07 · Central&#39;s wire types for TypeScript"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-central-foundation/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Central&#39;s engine and machine login</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Prerequisites</h4></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-path" aria-hidden="true"></i><span>Prerequisite</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row"><a href="../projects/2026-11-central-foundation/index.html#DEL-01">DEL-01 · Sign-in trust and the organization stamp</a></th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="3"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Specta export behind its own feature</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Generated file with drift test</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Three schema reshapes</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The generated types follow the Rust types</th><td>The Verifier&#39;s own runs, twice, at 58f9fa556 and then at 30488b99e after the one review&#39;s six corrections: every case of the check; the generated TypeScript reproduced byte for byte from the Rust types; a changed field, a changed optionality, a relaxed closed type, an emptied fixture and a negative that stops failing each fail a check; a renamed required test fails the CI gate; the signed-intent vector&#39;s digest matches central&#39;s and an independent hash; nothing of the export in any production build or dependency graph. The accepted commit ea77e7b9f adds, on top of 30488b99e, merges of main and the registration of the two workspace-list types (123 declarations): the Lead compared the unit before and after and it is the same 89 files plus about 90 lines for the two types; the builder&#39;s command table and totals at that head (1,155 against 1,153 on main) were not rerun by the Verifier. <a href="../projects/2026-11-central-foundation/index.html#DEL-07">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V7">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-central-foundation/index.html#DEL-07">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_central_2d_foundation_2f_DEL_2d_02" label="DEL-02 · One transaction per write and the checked alarm"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-central-foundation/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Central&#39;s engine and machine login</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Have the host lend its transaction</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Create a due-time view for each job</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Index unfinished rows with partial indexes</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Use one checked engine statement</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="2" max="2"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">The compiler and the prepared-query check</th><td>The prepared-query check exits 0; a renamed view column fails each list&#39;s own compile-time check; pointing one list&#39;s executed text at a missing table fails the build. Observed by the Verifier and the independent reviewer on the final commit. <a href="../projects/2026-11-central-foundation/index.html#DEL-02">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V1">Open verification record</a></td></tr>
+<tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Rows read by the alarm statement, measured on both hosts</th><td>On the Workers runtime the alarm statement read 318 rows with 50 unfinished among 10,000 per table (ceiling 330), 319 with a job held, 12 with everything finished, and wrote none; removing any partial index or view filter fails a permanent test. Measured by the Verifier on the final commit. <a href="../projects/2026-11-central-foundation/index.html#DEL-02">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V3">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-central-foundation/index.html#DEL-02">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_central_2d_foundation_2f_DEL_2d_18" label="DEL-18 · Central&#39;s half of the message contract"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-central-foundation/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Central&#39;s engine and machine login</span></a>
+</nav>
+<ex-badge tone="done">Done</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="4" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Wire types deliver and receipts</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Six state machine sole writer</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Time left on every offer</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Request log statements checked</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="1" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Passed</ex-badge></td><th scope="row">Generated message lifecycles against a separately written oracle</th><td>Two Verifiers&#39; own runs. At a0473442a, before main was taken in, the first observed the unit over several rounds ending holds. At 9f2522266 and 306d9f8c1 the second observed the integrated unit on Tokio and Workerd storage: the generated lifecycle against its separately written description (400 pure cases, 50 real-storage cases per host), six removals each failing exactly its named permanent test on both hosts, a store made by main upgraded and a fresh store ending with the same schema, the checked-statement metadata byte-identical, whole packages with no name filter 702 to 727 native and 354 to 368 Workerd against main, and the decoder tests for invalid stored rows restored and each failing when its rejection is removed. The accepted commit c36c774de adds only a merge of main&#39;s workspace list on top of 306d9f8c1: the Lead compared it and the mail, request-log and migration files are unchanged; the builder&#39;s whole-package totals at that head are 735 to 765 native and 357 to 371 Workerd, not independently rerun. <a href="../projects/2026-11-central-foundation/index.html#DEL-18">Read evidence</a> <a href="../projects/2026-11-central-foundation/index.html#V16">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-central-foundation/index.html#DEL-18">Open deliverable</a></footer>
+</div></ex-overview-details>
+<ex-overview-details id="delivery_central_2d_board_2f_DEL_2d_01" label="DEL-01 · All 43 workspace operations and 6 mail operations on both hosts"><div class="ex-delivery-details">
+<div class="ex-delivery-summary">
+<nav class="ex-project-links" aria-label="Owning project overview">
+<a href="../projects/2026-11-central-board/overview.html"><i class="ph ph-kanban" aria-hidden="true"></i><span>Central&#39;s board, work logs and mail</span></a>
+</nav>
+<ex-badge tone="note">In progress</ex-badge>
+
+</div>
+<p class="ex-delivery-empty">No prerequisites.</p>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Implementation tasks</h4><ex-progress compact label="Tasks completed" value="3" max="4"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-terminal" aria-hidden="true"></i><span>Task</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement all 43 WorkspaceOperation handlers in Central core</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Implement all 6 CentralMailOperation handlers in Central core</th></tr>
+<tr><td><ex-badge tone="done">Done</ex-badge></td><th scope="row">Run 508 Tokio and 505 Cloudflare tests on main</th></tr>
+<tr><td><ex-badge tone="planned">Open</ex-badge></td><th scope="row">Add workerd counterparts to the two Tokio pre-commit ceiling refusals: ThreadPost drain deadline (corruption.rs:397) and SetNoticeCadence retime (corruption.rs:479)</th></tr></tbody>
+</table></div>
+</section>
+<section class="ex-delivery-section">
+<div class="ex-delivery-section-heading"><h4>Verification checks</h4><ex-progress compact label="Checks passed" value="0" max="1"></ex-progress></div>
+<div class="ex-table-scroll ex-reader-table"><table>
+<thead><tr><th scope="col"><span class="ex-reader-column"><i class="ph ph-chart-line" aria-hidden="true"></i><span>Status</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-test-tube" aria-hidden="true"></i><span>Check</span></span></th><th scope="col"><span class="ex-reader-column"><i class="ph ph-file" aria-hidden="true"></i><span>Result and evidence</span></span></th></tr></thead>
+<tbody><tr><td><ex-badge tone="risk">Blocked</ex-badge></td><th scope="row">Tokio and Cloudflare suites prove workspace and mail operation parity</th><td>Pre-logging code, proven directly under the owner ruling of 2026-12-06 13:25 EST (no waiver). Observed: case 1, the Tokio suite at 959fac3cd, 768 of 768. Case 2&#39;s suite run: main CI run 47682116121 at product-identical 103dd250 ran the full workerd suite (714 integration plus 8 library, all passed, checked against the compiled inventory by Verifier 01a24c4b and Reviewer 01a24c73). Case 3: host-only names enumerated. Blocking for case 2 (Reviewer 01a24c73, correction 1): two R1 operations&#39; pre-commit refusals have no workerd counterpart. ThreadPost at the drain-deadline ceiling must refuse with BadValue(drain_due_at) before any write (Tokio collaboration-central-tokio/tests/integration/workspace_requests/notices/corruption.rs:397). SetNoticeCadence with no representable next mark must refuse with BadValue(mail_notification_windows.due_at), leaving everything unchanged (corruption.rs:479). See issue workerd-ceiling-refusal-counterparts. Named, not blocking: the post-commit notice-drain ceiling counterpart (corruption.rs:295), and 264 Tokio-only / 198 Cloudflare-only unexplained names. <a href="../projects/2026-11-central-board/index.html#V1">Open verification record</a></td></tr></tbody>
+</table></div>
+</section>
+<footer><a href="../projects/2026-11-central-board/index.html#DEL-01">Open deliverable</a></footer>
+</div></ex-overview-details></div>
+  </ex-document>
+</body>
+</html>

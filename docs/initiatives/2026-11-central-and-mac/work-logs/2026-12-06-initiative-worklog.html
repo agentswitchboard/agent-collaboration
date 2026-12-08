@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Work Log — Central &amp; Mac Initiative (6 December 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../decisions-2026-12-06-owner-review.html"><strong>6 Dec Decision Page (Interactive)</strong></a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html">Full Account &amp; Traces</a> &middot; <a href="2026-12-04-initiative-worklog.html">Prior View (4 Dec)</a> &middot; <a href="../index.html">Initiative Overview</a> &middot; <a href="../milestones.html">Milestones</a></p>
+
+    <h1>Work Log &mdash; Central &amp; Mac Initiative</h1>
+    <p><strong>Date:</strong> 6 December 2026 &middot; <strong>Cutoff:</strong> 05:45 EST (<code>10:45Z</code>) &middot; <strong>Sources:</strong> Initiative Lead trace and direct GitHub/staging receipts (5&ndash;6 Dec), M2 Lead <code>entries-lead.jsonl</code> (rows 31&ndash;40 of 40) + final Sol Reviewer reports, and M3/M4 overnight proposals. Central <code>Switchboard</code> (<code>01a22cbe</code>) board reads timed out at 30s and are a named coverage limit.</p>
+
+    <ex-callout title="Overnight outcome &amp; limits at cutoff (05:45 EST)" tone="note" icon="shield-check">
+      <p><strong>Merged:</strong> <code>agent-collaboration#524</code> (<code>4bada345</code>, post-merge CI green, worktree removed) and <code>switchboard</code> <code>#57</code>, <code>#58</code>, <code>#56</code> after isolated <code>a03</code> staging passed (<code>00e0dbfa</code>). <strong>Ready &amp; held:</strong> Switchboard <code>#60</code> (CI hang fix) and <code>#59</code> (Release 1 <code>/approvals</code>) are 5/5 CI green and Sol approved; M2 <code>Release 1a</code> (<code>5d96891f9</code>) and <code>DEL-15</code> (<code>1d0363ced</code>) are Sol verified and approved locally; M3/M4 second-draft proposals are live on <code>8782</code>. <strong>Limits:</strong> prod Web UI, prod Central, prod Router, and Homebrew <code>v0.1.182</code> remain untouched; M2 branches have not run hosted CI yet; Central <code>01a22cbe</code> board reads timed out at 30s.</p>
+    </ex-callout>
+
+    <ex-flow id="overnight-topology" cols="3" data-width="canvas">
+      <ex-card id="node-merged" title="Merged &amp; Verified" tone="done" icon="git-branch">
+        <p><code>agent-collaboration#524</code> (<code>4bada345</code>, main CI green) and <code>switchboard</code> <code>#57</code>, <code>#58</code>, <code>#56</code> (staged on isolated <code>a03</code> <code>00e0dbfa</code>).</p>
+      </ex-card>
+      <ex-card id="node-held-code" title="Approved &amp; Held for Owner Go" tone="question" icon="shield-check">
+        <p>Switchboard <code>#60 &rarr; #59</code> (5/5 CI green, Sol approved) and M2 unpushed branches <code>Release 1a</code> (<code>5d96891f9</code>) + <code>DEL-15</code> (<code>1d0363ced</code>).</p>
+      </ex-card>
+      <ex-card id="node-decisions" title="Open Design &amp; Ops Decisions" tone="planned" icon="user">
+        <p><code>D118</code> MVP2 Decision 1, M2 HTML sets (<code>D44</code>, <code>T2-1..T2-5</code>, <code>D8..D10</code>), M3/M4 proposals, and Ruleset <code>22754804</code> (<code>CI Gate</code>). Prod untouched.</p>
+      </ex-card>
+      <ex-arrow from="node-merged" to="node-held-code" label="ready to land next"></ex-arrow>
+      <ex-arrow from="node-held-code" to="node-decisions" label="waits on Owner go"></ex-arrow>
+    </ex-flow>
+
+    <ex-section id="decide" title="For you to decide" tone="question" icon="user"></ex-section>
+    <ex-section id="done-next" title="What's done / what's next" tone="note"></ex-section>
+    <ex-section id="changed-why" title="What changed and why" tone="decision"></ex-section>
+    <ex-section id="verified-missed" title="What was verified, and what was missed" tone="note" icon="test-tube"></ex-section>
+
+    <!-- ==================== 1. FOR YOU TO DECIDE ==================== -->
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-06-owner-review.html#dec-d118-mvp2">D118 MVP2 Decision 1: Which Central storage and lifecycle family owns interactive join approvals?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks D118 MVP2 &amp; RouterOperator retirement</ex-badge>
+      </div>
+      <p>Direct chats currently admit via <code>SessionCreator::RouterOperator {}</code> (<code>#523</code>, <code>v0.1.181</code>) without Owner browser approval. The Initiative Lead recommends a dedicated Central <code>session_join_approvals</code> family (Option A) so join requests survive Router restarts instead of coupling to <code>approval_router_runs</code>; Decisions 2 and 3 queue behind this pick.</p>
+      <p><a href="../decisions-2026-12-06-owner-review.html#dec-d118-mvp2"><strong>Decide on 6 Dec Decision Page</strong></a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-il-d118">Full account: IL-01</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-06-owner-review.html#dec-switchboard-merge">Authorize squash-merging Switchboard PR #60 and PR #59 into <code>main</code>?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks green main CI &amp; Release 1 browser /approvals</ex-badge>
+      </div>
+      <p>Both <code>PR #60</code> (<code>94928ef0</code>, test-support CI hang fix) and <code>PR #59</code> (<code>e425fe28</code>, Release 1 live <code>/approvals</code>, <code>a03</code> staging-verified) are 5/5 CI green, Sol approved, and <code>CLEAN</code>. The Initiative Lead recommends merging <code>#60 &rarr; #59</code> while keeping production <code>auth.getagentswitchboard.com</code> untouched until you separately authorize a prod deploy.</p>
+      <p><a href="../decisions-2026-12-06-owner-review.html#dec-switchboard-merge"><strong>Decide on 6 Dec Decision Page</strong></a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-il-sb-59-60">Full account: IL-02</a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#trace-switchboard-a03-pr60">Switchboard Trace</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-06-owner-review.html#dec-m2-push-prs">Authorize pushing, rebasing onto <code>#524</code>, and opening PRs for M2 <code>Release 1a</code> and <code>approvals/DEL-15</code>?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks M2 code reaching main, hosted CI &amp; v0.1.182</ex-badge>
+      </div>
+      <p>Both <code>feat/m2-r1a-approvals</code> (<code>5d96891f9</code>, <code>v0.1.181</code>) and <code>feat/m2-del15-parent-approvals</code> (<code>1d0363ced</code>, <code>v0.1.182</code>) passed Sol Verifier and fresh Sol Reviewer locally with zero open findings. Both remain clean, unpushed, and un-rebased over <code>293bba907</code> so exact-HEAD Sol receipts stay intact until you authorize pushing and hosted CI.</p>
+      <p><a href="../decisions-2026-12-06-owner-review.html#dec-m2-push-prs"><strong>Decide on 6 Dec Decision Page</strong></a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-m2-40">Full account: M2-40</a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-ver-m2">Verification receipt</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../projects/2026-11-approvals/decision-what-approvers-see.html">Review and settle M2&apos;s three owner-held design sets (<code>D44</code>, Track 2 <code>T2-1..T2-5</code>, and <code>D8..D10</code>)?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="note">Other work proceeds meanwhile</ex-badge>
+      </div>
+      <p>M2 Lead left three Sol-reviewed HTML decision sets ready on <code>8782</code> covering what approvers see (<code>D44</code>, blocking Release 1a Case 8), Track 2 timed leases (<code>T2-1..T2-5</code>), and org/workspace data &amp; access (<code>D8..D10</code>).</p>
+      <p><a href="../projects/2026-11-approvals/decision-what-approvers-see.html">Approvals D44</a> &middot; <a href="../projects/2026-11-approvals/track-2-overview.html">Track 2 Leases Overview</a> &middot; <a href="../projects/2026-11-workspace-collaboration/data-and-access-overview.html">Data &amp; Access D8&ndash;D10</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../projects/2026-11-daemon-gateway-tui/gateway-design-proposal.html">Review M3/M4 second-draft proposals and pick the daemon sending path (quiche vs. quinn)?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks integrating M3/M4 into initiative.ts &amp; typed records</ex-badge>
+      </div>
+      <p>M3/M4 Design Lead rebuilt its Gateway, Session, and Milestone proposals after xhigh Sol partner attack. Typed design records and <code>initiative.ts</code> stay untouched until you review the pages and choose sending path (a)&ndash;(d).</p>
+      <p><a href="../projects/2026-11-daemon-gateway-tui/gateway-design-proposal.html">Gateway proposal</a> &middot; <a href="../projects/2026-11-session-stream/session-design-proposal.html">Session proposal</a> &middot; <a href="../projects/2026-11-session-stream/milestone-design-proposal.html">Milestones proposal</a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-il-m3-m4-proposals">Full account: IL-04</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-06-owner-review.html#dec-ruleset-22754804">Add <code>CI Gate</code> as a required check on <code>agent-collaboration</code> Ruleset <code>22754804</code>?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="note">Other work proceeds meanwhile</ex-badge>
+      </div>
+      <p><code>PR #524</code> landed the unified <code>CI Gate</code> job on <code>main</code>, and Ruleset <code>22754804</code> (<code>default</code>) was left untouched per your boundary. Authorize updating it if you want GitHub to enforce <code>CI Gate</code> on future PRs.</p>
+      <p><a href="../decisions-2026-12-06-owner-review.html#dec-ruleset-22754804"><strong>Decide on 6 Dec Decision Page</strong></a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-il-pr524-ruleset">Full account: IL-03</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 2. WHAT'S DONE / WHAT'S NEXT ==================== -->
+
+    <ex-section-item section="done-next">
+      <h4><code>agentswitchboard/agent-collaboration#524</code> (Cargo-graph CI planner &amp; 6-runner wave cap)</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">Merged &amp; cleaned</ex-badge>
+      </div>
+      <p>Squash-merged <code>7cc1f2a13</code> to <code>main</code> (<code>4bada3459b077b68c10293d8d25376ac6322a198</code>), verified post-merge <code>main</code> CI <code>#47582228233</code> green, closed Claude worker <code>aca3acfa</code>, archived <code>tmp/</code> evidence, and removed the <code>codex-router.ci-wave-graph-skip</code> worktree. Next: optional Ruleset <code>22754804</code> <code>CI Gate</code> rule.</p>
+      <p><a href="2026-12-06-initiative-worklog-full-account.html#trace-pr524">PR #524 Trace</a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-il-pr524-merged">Full account: IL-05</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next">
+      <h4>Switchboard <code>#57</code>, <code>#58</code>, <code>#56</code> staged on <code>a03</code> and merged; <code>#60</code> &amp; <code>#59</code> held ready</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">a03 staged &amp; #56&ndash;#58 merged</ex-badge>
+        <ex-badge tone="question">#60 &amp; #59 held for Owner</ex-badge>
+      </div>
+      <p>Isolated <code>a03</code> <code>staging-auth</code> (<code>00e0dbfa</code>) verified combined <code>#56&ndash;#59</code>, and Web UI Lead merged <code>#57</code>, <code>#58</code>, and <code>#56</code>. After post-<code>#56</code> <code>main</code> hit a 900s Chromium hang, <code>#60</code> fixed the mock-upstream race and passed 5/5 CI alongside <code>#59</code>.</p>
+      <ex-flow id="flow-switchboard-next" cols="3" data-width="canvas">
+        <ex-card id="sb-a03" title="a03 staging + #57/#58/#56" tone="done" icon="rocket">
+          <p>Done: verified live (<code>00e0dbfa</code>) and merged to <code>main</code>.</p>
+        </ex-card>
+        <ex-card id="sb-pr60" title="PR #60 (CI hang fix)" tone="question" icon="bug">
+          <p>Held: 5/5 CI green, Sol approved; restores green <code>main</code> CI.</p>
+        </ex-card>
+        <ex-card id="sb-pr59" title="PR #59 (R1 /approvals)" tone="question" icon="shield-check">
+          <p>Held: 5/5 CI green, Sol approved, <code>a03</code> verified; prod untouched.</p>
+        </ex-card>
+        <ex-arrow from="sb-a03" to="sb-pr60" label="fix main flake"></ex-arrow>
+        <ex-arrow from="sb-pr60" to="sb-pr59" label="merge order on go"></ex-arrow>
+      </ex-flow>
+      <p><a href="2026-12-06-initiative-worklog-full-account.html#trace-switchboard-a03-pr60">Switchboard Trace</a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-il-sb-merged">Full account: IL-06</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next">
+      <h4>M2 Milestone tracks (<code>Release 1a</code> &amp; <code>approvals/DEL-15</code>) ready for push &amp; hosted CI</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">Sol verified &amp; approved locally</ex-badge>
+        <ex-badge tone="question">Unpushed · held for Owner</ex-badge>
+      </div>
+      <p>Both branches finished all local dual-host and review loops with zero open findings, and temporary worktree <code>cr-d15</code> was removed (<code>110Gi</code> free disk). Next: push/rebase onto <code>#524</code> (<code>4bada345</code>), run hosted CI, and decide <code>D44</code> / <code>T2-1..T2-5</code> / <code>D8..D10</code>.</p>
+      <ex-flow id="flow-m2-next" cols="2" data-width="canvas">
+        <ex-card id="m2-local-approved" title="Release 1a (5d96891f9) + DEL-15 (1d0363ced)" tone="done" icon="shield-check">
+          <p>Done locally: Sol Verifier (R6 / R9) &amp; fresh Sol Reviewer (R4 / R5) approved; clean &amp; unpushed.</p>
+        </ex-card>
+        <ex-card id="m2-pr-ci" title="Push, rebase onto #524 &amp; hosted CI" tone="planned" icon="git-branch">
+          <p>Waits on Owner go; followed by staging/release <code>v0.1.182</code> when authorized.</p>
+        </ex-card>
+        <ex-arrow from="m2-local-approved" to="m2-pr-ci" label="Owner PR authorization"></ex-arrow>
+      </ex-flow>
+      <p><a href="2026-12-06-initiative-worklog-full-account.html#trace-m2-r1a-del15">M2 Trace</a> &middot; <a href="2026-12-06-initiative-worklog-full-account.html#entry-m2-40">Full account: M2-40</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 3. WHAT CHANGED AND WHY ==================== -->
+
+    <ex-section-item section="changed-why">
+      <h4><code>PR #524</code>: CI guard closure &amp; lossless <code>smol-toml</code> version comparison</h4>
+      <ex-flow id="chg-pr524" cols="2" data-width="canvas">
+        <ex-card id="chg-pr524-before" title="Before (pre-7cc1f2a13)" tone="note" icon="code">
+          <p>Previous state: Worker guard routing dropped imported marker modules, <code>{}</code> cloning dropped <code>__proto__</code>, and default TOML parsing collapsed ints/floats and matched <code>NaN</code>.</p>
+        </ex-card>
+        <ex-card id="chg-pr524-after" title="After (merged 4bada345)" tone="done" icon="code">
+          <p>Completed: <code>collectCiGuardRoots</code> tracks <code>wasm-builder</code>/<code>worker-shards</code> imports; comparator uses <code>Object.create(null)</code>, temporal precision guards, <code>integersAsBigInt: true</code>, and strict <code>NaN</code> inequality.</p>
+        </ex-card>
+        <ex-arrow from="chg-pr524-before" to="chg-pr524-after" label="Repair"></ex-arrow>
+      </ex-flow>
+      <p>Made by Initiative Lead &amp; Opus Implementer during Sol Verifier/Reviewer closure under Owner&apos;s merge authorization (<code>01a24839</code>). Cost: small extra planner/comparator code and unit tests; prevents silent CI skips and TOML false matches.</p>
+      <p><a href="2026-12-06-initiative-worklog-full-account.html#entry-il-pr524-changes">Full account: IL-08</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why">
+      <h4>Switchboard <code>PR #60</code>: Unconditional socket-close settlement &amp; <code>AbortSignal</code> on gated mock upstream</h4>
+      <ex-flow id="chg-pr60" cols="2" data-width="canvas">
+        <ex-card id="chg-pr60-before" title="Before (main 3600024a)" tone="note" icon="bug">
+          <p>Previous state: After <code>#56</code> propagated disconnects, TCP reset after <code>res.end()</code> skipped settling <code>close</code> and hung <code>waitForGatedCloseSettlement()</code> for 900s + 300s hook timeout.</p>
+        </ex-card>
+        <ex-card id="chg-pr60-after" title="Planned (PR #60 @ 94928ef0)" tone="planned" icon="bug">
+          <p>Planned (unmerged): Per-response <code>bindGatedCloseSettlement</code> settles unconditionally on <code>close</code>/<code>error</code>/shutdown and honors <code>AbortSignal</code>.</p>
+        </ex-card>
+        <ex-arrow from="chg-pr60-before" to="chg-pr60-after" label="Proposed fix"></ex-arrow>
+      </ex-flow>
+      <p>Made by Web UI Lead (<code>f680c58d</code>) after Initiative Lead flagged the 3rd timeout on <code>main</code> (<code>#47581277432</code>). Scoped strictly to <code>packages/sign-in-test-support/**</code>; held OPEN awaiting Owner merge authority.</p>
+      <p><a href="2026-12-06-initiative-worklog-full-account.html#entry-il-pr60-change">Full account: IL-09</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why">
+      <h4>M2 <code>DEL-15</code>: Physical-intake close, typed <code>BusyRace</code>, and <code>setting_in_progress</code> wake publication</h4>
+      <ex-flow id="chg-del15" cols="2" data-width="canvas">
+        <ex-card id="chg-del15-before" title="Before (Slice 10 c3a681551)" tone="note" icon="cpu">
+          <p>Previous state: Un-popped intake calls lacked explicit pre-flush close, owner-busy refusals could misclassify, and <code>SessionSnapshot</code> omitted <code>self.setting.is_some()</code> during <code>SettingWait::Store</code>.</p>
+        </ex-card>
+        <ex-card id="chg-del15-after" title="Planned (Slice 13 1d0363ced)" tone="planned" icon="cpu">
+          <p>Planned (unpushed): <code>close_mac_call_intake()</code> runs before flush, <code>ObservedRunSubmissionError</code> preserves <code>OwnerBusy</code>, and <code>SessionSnapshot::setting_in_progress</code> wakes the notice watcher when a setting write finishes.</p>
+        </ex-card>
+        <ex-arrow from="chg-del15-before" to="chg-del15-after" label="Reviewer fixes"></ex-arrow>
+      </ex-flow>
+      <p>Made by M2 Lead (<code>b3e98084</code>) across Slices 11&ndash;13 from fresh Sol Reviewer findings. M2 Lead also ruled <code>DrainSettlement::Uncertain</code> stays verified at classifier-unit + 400-history Hegel reducer level rather than adding a production fault hook in live stdio ACP (recorded assumption/boundary in Dossier v5).</p>
+      <p><a href="2026-12-06-initiative-worklog-full-account.html#entry-m2-del15-changes">Full account: M2-31..39</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why">
+      <h4>Operational fallback: local trace, peer DMs, and renewed 25-minute Antigravity keep-warm cron</h4>
+      <p>Because Central <code>Switchboard</code> (<code>01a22cbe</code>) <code>thread</code>/<code>project</code>/<code>work-trail</code> reads timed out after 30s (<code>unavailable</code>) for both Initiative Lead and Web UI Lead, Initiative Lead kept its trace in <code>tmp/initiative-lead-trace.md</code> and routed cross-lead sync via Router DMs (<code>message send</code>), following <code>no-board-trace.md</code> (two-way operational call by Initiative Lead). Central <code>keep-warm</code> only supports <code>claude|codex|cursor</code>, so after <code>task-10363</code> reached its 16-iteration limit at <code>01:07Z</code>, Initiative Lead renewed Antigravity&apos;s local 25-minute daemon cron as <code>task-12042</code> per Owner&apos;s explicit keep-warm direction. Cost: Switchboard board threads do not hold 5&ndash;6 Dec posts yet and need reconciliation once Central board reads recover.</p>
+      <p><a href="2026-12-06-initiative-worklog-full-account.html#entry-il-central-gap">Full account: IL-07</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 4. WHAT WAS VERIFIED, AND WHAT WAS MISSED ==================== -->
+
+    <ex-section-item section="verified-missed">
+      <h4>Verification and gap inventory (cutoff 05:45 EST, 6 Dec 2026)</h4>
+      <div class="ex-table-scroll" data-width="canvas" data-layout="verification">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Status</th>
+              <th scope="col">Claim</th>
+              <th scope="col">Result and limit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr id="ver-row-pr524">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row"><code>agent-collaboration#524</code> (CI planner, wave cap, and Release dry run)</th>
+              <td>
+                <p><strong>Target:</strong> <code>7cc1f2a13</code> &rarr; squash-merged <code>main</code> <code>4bada3459b077b68c10293d8d25376ac6322a198</code>.</p>
+                <p><strong>Result:</strong> Lead local suite 1,548/1,548 + tooling 599/599 + probes 32/32 + <code>review/</code> 86/86 + Rust arch 131/1; Sol Verifier (<code>01a24849</code>) PASS; Sol Reviewer (<code>01a247f9</code>) Round 4 APPROVED (0 blockers); hosted <code>Validate #47579702885</code> 10/10 active jobs incl. <code>CI Gate</code> SUCCESS; <code>Release</code> dry run <code>#47576219939</code> SUCCESS; post-merge <code>main</code> <code>#47582228233</code> SUCCESS.</p>
+                <p><strong>Limit:</strong> Ruleset <code>22754804</code> does not enforce <code>CI Gate</code> yet; release run was <code>dry_run=true</code> (no tag or Homebrew tap publish). <a href="2026-12-06-initiative-worklog-full-account.html#entry-ver-pr524">VER-01</a></p>
+              </td>
+            </tr>
+            <tr id="ver-row-sb-staging">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">Switchboard <code>a03</code> isolated staging &amp; <code>#57</code>, <code>#58</code>, <code>#56</code> merges</th>
+              <td>
+                <p><strong>Target:</strong> Combined <code>#56+#57+#58+#59</code> deployed to isolated <code>a03</code> <code>staging-auth</code> (<code>00e0dbfa-3b08-43b5-9dd3-07b0e4004c38</code>); merged <code>#57</code> (<code>0a27892e</code>), <code>#58</code> (<code>86e3af23</code>), <code>#56</code> (<code>3600024a</code>).</p>
+                <p><strong>Result:</strong> <code>islandShaMatch: true</code>, <code>GET /sign-in 200</code> (no Turnstile CSP), <code>GET /api/auth/jwks 200</code> (1 key), <code>GET /.well-known/fleet-login 200</code>, <code>POST /api/ui/compose 401</code>, <code>GET /approvals 303 &rarr; /sign-in</code>; all three PRs passed 5/5 CI and exact-HEAD Sol approval before merge.</p>
+                <p><strong>Limit:</strong> Live checks covered unauthenticated/TLS endpoints only (no authenticated live click-through against prod Central); prod <code>auth.getagentswitchboard.com</code> untouched. <a href="2026-12-06-initiative-worklog-full-account.html#entry-ver-sb">VER-02</a></p>
+              </td>
+            </tr>
+            <tr id="ver-row-sb-main-fail">
+              <td><ex-badge tone="risk">Failed</ex-badge></td>
+              <th scope="row">Switchboard post-<code>#56</code> <code>main</code> CI run <code>#47581277432</code></th>
+              <td>
+                <p><strong>Target:</strong> <code>agentswitchboard/switchboard</code> <code>main</code> at <code>3600024a0203bfa7c4e036d1ae22346961a83616</code>.</p>
+                <p><strong>Result:</strong> <code>Validation</code>, <code>E2E 1/3</code>, and <code>E2E 3/3</code> passed, but <code>E2E (host 2/3)</code> failed at <code>23:40:55Z</code> with a <code>900000ms</code> timeout in <code>request-bar.host.e2e.test.ts</code> and <code>300000ms</code> hook timeout at <code>playwright-browser.ts:46</code> (3rd hit across <code>#56</code>, <code>#59</code>, and <code>main</code>).</p>
+                <p><strong>Limit:</strong> Root-caused and fixed in <code>PR #60</code> (<code>94928ef0</code>), which remains unmerged so <code>main</code> tip itself stays red until <code>#60</code> merges. <a href="2026-12-06-initiative-worklog-full-account.html#trace-switchboard-a03-pr60">Switchboard Trace</a></p>
+              </td>
+            </tr>
+            <tr id="ver-row-sb-59-60">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">Switchboard <code>PR #60</code> (CI fix) &amp; <code>PR #59</code> (Release 1 <code>/approvals</code>)</th>
+              <td>
+                <p><strong>Target:</strong> <code>PR #60</code> (<code>94928ef0</code>) and <code>PR #59</code> (<code>e425fe28</code>, rebased onto <code>main</code>).</p>
+                <p><strong>Result:</strong> <code>PR #60</code> passed CI <code>#47586451080</code> 5/5 green, Sol Reviewer <code>01a248ac</code> Round 2 APPROVED (0/0/0), and Initiative Lead 3-file diff audit; <code>PR #59</code> passed CI <code>#47581354338</code> 5/5 green (after E2E 3/3 rerun), Sol Round 4 APPROVED at <code>cb8cb66b</code>, and <code>a03</code> staging check.</p>
+                <p><strong>Limit:</strong> Both PRs are held OPEN awaiting Owner merge sign-off; <code>PR #59</code>&apos;s Sol approval was stamped at <code>cb8cb66b</code> (diff to <code>e425fe28</code> contains only <code>#56&ndash;#58</code> <code>main</code> changes). <a href="2026-12-06-initiative-worklog-full-account.html#entry-ver-sb">VER-02</a></p>
+              </td>
+            </tr>
+            <tr id="ver-row-m2-r1a">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">M2 <code>Release 1a</code> bounded local V3/V12 proof closure</th>
+              <td>
+                <p><strong>Target:</strong> Unpushed branch <code>feat/m2-r1a-approvals</code> at <code>5d96891f93fd9d0cc53a11fa8e97196841e3f8b5</code> (13 commits over <code>293bba907</code>).</p>
+                <p><strong>Result:</strong> Sol Verifier Round 6 <code>VERIFIED</code> (591/591 tooling, live G05 &amp; G83, 12/12 Workerd guard receipt, 476/476 &amp; 4/4 deep-87B TMPDIR Tokio, 336/336 <code>fleet-approvals</code>, 27/27 Workerd Node, 3/3 Workerd V12 SIGKILL, B2 scans, 1/1 ratchet) and fresh Sol Reviewer (<code>01a248f9</code>) Round 4 <code>APPROVED</code> (0 open findings).</p>
+                <p><strong>Limit:</strong> Archived <code>G43</code> excerpts are truncated in receipt output; unpushed (no hosted CI, release build, <code>Case 8 / D44</code>, or staging <code>Case 9</code> run). <a href="2026-12-06-initiative-worklog-full-account.html#entry-ver-m2">VER-03</a></p>
+              </td>
+            </tr>
+            <tr id="ver-row-m2-del15">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">M2 <code>approvals/DEL-15</code> parent approvals</th>
+              <td>
+                <p><strong>Target:</strong> Unpushed branch <code>feat/m2-del15-parent-approvals</code> at <code>1d0363ced91d98207a4eee4b34e7f77db729831b</code> (<code>v0.1.182</code>, 13 commits over <code>293bba907</code>).</p>
+                <p><strong>Result:</strong> Sol Verifier Round 9 <code>VERIFIED</code> (145/145 <code>provider-session-machines</code>, 61/61 x2 Host joined incl. 64-ID BusyRace + Definite + held-SaveMode wake, 372/372 component + 5/5 Hegel, 13/13 telemetry, 17/17 client/CLI/MCP, 1/1 signed CLI, workspace Clippy, 129/129 arch, 1/1 fresh ratchet, 112/112 Rust files &le; 592L) and fresh Sol Reviewer (<code>01a2497e</code>) Round 5 <code>APPROVED</code> (0 open findings).</p>
+                <p><strong>Limit:</strong> Retains <code>Uncertain</code> classifier/reducer boundary, shared-intake S2 fixture boundary, pending pre-merge <code>review/</code> run, and unpushed/no hosted CI or Homebrew <code>v0.1.182</code> release. <a href="2026-12-06-initiative-worklog-full-account.html#entry-ver-m2">VER-03</a></p>
+              </td>
+            </tr>
+            <tr id="ver-row-central-board">
+              <td><ex-badge>Observed</ex-badge></td>
+              <th scope="row">Central Switchboard (<code>01a22cbe</code>) board read timeouts</th>
+              <td>
+                <p><strong>Target:</strong> Live production Central Switchboard workspace <code>01a22cbe-5137-73dd-920f-768512de55a1</code> via <code>agent-collaboration</code> CLI <code>0.1.181</code>.</p>
+                <p><strong>Result:</strong> <code>whoami</code>, <code>workspace list</code>, <code>area list</code>, <code>inbox fetch</code>, peer DMs, and <code>Sunstack Workflows</code> (<code>01a22e91</code>) succeeded; <code>thread list</code>, <code>thread show</code>, <code>project show</code>, and <code>work-trail show</code> on <code>01a22cbe</code> timed out at 30s (<code>unavailable</code>) for both Initiative Lead and Web UI Lead.</p>
+                <p><strong>Limit:</strong> Root cause on Central DO/D1 was not diagnosed or repaired; Central work-trail history for 5&ndash;6 Dec remains unread. <a href="2026-12-06-initiative-worklog-full-account.html#entry-il-central-gap">IL-07</a></p>
+              </td>
+            </tr>
+            <tr id="ver-row-prod-not-run">
+              <td><ex-badge>Not run</ex-badge></td>
+              <th scope="row">Production deploys, Homebrew <code>v0.1.182</code> release, and M2 hosted CI</th>
+              <td>
+                <p><strong>Target:</strong> Prod <code>auth.getagentswitchboard.com</code>, prod Central, prod Mac Router, Homebrew <code>v0.1.182</code>, and hosted GitHub CI for <code>Release 1a</code> and <code>DEL-15</code>.</p>
+                <p><strong>Result:</strong> Not run — held strictly per Owner authority boundaries while you were away.</p>
+                <p><strong>Limit:</strong> Production systems remain on their prior deployed versions until you authorize rollout. <a href="2026-12-06-initiative-worklog-full-account.html#entry-m2-40">M2-40</a></p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p><a href="2026-12-06-initiative-worklog-full-account.html#group-verified-missed">Full verification &amp; proof records in the companion account</a></p>
+    </ex-section-item>
+
+    <ex-map for="content">
+      <ex-tree><script type="text/markdown">
+- [For you to decide](#decide)
+- [What's done / what's next](#done-next)
+- [What changed and why](#changed-why)
+- [What was verified, and what was missed](#verified-missed)
+      </script></ex-tree>
+    </ex-map>
+  </ex-document>
+</body>
+</html>

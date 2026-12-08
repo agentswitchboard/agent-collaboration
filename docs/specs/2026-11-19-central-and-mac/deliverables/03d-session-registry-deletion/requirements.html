@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>3d · Session registry deletion: requirements</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>3d · Session registry deletion: requirements</h1>
+    <p>Why this deliverable exists, who it's for, and where it stops. What must be observably true is on the <a href="specification.html">specification</a> page. Written by the Mac Lead on 20 November 2026. It revises the requirements you decided on 15 November; the changes and their authority are in <a href="#changed">What changed since 15 November</a>.</p>
+
+    <ex-callout title="In one paragraph" tone="tldr">
+      <p>The Router keeps a database file, <code>session-registry.sqlite</code>, that holds two months of history about Codex threads. Nothing the Router does depends on that history any more. This deliverable removes the file's use, the three tools that read it, the code that writes it, and the background watcher that exists only to fill it. Everything people and agents actually use to see and reach Codex sessions keeps working exactly as it does today. Old files already on disk are left alone.</p>
+    </ex-callout>
+
+    <h2 id="words">Words used here</h2>
+    <ul>
+      <li><strong>Session registry, or journal:</strong> the file <code>session-registry.sqlite</code> in the Router's <code>agent-communication</code> folder, with the two side files SQLite keeps next to it. It records Codex thread events (discovered, status changed, turn ended) and an address book built from them.</li>
+      <li><strong>Journal tools:</strong> <code>journal_status</code>, <code>journal_read</code> and <code>addresses_list</code> as MCP tools, and <code>journal status</code>, <code>journal read</code> and <code>addresses list</code> as CLI commands. They only read the journal.</li>
+      <li><strong>Codex watcher:</strong> a background connection from the Router to Codex that listens for thread events and writes each one into the journal.</li>
+      <li><strong>Stored-list write-through:</strong> when someone lists stored Codex sessions, the Router also copies what it found into the journal.</li>
+      <li><strong>Host:</strong> the long-running Router process on a Mac.</li>
+    </ul>
+
+    <h2 id="why">Why, and for whom</h2>
+    <ex-mermaid id="req-today" label="Today: who writes the journal and who reads it" data-width="canvas"><script type="text/plain">
+flowchart LR
+  W["Codex watcher"] -->|"writes"| J[("session-registry.sqlite")]
+  S["Stored-list write-through"] -->|"writes"| J
+  J -->|"read by"| T["Journal tools<br/>(3 MCP, 3 CLI)"]
+  J -->|"read by"| V["One debug proof,<br/>one test reader"]
+  P["People and agents:<br/>list, pick, inspect, send,<br/>observe Codex sessions"] -->|"read Codex directly"| C["Codex"]
+  class J slot4
+  class W,S,T,V slot2
+  class P slot1
+</script></ex-mermaid>
+    <p>The picture is from an inventory of every reader and writer at main <code>d9440d91f</code> (20 November, after pull requests 314 to 317). The inventory is <code>tmp/2026-11-20-3d-design/reader-inventory-d9440d91f.md</code> in the Mac Lead's worktree; I read its deciding sections and searched every import of the journal's crate myself.</p>
+    <ul>
+      <li><strong>You,</strong> who asked on 15 November why the Router keeps two session databases and decided this one goes.</li>
+      <li><strong>Agents and people who use Codex sessions through the Router.</strong> Listing, picking, inspecting, sending to and observing a Codex session must not change.</li>
+      <li><strong>Anyone who called a journal tool.</strong> Those tools go away, and the answer they get must be the ordinary one for a tool or command that isn't there.</li>
+      <li><strong>The next builders on the Mac.</strong> Host start-up, shutdown and the Codex inventory code lose a store, a retention worker and a background connection they'd otherwise have to keep working.</li>
+    </ul>
+
+    <h2 id="needs">Needs</h2>
+
+    <h3 id="U1">U1 · The registry is retired</h3>
+    <p>The Router no longer uses <code>session-registry.sqlite</code>. The provider database, <code>provider-operations.sqlite</code>, keeps its own job unchanged.</p>
+    <aside class="design-item" id="D1" data-design-item="decision" data-authority="owner-words" data-source="Owner, 2026-11-15, recorded in owner-designs-2026-11-17/2026-11-15-session-registry-retirement/requirements.md">
+      <blockquote>ok only keep provider-operations and then the second one only keep usefusl stuff an dmvoe it</blockquote>
+    </aside>
+
+    <h3 id="U2">U2 · Only useful state is kept</h3>
+    <p>Nothing from the journal moves anywhere. No table or column is added to the provider database for it, and the Router keeps no copy of Codex's own catalogue or history.</p>
+    <aside class="design-item" id="D2" data-design-item="decision" data-authority="owner-words" data-source="Owner, 2026-11-15, same record as D1 (the continuation of that sentence)">
+      <blockquote>dont make it a chigan cache of stuff. we have ui tabases for that</blockquote>
+    </aside>
+    <aside class="design-item" id="A1" data-design-item="assumption" data-authority="author" data-reads="D1 D2">
+      <p>I read "only keep useful stuff and move it" as: move a journal fact only if something the Router does today reads it. The inventory found no such fact, so nothing moves. If a later deliverable needs one of these facts, it stores it for its own reader.</p>
+    </aside>
+
+    <h3 id="U3">U3 · Nothing that stays changes</h3>
+    <p>Everything that reads Codex directly keeps its behaviour: listing sessions (stored, loaded and active), the session picker, inspecting a session, sending a message to a Codex session, and observing a session's events. Host start-up still announces the Codex backend as ready.</p>
+    <aside class="design-item" id="D3" data-design-item="decision" data-authority="contract" data-source="owner-designs-2026-11-17/2026-11-15-session-registry-retirement/requirements.md, need U3 ('No behavior change for readers'), as narrowed in 'What changed since 15 November' below">
+      <p>The 15 November need was "no behaviour change for readers". Its two named readers (held mail and the scheduler) no longer exist. The need stands for every reader that does.</p>
+    </aside>
+
+    <h3 id="U4">U4 · The journal tools are retired</h3>
+    <p>The three MCP tools and the three CLI commands that only read the journal are removed, with the client methods and message types that exist only for them.</p>
+    <aside class="design-item" id="D4" data-design-item="decision" data-authority="contract" data-source="owner-designs-2026-11-17/2026-11-15-session-registry-retirement/requirements.md, need U4 ('Retire the history inspection surface'), owner-decided 2026-11-15">
+      <p>Carried unchanged from the 15 November requirements.</p>
+    </aside>
+
+    <h3 id="U5">U5 · Old files on disk are left alone</h3>
+    <p>A Mac that has an old <code>session-registry.sqlite</code> keeps it untouched. The Router doesn't open it, change it, migrate it or remove it. Moving old files to a backup folder happens once, at the switch to central, and isn't part of this deliverable.</p>
+    <aside class="design-item" id="D5" data-design-item="decision" data-authority="owner-words" data-source="Owner review comment on data.html, 2026-11-20, in the Mac Lead's session 2352c15e">
+      <blockquote>we gonna mvoe them into backfodler we dont need to migrate them to be clear</blockquote>
+    </aside>
+    <aside class="design-item" id="A2" data-design-item="assumption" data-authority="author" data-reads="D5">
+      <p>I read this as covering the registry file too, and as meaning the Router itself never removes it: the move is a step at the switch. The 15 November design removed the file at start-up; that's dropped.</p>
+    </aside>
+
+    <h3 id="U6">U6 · The Codex watcher is deleted with the journal</h3>
+    <p>The background connection that follows Codex thread events is removed in this deliverable. There is no standing Codex status feed on the Mac afterwards.</p>
+    <aside class="design-item" id="D6" data-design-item="decision" data-authority="owner-words" data-source="Owner, 2026-11-20 about 17:35 EST, Mac Lead session 2352c15e, answering the work log's question 'Does deleting the session registry also delete the Codex watcher?'">
+      <blockquote>yes delete 3d</blockquote>
+    </aside>
+    <aside class="design-item" id="A3" data-design-item="assumption" data-authority="author" data-reads="D6">
+      <p>Four words answering a specific question with a recommendation attached. I read them as accepting that recommendation whole: the watcher, its reconnect and back-off, and its retry loop all go. Recorded on <a href="decisions.html#watcher">Decisions</a>.</p>
+    </aside>
+
+    <h2 id="changed">What changed since 15 November</h2>
+    <ex-markdown id="req-changed" label="15 November needs, and what each is now"><script type="text/markdown">
+| 15 November | Now | Authority for the change |
+| --- | --- | --- |
+| U1 Retire the registry | U1, unchanged | None needed |
+| U2 Keep only useful state | U2, unchanged | None needed |
+| U3 No behaviour change for held mail and the scheduler; observation retries keep their back-off | U3: no behaviour change for every reader that still exists. The back-off clause goes with the watcher (U6) | Held mail and the scheduler were deleted by pull requests 312 and 314, on your central switch-over decisions. The watcher: your words of 20 November (D6) |
+| U4 Retire the history inspection surface | U4, unchanged | None needed |
+| (the design removed the file at start-up) | U5: old files are never touched | Your words of 20 November (D5) |
+| (the design kept the watcher) | U6: the watcher is deleted | Your words of 20 November (D6) |
+</script></ex-markdown>
+
+    <h2 id="boundary">Boundary</h2>
+    <ex-mermaid id="req-boundary" label="What this deliverable removes, keeps, and leaves to others" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph R["Removed by 3d"]
+    r1["Use of session-registry.sqlite"]
+    r2["Journal tools: 3 MCP, 3 CLI"]
+    r3["Stored-list write-through"]
+    r4["Codex watcher"]
+    r5["The debug proof and test reader<br/>that read the journal"]
+  end
+  subgraph K["Kept exactly as today"]
+    k1["List, pick, inspect, send to,<br/>observe Codex sessions"]
+    k2["provider-operations.sqlite"]
+    k3["Codex backend announced ready"]
+  end
+  subgraph O["Not this deliverable"]
+    o1["Moving old files to a backup folder<br/>(at the switch)"]
+    o2["'Can this Codex session take a message now'<br/>(the Mac core, part two)"]
+    o3["Any new inspection tool"]
+  end
+  class R slot4
+  class K slot1
+  class O slot3
+</script></ex-mermaid>
+    <ul>
+      <li><strong>In:</strong> the journal store, its writers and readers, the journal tools and their client methods and message types, the Codex watcher, the tests and verification readers that depend on any of these, and the documents that describe them.</li>
+      <li><strong>Protected:</strong> the provider database's schema; every retained Codex read path; the Router's proxy for model traffic; anything central.</li>
+      <li><strong>Non-goals:</strong> a replacement inspection tool; a replacement Codex status feed; storing any lifecycle fact; moving or deleting an old file; changing what a retired CLI group or a missing MCP tool answers in general.</li>
+      <li><strong>Acceptable complexity:</strong> this is a deletion. If it needs a new component, a new stored thing or a new setting, that reopens the scope with you.</li>
+    </ul>
+
+    <h2 id="open">Open</h2>
+    <p>Nothing is open for you on this page. The two questions the 20 November review left with you (old files; the watcher) are both decided.</p>
+  </ex-document>
+</body>
+</html>

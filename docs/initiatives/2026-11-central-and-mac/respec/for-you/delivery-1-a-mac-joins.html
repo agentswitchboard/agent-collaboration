@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivery 1 · A Mac joins</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="map.html">The map</a> · <a href="mac-as-it-is.html">The Mac side as it is</a></p>
+<h1>Delivery 1 · A Mac joins</h1>
+<p>Written by the Lead, Monday 23 November 2026, 22:36 Eastern. The full design for agents is <code>respec/for-agents/deliverables/01-a-mac-joins/design.md</code>. It is being built tonight; this page is for you to read in the morning and overrule.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p><strong>The state machine for starting and stopping the message system already exists on main, and nothing runs it.</strong> Beside it sits a second, hand-written start and stop. This delivery makes the state machine the one owner, deletes the hand-written one, and connects it to the real parts. The result: you enroll a Mac while its Router is running and it connects, with no restart.</p>
+</ex-callout>
+
+<h2 id="watch">What you watch</h2>
+<ol>
+<li>The debug Router is running and not enrolled. The status command says "not enrolled".</li>
+<li>You run the enroll command and approve the Mac in the browser.</li>
+<li>Without restarting anything, status says "enrolled, connecting", then "enrolled, connected". <strong>The Router notices within 15 seconds, not instantly</strong>: the enroll command is a separate program, and the Router looks at the enrollment row every 15 seconds.</li>
+<li>You restart the Router. It comes back to "enrolled, connected".</li>
+</ol>
+
+<p><strong>What you do not watch yet: ending an enrollment.</strong> There is no way for a person to do it today. The Router's command line has no command for it, and sign-in's pages have no button; a route exists behind the pages, needs your second factor, and has never been run on staging. The state machine's handling of an ended enrollment is proven by the automated test against a test central. A "revoke this Mac" button belongs with the calls a person makes over the websocket (deliveries 5 and 6); I did not build a command just so this step could be shown.</p>
+<h2 id="as-is">As it is</h2>
+<ex-mermaid id="as-is-pic" label="Today: two owners of start and stop, and the Router uses the hand-written one"><script type="text/plain">
+flowchart LR
+  router["The Router"]
+  hand["Hand-written start and stop<br/>reads enrollment once at startup<br/>cannot notice a later enrollment"]
+  machine["The state machine<br/>on your library<br/>nothing runs it"]
+  parts["The real parts:<br/>enrollment store, token,<br/>socket, outbox and inbox"]
+  router --> hand --> parts
+  machine -. "no connection" .-> parts
+  class hand slot2
+  class machine slot3
+  class parts,router slot1
+</script></ex-mermaid>
+
+<h2 id="design">The design</h2>
+<ex-mermaid id="design-pic" label="After: the state machine decides; one small task carries out what it decides"><script type="text/plain">
+flowchart TB
+  router["The Router"]
+  subgraph system["One crate: the message system"]
+    direction TB
+    machine["The state machine<br/>decides everything"]
+    doer["One task that carries out<br/>its decisions and decides nothing"]
+    machine -- "start the parts · stop this part ·<br/>read enrollment in 15 s" --> doer
+    doer -- "built · stopped · a part ended ·<br/>enrollment is now this" --> machine
+  end
+  parts["The real parts:<br/>enrollment store, token,<br/>socket, outbox and inbox"]
+  router -- "start · close · status" --> machine
+  doer --> parts
+  class machine,doer,parts,router slot1
+</script></ex-mermaid>
+
+<p>The state machine, as it is written on main:</p>
+<ex-mermaid id="machine-pic" label="The seven states of starting and stopping the message system"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Observing
+  Observing --> Opening: this Mac is enrolled
+  Opening --> Running: the parts are built
+  Opening --> Quiescing: the build failed
+  Running --> Quiescing: enrollment changed or ended,<br/>a part ended, or the Router is closing
+  Quiescing --> Observing: every part stopped
+  Quiescing --> Faulted: a different organization<br/>than this Router started with
+  Quiescing --> Closed: closing, every part stopped
+  Quiescing --> ClosedWithOutstanding: closing, a part did not stop in time
+  Faulted --> Quiescing: the Router is closing
+  Closed --> [*]
+  ClosedWithOutstanding --> [*]
+</script></ex-mermaid>
+
+<ex-markdown id="status-table" label="The ten lines the status command can print, and which state each comes from. These are new words: change any of them"><script type="text/markdown">
+| Status | State |
+| --- | --- |
+| starting | Observing, before the Router has read whether this Mac is enrolled |
+| not enrolled / enrollment ended / could not read enrollment | Observing |
+| enrolled, connecting | Opening, or Running before central has welcomed the link |
+| enrolled, connected | Running, and central has welcomed the link |
+| stopping | Quiescing: the parts are being stopped |
+| enrolled, restarting | Observing, cooling down after a part ended |
+| enrollment does not match this Router | Faulted: a different organization than this Router started with |
+| link stopped | Closed |
+</script></ex-markdown>
+
+<h2 id="rules">The one rule for the new task</h2>
+<p>It decides nothing. It holds the built parts, one timer and the stops in flight. It has no states of its own and no flags. If it would need to remember something in order to choose, that is a state missing from the state machine, and the builder stops and brings it to me.</p>
+<p>An earlier attempt at this task, paused on a branch, grew a second hand-written lifecycle around the state machine. It is not used.</p>
+
+<h2 id="rip">What is ripped out, and what stays</h2>
+<ex-markdown id="rip-table" label="One crate fewer"><script type="text/markdown">
+| What | Fate |
+| --- | --- |
+| The hand-written start and stop, and the crate that held it | deleted |
+| The paused branch with the heavy version of the task | not merged |
+| A link-status value the Router creates and nothing reads | replaced by the one status the command prints |
+| The stop-and-join protocols added to the parts on 23 November | **kept.** They are exactly what the state machine uses to stop a part. I told you earlier tonight they might go; with the state machine as the owner, they are needed |
+</script></ex-markdown>
+
+<h2 id="built">Where it stands</h2>
+<ex-markdown id="built-table" label="State at 23:20 on 23 November"><script type="text/markdown">
+| Piece | State |
+| --- | --- |
+| Enroll command and status | merged (410) |
+| The Router starts the link when enrolled; your token hook | merged (412) |
+| The state machine as the one owner, and status saying "connected" | built; pull request 413. The builder's run 78 passed, mine 173 passed, four deliberately wrong builds each failed, and the checker read it against this design: it holds |
+</script></ex-markdown>
+
+<h2 id="unverified">Not proven until you watch it</h2>
+<ul>
+<li>Real sign-in and the browser approval. The tests use a stand-in for sign-in and a test central.</li>
+<li>Staging. The current staging database has no user and no organization until you sign in and create it.</li>
+<li>Checked and answered: the link lease has no duplicate "only one holder" lock. What it has is a gate per request, which the Router's own lock does not cover. It stays; I was wrong to list it for removal.</li>
+<li>Enrolling while the Router runs was tested through a second, separately opened store against a running message system. The old help sentence "stop the Router before enrolling" is removed.</li>
+</ul>
+</ex-document>
+</body>
+</html>

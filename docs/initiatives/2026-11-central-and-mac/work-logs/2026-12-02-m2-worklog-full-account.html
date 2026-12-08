@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>M2 Work Log Full Account — Central &amp; Mac (2 December 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="2026-12-02-m2-worklog.html"><strong>&larr; Back to M2 Work Log View</strong></a> &middot; <a href="../milestones.html#M2">M2 Scope</a> &middot; <a href="../index.html">Initiative Home</a></p>
+
+    <h1>M2 Work Log Full Account &amp; Traces</h1>
+    <p><strong>Work:</strong> Central &amp; Mac Initiative &mdash; Milestone 2 (Autonomous Agents &amp; Approvals) &middot; <strong>Cutoff:</strong> 2 December 2026, 07:05 EST (<code>origin/main</code> <code>8cf7b46821f0c7ae58bc8fa63b4cd747698f8a5f</code>, workspace <code>v0.1.179</code>).</p>
+    <p><strong>Source &amp; Provenance:</strong> Reconstructed read-only from 🦁 M2 Milestone Lead session <code>b3e98084-7399-4b93-b2d6-d99678ca474a</code>, immutable git commits on <code>agentswitchboard/agent-collaboration</code>, archived Sidekick receipts in <code>tmp/m2-verifier-reports/</code>, <code>tmp/m2-acceptances/</code>, and <code>tmp/m2-reviews/</code>, Switchboard thread <code>01a22f16-d28a-79d2-9f39-25f94784048b</code>, and <code>milestones.html</code>. <strong>Coverage gaps:</strong> Switchboard Web UI repository (<code>DEL-UI-3..5</code>) is tracked separately by 🦁 UI Lead; live staging deploys and production Mac restarts have not been executed.</p>
+
+    <!-- ==================== GROUP 1: FOR YOU TO DECIDE ==================== -->
+    <h2 id="group-decide">For you to decide</h2>
+
+    <article id="entry-d-keep-warm">
+      <h3>decision-ask · Keep-warm FleetPermission gating (wakes/DEL-02 Slice 2a)</h3>
+      <p><small><strong>Author:</strong> 🦁 M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>State:</strong> <code>open</code> &middot; <strong>Tags:</strong> <code>owner-ask</code>, <code>who:lead</code>, <code>stream:wakes-del-02</code></small></p>
+      <pre>Branch: m2/wakes-del-02-slice-2a @ 91b07900f (base 9219be91e)
+Scope built: Mac MessageBody::Wake handoff + keep-warm 4 Central RPCs + CLI.
+Question: Which FleetPermission gates the org keep-warm override RPCs?
+- Option A (Lead recommends): Gate on existing machine:setTokenLifetime + fresh 2FA (keep-warm is an org token-lifetime override).
+- Option B: Mint a new organization:configureKeepWarm permission.
+- Option C: Split and ship Part 1 (Mac wake handoff) alone now, deferring keep-warm RPCs.
+What waits: wakes/DEL-02 Slice 2a verification, Sol review, and merge.</pre>
+    </article>
+
+    <article id="entry-d-board-m1">
+      <h3>decision-ask · AddDependency / RemoveDependency dependency_id wire gap (board-tools/DEL-05 Slice 2, M-1)</h3>
+      <p><small><strong>Author:</strong> 🦁 M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>State:</strong> <code>open</code> &middot; <strong>Tags:</strong> <code>owner-ask</code>, <code>who:lead</code>, <code>stream:board-tools-del-05</code></small></p>
+      <pre>Branch: m2/board-tools-del-05-slice-2-pr @ 1c2230fe4 (base 710d0a60d)
+Ground truth:
+- workspace_rule_dispatch.rs:283 mints UUIDv7 dependency_id on AddDependency, returns ItemRef::Deliverable(blocked).
+- rule_results.rs:129 ItemView::Deliverable returns blocked_by: Vec&lt;DeliverableId&gt; only (never dependency_id).
+- request_contract.rs:173 RemoveDependency requires dependency_id.
+- 0001_workspace.sql:12 has UNIQUE(blocking_deliverable_id, blocked_deliverable_id).
+Options:
+- Option A (Lead recommends): Keep RemoveDependency { dependency_id }; return DeliverableDependency from AddDependency and add dependencies: Vec&lt;DeliverableDependency&gt; on ItemView::Deliverable (matches reference_remove/link_remove/role_revoke).
+- Option B: Change RemoveDependency and MCP/CLI dependency_remove to natural pair { blocking, blocked } (no extra read round-trip; diverges from UUIDv7 relation removal).
+- Option C: Ship Slice 2 as-is and defer dependency_remove.
+What waits: final 14 board write tools PR and closing board-tools/DEL-05.</pre>
+    </article>
+
+    <article id="entry-d-sessions-pr4b">
+      <h3>decision-ask · Mac session persistence storage shape (sessions/DEL-16 PR 4b)</h3>
+      <p><small><strong>Author:</strong> 🦁 M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>State:</strong> <code>open</code> &middot; <strong>Tags:</strong> <code>owner-ask</code>, <code>who:lead</code>, <code>stream:sessions-del-16</code> &middot; <strong>Link:</strong> <a href="../projects/2026-11-sessions/session-persistence-step-2.html">session-persistence-step-2.html</a></small></p>
+      <pre>PR 4a (Central D57 lifecycle, mig 0017, R50 Option A') merged in PR #491 (7dbb84f29).
+PR 4b (Mac Router R46 store, F8, Mac client) and downstream sessions/DEL-03 (DROP TABLE access_actor_identities) wait on owner choice in session-persistence-step-2.html#L86-L111:
+- Option A: New sessions table on Mac.
+- Option B: Add columns onto existing provider_session_records.</pre>
+    </article>
+
+    <!-- ==================== GROUP 2: WHAT'S DONE / WHAT'S NEXT ==================== -->
+    <h2 id="group-done-next">What's done / what's next</h2>
+
+    <article id="entry-merged-list">
+      <h3>action · 9 M2 pull requests merged onto origin/main (62286940b..8cf7b4682)</h3>
+      <p><small><strong>Author:</strong> 🦁 M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>Verified via:</strong> <code>git log --oneline -12 origin/main</code> &middot; <strong>Tags:</strong> <code>action</code>, <code>who:lead</code>, <code>stream:m2</code></small></p>
+      <pre>PR #488 -> 62286940b (tag v0.1.178): fix(manifest,cli): order-independent v3 manifest refusal + central login browser UX
+PR #489 -> 45f43fc07: test(m2): harden five-deliverable re-verification suites across sessions, wakes, schedules, approvals, link-calls
+PR #490 -> 9e4e9e3fe (tag v0.1.179): feat(central,cli): ListOrganizationMachines + SetMachineWorkspaceAllowance RPCs &amp; CLI (people-without-relay/DEL-21)
+PR #491 -> 7dbb84f29: feat(sessions,secret-store): Central D57 single-call session lifecycle, mig 0017, R50 Option A' (sessions/DEL-16 PR 4a)
+PR #492 -> 9219be91e: feat(wakes,mail): Central-to-Mac wake delivery offer, 24h expiry, Mac wake admission, mig 0018, D99 keep-warm core (wakes/DEL-02 Slice 1)
+PR #493 -> df9862014: test(approvals): predicate-level V3 Case 5 guard-removal witness suite (96/96 groups, 364/364 predicates)
+PR #494 -> 710d0a60d: feat(board-tools): area, project, deliverable &amp; issue write tools over /mcp/workspace (board-tools/DEL-05 Slice 1)
+PR #496 -> 94d8c09aa: feat(agent-automation): jiff 1 timezone cutover behind single embedded jiff-tzdb 1.0.0 seam (wakes/DEL-02 Slice 2b)
+PR #497 -> 8cf7b4682: feat(wakes): S4a pure wake &amp; delivery rules, state machines, and Hegel proofs (wakes/DEL-02 Slice 2c)</pre>
+    </article>
+
+    <article id="entry-m2-ledger">
+      <h3>action · M2 deliverable status &amp; explanation of v0.1.176 CLI gap</h3>
+      <p><small><strong>Author:</strong> 🦁 M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>Time:</strong> 2026-12-02 07:05 EST &middot; <strong>Tags:</strong> <code>action</code>, <code>who:lead</code>, <code>stream:m2</code></small></p>
+      <pre>Observed owner report: agent-collaboration wake and agent-collaboration schedule return "not available in this build" (CLI 0.1.176), and MCP on 127.0.0.1:19742 returned endpoint not found.
+Ground truth:
+1. Production Macs remain on Homebrew v0.1.176 (standing rule: never stop/restart/replace production Codex Router unless owner explicitly instructs).
+2. Central-backed wake and schedule CLI/MCP subcommands are not yet wired on main (v0.1.179); they are the upcoming S4a persistence/RPC/CLI slice of wakes/DEL-02 and Slice 2 of schedules-and-runs/DEL-02.
+3. Router MCP mounts three distinct endpoints (/mcp/session, /mcp/coordination, /mcp/workspace), not one combined path.</pre>
+    </article>
+
+    <!-- ==================== GROUP 3: WHAT CHANGED AND WHY ==================== -->
+    <h2 id="group-changed-why">What changed and why</h2>
+
+    <article id="entry-o2-low4-rule">
+      <h3>decision · Declined pre-0019 data backfill &amp; upgrade test under AGENTS.md empty-store rule</h3>
+      <p><small><strong>Author:</strong> 🐒 Implementer (<code>a11574fb</code>) / upheld by 🦁 Lead (<code>b3e98084</code>) &middot; <strong>Authority:</strong> <code>AGENTS.md</code> (&ldquo;Where This Repository Is Going&rdquo;) &middot; <strong>Tags:</strong> <code>decision</code>, <code>who:lead</code>, <code>stream:notices-del-01</code></small></p>
+      <pre>Choice: Keep migration 0019_notice_window_isolation.sql empty-store only; do not add a pre-0019 mail_notification_windows backfill or legacy_notice_windows cleanup test.
+Authority: AGENTS.md forbids writing data migrations of old stored data or older-build upgrade proofs ("A migration has only to apply to an empty store"); Sol Review #15 explicitly marked Low #4 non-blocking for the same reason.
+Cost: If staging ever upgrades in place over pre-0019 rows instead of resetting cleanly, unindexed windows and legacy_notice_windows attempts would need an explicit owner migration grant.
+Depends on it: notices/DEL-01 Slice 2 (m2/notices-central-o2 @ 81e7b6817).</pre>
+    </article>
+
+    <article id="entry-gov-waiver">
+      <h3>decision &amp; assumptions · M2 Sidekick staffing waiver, merge gate, and open Slice 2 assumptions</h3>
+      <p><small><strong>Author:</strong> 🦁 M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>Tags:</strong> <code>decision</code>, <code>assumption</code>, <code>state:open</code>, <code>stream:m2</code></small></p>
+      <pre>Governance:
+- Owner Row #23 non-Neon waiver: Implementer a11574fb (Claude Opus 5.5 high), separate Verifier 10dcc878 (Claude Opus 5.5 high), Independent Reviewer 01a2356f (OpenAI gpt-6.2-sol high). Zero Antigravity/Neon helpers.
+- Per-PR merge gate: 4-line packet + Sidekick provenance on Switchboard thread 01a22f16 + DM to Initiative Lead f5afce79; squash-merge only after explicit 4-receipt approval.
+- Standing 25-min cache-warm wake (task-2380) kept active until M2 completes.
+
+Open assumptions carried forward:
+- N-1 (schedules): A run stuck in Starting has no alarm in Slice 1; Slice 2 driver must add a start deadline so a silent Mac cannot block later runs forever.
+- N-2 (schedules): PreviousRun::NotEnded includes Due/Starting/Retrying vs spec wording "still Running"; Slice 2 driver must pin the exact rule.
+- N-3 (notices): Central re-offering a lost notice over a link that stays up remains unproven outside Slice 1.</pre>
+    </article>
+
+    <!-- ==================== GROUP 4: WHAT WAS VERIFIED, AND WHAT WAS MISSED ==================== -->
+    <h2 id="group-verified-missed">What was verified, and what was missed</h2>
+
+    <article id="entry-verification-methodology">
+      <h3>methodology · How M2 is verified (practices-verification &amp; verify-codex-router)</h3>
+      <p><small><strong>Skills applied:</strong> <code>practices-verification</code>, <code>verify-codex-router</code> (<code>central-runtime.md</code>), <code>principle-write-tests-that-can-fail</code>, <code>principle-verify-before-accepting</code>, <code>principle-prove-it-works</code></small></p>
+      <pre>1. Four-gate verification chain (every M2 PR):
+   - Gate 1 (Implementer a11574fb, codex-router.m2-impl): writes tests at the cheapest honest real boundary (unit + Hegel/Turmoil + Tokio + sequential Workerd + joined Central disk-restart) and runs deliberate mutation sensitivity checks (breaking the fix to prove the new test actually fails for the named wrong behavior, then restoring and re-running green).
+   - Gate 2 (Independent Verifier 10dcc878, separate read-only detached worktree codex-router.m2-verify, under Owner Row #23 non-Neon waiver): checks out exact commit SHA, inspects source directly against the governing spec/design (never the implementation), reruns all required gates from scratch (including workspace-architecture-check + module_cycles_do_not_grow ratchet + wasm32 + clippy + fmt + file-size + prepare-sqlx --check + sequential Workerd where Central is touched), and challenges whether green checks could pass on a wrong build.
+   - Gate 3 (Independent OpenAI Sol Reviewer #2 01a2356f, gpt-6.2-sol high, zero authoring history, different model lineage): reads Verifier receipt + Lead Acceptance + git diff in codex-router.m2-verify, challenges boundary failures/races/wire gaps, and returns CLEAR (0C/0H/0M) or CHANGES REQUESTED.
+   - Gate 4 (11-job GitHub Actions CI + Initiative Lead f5afce79): full 4-shard Rust workspace suite, both Central Worker workerd conformance shards, SQLx metadata, Workspace module cycles, Static validation, Rust local E2E, Rust binary variants, plus direct 4-receipt audit by Initiative Lead before squash-merge.
+
+2. Boundary-to-proof mapping (verify-codex-router &amp; practices-verification Step 2):
+   - Pure domain &amp; state machines (wakes Slice 2c, schedules Slice 1): focused unit tests + Hegel stateful property suites + mutation sensitivity checks + wasm32 compilation + module-cycle ratchet.
+   - Dual-host Central runtime (sessions PR 4a, wakes Slices 1 &amp; 2b, notices Slice 2, approvals V3 Case 5): real SQLite collaboration-central-tokio conformance + real local Cloudflare Workerd Durable Object conformance (strictly sequential) + production Worker bundle guard (rejects test controls) + SQLx offline metadata check.
+   - Mac Host, CLI, MCP &amp; Central restart (people-without-relay DEL-21, board-tools DEL-05, notices Slice 1): real local Central disk-restart journeys (joined_board_stack), /mcp/coordination vs /mcp/workspace vs /mcp/session route-isolation checks, and switchboard-central-link-test custody suites.
+
+3. Real defects caught before main (proof the gates actually fail on bad builds):
+   - Verifier Run 18 (schedules Slice 1 @ 38340362c): caught F-1 (CO3 late catch-up firing after downtime crosses ends_at).
+   - Sol Review #15 (notices Slice 2 @ 6d6de050f): caught High due-index decode blocking OneAtATime + Medium late orphan-attempt upsert + Medium org-wide drain sweep.
+   - Sol Review R2 (wakes Slice 2c @ 91425a259): caught s4a_delivery_machine &lt;-&gt; s4a_delivery_rearm module cycle.
+   - Sol Review (board-tools Slice 2 @ 1c2230fe4): caught Central's pre-existing M-1 AddDependency/RemoveDependency dependency_id wire gap.
+   - PR #498 Hosted CI Shard 1/4 (ecac58ec8): caught custody_arrival.rs:339 stale empty-notice fixture hanging 300s (now 0.31s).
+
+4. Explicit proof limits (never claimed by M2 PR receipts):
+   - Hosted Cloudflare staging/production deploys: NOT RUN (owner-gated; verify-codex-router central-staging unavailable/gated).
+   - Production Mac Router processes (Sunbook/Sunclaw on v0.1.176): UNTOUCHED (owner-gated).
+   - Live Claude/Cursor provider PTY/ACP turns: OUTSIDE M2 scope (covered by verify-codex-router provider recipes in M3/M5).
+   - Same-lineage Implementer/Verifier (Claude Opus 5.5 high): authorized under Owner Row #23 non-Neon waiver, offset by independent OpenAI gpt-6.2-sol high Reviewer + 11-job hosted CI.</pre>
+    </article>
+
+    <ex-trace id="trace-wakes-s4a" title="Wakes S4a rules (wakes/DEL-02 Slice 2c) — 3 rounds to PR #497 merge" data-width="reading">
+      <details icon="code" tone="note" tag="Round 1 &amp; 2">
+        <summary>Sol R1 (0C/0H/4M/1L) &amp; Sol R2 (0C/0H/1M/1L) caught module cycle</summary>
+        <p>Round 1 (<code>5078a5048</code>) closed 4 Mediums and 1 Low in Round 2 (<code>91425a259</code>). Sol R2 caught a new module cycle between <code>s4a_delivery_machine</code> and <code>s4a_delivery_rearm</code> plus a repeating-wake re-arm doc/test gap.</p>
+      </details>
+      <details icon="test-tube" tone="done" tag="Verifier Run 16">
+        <summary>Round 3 (285b8a20c) passed all 8 gates including 1/1 module-cycle ratchet</summary>
+        <p>Implementer moved <code>RearmApproval</code> into <code>s4a_delivery_machine.rs</code> with <code>pub(crate)</code> fields. Verifier <code>10dcc878</code> confirmed <code>155/155</code> tests, <code>wasm32</code>, clippy, <code>125/125</code> arch, <code>1/1</code> <code>module_cycles_do_not_grow</code>, fmt, and <code>4,691</code> files (<a href="#entry-ver-16">Entry ver-16</a>).</p>
+      </details>
+      <details icon="shield-check" tone="done" tag="Merged PR #497">
+        <summary>Sol Review #16 CLEAR (0C/0H/0M/1L), CI 11/11 green, merged at 8cf7b4682</summary>
+        <p>Initiative Lead issued unconditional 4-receipt approval; PR #497 squash-merged to <code>main</code> at <code>8cf7b4682</code> under holds (<code>v0.1.179</code>, <code>wakes/DEL-02</code> remains in-progress).</p>
+      </details>
+    </ex-trace>
+
+    <ex-trace id="trace-notices-slice-1" title="Notices Slice 1 (m2/notices-del-01, PR #498) — R1..R3 &amp; CI fixture fix" data-width="reading">
+      <details icon="bug" tone="risk" tag="Rounds 1 &amp; 2">
+        <summary>Sol R1 split Central O2 to Slice 2; Sol R2 found 2 Mediums &amp; 1 Low</summary>
+        <p>Round 2 (<code>602cc15e7</code>) closed empty-notice rejection and Central disk restart; Sol R2 found direct-vs-board pass starvation, batch settlement stranding on pruned rows, and fixed 2,000-yield test spin.</p>
+      </details>
+      <details icon="test-tube" tone="done" tag="Verifier Run 17 &amp; Sol #17">
+        <summary>Round 3 (ecac58ec8) passed Verifier (282/282, 8/8 &times; 3) &amp; Sol CLEAR (0C/0H/0M/1L)</summary>
+        <p>Verifier <code>10dcc878</code> passed all 9 gates (<a href="#entry-ver-17">Entry ver-17</a>); Sol <code>01a2356f</code> returned CLEAR with 1 Low note on waiting for durable SQLite settlement in <code>board_notice_case.rs</code>.</p>
+      </details>
+      <details icon="bug" tone="note" tag="CI Failure &amp; Fix 77089246e">
+        <summary>CI shard 1/4 caught stale empty-notice fixture in custody_arrival.rs:339; fixed &amp; re-running</summary>
+        <p>CI run <code>46869058326</code> passed 10/11 jobs and 2,240/2,241 tests in shard 1/4; <code>custody_stop_waits_for_an_in_progress_inbox_commit</code> timed out at 300s because its fixture still sent empty <code>MessageBody::Notice { items: [] }</code>. Commit <code>77089246e</code> fixed that fixture (<code>0.31s</code>) and closed Sol's Low #1 (<a href="#entry-pr498-ci-fix">Entry pr498-ci-fix</a>); CI run <code>46877321976</code> is running now.</p>
+      </details>
+    </ex-trace>
+
+    <ex-trace id="trace-notices-slice-2" title="Notices Slice 2 Central O2 (m2/notices-central-o2) — R1 Sol findings &amp; R2 repair" data-width="reading">
+      <details icon="bug" tone="risk" tag="Sol Review #15">
+        <summary>R1 (6d6de050f) passed Verifier Run 15, then Sol #15 found 0C/1H/2M/1L</summary>
+        <p>Sol caught due-index discovery failure before <code>OneAtATime</code> (High), late orphan-attempt upsert after drain delete (Medium), org-wide empty-window sweep (Medium), and pre-0019 upgrade note (Low).</p>
+      </details>
+      <details icon="test-tube" tone="note" tag="R2 81e7b6817 in Verifier">
+        <summary>Implementer closed 1H/2M across Tokio (672/672) &amp; Workerd (656/656 + 71/71); Verifier Run 19 active</summary>
+        <p>Commit <code>81e7b6817</code> added per-row decoding (handling Cloudflare DO values &gt; <code>2^53</code>), guarded attempt upserts, and cancellation-scoped cleanup; red-checked all 3 mutations. Independent Verifier Run 19 is active now (<a href="#entry-o2-r2">Entry o2-r2</a>).</p>
+      </details>
+    </ex-trace>
+
+    <ex-trace id="trace-schedules-slice-1" title="Schedules Slice 1 (m2/schedules-run-machine) — Verifier F-1 CO3 catch" data-width="reading">
+      <details icon="code" tone="done" tag="Implementer 38340362c">
+        <summary>Pure S4b schedule &amp; run machines built with 51/51 tests &amp; 1/1 module-cycle ratchet</summary>
+        <p>Implemented owner-settled 16/19/23 Nov rules (own-thread exclusivity, explicit <code>ScheduleEnd</code>, 3 five-minute retries &rarr; <code>Missed</code>, 1h timeout without force-stop, Hegel property suites).</p>
+      </details>
+      <details icon="bug" tone="risk" tag="Verifier Run 18 FAIL">
+        <summary>Verifier caught F-1: late catch-up firing after downtime crosses ends_at</summary>
+        <p>All 9 gates passed, but <code>due()</code> checked only <code>ends_at.allows(occurrence)</code> and not <code>ends_at.allows(context.now)</code> (<a href="#entry-ver-18">Entry ver-18</a>). Implementer is applying the R2 fix plus exhaustive transition-pair checks (<code>N-6</code>) now.</p>
+      </details>
+    </ex-trace>
+
+    <article id="entry-ver-16">
+      <h3>proof · Verifier Run 16 &amp; Sol Review #16 on PR #497 (285b8a20c)</h3>
+      <p><small><strong>Ran by:</strong> 🔬 Verifier <code>10dcc878</code> &amp; 🔎 Sol <code>01a2356f</code> &middot; <strong>Receipt:</strong> <code>tmp/m2-verifier-reports/2026-12-02-wakes-s4a-rules-r3.md</code>, <code>tmp/m2-reviews/2026-12-02-wakes-s4a-rules-review-r3.md</code></small></p>
+      <pre>Target: 285b8a20c6c9372df685e0c1b66e446634a9a8e9 (merged at 8cf7b4682).
+Verifier: PASS (0 findings) — 155/155 tests, wasm32 check clean, clippy clean, 125/125 arch, 1/1 module_cycles_do_not_grow (235.1s), fmt clean, 4,691 file-size clean.
+Sol Review #16: CLEAR (0C/0H/0M/1L).
+Hosted CI: run 46866947134 — 11/11 required jobs green.
+Not covered: persistence, driver/alarm wiring, RPCs, CLI, staging.</pre>
+    </article>
+
+    <article id="entry-ver-17">
+      <h3>proof · Verifier Run 17 &amp; Sol Review #17 on PR #498 R3 (ecac58ec8)</h3>
+      <p><small><strong>Ran by:</strong> 🔬 Verifier <code>10dcc878</code> &amp; 🔎 Sol <code>01a2356f</code> &middot; <strong>Receipt:</strong> <code>tmp/m2-verifier-reports/2026-12-02-notices-del-01-r3.md</code>, <code>tmp/m2-reviews/2026-12-02-notices-del-01-review-r3.md</code></small></p>
+      <pre>Target: ecac58ec8f9d0b665a866c830c04812c1a01cdf1.
+Verifier: PASS (0 blocking findings) — 282/282 store+custody, 8/8 x 3 joined_board_stack (3.20s, 2.96s, 4.61s), clippy clean, 125/125 arch, 1/1 module_cycles_do_not_grow (242.4s), fmt clean, 4,696 files, prepare-sqlx --check clean.
+Sol Review #17: CLEAR (0C/0H/0M/1L).
+Not covered: switchboard-central-link-test (caught in CI run 46869058326), Workerd, staging.</pre>
+    </article>
+
+    <article id="entry-pr498-ci-fix">
+      <h3>proof · PR #498 CI failure diagnosis &amp; Implementer repair (77089246e)</h3>
+      <p><small><strong>Ran by:</strong> GitHub Actions <code>46869058326</code> &amp; 🐒 Implementer <code>a11574fb</code> &middot; <strong>Status:</strong> CI run <code>46877321976</code> in flight</small></p>
+      <pre>CI 46869058326: 10/11 jobs passed; shard 1/4 failed 1/2,241 (TIMEOUT 300s on custody_stop_waits_for_an_in_progress_inbox_commit due to empty MessageBody::Notice fixture in custody_arrival.rs:339).
+Implementer commit 77089246e (+32/-5 across 2 test files):
+- Fixed custody_arrival.rs:339 to build a non-empty NoticeItem; test passed in 0.313s (69/69 switchboard-central-link-test).
+- Added handed_and_settled durable SQLite settlement wait in board_notice_case.rs (closing Sol #17 Low); 8/8 x 2 runs (3.28s, 3.88s).
+- 282/282 store+custody, clippy, fmt, 4,696 file-size clean.
+Not covered yet: full 11-job CI run 46877321976 (queued/running); independent re-check after CI.</pre>
+    </article>
+
+    <article id="entry-o2-r2">
+      <h3>proof · Notices Slice 2 R2 Implementer handback (81e7b6817)</h3>
+      <p><small><strong>Ran by:</strong> 🐒 Implementer <code>a11574fb</code> &middot; <strong>Independent verification:</strong> 🔬 Verifier Run 19 active</small></p>
+      <pre>Target: 81e7b68170128cac865b95044e5e0a4619fa7714 (33 files, +714/-142).
+Implementer reported (all exit 0): 109/109 engine+notices+core, 672/672 Tokio, 656/656 sequential Workerd integration + 71/71 Workerd verification targets, wasm32 check &amp; clippy clean, native clippy clean, 125/125 arch, 1/1 module_cycles_do_not_grow (232.0s), fmt clean, file-size clean (largest 592 lines), prepare-sqlx --check clean.
+Not covered yet: independent Verifier Run 19 (in progress), Sol R2 review, hosted CI, staging.</pre>
+    </article>
+
+    <article id="entry-ver-18">
+      <h3>proof · Verifier Run 18 FAIL on Schedules Slice 1 (38340362c)</h3>
+      <p><small><strong>Ran by:</strong> 🔬 Verifier <code>10dcc878</code> &middot; <strong>Receipt:</strong> <code>tmp/m2-verifier-reports/2026-12-02-schedules-run-machine-r1.md</code></small></p>
+      <pre>Target: 38340362cff79493f7043e42cb61078f46d496b8.
+Gates: 9/9 passed (51/51 fleet-schedules, wasm32 check+clippy, native clippy, 125/125 arch, 1/1 module_cycles_do_not_grow 230.8s, fmt, 4,688 files).
+Blocking finding F-1: s4b_schedule_machine.rs::due() checked ends_at.allows(occurrence) but not ends_at.allows(context.now), allowing late catch-up firing after downtime crosses ends_at.
+Notes N-1..N-6 logged; R2 fix (impl-19) dispatched to Implementer a11574fb.</pre>
+    </article>
+
+    <article id="entry-rev-board-s2">
+      <h3>proof · OpenAI Sol Review on board-tools/DEL-05 Slice 2 (1c2230fe4)</h3>
+      <p><small><strong>Ran by:</strong> 🔎 Sol <code>01a2356f</code> &middot; <strong>Receipt:</strong> <code>tmp/m2-reviews/2026-12-02-board-tools-del-05-slice-2-sol-review.md</code></small></p>
+      <pre>Target: 1c2230fe43017a366ce77d582aceae23e0553eaf (m2/board-tools-del-05-slice-2-pr).
+Verdict: CHANGES REQUESTED (0C/0H/1M/2L).
+All 14 tools, workspace-only routing, schemas, retired list, and collaboration-protocol isolation confirmed clean.
+M-1 blocks claiming DEL-05 complete until Central's AddDependency/RemoveDependency dependency_id wire gap is resolved by owner decision.</pre>
+    </article>
+
+    <article id="entry-unverified-gaps">
+      <h3>missed &amp; limits · Unverified surfaces across M2</h3>
+      <p><small><strong>Author:</strong> 🦁 M2 Milestone Lead (<code>b3e98084</code>) &middot; <strong>Tags:</strong> <code>action</code>, <code>who:lead</code>, <code>stream:m2</code></small></p>
+      <pre>Unverified as of 2026-12-02 07:05 EST:
+- Live Cloudflare switchboard-central / switchboard-auth deploy (gated on owner authorization).
+- Production Mac Router upgrade/restart on Sunbook and Sunclaw (currently v0.1.176; gated on explicit owner instruction).
+- End-to-end live wake and schedule CLI/MCP journeys (not yet wired; upcoming slices of wakes/DEL-02 and schedules-and-runs/DEL-02).
+- Formal Demistify deliverable acceptance updates in milestones.html (owned by Initiative Lead after full deliverable proof).</pre>
+    </article>
+  </ex-document>
+</body>
+</html>

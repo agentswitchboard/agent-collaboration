@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Switchboard sign-in: the records</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the project</a></p>
+    <h1>Switchboard sign-in: the records</h1>
+    <p>Each record of the sign-in milestone, by id, in one or two sentences, with a link to the passage that explains it. The explanations are on the Sign-in Lead's reviewed pages in the agent-vm repository, served locally at <code>127.0.0.1:64901</code>. Written by the Sign-in Lead on 21 November 2026.</p>
+
+    <ex-callout title="Why this page exists" tone="note">
+      <p>The checker needs each record's passage inside this milestone's folder, and the Sign-in Lead's reviewed pages live in another repository. So this page carries one anchor per record and points at them. Placement was agreed with the central Lead on 21 November (Option 1).</p>
+    </ex-callout>
+
+    <h2 id="needs">What it is for</h2>
+    <h2 id="decisions">Decisions</h2>
+    <h3>D7 · Approval answers need no fresh second factor</h3>
+<p data-design-record="D7"></p>
+
+    <p>Owner, 23 November 2026, on the central Lead's choices page: "None beyond being signed in". It replaces approvals/D16 for sign-in's R5.</p>
+    <h3>D8 · Only the organization owner answers approvals until workspace membership exists</h3>
+<p data-design-record="D8"></p>
+
+    <p>Owner, 23 November 2026, refusing the member grant: "no. Workspace member isolation is absolutely required. If you do not belong to the workspace you cannot answer anything."</p>
+    <h3>D9 · The Me page's passkey-list read uses the ordinary rate class</h3>
+<p data-design-record="D9"></p>
+
+    <p>The Sign-in Lead's call, 23 November 2026, under the owner's direction to be resilient and not hurt users: a session-gated read of the person's own records must not spend the ceremony budget. Shipped in Switchboard PR #22.</p>
+    <h3>D10 · Passkey registration faults are classified before Better Auth's plugin runs</h3>
+<p data-design-record="D10"></p>
+
+    <p>The Sign-in Lead's call, 23 November 2026: client faults told apart from server faults without patching Better Auth. Verification runs twice on a valid registration. Shipped in Switchboard PR #23.</p>
+    <h3>D11 · The approvals CLI selects one option or refuses</h3>
+<p data-design-record="D11"></p>
+
+    <p>The Sign-in Lead's call, 23 November 2026: an approval must never be sent with a guessed option. Switchboard PR #24.</p>
+    <h3>D12 · A lost answer is recovered by repeating it, with nothing stored locally</h3>
+<p data-design-record="D12"></p>
+
+    <p>The Sign-in Lead's call, 23 November 2026, from the PR #24 review: Central replays only the identical answer, and a read needs the current grant. Switchboard PR #24.</p>
+    <h3>D13 · organization:repairWork is owner-only</h3>
+<p data-design-record="D13"></p>
+
+    <p>The Sign-in Lead's call, agreed with the central Lead on 23 November 2026; one line widens it. It is on the owner's page under the engine card.</p>
+    <h3>D14 · Central times are UTC with no fraction or exactly three digits</h3>
+<p data-design-record="D14"></p>
+
+    <p>The Sign-in Lead's call, 23 November 2026, after central's builder traced every C3 time to a millisecond value.</p>
+
+    <h3>D15 · A person comes in by the same interface as a Mac</h3>
+<p data-design-record="D15"></p>
+
+    <p>Yours, 24 November 2026: you accepted rock 2 on <a href="../../history/big-rocks.html#rock-2">the big rocks</a> as written ("Rest of the big rocks are good"). Central's pull request 430 makes the Mac-facing Worker accept a person's connection; it is merged and not yet run on staging.</p>
+
+    <h3>D16 · Decided by you: central tells sign-in a Mac was removed</h3>
+<p data-design-record="D16"></p>
+
+    <p>One-way door 9 on <a href="../../history/one-way-doors.html#D9">one-way doors</a>: it is a contract between central and sign-in about a security event, and it decides how long a removed Mac still looks alive on sign-in's side. You selected A, central pushing the fact, in your review of 24 November (b00d2b27). The reading behind it is the relay removal map's "Owner decision required".</p>
+    <h3>D17 · Decided by you: the browser page's call types are generated from Rust with Specta</h3>
+<p data-design-record="D17"></p>
+
+    <p>One-way door 10. You chose none of the three options and said, in your review of 24 November (b00d2b27): "This is the reason for rust type generated from spectra. This is the use case for this. We already discussed this", restating your words of 22 November ("then use anything from rust in ts with specta and transforms"). The Mac Lead's recommendation of hand-written shapes contradicted that. His reading: what Focus 1 deletes is the signed per-operation relay through sign-in, not Specta generation for a client of central.</p>
+    <h3>D18 · The Rust person tool keeps its own login</h3>
+<p data-design-record="D18"></p>
+
+    <p>The Mac Lead's call on pull request 432, after its review, 24 November 2026. A two-way door.</p>
+
+    <h2 id="assumptions">Assumptions the work relies on</h2>
+    <h3>A4 · A Mac's enrollment can end for good after one lost renewal answer</h3>
+<p data-design-record="A4"></p>
+
+    <p>Open, the Mac Lead's leading explanation of Sunclaw's enrollment ending on 24 November (rock 5 on <a href="../../history/big-rocks.html#rock-5">the big rocks</a>, which you left unconfirmed). Reading staging sign-in's records needs your Cloudflare login. If it holds, the renewal contract between the Router and sign-in changes, and that comes to you first.</p>
+
+    <h2 id="rules">Rules</h2>
+    <h2 id="checks">Planned checks</h2>
+    <h2 id="delivery">Deliverables</h2>
+    </ex-document>
+</body>
+</html>

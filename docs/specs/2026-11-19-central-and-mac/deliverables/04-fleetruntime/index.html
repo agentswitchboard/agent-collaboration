@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>4 · FleetRuntime onto main</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>4 · FleetRuntime onto main</h1>
+    <p>State as on the overview on 20 November; the overview's row and this page are changed together</p>
+    <ex-markdown id="progress-table" label="Progress"><script type="text/markdown">
+| No. | Deliverable | Its design set | State of the design | Built | Proven | Next |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4 | FleetRuntime onto main | [FleetRuntime](../../../owner-designs-2026-11-17/2026-11-17-fleet-runtime/program-design.html) | Full set, yours, revision 3. Owed: an addendum that places the link's merged central half | Branch `feat/fleet-runtime`: twelve new crates, three more designed; not on main. Branch `feat/fleet-runtime-on-main` holds a slice map for main, no code; I have not ruled on it | Slice by slice on its branch, by its builders' receipts | You settled when: now. Open: packaging, item 2.8 on the map |
+</script></ex-markdown>
+    <h2 id="documents">Documents</h2>
+    <ul>
+      <li><a href="../../../owner-designs-2026-11-17/2026-11-17-fleet-runtime/program-design.html">FleetRuntime</a> · Revision 3 governs the extraction, subject to newer rulings and the merged central half of the link.</li>
+      <li><a href="carry-program-design.html">Carry design</a> · How the split is made on today's main, as an addendum to revision 3. A draft: part 1 of 4 is written (how a job plugs into the engine). Its first version failed review on 20 November; the second version, rewritten against that review, is on the page and is not yet re-reviewed.</li>
+      <li><a href="signin-machine-login-and-admin.html">Sign-in · Machine login and admin</a> · The Sign-in Lead's page: what the login tables and the issuer's answers mean, for the slice that splits out machine login and admin. A copy of its original in the other repository. Reviewed there in four rounds, by the Sign-in Lead's account. Its four claim options were written before you ruled.</li>
+      <li><a href="plan.html">Plan</a> · Which slice is being built, by whom, inside what limits, and what proves it. Slice S1 is being built from 20 November; S2 follows; S3 onward wait on designs named there.</li>
+      <li><a href="machine-claim-central.html">Machine claim · central's half</a> · After your ruling that a machine is in one organization only: the one question central answers for the sign-in service, and the fence each organization's store keeps so a late call cannot take effect after a claim has moved. A draft, second version: the first failed review on 20 November with 5 blockers; this one is not yet re-reviewed.</li>
+      <li><a href="signin-machine-claim.html">Machine claim · sign-in's half</a> · The Sign-in Lead's page: the claim row in the sign-in service's database and its rules. A copy of its original in the other repository. A draft, second version, rewritten after the same review and not yet re-reviewed.</li>
+      <li><a href="decisions.html">Decisions</a> · The recorded and open FleetRuntime decisions.</li>
+    </ul>
+    <h2 id="design-items">Assumptions and decisions the carry design relies on</h2>
+    <p>Each is marked where it is made. Those whose authority is the author's or unknown come first, the ones that touch stored names or your rules ahead of the rest.</p>
+    <ul>
+      <li><a href="carry-program-design.html#A2">A2</a> · assumption · unknown · The two tables keep the shared <code>automation_</code> prefix although they will belong to two crates.</li>
+      <li><a href="carry-program-design.html#A3">A3</a> · assumption · author · My reading of "implicit state machines are state machines": name, draw and test them; do not rewrite the notice code in the move.</li>
+      <li><a href="carry-program-design.html#D7">D7</a> · decision · author · The two notice lifecycles move as the units they are.</li>
+      <li><a href="carry-program-design.html#D2">D2</a> · decision · author · Each job owns its piece of the alarm statement; one module joins them at compile time.</li>
+      <li><a href="carry-program-design.html#D6">D6</a> · decision · author · The list of kinds, their order and the joined statement sit behind one trait the engine defines.</li>
+      <li><a href="carry-program-design.html#D4">D4</a> · decision · author · The direct-message and expiry machines move to mail.</li>
+      <li><a href="carry-program-design.html#D5">D5</a> · decision · author · Working names for the three new crates.</li>
+      <li><a href="carry-program-design.html#A1">A1</a> · assumption · author · The macro composition also compiles for the Cloudflare build.</li>
+      <li><a href="carry-program-design.html#D1">D1</a> · decision · your words · A crate for each job, fixed while FleetRuntime is carried onto main.</li>
+      <li><a href="carry-program-design.html#D8">D8</a> · decision · your words, relayed by the Mac Lead · Implicit state machines are state machines.</li>
+      <li><a href="carry-program-design.html#D3">D3</a> · decision · contract · A job's crate may depend on the engine; the engine depends on no job.</li>
+    </ul>
+    <h2 id="owner-open">Open for the owner</h2>
+    <p><a href="../../map.html#t2-conflicts">Topic 2, item 2.8 · Packaging</a></p>
+    <p>Decided on 20 November: each of these jobs gets its own crate. See <a href="decisions.html#decided">FleetRuntime's decisions</a>.</p>
+    <h2 id="to-settle">To settle</h2>
+    <p><a href="../../map.html#t2-conflicts">Topic 2 · FleetRuntime</a></p>
+    <h2 id="code">Where the code is</h2>
+    <p><code>feat/fleet-runtime</code> has the new crates. <code>feat/fleet-runtime-on-main</code> has the slice map.</p>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sessions in central</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">Back to the project</a></p>
+<h1>Sessions in central</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <p>All four are written: <a href="requirements.html">requirements</a>, <a href="specification.html">specification</a>, <a href="program-design.html">program design</a> and <a href="verification.html">verification design</a>.</p>
+</ex-callout>
+<ex-callout id="storage-talk" title="Session storage on the Mac, 26 November: three pages, one question on each" tone="question">
+  <p>The talk you and the Mac Lead are having about what the Router saves. Read in this order; each ends in one question for you. Nothing in them is decided or built.</p>
+  <ol>
+    <li><a href="session-storage-layouts.html">Why three stores</a>: what the Router does, and the five ways to lay the stores out. Question: confirm the three-store layout.</li>
+    <li><a href="session-log-record.html">The log record</a>: where the Router writes it and what one record holds. Question: what is kept of the agent's message.</li>
+    <li><a href="session-persistence-step-2.html">A session's saved states</a>: one row per session from "asked" to "ended". Question: which states are saved.</li>
+  </ol>
+  <p>For the picture first: <a href="session-data-forms.html">one turn through the three stores</a>, the form of the data at each step, from the agent's wire to a screen.</p>
+  <p>Behind them: <a href="session-persistence-requirements.html">your requirements and answers</a>, <a href="session-logs-design.html">who keeps the logs</a> (you chose the Router) and <a href="session-history-explained.html">what the Router holds today</a>.</p>
+<p><strong>26 November, afternoon:</strong> these pages are now one design with its four documents, as a project of its own: <a href="../2026-11-session-stream/index.html">the session stream</a>.</p>
+</ex-callout>
+<p>One design, one accountable Lead: central creates every Router session, gives it a secret and an address, and keeps one small lasting record of it. Written by the central Lead on 21 November 2026 as one set of four pages. It replaces the <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/09b-sessions/sessions.html">sessions page of 19 November</a>. Nothing in it is built, and the first proof of a message between two Macs does not wait for it.</p>
+
+<ex-callout title="Where it stands: the fifth review passed it, with three conditions" tone="changed">
+  <p>Two independent reviewers, from two model families, have read this set four times on 21 November and failed it four times: twelve and seven blocking findings, then ten and nine, then five and six, then three and four.</p>
+  <p><strong>The first two rounds</strong> failed on the order in which a Router's start, central's record and the agent program can each fail or repeat. Rewriting tables in prose closed the cases named and opened the ones beside them. So a helper wrote the protocol as a small program and tried every ordering up to a bound against the properties that must hold. It explored about 90 million states, broke my version in four places, and after the smallest repair for each found nothing more. The Mac Lead read the Router's half and accepted it with eight points. The pages are written from that program; its two tables are on <a href="program-design.html#lifecycle">the program design page</a>.</p>
+  <p><strong>The third round</strong> found nothing wrong with those orderings. It found things at the model's edges, each now fixed and each added to the model so it is searched and not argued: a conflicting request could have ended another start's session; one Mac's requests were not limited to its own sessions; my rule for "which came first" could not be built; and three rules promised more than can be promised (a session can be ended at central in the instant before it is first offered).</p>
+  <p><strong>The fourth round</strong> again found nothing wrong with the orderings. Its findings were smaller and of three kinds, all taken: my rule for which fact came first leaned on central's clock never running backwards, so the model now stores every final answer before giving it and was searched with the clock allowed to jump back; one refusal reason ("wrong enrollment") could never actually occur and is gone; and the page on a stolen machine credential said less than is true, so it now says exactly what such a credential can and cannot do.</p>
+  <p><strong>Taken out,</strong> because they produced findings and are not needed: the "sessions ended since a position" request, ordering the list by last use, and an order number on stored facts.</p>
+  <p><strong>The fifth round, the first to pass:</strong> the first reviewer found it sound with three conditions. Two are yours: Q5 and Q7 below, which fix the schema. The third was mine and is done on these pages: the order in which central authenticates, recognises a repeat and applies policy, and which answers store something, are now stated once beside central's table instead of in several places. It also said to stop reviewing prose: what remains is shown by the product's own tests, in particular that central stores before it answers. The second reviewer's fifth read is not back yet.</p>
+  <p>Central's half can be planned now. Its schema waits for your two answers.</p>
+</ex-callout>
+
+<ex-callout title="What the reviews caught, in four lines" tone="note">
+  <p><strong>I had weakened your rule.</strong> The first draft let only the Router check a session's secret. Central now checks it itself, on a record it already reads.</p>
+  <p><strong>I had presented readings of mine as decisions of yours</strong> in six places. Each is now marked as mine.</p>
+  <p><strong>I had dropped part of what you kept on 16 November:</strong> the session tree. It is back, with the parts that are built later named.</p>
+  <p><strong>A lost reply could leave two records for one start.</strong> It now leaves one: asking again returns the same session.</p>
+</ex-callout>
+
+<h2 id="pages">The four pages</h2>
+<ex-markdown id="pages-table" label="Read in this order"><script type="text/markdown">
+| Page | Answers |
+| --- | --- |
+| [Requirements](requirements.html) | What is needed, where each need comes from, where it stops, and which readings are mine |
+| [Specification](specification.html) | The six things the rules are about and the sixteen rules, each with what would show it true or false |
+| [Program design](program-design.html) | The parts and their owners, the tables and indexes, the lifecycle as a state machine, one start followed across the Router, central and the agent program, and what crosses between a Mac and central |
+| [Verification design](verification.html) | How each rule will be shown to hold, on which target, and what stays unverified |
+</script></ex-markdown>
+
+<h2 id="for-you">Three questions for you, and one you answered</h2>
+<p>In the order I would take them. None blocks the first proof.</p>
+
+<h3>Q4 · Decided by you, B through the approval system: on your own Mac, what a call may do when it shows no proof of who it is</h3>
+<p data-design-record="Q4"></p>
+
+<p>The Router has a socket only your user account can open. Your command-line tool uses it, and AgentStudio's daemon will. Read from main by the Mac Lead: a shell started inside an agent session runs as the same user and can open that socket too, and today the Router does not identify who is calling there; the caller says who it is and is believed. Once every session has a secret, a session's own calls carry it. The question is what a call <em>without</em> a secret may do.</p>
+<p><strong>Fixed in every option:</strong> turning on full access needs proof of your own sign-in. You decided that on 16 November and nothing here reopens it.</p>
+<ex-mermaid id="q4-picture" label="PROPOSED. Three callers reach the same socket. Only the first can be told apart by what it carries"><script type="text/plain">
+flowchart TB
+  s[A session's agent or shell,<br/>carrying its session's secret]
+  y[You, typing a command]
+  x[A session's shell that left<br/>its secret out, or a script<br/>an agent started]
+  sock[The Router's socket,<br/>open to your user account]
+  s -- with a secret --> sock
+  y -- no secret --> sock
+  x -- no secret --> sock
+  sock --> a1[That session]
+  sock --> a2[A: treated as you.<br/>B: does nothing without proof.<br/>C: may read, not change]
+  class s,y,x slot2
+  class sock slot1
+  class a1,a2 slot3
+</script></ex-mermaid>
+<ex-markdown id="q4-table" label="Three options on the same terms. 'Proof' is a session's secret, or your sign-in"><script type="text/markdown">
+| | A · Treated as you | B · Nothing without proof | C · May read, not change |
+| --- | --- | --- | --- |
+| A call with no proof | Does anything you can, except full access | Does nothing | Can read (lists, status, history); cannot send, start, end or change anything |
+| What an agent gains by leaving its secret out | Your authority, except full access. Its actions are recorded as yours | Nothing | It can read what you can read |
+| Your own commands | Work as now | You sign in on that Mac; how long that holds is designed with the Mac side | Reading works as now; a command that changes something needs your sign-in |
+| AgentStudio's daemon | Works as now | Gets its own named credential, given once with your confirmation, with only the rights it needs | The same, for anything it changes |
+| Can a session's shell borrow your sign-in? | It needs none | Yes, unless the sign-in is tied to the program that asked. On one Mac under one user account, what your user can read a session's shell can read. The Mac side would have to design that tie, and until it does B is weaker than it looks | The same, for changes |
+| What must be built | Nothing | Your sign-in at the socket; the daemon's credential; the tie to the calling program | The same, for changing calls only |
+</script></ex-markdown>
+<p>An approval is a fourth thing and not one of these options: once the Approvals design exists, an approval could let one particular call with no proof go ahead, with only the authority chosen for that call. It never stands in for your sign-in.</p>
+<p><strong>Recommendation:</strong> B, knowing its limit. Your words of 21 November lean that way: a call without a secret "woudl be treid to a central rotuer aprpoval", said as a direction. (The full-access rule holds in all three options, so it does not choose between them.) Under A the session secret tells sessions apart only when a session chooses to present it. C is the fallback if signing in for every reading command proves too much friction. <strong>What waits:</strong> the interfaces in the Mac's half of sessions. <strong>If you defer:</strong> your socket keeps working as it does today, with the one change that is already decided: it does not turn on full access without your sign-in. The rule that a call with no proof does nothing (R9) then covers only the interfaces agents are given, not your socket.</p>
+    <ex-card id="q4-decided" title="Decided by you: B, nothing without proof, through the approval system" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>B · Nothing without proof</strong>, and wrote: "either i approve things in the client.  it goes thorugh approval system aprpoval system is what i wanted i menteiond many times". <strong>My reading, not your words:</strong> a call with no proof does nothing on its own; it becomes a request you approve in the client, through the approval system. The Mac Lead designs that interface.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+<h3>Q5 · Decided by you, B: a crate of its own owns the record of who acted</h3>
+<p data-design-record="Q5"></p>
+
+<p><strong>Why you are asked:</strong> it changes one line of the map of central's crates in the design of 17 November, which is kept among your designs and which I must not change on my own. That page gives the record of who acted to the crate <code>fleet-workspace-access</code>, described there as "Who may act in a workspace, and reading its rows", and says that crate "stays the only planner of that table". Sessions add a good deal to that record: a lifecycle, a secret to check, delegates. One crate has to own all of it. The question is whether that is the crate that has the record today, or a new one named for it. The difference is how central reads afterwards and where the next kind of actor lands; I have not measured the building time of either.</p>
+<ex-mermaid id="q5-picture" label="PROPOSED. The same pieces, placed two ways"><script type="text/plain">
+flowchart TB
+  subgraph a[Option A: one crate]
+    a1[Crate: fleet-workspace-access<br/>admission into a workspace,<br/>reading workspace rows,<br/>actor tables, session lifecycle,<br/>state machine, secret check]
+  end
+  subgraph b[Option B: two crates]
+    b1[Crate: fleet-workspace-access<br/>admission into a workspace,<br/>reading workspace rows]
+    b2[Crate: fleet-actor-identity<br/>actor tables, persons, sessions,<br/>delegates, session lifecycle,<br/>state machine, secret check]
+    b1 -- asks who the caller is --> b2
+  end
+  class a1 slot2
+  class b1 slot2
+  class b2 slot1
+</script></ex-mermaid>
+<ex-markdown id="q5-table" label="The two options on the same terms"><script type="text/markdown">
+| | A · Sessions join `fleet-workspace-access` | B · A crate of its own, `fleet-actor-identity` |
+| --- | --- | --- |
+| Who writes the actor tables | `fleet-workspace-access`, as your design says | The new crate, and only it |
+| Your table of 17 November | Unchanged | One row changes: actor identity leaves `fleet-workspace-access` |
+| What `fleet-workspace-access` is after | Three jobs: letting a request into a workspace, reading workspace rows, and the whole life of a session | The first two jobs, as its name says |
+| What it comes to depend on | It gains the database library and the state-machine library; today it has neither | It gains one dependency, on the new crate |
+| What moves | Nothing | One file of 271 lines on main, which also holds the notice-cadence update, moves to the new crate. The places that call it today (letting a request in, mail's look-up of a sender, old authors) then call the new crate; I have not counted them |
+| Risk | A crate with three jobs grows hard to change without touching the others | A circular dependency if the new crate needed anything from <code>fleet-workspace-access</code>; it must not, and that is checked before it is built |
+| When bots from outside come (you said later) | Another kind of actor lands in the workspace-access crate | It lands in the crate named for it |
+</script></ex-markdown>
+<p><strong>Recommendation:</strong> B. Who acted has its own reason to change (sessions now, bots later) apart from how a request is let into a workspace, and a crate that holds a state machine and a secret check should be named for them. The cost is that it changes one row of a design you set. The name is a proposal; the existing <code>fleet-identity-protocol</code> stays the types-only crate beside it. <strong>What waits:</strong> the first pull request of central's half. It is not next in line: it also waits for central's half of messages. <strong>If you defer:</strong> nothing is built until you answer.</p>
+    <ex-card id="q5-decided" title="Decided by you: B, a crate of its own, <code>fleet-actor-identity</code>" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>B · A crate of its own</strong>, and wrote: "dont do circular dependenciesf". The new crate takes nothing from <code>fleet-workspace-access</code>; that is checked before it is built.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+<h3>Q7 · Decided by you, A: a session's row is keyed by its actor's id</h3>
+<p data-design-record="Q7"></p>
+
+<p><strong>Why you are asked:</strong> it is what is stored and under which key, and the decisions page of 19 November kept the stored key as yours. I had recorded it as my own call, reading three things of yours together: you approved a central UUIDv7 key on 19 November, you asked on 20 November whether the table prefix should be renamed, and on 21 November you wrote that delegates and actors should be tracked "so they can all be fk". The fifth review said, rightly, that three sentences read together are not your decision. It goes with Q5: the same tables.</p>
+<ex-mermaid id="q7-picture" label="PROPOSED. The same two tables, keyed two ways"><script type="text/plain">
+flowchart TB
+  subgraph a[Option A: one id]
+    direction TB
+    a1[(actors<br/>key: the actor's id)]
+    a2[(actor_sessions<br/>key: the same actor's id)]
+    a2 -- is the session of --> a1
+  end
+  subgraph b[Option B: two ids]
+    direction TB
+    b1[(actors<br/>key: the actor's id)]
+    b2[(actor_sessions<br/>key: an id of its own,<br/>plus a column naming its actor)]
+    b2 -- points to --> b1
+  end
+  class a1,b1 slot2
+  class a2 slot1
+  class b2 slot3
+</script></ex-mermaid>
+<ex-markdown id="q7-table" label="The two keys on the same terms"><script type="text/markdown">
+| | A · One id: the session's row is keyed by its actor's id | B · Two ids: the session's row has its own key and names its actor |
+| --- | --- | --- |
+| What names a session inside central | One id, everywhere | Two ids for one thing; each column that refers to a session must say which |
+| References from delegates, messages and the audit | All to the actor's id | Some to the actor, some to the session |
+| A session row without an actor, or an actor with two session rows | Cannot be stored | Kept out by a unique index and by code |
+| If one actor ever needed several session records | Not possible. The design says one session, one actor, for good: an address is never reused | Possible |
+| Cost | Nothing beyond the table | One more id and one more index for every session |
+</script></ex-markdown>
+<p><strong>Recommendation:</strong> A. A session and its actor are one thing in every rule on these pages, and one id keeps every reference to it the same kind of reference. B buys a freedom nothing here needs. <strong>What waits:</strong> the schema in the first pull request of central's half, with Q5. <strong>If you defer:</strong> the same as Q5: nothing is built until you answer.</p>
+    <ex-card id="q7-decided" title="Decided by you: A, one id" tone="decision" tag="Owner selected · 22 Nov" pick>
+      <p>You selected <strong>A · One id: the session's row is keyed by its actor's id</strong>.</p>
+      <footer>Source: his review of the central Lead's work log on 22 November 2026 (review a48edd1c), pasted into the Mac Lead's session and relayed.</footer>
+    </ex-card>
+
+<h3>Q3 · Decided by you: nothing works without central</h3>
+<p data-design-record="Q3"></p>
+
+<ex-callout title="Decided by you on the night of 21 November: B for both parts" tone="changed">
+  <p>"We have tied everything to central. So isn't that a moot point?  Yes decoupling is good but infeasible cuz we want the central"</p>
+  <p>I put my reading back to you: a Router that has not enrolled starts nothing; a session does nothing through its Router while central cannot be reached; the Mac's interface has one mode; whoever uses the released Router with no central today loses that on the day this ships. You answered "Yes". What follows is the question as it was asked, kept as the record of what was chosen between.</p>
+</ex-callout>
+<p>You chose "no central, no new session" on 16 November, and "no local stopgap, central only" for minting secrets. Those settle one case: a Router that is enrolled and cannot reach central starts no new session. Two cases are not in your words, and the Mac Lead asked the first of them tonight because it decides whether the Mac's interface has one mode or two. The sentence you wrote with your choice reads two ways, as typed ("we can tucniton withotu central anywasy") or as "we can't"; I do not lean on it either way.</p>
+<ex-mermaid id="q3-picture" label="PROPOSED. Three situations. The middle one is decided; the other two are the question"><script type="text/plain">
+flowchart TB
+  never[A Router that has never<br/>enrolled with any central.<br/>Every Router released today is one]
+  down[An enrolled Router,<br/>central unreachable,<br/>someone starts a session]
+  exist[An enrolled Router,<br/>central unreachable,<br/>a session central already created]
+  never --> q1[Part 1: works on its own Mac<br/>as today, or starts nothing?]
+  down --> no[Decided by you:<br/>no new session]
+  exist --> q2[Part 2: its work on its own Mac<br/>goes on, or nothing through the Router?]
+  class never,exist slot2
+  class down slot3
+  class q1,q2 slot1
+  class no slot3
+</script></ex-mermaid>
+<ex-markdown id="q3-table" label="The two parts, each with its two options on the same terms"><script type="text/markdown">
+| | A | B |
+| --- | --- | --- |
+| **Part 1 · A Router that never enrolled** | **Works on its own Mac as today.** Its sessions are local: no record in central, no secret, nothing sent to or received from another Mac, no boards | **Starts nothing until it is enrolled.** Central and sign-in become something every user of the Router must have |
+| What it costs | Two modes at the Mac's interface for good: an enrolled Router where every session has a secret, and one that has none. When such a Router enrolls later, its existing sessions fall under Q6 | Everyone who uses the released Router with no central today loses it on the day this ships. The interface has one mode |
+| **Part 2 · Enrolled, central unreachable, an existing session** | **Its work on its own Mac goes on.** Sending to another Mac, boards and anything else that needs central fail until the link returns. It can be reopened after a Router restart | **Nothing through the Router** until the link returns. The agent program itself keeps running; the Router cannot stop it |
+| A session you revoked while its Mac was offline | Can keep working on that Mac until the Mac next reaches central, then it is closed. It cannot reach central or another Mac meanwhile | Cannot work through the Router at all |
+| The Mac side's design today | Says the same: tools that need only the Mac work without central | Would have to change that rule |
+</script></ex-markdown>
+<p>What "through the Router" covers: sending a message, posting to a board, starting or steering another session, and the tools the Router gives an agent. What it does not cover: reading and editing files and running commands on the Mac, which the agent program does by itself and which no option can stop.</p>
+<p><strong>Decided: B for both parts.</strong> My recommendation had been A for both; you chose the single mode, because everything is tied to central anyway. What it settles for the builders: the Mac's interface has one mode; a Router with no enrollment refuses to start a session and says why; while central cannot be reached, the Router serves no session request, and resumes when central answers.</p>
+<p><strong>The Mac Lead agrees with A for both parts, on one condition, in its words:</strong> "which mode a Router is in is decided by one stored fact, whether this Router is enrolled, and never by whether central can be reached at this moment. An enrolled Router that cannot reach central does not quietly fall back to the unenrolled mode; it answers 'central unavailable'. With that rule the two modes cannot be confused, a caller can be told which one it is in, and the cost is one branch at session start and at the secret check, designed on purpose. Without that rule the Router would have a local stopgap by another name, which you ruled out on 16 November." I take that condition as part of option A.</p>
+
+<h3>D20 · Decided by you: the Router supplies a session's identity</h3>
+<p data-design-record="D20"></p>
+
+<p>You chose A in your review of <a href="../../history/big-rocks.html#rock-1">the big rocks</a> on 24 November 2026, and attached a question about how making a session, its token and central fit together. Your answer that evening is D21 below; the rule that carries D20 is written once that design settles.</p>
+
+<h3 id="D21-source">D21 · Decided by you: make the session, then register it with central</h3>
+<p data-design-record="D21"></p>
+
+<p>Your words, evening of 24 November 2026, on <a href="../../history/session-life.html">the life of a session</a>. This replaces the reserve-before-launch order. Rule R2 is now "Register once, after the launch", the Mac side's R46 now makes and then registers a session, and need U8 now reads in your words of that evening; the Mac Lead worded all three on 25 November. Central registers a session in one call (D23).</p>
+
+<h3 id="D22-source">D22 · Decided by you: every harness is in scope</h3>
+<p data-design-record="D22"></p>
+
+<p>Your words in chat, 24 November 2026: "Why would we not want Claude code and codex and acp ready and done". For Codex, D21 reads as "start session and send first message. Then bind?": a session is made once the harness has a lasting id, which for Codex is after its first message.</p>
+
+<h3>D23 · Central registers a session in one call</h3>
+<p data-design-record="D23"></p>
+
+<p>The Mac Lead's call, 24 November 2026 at 20:30 Eastern, after you marked "the Mac sends central's existing create and bind calls back to back" as slop in your review of <a href="../../history/one-way-doors.html">one-way doors</a>; amended by him at 20:42 Eastern so that central still mints the secret, as you decided on 16 November, and each attempt gets its own. Ruled, not built; it is built in mac-side DEL-16, both sides of the call in one pull request. <strong>Rewritten 27 November under <a href="#D57-source">D57</a>:</strong> the operation id and the attempt number are gone and the session's address is the key. The register is sent once per conversation and never again (your D25, "only once"); when the Mac cannot know whether it arrived, it ends that address at central and throws the conversation away, and central's end for an address it does not know records it as ended. The design is on <a href="session-persistence-step-2.html">the session's row, and how a session starts</a>.</p>
+
+<h3 id="D24-source">D24 · Decided by you: central's id and secret live on the session's existing row</h3>
+<p data-design-record="D24"></p>
+<p>Your review f4a3244e of <a href="../../../../specs/2026-11-19-central-and-mac/deliverables/11a-session-control/state-machines.html#register-proposed">the proposal</a>, 25 November, on the Mac Lead's reading "two new columns on the session's existing row in provider_session_records, the secret encrypted with the key the Router already keeps": "Yes, and encrypted is good." <strong>Open:</strong> whether this replaces the start-record table you chose in mac-side D39; the Mac Lead is asking you, and D39 stands until you say.</p>
+<h3 id="D25-source">D25 · Decided by you: a session registers once</h3>
+<p data-design-record="D25"></p>
+<p>The same review, on "I assume loading does not register again": "Yes, only once, and then reload the central token."</p>
+<h3>A23 · Open: what "no central, no new session" (U8) means now</h3>
+<p data-design-record="A23"></p>
+
+<p>The Mac Lead's wording, put to you that evening; you did not object, which is not a decision. It stays open until you confirm or correct it.</p>
+
+<h2 id="open">Open, and nothing waits</h2>
+<h3>Q2 · May you, a person, be a delegate's parent?</h3>
+<p>Interactive choice moved to <a href="decisions-m2-sessions.html#Q2">M2 Sessions decisions (Q2)</a>.</p>
+
+<p>Open since 20 November. Today a delegate's parent is always another session. The tables allow a person later without change, because a parent is an actor and a person is an actor. Recording a person as the parent and delivering that delegate's turn-end notices to a person are two separate things; only the second needs something new. Until you say otherwise, only a session can be a parent.</p>
+<h3>Q6 · Closed: nothing is carried across the change-over</h3>
+<p data-design-record="Q6"></p>
+
+<ex-callout title="Closed on 22 November 2026, by your words on the cutover" tone="changed">
+  <p>"when we finish we re movign to new systme.  im fine with not migrating history" and "yes, we copy and back up my current mac and sunclaw thats good enough" (your comments on the Mac Lead's page on what names a session), then "i kept sayign cut over what di you carry over?".</p>
+  <p>So there is no question here. The new system starts on empty state; this Mac and the second Mac are copied and backed up first; nothing of the old Router's state is read by new code. A session that exists before the change-over is not registered, migrated or kept: a conversation opened afterwards is a new session, created through central like any other. That last sentence is my reading of your words; the question as I had asked it is kept below only as the record of what I got wrong by asking.</p>
+</ex-callout>
+<p>After the switch, central knows only sessions it created. A conversation that was started before has no record. Two ways: such a session is registered once, the first time it is opened after the switch (the one stated exception to "nothing is registered later"); or it stays a local conversation that cannot send or receive across Macs, and you start a new session to do that. I lean to the first. It matters only when the switch (DEL-03) is planned, and I will bring it with a picture then.</p>
+
+<h2 id="calls">Calls I made, for you to overturn</h2>
+<p>Each is mine, is reversible, and has its reasons where it lives.</p>
+<table>
+  <thead><tr><th>#</th><th>The call</th><th>Was</th><th>Home</th></tr></thead>
+  <tbody>
+    <tr id="call-D10"><td>D10</td><td>Central checks the secret on every request made in a session's name</td><td>The opposite of the first draft's A13</td><td><a href="specification.html#D10">Specification</a></td></tr>
+    <tr id="call-D11"><td>D11</td><td>The <code>actor_</code> prefix. The key is now Q7</td><td>A11</td><td><a href="program-design.html#D11">Program design</a></td></tr>
+    <tr id="call-D12"><td>D12</td><td>A dead secret is refused at once; closing or restarting is not an end</td><td>A8</td><td><a href="specification.html#D12">Specification</a></td></tr>
+    <tr id="call-D13"><td>D13</td><td>"The last month" is the last 30 days counted from when a session was bound. Changed after the second review: counting from last use let the order of the list change between pages. A session you have worked in for more than a month is under "all"</td><td>Question Q1 of the first draft, then "from last use"</td><td><a href="specification.html#D13">Specification</a></td></tr>
+    <tr id="call-D14"><td>D14</td><td>Asking again for a create that is still only reserved returns the same session with a fresh secret</td><td>Replaces A14</td><td><a href="program-design.html#D14">Program design</a></td></tr>
+    <tr id="call-D15"><td>D15</td><td>A session's state is worked out on every read; background work only writes it down</td><td>New</td><td><a href="program-design.html#D15">Program design</a></td></tr>
+    <tr id="call-D16"><td>D16</td><td>A reservation that is revoked reads Abandoned, not Ended</td><td>New</td><td><a href="specification.html#D16">Specification</a></td></tr>
+    <tr id="call-D17"><td>D17</td><td>A role is not removed because its holder's session ended</td><td>Part of R12</td><td><a href="specification.html#D17">Specification</a></td></tr>
+    <tr id="call-D18"><td>D18</td><td>The switch is its own deliverable and waits for the Mac's half</td><td>New</td><td><a href="program-design.html#D18">Program design</a></td></tr>
+  </tbody>
+</table>
+
+<h2 id="items">Every reading and unknown in this set</h2>
+<p>The home of each is linked; this list does not restate them. The first draft's A8, A10, A11, A13 and A14 are gone: A8, A11 and A13 became D12, D11 and D10 above, A10 became question Q5, and A14 was withdrawn.</p>
+<ex-markdown id="items-table" label="Readings and unknowns. 'Mine' is a reading I made; 'unknown' is something nobody has established"><script type="text/markdown">
+| Item | Whose | One line | Home |
+| --- | --- | --- | --- |
+| A3 | Mine | What "tied to an approval" means for each kind of caller | [Requirements](requirements.html#A3) |
+| A17 | Mine | "Dont whipe sesison ids" means the whole record stays | [Requirements](requirements.html#A17) |
+| A18 | Mine | "Description" covers title, summary and folder | [Requirements](requirements.html#A18) |
+| A2 | Mine | "Real columns" means no JSON copy is kept | [Requirements](requirements.html#A2) |
+| A16 | Mine | "Good indexes" held to a number of rows read per query | [Requirements](requirements.html#A16) |
+| A15 | Mine | Roles keep today's behaviour; reach is added | [Requirements](requirements.html#A15) |
+| A4 | Mine | "No need for fk" is about workspace rows only | [Requirements](requirements.html#A4) |
+| A5 | Mine | A delegate's own small record holds your 19 November decision | [Requirements](requirements.html#A5) |
+| A1 | Mine | Finding sessions on another Mac is a need of yours | [Requirements](requirements.html#A1) |
+| A7 | Unknown | Who a session's approver is | [Specification](specification.html#A7) |
+| A20 | Mine | A delegate cannot be a delegate's parent | [Specification](specification.html#A20) |
+| A6 | Mine | A provider's own subagent has no record | [Specification](specification.html#A6) |
+| A9 | Mine | A reservation waits ten minutes, until measured | [Specification](specification.html#A9) |
+| A21 | Unknown | What each agent program can say about an interrupted launch, and whether its ids repeat | [Program design](program-design.html#A21) |
+| A12 | Unknown | What the staging stores hold today | [Program design](program-design.html#A12) |
+| A22 | Read in source by the Mac Lead | One Router alive per folder, so the Router's existing per-run identity is enough | [Program design](program-design.html#A22) |
+</script></ex-markdown>
+
+<h2 id="later">Later work this set names and does not build</h2>
+<p>None of these is cut from what you asked for. Each is ordered after the three deliverables below, and none has its own design yet.</p>
+<ex-markdown id="later-table" label="Named, not designed"><script type="text/markdown">
+| What | From | Waits for |
+| --- | --- | --- |
+| Starting a session on another Mac: the request to that Mac's Router, who may ask, and how it settles | U5 | The three deliverables below |
+| The rest of the session tree: the approver, how a session was started, what ends when it ends | U15 | The Approvals design; the answer on storing folder paths in central |
+| Descriptions and search | Your word of 21 November | The same answer on folder paths; a measurement of hosted write cost |
+| Calls that go ahead under an approval | U14 | The Approvals design; Q4 |
+</script></ex-markdown>
+
+<h2 id="delivery">Deliverables</h2>
+<h3 id="DEL-01">DEL-01 · Central's half of sessions</h3>
+<p>The crate, the tables and indexes beside main's actor table, the state machine, the repository on both hosts, and the four requests and the notice on the link. Admission is not switched, so main behaves as before. Built by the central Lead's builders in two pull requests. Not started. It waits on Q5, on central's half of messages and machine login being on main, and on a review that passes this set.</p>
+<h3 id="DEL-02">DEL-02 · The Mac's half of sessions</h3>
+<p>The Router asks central before it starts a session and keeps the start's steps, saves the secret, reports the harness's id and the end, and asks central about its sessions by id to catch up; its interfaces check the secret and pass it on. Built and accepted in its own structure by the Mac Lead; accepted by the central Lead only against <a href="program-design.html#seam">the seam</a>. It waits on DEL-01, on the Mac side's interface and the removal of its old interfaces, and on Q3 and Q4. Not started.</p>
+<h3 id="DEL-03">DEL-03 · The switch</h3>
+<p>Requests and messages need a live session; the first-proof rule and the three record-on-first-use paths go; main's old actor table goes; the stores start fresh. Built by the central Lead's builder. It waits on DEL-01 and DEL-02 proven, and on the first proof of a message between two Macs. Not started.</p>
+
+<h2 id="from-mac-side">From mac-side</h2>
+<h3>D46 · Decided by you on 24 November: a durable state machine, one saved record per start</h3>
+<p data-design-record="D46"></p>
+
+<p>Your words that evening, on <a href="../../history/session-life.html">the life of a session</a>. You raised Microsoft's duroxide; the Mac Lead recommended against it for this (his reasons are under <a href="../../history/session-life.html#considered">considered and not taken</a>), and you chose the simple durable state machine. D39 above stays open until you confirm which shape keeps the record.</p>
+<h2 id="answers">Each answer from central, and what the Mac does</h2>
+<p data-design-record="R46"></p>
+<p><a href="#DEL-14">nothing starts without central</a></p>
+
+<p>Three different things are numbered and must not be mixed up: the link's call number (new for every send), the create's attempt number (grows when the same start asks again; central issues the secret for that attempt, so the attempt <strong>is</strong> which issue of the secret it is), and the Router's run.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">When</th><th scope="col">What the Mac does</th></tr></thead>
+<tbody>
+<tr><td>A start is asked while the link is not ready, or the Mac is not enrolled</td><td>Refused before anything is accepted. Nothing is written, sent, launched or kept to send later</td></tr>
+<tr><td>A start is asked, link ready</td><td>The whole request is compared with any earlier start under the same operation id (below). The attempt number is saved, then create is sent</td></tr>
+<tr><td>Create not reached, its answer lost, or "superseded"</td><td>What may have happened is kept. Everyone waiting is told the outcome is not known and released. When the start is asked again, the next attempt number is saved and create is sent again with the same operation id. Nothing sends by itself after a reconnect or a restart. A later attempt replaces the secret and does not extend central's time limit. The attempt number has a ceiling: when there is no next one, the start reports that, and what may have happened at central is kept</td></tr>
+<tr><td>"Reserved"</td><td>Accepted only for the latest attempt, on the current connection, in this run, for the current enrollment. Central's id, its time limit and the secret are saved, then the launch is noted, then made. No launch if the link is no longer ready or the time limit is already known to have passed</td></tr>
+<tr><td>Create refused: creator not allowed, or parent not valid</td><td>The start fails with central's reason. No launch, no end</td></tr>
+<tr><td>Create "conflict", or "active" where this start has no saved secret</td><td>The operation id belongs to another start. The start fails. No launch, and above all no end: that record is not this start's. "Active" is never permission to launch, and such a session is never adopted</td></tr>
+<tr><td>Create answered "active" for this start, with its secret saved, before it was opened (an earlier create was still on its way)</td><td>No launch and no opening. If this start still holds the conversation and the secret, it may only go on to get a matching bind answer. If the hold was interrupted, the stored outcome is reported and the session stays unavailable</td></tr>
+<tr><td>The same start asked again after it was opened</td><td>Its stored result is returned. Nothing is sent, launched or opened again</td></tr>
+<tr><td>Create answered with one of the four refusals of a session's own request (no secret, no such session, session ended, wrong secret)</td><td>For a start sent in a session's name with nothing presented, "no secret" is the expected refusal. Any of them on an operator's start is a fault that is reported. None permits a launch or an end</td></tr>
+<tr><td>The agent program answers the launch</td><td>Its id is checked and saved with the private handle to the conversation. The conversation is set up while held. Then bind is sent: central's id, that id, the saved secret</td></tr>
+<tr><td>The launch fails, known</td><td>Clean-up of a known failure: "given up" to central, once</td></tr>
+<tr><td>Bind answered "active", on the current connection, in this run, with nothing known against it</td><td>The session may be opened (next section)</td></tr>
+<tr><td>Bind refused: address taken</td><td>Clean-up of a known failure: "given up" to central, and the conversation closed. The session that holds the address is never the target</td></tr>
+<tr><td>Bind refused: wrong secret, or already bound to a different id</td><td>The conversation is closed and the fault reported. No end is sent: central has disputed that this id belongs to this start, and an end by central's id needs no secret, so it could end someone else's session</td></tr>
+<tr><td>Any answer that cannot be an answer to what was sent (a returned address that is not this Mac and this conversation, a refusal this request cannot get)</td><td>The start stops as not known, the conversation is closed, nothing is adopted and no end is sent. It is not retried: asking again cannot make contradictory evidence safe</td></tr>
+<tr><td>Bind answered "no such start"</td><td>The conversation is closed or noted. No end is sent</td></tr>
+<tr><td>Bind's answer lost</td><td>Not success. Everyone waiting is told the outcome is not known. When the start is asked again, and it still holds the conversation, the identical bind is sent again to get a current "active"; no new create, no new launch. A reconnect by itself sends nothing. An "active" obtained on an earlier connection or by an earlier holder never opens a session</td></tr>
+<tr><td>Create or bind answered with a settlement; or the enrollment is known ended</td><td>Central's exact state, cause and time are saved if given; the Mac stops; the conversation is closed or noted; no end is sent. An ended enrollment fences everything under it, and by itself says nothing about how each session settled. Later ordinary answers never overwrite a settlement</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Asked again: two comparisons, not one.</strong> Central's fingerprint of a create covers who is creating, the agent program, the kind and the parent. It does not cover the folder, the mode or the other settings the Mac launches with. So the Mac keeps its own fingerprint of the <strong>whole</strong> request and compares that first, before any shortcut that returns an earlier result: the same operation id with a different folder or mode is refused on the Mac. Central's fingerprint is kept beside it for create and end. The two protocol interfaces make a new operation id for every request, so they cannot ask "again"; a caller on those interfaces whose start was cut off is told the outcome is not known.</p>
+<h3 id="DEL-16">DEL-16 · A · One register call, both sides: central registers a session, and the Mac registers and ends it on its existing link</h3>
+    <p>Piece A of <a href="../../history/session-life.html#build">the build</a>, under sessions D21, D23, D46, and 28 November workspace-binding rulings <a href="../../work-logs/worklog-2026-11-28.html#sessions-D83">D83</a>–<a href="../../work-logs/worklog-2026-11-28.html#sessions-D86">D86</a>: central's one register call (D23) with create and bind deleted, unified <code>actor_identities</code> via forward migration <code>0016</code> (<code>actor_machine_sessions.workspace_id NOT NULL</code>), explicit <code>workspace_id</code> + <code>login_machines.default_workspace_id</code> helper + live allowance-withdrawal and delegate-workspace enforcement, and the Mac sending register and end on the link it already holds. Execution thread <code>01a21034-0b1d-7360-b2e3-a55fe96df408</code> on the coordination thread <code>01a21031-9430-7bd4-8331-e3c6a65a78f4</code>. Brief: <code>demistify brief DEL-16 projects/2026-11-mac-side</code>.</p>
+    <p data-design-record="R47"></p>
+    <p data-design-record="R48"></p>
+    <p data-design-record="R49"></p>
+    <p data-design-record="V16"></p>
+    <p id="DEL-17"><strong>DEL-17 withdrawn, 25 November.</strong> Its start-record table is replaced by your choice on <a href="../../history/recut-2026-11-25.html#C3">the re-cut page</a>: no new table, central's id and secret on the session's existing row (D56, which replaces D39). DEL-19 stays and is rewritten against the session's row.</p>
+    <p><strong>DEL-18 withdrawn, 25 November.</strong> Piece C, a second private address per session for the Router to know which session is calling, was the Mac Lead's and is withdrawn; your question on 24 November was "Second address per session? Why?". Under sessions D20 the Router knows the calling session from the connection it set up. DEL-14 no longer waits on it.</p>
+<h3 id="D57-source">D57 · Decided by you: a session starts by launching the agent, then one call registers and binds it with Central</h3>
+<p data-design-record="D57"></p>
+<p>Your words on 27 November 2026, at about 06:08 and 06:13 Eastern, to the Mac Lead, after it described a start as "ask Central, launch the agent, bind": "do we not have workflow? we launch agent firs twhere this change please? i said create sionss, register and bind with central know istn that how we ahv ession id?" (do we not have a workflow? We launch the agent first; where did this change, please? I said create sessions, register and bind with Central; isn't that how we have the session id?). Asked whether that is the order exactly, and whether throwing the agent's conversation away is acceptable when Central refuses after the launch: "yes this is the order, its simpler" and "yes to 2". You also said you had told the Leads this before.</p>
+<p><strong>Corrected at 06:23 Eastern the same morning: this is not a new decision.</strong> You decided the order on 24 November (<a href="#D21-source">D21</a>: "I think it's less complex if we do session and have to register it after with central"), with the reason for it ("thats why i said start session and send first messag. Then bind?"), and the Mac Lead ruled one register call the same evening (D23) and planned it as DEL-16. DEL-16 was never built, so the code on main still has the older two-call order, and on 27 November the Mac Lead described that code to you as the design. When it then called the first message a risk, you said: "a lot of harnes ar eweird you avhe to send the firs tmssage.  this is why i aske dyout o do it this way" (a lot of harnesses are weird: you have to send the first message; this is why I asked you to do it this way). <strong>What 27 November adds to D21:</strong> no operation id and no attempt number on the register call (D23 is rewritten), and throwing the conversation away when Central refuses.</p>
+<p><strong>What it replaces in the code:</strong> the order the Leads designed between 19 and 23 November and that Central's half on main implements: Central reserves a session first and returns a secret with a deadline, the Mac launches, then a second call binds the agent's id. <strong>What it does not change:</strong> "No Central, no new session" stands: an agent conversation is not a session, and has no authority, until Central has registered it.</p>
+<p><strong>The same morning, on what the Router remembers:</strong> asked what the Router should do about a prompt that was being sent when it died, you said "it then crashes we restart with last persisted action i dont want to bend thigns to have fake idempotency" (it then crashes; we restart with the last persisted action; I don't want to bend things to have fake idempotency). Recorded here because it shapes the same row: the session's row says where the session is, and the Router keeps no logbook of requests in flight.</p>
+
+<h3 id="D76-source">D76 · Decided by you: the Mac keeps no copy of who created a session or who approves for it</h3>
+<p data-design-record="D76"></p>
+<p>Your words on 27 November 2026, at about 06:58 Eastern, dictated, to the Mac Lead. It had shown you the session's row (one row per session on this Mac; a column is stored only if something reads it after a restart or on a later request) and asked whether the Mac should keep its own copy of who created a session and who approves for it, which today's table stores. On the row: "Yeah, this makes sense." On the copy: "So I don't know if we need this here. Need everything for delegates and parents in central. So I don't think we need that; that was cruft."</p>
+<p><strong>Read by the Mac Lead on main before asking:</strong> when an approval goes up the chain, Central takes a session's parent from its own session record (<code>crates/fleet-actor-identity/src/approval_chain_fact.rs</code>), not from anything the Mac sends. <strong>Still to check before the two columns are cut from the build:</strong> that no rule of the approvals project reads the Mac's copy.</p>
+
+<h3 id="D56-source">D56 · Decided by you: no new start-record table</h3>
+<p data-design-record="D56"></p>
+<p>Your review d92f329b of <a href="../../history/recut-2026-11-25.html#C3">the re-cut page</a>, 25 November, selected C3: two columns on the session's row and no new table. It replaces D39 (one table), which you chose on 24 November. The columns are sessions D24.</p>
+<h3 id="DEL-14">DEL-14 · D · Join and prove: sessions through central, on the Mac</h3>
+    <p><strong>Since 24 November:</strong> this is piece D, joining A, B and C and proving the first message on staging for each harness. The text below and <a href="../2026-11-mac-side/del-14-sessions-through-central.html">its page</a> were written for the reserve-first order that D21 replaced.</p>
+<p data-design-record="V14"></p>
+
+    <p>Your rule is "no central, no new session". Today a start never asks central: the Router launches the agent program whether or not the Mac is enrolled or central can be reached, and a new session becomes visible in three unconnected steps. After this, <strong>nothing starts without central</strong>: the Router asks central first, launches only after central says "reserved", reports the agent program's session id, and makes the session visible only after central says "active". The steps of a start are the Central Lead's; this is where they run on the Mac and what today's code must stop doing. The first target is Claude and Cursor sessions started by you from the picker or the Router's private interface, each held until you approve it at central with a fresh second factor (the Mac's part of that is not designed yet; until then that path runs only in tests); a start asked by a session, or under a bare name, is refused. Finishing a start a restart interrupted, Codex, and a session starting a delegate come after. It is <strong>proved with a real session</strong> on a debug Router against staging (V14). One choice of yours is inside it (<a href="../2026-11-mac-side/index.html#D39">D39</a>). <a href="../2026-11-mac-side/del-14-sessions-through-central.html">Its design page</a> is in its third revision, after one independent review and its one confirmation. It waits on the controller's move (<a href="../2026-11-mac-side/index.html#DEL-06">DEL-06</a>), the harness interface (<a href="../2026-11-mac-side/index.html#DEL-07">DEL-07</a>), the Mac's connection to central (<a href="../2026-11-link-calls/moved-records.html#DEL-13">DEL-13</a>) and on the Central Lead's session types.</p>
+<h3 id="DEL-22">DEL-22 · A signed-in person lists readable sessions from Central</h3>
+<p>Serves <code>ListPersonSessions</code> over Central's authenticated Person Link intersecting active <code>workspace_members</code> (<code>D123</code> <code>ReadSessions</code>) and active <code>login_machine_allowances</code> on each session's <code>current_machine_id</code>, with restart/move-safe title projection and full-frame byte-bounded keyset pagination across both Tokio and Cloudflare hosts.</p>
+<p data-design-record="R57"></p>
+<p data-design-record="V21"></p>
+
+<h3 id="DEL-23">DEL-23 · Central-signed workspace-capability tickets and durable-cut D92 revocation sync</h3>
+<p>Issues short-lived Ed25519 workspace-capability tickets carrying <code>organization_revision</code>, <code>person_revision</code>, <code>workspace_auth_epoch</code>, and <code>allowance_generation</code> (&le; 160 workspaces per ticket), verified offline by both Router and daemon behind a fail-closed durable-cut <code>RevocationSyncReady</code> gate across both Tokio and Cloudflare hosts.</p>
+<p data-design-record="R58"></p>
+<p data-design-record="V22"></p>
+
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+</ex-document>
+</body>
+</html>

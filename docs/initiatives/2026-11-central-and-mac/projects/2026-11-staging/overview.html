@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Staging</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M1">M1 · Enrolled Macs: Staging, Messaging &amp; Board Tools</a> (<code>a03</code> first, then <code>a02</code>) · <a href="../../milestones.html">All milestones</a></p>
+    <h1>Staging</h1>
+    <p>Both staging pairs are up, and agents can run the checks without you.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="staging-work" data-width="canvas" label="This project's deliverables and what each waits on, as of 27 November 2026"><script type="text/plain">
+flowchart LR
+  staging_DEL_01["DEL-01 · Central on the<br/>Cloudflare pair<br/>paused"]
+  staging_DEL_02["DEL-02 · Central on the<br/>second Mac<br/>waits on another deliverable"]
+  staging_DEL_05["DEL-05 · Sign-in's values for<br/>central's private configuration<br/>can start"]
+  staging_DEL_06["DEL-06 · Sign-in staging,<br/>Cloudflare pair<br/>waits on another deliverable"]
+  staging_DEL_04["DEL-04 · Sign-in staging,<br/>second Mac's pair<br/>waits on another deliverable"]
+  staging_DEL_03["DEL-03 · Both pairs accepted<br/>together, through the real sign-in<br/>waits on another deliverable"]
+  staging_DEL_05 --> staging_DEL_06
+  staging_DEL_01 --> staging_DEL_06
+  staging_DEL_05 --> staging_DEL_04
+  staging_DEL_02 --> staging_DEL_04
+  staging_DEL_01 --> staging_DEL_03
+  staging_DEL_02 --> staging_DEL_03
+  staging_DEL_06 --> staging_DEL_03
+  staging_DEL_04 --> staging_DEL_03
+  class staging_DEL_01 slot4
+  class staging_DEL_02,staging_DEL_06,staging_DEL_04,staging_DEL_03 slot5
+  class staging_DEL_05 slot1
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 1 December 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="decision">paused</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge> <ex-badge tone="planned">can start</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-01 · Central on the Cloudflare pair, ready for sign-in · paused · <a href="index.html#DEL-01">Open deliverable</a></li>
+      <li>DEL-02 · Central on the second Mac, ready for sign-in · waits on another deliverable · <a href="index.html#DEL-02">Open deliverable</a></li>
+      <li>DEL-05 · Sign-in's values for central's private configuration, per pair · can start · <a href="index.html#DEL-05">Open deliverable</a></li>
+      <li>DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address · waits on another deliverable · <a href="index.html#DEL-06">Open deliverable</a></li>
+      <li>DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac · waits on another deliverable · <a href="index.html#DEL-04">Open deliverable</a></li>
+      <li>DEL-03 · Both pairs accepted together, through the real sign-in · waits on another deliverable · <a href="index.html#DEL-03">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="staging_DEL_01" title="DEL-01 · Central on the Cloudflare pair, ready for sign-in" tone="decision">
+      <p><strong>Where it stands:</strong> paused: nobody on it on 27 Nov.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-02 · One transaction per write and the checked alarm (accepted); Central's engine and machine login · DEL-03 · Machine login, with the typed close code (accepted); Central's engine and machine login · DEL-18 · Central's half of the message contract (accepted).</p>
+      <p><strong>Holds up:</strong> DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address; DEL-03 · Both pairs accepted together, through the real sign-in.</p>
+      <p><strong>Work:</strong> 5 of 6 done.</p>
+      <ul>
+        <li>Done: Open the attempt and agree on settings</li>
+        <li>Done: Check account identity and both lists</li>
+        <li>Done: Build declarations from the named commit</li>
+        <li>Done: Create the public Worker and read back its trust settings</li>
+        <li>Done: Create the private Worker and read it back</li>
+        <li>Open: Tear down the rehearsal</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 4 passed.</p>
+      <p><a href="index.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="staging_DEL_02" title="DEL-02 · Central on the second Mac, ready for sign-in" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-02 · One transaction per write and the checked alarm (accepted); Central's engine and machine login · DEL-03 · Machine login, with the typed close code (accepted); Central's engine and machine login · DEL-18 · Central's half of the message contract (accepted); DEL-05 · Sign-in's values for central's private configuration, per pair (can start).</p>
+      <p><strong>Holds up:</strong> DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac; DEL-03 · Both pairs accepted together, through the real sign-in.</p>
+      <p><strong>Work:</strong> 0 of 4 done.</p>
+      <ul>
+        <li>Open: Record what must not be touched</li>
+        <li>Open: Check the service definition before starting</li>
+        <li>Open: Measure WebSocket access over private HTTPS</li>
+        <li>Open: Build and start by service name</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-02"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="staging_DEL_05" title="DEL-05 · Sign-in's values for central's private configuration, per pair" tone="planned">
+      <p><strong>Where it stands:</strong> can start.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-02 · Central on the second Mac, ready for sign-in; DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address; DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac.</p>
+      <p><strong>Work:</strong> 0 of 1 done.</p>
+      <ul>
+        <li>Open: Set issuer, audience, JWKS, and service ID per pair</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-05"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="staging_DEL_06" title="DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-17 · Machine login on Switchboard main, both hosts (accepted); DEL-05 · Sign-in's values for central's private configuration, per pair (can start); DEL-01 · Central on the Cloudflare pair, ready for sign-in (paused).</p>
+      <p><strong>Holds up:</strong> DEL-03 · Both pairs accepted together, through the real sign-in; DEL-07 · Staging checks that agents run without the owner; Messages across the link · DEL-05 · The journey on the Cloudflare pair; Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm.</p>
+      <p><strong>Work:</strong> 0 of 4 done.</p>
+      <ul>
+        <li>Open: Deploy main to the authentication staging host</li>
+        <li>Open: Pin the staging passkey RP ID</li>
+        <li>Open: Bind the private Central Worker</li>
+        <li>Open: Configure the Turnstile hostname</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-06"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="staging_DEL_04" title="DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> Central's engine and machine login · DEL-17 · Machine login on Switchboard main, both hosts (accepted); DEL-05 · Sign-in's values for central's private configuration, per pair (can start); DEL-02 · Central on the second Mac, ready for sign-in (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> DEL-03 · Both pairs accepted together, through the real sign-in.</p>
+      <p><strong>Work:</strong> 5 of 6 done.</p>
+      <ul>
+        <li>Done: Supervise the Node sign-in service</li>
+        <li>Open: Serve HTTPS through Tailscale</li>
+        <li>Done: Run the Central socket as the same OS user</li>
+        <li>Done: Pin the machine name and RP ID</li>
+        <li>Done: Prove the person path on a real Node host and Tokio Central pair</li>
+        <li>Done: Prove device approval against a real Tokio Central</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 2 passed.</p>
+      <p><a href="index.html#DEL-04"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="staging_DEL_03" title="DEL-03 · Both pairs accepted together, through the real sign-in" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Central on the Cloudflare pair, ready for sign-in (paused); DEL-02 · Central on the second Mac, ready for sign-in (waits on another deliverable); DEL-06 · Sign-in staging, Cloudflare pair, at the Cloudflare staging address (waits on another deliverable); DEL-04 · Sign-in staging, Tokio pair: the Node sign-in service on the second Mac (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> Approvals · DEL-08 · The whole system accepted, on each host.</p>
+      <p><strong>Work:</strong> 0 of 2 done.</p>
+      <ul>
+        <li>Open: Accept the Cloudflare pair</li>
+        <li>Open: Accept the second Mac pair</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 3 passed.</p>
+      <p><a href="index.html#DEL-03"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html#decisions">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

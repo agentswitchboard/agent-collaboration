@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One contract for every harness · Program design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>One contract for every harness · Program design</h1>
+<p>Written by the Lead, 25 November 2026. Third version, after two independent reviews. It rests on three things I did not have for the first: my own reading of the task loop, the Host's executor and the ACP wire on main at <code>97b37e636</code>; the harness lead's code evidence for four questions (<a href="../../evidence/2026-11-25-reading-and-checks/harness-evidence.md">kept here</a>); and three unmerged branches.</p>
+<p><strong>The shape, in your words:</strong> a core, then traits, then what each model injects. <strong>What is true today:</strong> the core is built and names no harness. One seam below it also exists. The traits you asked for sit one level lower, and they exist only as a trial on a branch nobody merged. Everything between is in the Host, tied to ACP by hand.</p>
+
+<h2 id="today">What the code is today</h2>
+<ex-mermaid id="pd-today" label="Today. Plain: on main. Dashed: on an unmerged branch. Red: tied to ACP by hand"><script type="text/plain">
+flowchart TB
+  machine["Session machine<br/>decides everything about a session<br/>names no harness"]
+  loop["Task loop<br/>runs the machine, hands each request to an executor<br/>names no harness, but lives in the ACP crate"]
+  seam(["Existing seam: carry out this request"])
+  exec["Executor and 33 files of session logic<br/>in the Host, about 19,200 lines<br/>holds the ACP wire and calls it directly"]:::tied
+  wire["ACP wire<br/>about forty methods; the executor calls eighteen"]
+  cc["Claude · Cursor"]
+  trait["The traits<br/>trial branch, 22 November"]:::branch
+  ctl["A controller crate<br/>branch, 22 November, nearly empty"]:::branch
+  cx["Codex<br/>its own adapter and setup<br/>no way to receive a message notice"]
+  machine --> loop --> seam --> exec --> wire --> cc
+  exec -.->|"should call"| trait
+  classDef tied stroke:#c0392b,stroke-width:2px
+  classDef branch stroke-dasharray: 5 5
+</script></ex-mermaid>
+<ex-markdown id="pd-today-facts" label="The parts, with where they are and what I read"><script type="text/markdown">
+| Part | Where | What it is today |
+| --- | --- | --- |
+| **Session machine** | `provider-session-machines`, 48 files, about 10,200 lines | Pure machines. It takes events and gives out requests of 27 kinds (`OwnerEffect`). It names no harness. It does hold a queue of inputs per session |
+| **Task loop** | `acp-client-runtime/src/session_owner_task.rs`, 384 lines | Runs the machine, keeps its timers, and hands each request to an executor through one trait, `SessionOwnerPorts::execute` (line 137). The loop itself imports nothing of ACP; it only lives in ACP's crate. ACP's wire uses the loop's reply type to report back (`owner_wire.rs:19`) |
+| **Executor** | `codex-router-host/src/session_owner_execution.rs`, 878 lines | Implements that trait (line 529). Holds `Arc<OwnerAcpWire>` and calls eighteen of its methods directly. A second, small executor handles a session being created (`session_owner_door_creation.rs:376`) |
+| **Session logic in the Host** | 33 files and folders named `session_owner_*`, `provider_*`, `external_provider_*`, about 19,200 lines | The harness lead sorted them: 8 are controller logic, 2 belong to one harness, 3 are composition that stays, **20 are mixed** and must be split file by file. About thirty Host files import the ACP crate |
+| **ACP** | `acp-client-runtime`, 74 files, about 13,700 lines | The wire and its writer. "Offer, then hand over" is two steps under the wire's own lock: the hand-over checks the offer, the route, the target turn, the writer's room, and a last question from the caller, and only then marks it taken (`acp_transport.rs:371-420`) |
+| **Message notices** | `codex-router-host/src/session_owner_notice.rs` | A notice is handed over only while its claim is still live and in time, and that is checked inside the same hand-over step (`59-87`). It takes the ACP wire by its concrete type |
+| **Codex** | `codex-acp-adapter`, `codex-native-integration`, `vendor-protocol`, about 18,200 lines | Its own path. A prompt goes through its adapter: it reads whether the thread is idle, then starts a turn. **No message notice can reach a Codex session:** the only notice writer wired is the ACP one. An older Codex delivery route is still built into the Host and nothing calls it |
+| **Contract crates** | `switchboard-harness-contracts`, `switchboard-harness-shared-mechanics`, 848 lines | Identities, setting kinds, a reserved reply and an event port, the reply carrier. **No trait for a harness on main** |
+| **Unmerged: the traits, as a trial** | Branch `trial/harness-contract-types`, one commit of 22 November, 876 lines added | Two traits, `HarnessProvider` and `HarnessBinding`, with the kinds of work and the facts a harness reports. Many of the types they name are placeholders, because the real ones had not moved yet. It was written before message notices existed and has no place for a notice's last check |
+| **Unmerged: a controller crate** | Branch `feat/harness-controller-crate`, nine commits of 22 November, 84 behind main | Creates `switchboard-harness-controller` holding one setting, and prepares the move (the Host's clock handed in, a catalogue contract moved). This is the move I held on 22 November. I read its commit list and file list, not its code |
+| **Open pull requests on the same files** | 329 (open, checks green) and 424 (draft, on top of 329; 88 files, +5,528 lines) | Both change the session machine, the task loop and the Host's executor. 424 adds an explicit "settling" state so a turn is not over until it is recorded |
+</script></ex-markdown>
+
+<h2 id="verdicts">What we take, what we change, what we cut</h2>
+<p>That a thing exists does not make it right. Each existing part this design builds on has a verdict here. Several of these were written under my lead and never reviewed.</p>
+<ex-markdown id="pd-verdicts" label="One verdict per existing part"><script type="text/markdown">
+| Part | Verdict | Why | What I read |
+| --- | --- | --- | --- |
+| Session machine (`provider-session-machines`) | **Take.** Good enough to build under; not judged whole | It is pure, names no harness, and is the most tested part of the Router. Whether its 27 requests are the right ones is the withdrawn choice | Its ports and the dispatch part of its reducer, not the whole |
+| Task loop and its one trait (`SessionOwnerPorts`) | **Take; move later** | 384 lines, no harness in it; it only sits in the wrong crate | The file whole |
+| The Host's executor and the 33 files around it | **Split, file by file** | 8 are controller logic, 2 belong to one harness, 3 are composition, 20 mix them. None is cut as wrong; all are in the wrong place | The executor and the notice hand-over whole; the rest by the harness lead's sorting |
+| The unmerged trait trial (`trial/harness-contract-types`) | **Take its decomposition. Do not take its single "send":** the map of the work seam shows the contract must keep today's two steps, offer and hand over | Splitting "the harness" from "one connection", and results from later facts, is right and follows the 21 November design. But the second review showed its `send` cannot yet express five things the Router does today: a notice's claim held across the hand-over; an approval tied to its prompt before the offer; work left on offer when the writer is full; cancel's waiting step with its outcomes; and a steer's replacement turn. It was never reviewed | Its three contract files whole |
+| The unmerged controller crate (`feat/harness-controller-crate`) | **Good enough to start piece 5 from; judged then** | It is preparation, not the move: the crate holds one setting. It is 84 commits behind main | Its commit list and file list only |
+| Pull request 329 | **Take, after it is brought up to main** | It corrects four defects a merged pull request shipped with. It has two conflicts with today's main, both in the Host's notice delivery | Its description, checks and the conflict list; not its diff |
+| Pull request 424 | **Not decided** | It fixes a real fault (two owners of "is this session busy"). It is +5,500 lines on the same files, has four conflicts, and is held by an earlier note until you have watched a message cross two Macs on staging | Its description |
+| Codex's own session set-up and its unused delivery route | **Cut in piece 7.** Its steer-or-start logic is the reference for the Codex implementation | Nothing calls the route; the set-up bypasses the session machine | The harness lead's reading |
+| Claude's route through the third-party ACP adapter | **Cut after piece 4** | It decides when a steer lands, and interrupts | Last night's staging runs |
+</script></ex-markdown>
+
+<h2 id="target">What it becomes</h2>
+<ex-mermaid id="pd-target" label="Core, then traits, then what each model injects. An arrow means depends on"><script type="text/plain">
+flowchart TB
+  subgraph CoreL["CORE · names no harness"]
+    machine["Session machine<br/>decides"]
+    ctl["Controller<br/>the task loop · the executor · the session logic<br/>that is in the Host today"]
+  end
+  subgraph TraitL["TRAITS · one small crate, no logic"]
+    t1["Harness<br/>open a session · list models · give up an owner"]
+    t2["Connection<br/>send · take back · cancel · settings · close · let go"]
+    t3["Request policy<br/>whose request is it · answer once"]
+  end
+  subgraph Inj["WHAT EACH MODEL INJECTS"]
+    i1["ACP<br/>Cursor · Antigravity"]
+    i2["Codex<br/>app-server, global socket"]
+    i3["Claude<br/>through its SDK"]
+  end
+  host["Host<br/>builds the three and hands them to the controller<br/>holds the one list of harnesses"]
+  ctl --> machine
+  ctl --> TraitL
+  i1 --> TraitL
+  i2 --> TraitL
+  i3 --> TraitL
+  host --> ctl
+  host --> Inj
+</script></ex-mermaid>
+<ex-markdown id="pd-owners" label="Who owns what"><script type="text/markdown">
+| Part | Owns | Must not |
+| --- | --- | --- |
+| **Session machine** (existing crate) | Every decision about a session: what is allowed now, what a result means, when to give up | Name a harness or touch a connection |
+| **Controller** (new crate; the unmerged branch began it) | Running the machine and carrying out its requests by calling the traits; the session logic now in the Host | Depend on any harness |
+| **Traits crate** (existing crate, extended) | The traits and every type their calls name | Hold a decision or a connection |
+| **Each harness** | Its connection, its protocol, its own writer and the hand-over under its own lock, and a truthful answer about what it cannot do | Reach the controller except through the traits |
+| **Host** | Starting things, and the one list of which harnesses exist | Hold logic (your rule) |
+</script></ex-markdown>
+
+<h2 id="acp-agents">An ACP agent is a parameter</h2>
+<p>Added 27 November 2026 on your decision D82 and rule R43. ACP is a standard, so the ACP harness speaks it once and names no agent. Everything that differs from one agent to the next is handed to it. This section states the shape. It is <strong>not complete</strong>: the list of what differs is being measured file by file in the inventory of that evening, and two points below are marked open.</p>
+<ex-mermaid id="pd-acp-agents" label="One ACP harness, any agent. NEW marks what does not exist today"><script type="text/plain">
+flowchart TB
+  host["Host<br/>reads the list of agents and hands each to the ACP harness"]
+  subgraph desc["An agent, as a parameter"]
+    builtin["NEW as a closed list · Built in<br/>Cursor · Antigravity<br/>Claude, until its SDK harness replaces it"]
+    custom["NEW · Custom, from configuration<br/>how to start it<br/>what it does beyond the standard"]
+  end
+  acp["ACP harness<br/>speaks the protocol once<br/>names no agent"]
+  agent(["the agent's own program<br/>cursor-agent · agy acp · any ACP server"])
+  host --> desc
+  builtin --> acp
+  custom --> acp
+  acp -->|"ACP over the program's input and output"| agent
+  class builtin,custom slot1
+</script></ex-mermaid>
+<ex-markdown id="pd-acp-agent-parts" label="What differs between agents today, where it sits, and where it goes. The middle column is a helper's reading of main of 27 November; I have opened only the lines named"><script type="text/markdown">
+| What differs from agent to agent | Where it is today | Where it goes |
+| --- | --- | --- |
+| How the program is started: the program, its arguments, and the folder the Router owns for its sign-in (your decision D75) | The Host's start-up code chooses it per known agent (`provider_startup_composition.rs`); a launch qualifier written only for Claude (`acp-provider-adapters/src/claude_launch.rs`) | Part of the agent's description. For Antigravity: `agy acp`, with its own data folder |
+| What it does beyond the standard, as behaviour: sign-in at the hello, how its models and reasoning effort are read, its permission modes, skills, compaction | Already a trait with one implementation per agent: `ProviderBehavior` (`acp-client-runtime/src/provider_behavior.rs`, eight required methods), with Claude's, Cursor's and a standard one in `acp-provider-adapters` | Stays a trait. A built-in agent names its implementation. A custom agent gets the standard one |
+| The model picker, and where a permission choice is remembered | Inside the ACP harness, chosen by agent: a negotiation switch that is on for Cursor (`provider_model_picker.rs`, `provider_initialize_request.rs`), and persistence targets named for agents (`provider_persistence_target.rs`) | Out of the harness, into the agent's description or its behaviour |
+| Requests an agent sends that the standard does not have | Installed directly in the connection: Claude's sign-in status, Cursor's question, plan and to-do (`agent_session_client/provider_connection_task.rs` 358 to 388). Anything else is answered "method not found" | Supplied by the agent's behaviour as its own handlers. The connection installs what it is given and knows none of them |
+</script></ex-markdown>
+<ex-markdown id="pd-acp-agent-shape" label="The shape. Names are proposed"><script type="text/markdown">
+| Shape | What it is | Notes |
+| --- | --- | --- |
+| An agent | A closed choice of two: **built in**, one of a named list; or **custom**, carrying its own description | This is your "discriminated union". Read from configuration by its tag |
+| The built-in list | Cursor, Antigravity, and Claude for as long as Claude runs on ACP | Each built-in knows its own launch and its own behaviour. Adding one is one entry here and one behaviour, and nothing in the ACP harness |
+| A custom agent | A name; how to start it (program, arguments, environment, data folder); and what it declares beyond the standard, from a fixed set of switches | It gets the standard behaviour. What it does not declare is answered "not offered", with the valid moves (your rule on refusals) |
+| What the ACP harness receives | The launch and a behaviour, already resolved | It never sees the list, a name or a tag |
+</script></ex-markdown>
+<p><strong>Where the list lives.</strong> In the crate that already holds what each agent injects (<code>acp-provider-adapters</code>): it turns "built in: Antigravity" or a custom description into a launch and a behaviour. The ACP harness crate does not depend on it. The Host reads configuration and passes it through; it decides nothing about an agent.</p>
+<p><strong>Antigravity's Neon model.</strong> <code>agy models</code> names it four times, with the effort inside the model's name (<code>gemini-4-neon-low</code> to <code>-xhigh</code>). So for this agent a model and an effort are one choice on the wire and two for a person. That mapping belongs to Antigravity's behaviour, through the method that reads an agent's models, and is checked when it is built.</p>
+<h3 id="acp-agents-problems">What an investigation found the same evening</h3>
+<p>You asked whether this causes problems. A helper read the standard at the versions the Router pins, the Router's code on main, and Antigravity's help, release notes and hello; no session was opened with any agent. Its report is <code>evidence/2026-11-27-structure-inventory/d-pluggable-acp-agents.md</code>. I have read the report and not yet re-opened every source it cites. Five problems, most serious first:</p>
+<ex-markdown id="pd-acp-agent-problems" label="Each is real work the shape above has to absorb"><script type="text/markdown">
+| # | Problem | What it means for the shape | Settled by |
+| --- | --- | --- | --- |
+| 1 | **Antigravity steers differently from how the Router steers.** Antigravity's release notes say a steer is a second prompt sent while a turn runs. The Router sends its own extension request and only to an agent that announces support; Antigravity's hello does not announce it | How a steer is sent is itself particular to an agent, and must be part of what an agent supplies. Whether Antigravity's form meets your rule (added after the next tool call, never interrupting) is unknown | Code in the harness; then a real session |
+| 2 | **A third agent is refused in three places outside the ACP harness.** The settings file accepts exactly two providers. The provider list on the wire is closed at two, and the terminal client's filters and its new-session choice are written for those two. The session store accepts only the two endpoint names when it saves a session, so an agent could open a session and the Router then fail to record it | "One adapter and one entry" is not true today. Each of the three is a row in the layout | Code; and for the list on the wire, a contract the terminal client reads: yours, with its lead |
+| 3 | **Permissions and sign-in are safety boundaries the standard does not describe.** The Host refuses Claude's "bypass permissions" mode by its name. A new agent's mode names say nothing about how much they allow. <code>agy acp</code> has a launch flag that approves every tool request by itself. Giving it its own data folders does not by itself show where its sign-in is kept | An agent's description must say which of its modes give full access, and a custom agent cannot be trusted to say so truthfully. **Settled per `initiative/D113` + `sessions/D76` (2026-12-04):** running-session settings authority is Owner = any setting from any client (all); Parent/Delegate = `model` / `effort` / `fast` / non-full-access `mode` (safe modes); `bypassPermissions` is strictly Owner-only (clean workflow-mode vs permission-policy split deferred to M5) | Settled (`initiative/D113` + `D76`); real session verifies Antigravity's sign-in |
+| 4 | **The behaviour trait does not carry everything an agent does.** It covers reading and preparing. It has no place for requests an agent sends (Claude's sign-in status; Cursor's question, plan and to-do), for Cursor's plan state, for how a steer is sent, or for turning a model and an effort into what is written to the agent | The trait grows by those four kinds of thing; the harness stops installing any of them itself | Code |
+| 5 | **Neon is shown only by the model list, not by a session.** The effort is inside the model's name. The harness can select a model an agent offers; nothing today maps a person's separate model and effort onto one name | Antigravity's behaviour needs that mapping. What a session really offers and applies is unknown until one is opened | Code; then a real session |
+</script></ex-markdown>
+<h3 id="acp-agents-supported">What the Router supports beyond the standard, by your decision D83</h3>
+<p>You answered problem 4 the same evening: we decide what is supported; an agent's extras are not carried because an agent has them.</p>
+<ex-markdown id="pd-acp-agent-supported" label="The Router's list, not any agent's"><script type="text/markdown">
+| Thing | Supported | What it means for the ACP harness |
+| --- | --- | --- |
+| A person's approval of what the agent wants to do | **Yes.** "Approvals are one thing" | The standard's own permission request. Carried through the contract's request policy, as today |
+| A question the agent asks a person | **Yes.** "Questions are important"; "an ask and a question are the same type of thing"; "async questions are one thing we want to support" | One kind of request with one shape, whichever agent asks and however its own protocol spells it. Answered when the person gets to it. Today only Cursor's own extension is wired, directly in the connection; it moves behind the agent's behaviour and maps onto the one shape |
+| A steer | **Yes**, only into a running turn; otherwise refused with why and the valid move | How it is sent is the agent's; the rule is the Router's |
+| A model and a reasoning effort | **Yes** | The agent's behaviour maps the person's two choices onto what the agent takes |
+| Plan mode: approving a plan, and the plan's state | **No.** "We don't really want to support plan" | The harness does not install it. An agent that asks gets "not offered". Cursor's plan handling and its state on the wire are removed, not moved |
+| To-do lists | **No.** "No, we don't need to-do" | The harness does not install it. Cursor's to-do handling and the state it keeps per turn are removed, not moved |
+| An agent's sign-in status | For as long as an agent needs it | Behind that agent's behaviour, not in the connection |
+| Skills | **Yes, crucial** (D84) | Not in the standard. Prepared today for Claude and for Cursor by their behaviours; the standard behaviour refuses a selected skill. Antigravity needs its own |
+| Compaction | **Yes, crucial** (D84) | Not in the standard. Today Claude only; Cursor and the standard behaviour refuse it |
+| Plugins | **Yes** (D84) | Nothing in the harness names a plugin today. What "supported" asks of the Router beyond leaving the person's plugins loaded (rule R15) is to be mapped |
+| Sub-agents | **Yes** (D84) | Nothing in the harness names a sub-agent today. At least: their approvals and questions reach the person like any other. To be mapped |
+| The Router's own tools, inside the agent | **Yes, on every harness, Antigravity included, as tools or through MCP** (D84) | Handed over as MCP servers when a session is opened, loaded or resumed. Antigravity's hello did not announce that it takes MCP servers that way; its release notes say it does; being checked with a real session |
+| MCP, and code mode | **Yes; "MCP is crucial"** (D84) | The agent uses the MCP servers it is configured with, and the ones the Router hands it. Code mode, where a harness has it (Codex, OpenCode and Pi do: the model writes code that calls tools), is the harness's own. What it asks of the Router, in your words: "use the supported code mode and MCP server for it, and configure it properly when starting the harness, for each harness". So it belongs to each harness's launch: switch on that harness's code mode where it has one, and give it the Router's MCP server in the form that harness takes. Which switch and which form, per harness, is a row of the features map |
+| A harness's own tools: its shell, file tools, web search | **Yes** (D84) | Their calls and their output are carried in the output stream, in order |
+| Images and files attached to a prompt; more than one working folder | **Yes** (D85) | Both in the standard; the Router passes working folders today |
+| The output in order, with which sub-agent is speaking; context and token usage; quota and resets; cost | **Yes** (D85) | Facts on the stream. The standard has a usage update; sub-agent attribution is each agent's own today |
+| Slash commands, apart from skills | **Yes** (D85) | The standard announces commands; telling a skill from a command is each agent's own |
+| Permission presets and sandbox, and which one means full access | **Yes** (D85) | The standard carries mode names with no meaning; an agent's description must say which give full access |
+| Work that keeps running after a turn ends | **Yes: told truthfully** (D85) | A turn that has ended is not shown as "nothing is running" when the harness says otherwise |
+| Fork, rename, rewind | **Yes** (D85) | Not in the released standard (the pinned library has session fork only as an unstable feature). In the Router today rename and fork exist for Codex only, by the terminal client's needs list, which I have not validated |
+| A queue of inputs a caller asked for | **Yes** (D47, D85) | The Router's own; no harness call. A message notice is still never queued |
+| Image generation; schema-constrained replies; browser use where a harness has it | **Yes** (D85) | Each is the harness's own ability; the Router carries the request and the result and answers "not offered" where a harness has none |
+| Hooks | The harness's own (D85) | Nothing for the Router to offer. The person's hooks load as when the agent is started by hand |
+</script></ex-markdown>
+<p>So of what problem 4 said the trait lacked, plan and to-do disappear, and three things remain to be carried by an agent's behaviour: questions, how a steer is sent, and the model and effort.</p>
+<p><strong>Why steering is not simply the standard.</strong> The version of ACP that is released is version 1, and it has no steer: one prompt is one turn, answered when the turn ends. Version 2 makes a prompt return as soon as it is inserted into the conversation, also while the agent is working, which is what a steer needs. In the library the Router pins it is marked "an unstable draft used for protocol iteration" and is off unless switched on (<code>agent-client-protocol-schema</code> 1.9.1, <code>src/version.rs</code>). It takes both sides: asked for version 2 on 27 November, the installed <code>agy</code> 1.5.18 answered version 1. Even version 2 promises "inserted", not "after the next tool call, without interrupting". So for now how a steer is sent stays with each agent's behaviour, written so that it can be replaced by the standard when agents speak it.</p>
+
+<p><strong>Two readings of "passed in from configuration", for you to confirm.</strong> I wrote it as: a custom agent gets the standard behaviour plus a fixed set of switches, and anything else is "not offered". The other reading is that configuration can describe any request an agent invents. Configuration can carry a program, names and switches; it cannot carry the handling of a new kind of request. I am keeping the first reading unless you say otherwise.</p>
+<p><strong>Open, and not decided here:</strong></p>
+<ul>
+<li>The full list of what differs between agents. The table above is from one reading; the inventory names 18 files in the ACP harness that mention Claude or Cursor, and each becomes a row or is shown not to differ.</li>
+<li>How a custom agent is named to the terminal client. The provider list both sides compile against has two entries today, Claude Code and Cursor (<code>collaboration-protocol</code>, <code>ProviderKind</code>). Adding Antigravity is one more entry. A custom agent needs a form of that list that is not closed, and that is a contract another program reads. It comes to you as its own decision, with the terminal client's lead.</li>
+<li>Whether Antigravity takes a steer during a running turn. Its hello does not say. To be checked with a real session on a sign-in the debug Router owns.</li>
+</ul>
+
+<h2 id="contract">The contract, method by method</h2>
+<p><strong>Two words used in the table.</strong> <strong>Wire</strong>: the call sends something to the harness over its connection, and the harness does the work (start a turn, load a session, cancel). <strong>Local</strong>: nothing is sent; the Router does the work on its own side of the connection, in its own memory (keeping the record of what is on offer, checking that an attempt is still held, tying a request to its turn). A local call is still real work that every harness needs done; it is just not a message to the harness.</p>
+<p><strong>"In memory", and what a restart does.</strong> The local work is kept in the Router's running process and is gone when the Router stops. That is deliberate: every item of it describes one live connection to a harness (what is on offer to that connection's writer, which requests belong to which turn, a cancel that is waiting), and the connection itself does not survive a restart either. What must survive is on disk, in the session store: the session's record, and each operation with a mark written <em>before</em> its work is handed over (<code>provider_operations</code>, stage "may have dispatched"). So after a restart the Router does not guess: an operation that was marked and has no recorded ending is reported as "outcome unknown" and holds the next prompt until it is reconciled; it is never reported "not sent". Today the session is then "not loaded" until a load or a resume connects it again. Under your decision D46 that changes for a harness that kept running: the Router connects again by itself and asks the harness before it calls anything "unknown" (<a href="#reconnect">what a lost connection does</a>). Not checked by me yet: what a restart does to inputs waiting in the queue, some of which have no saved row.</p>
+<p>This is the exact inventory: the nineteen methods the unmerged trial declares (three for a harness, fourteen for one connection, two for the request policy), one row each, nothing merged. For each: what the Router does for it today on ACP, and what kind of work it is on each of your three harnesses. <strong>Wire</strong> means a real call to the harness. <strong>Local</strong> means a real check, a piece of book-keeping or a wait on the Router's side with no call to the harness. <strong>None</strong> means the harness has no such thing. The reading of Codex (its protocol at the version the Router pins) and of the Claude SDK (its published types, 0.3.326) is the harness lead's; nothing here was run.</p>
+<ex-markdown id="pd-contract" label="Nineteen methods. Read across: is there any row a harness cannot answer truthfully?"><script type="text/markdown">
+| # | Method | What it is for | ACP today | Codex | Claude SDK |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Harness: **open** | Create a session, or connect to a saved one | Wire: new, load or resume, with held history and settings read back | Wire: start or resume a thread | Wire: start a query, or one with "resume". None: a separate "held" step |
+| 2 | Harness: **model catalogue** | What can be chosen | Local: projected from a session's set-up | Wire: its model list | Wire: the query's supported models |
+| 3 | Harness: **give up an owner** | After the controller fails: withdraw what it had on offer, hand back what is known | Local: the writer's own record of offered, taken, revoked. It does not prove a taken frame arrived | Local: the same record, kept by the Router | Local: the same |
+| 4 | Connection: **configure a created session** | Apply the asked-for settings after the new session's id is known | Wire: its configure step, with a report | Wire, partly: settings at thread start or per turn. None: one configure step | Wire, partly: options at start, setters after |
+| 5 | **put a setting back** on restore | Re-apply mode or harness-defined `fast` (`Option<String>` text per `initiative/D113`, not a binary `Off | Auto` toggle) for one restore attempt | Wire: its setter, with read-back | Wire, partly: resume options | Wire, partly: resume options or setters |
+| 6 | **close** | End the session at the harness | Wire: a close request; its answer may be confirmed, refused or unknown | Wire: stop listening. None: a real close | Wire: close the query. None: a receipt |
+| 7 | **begin cancel** | Settle open requests for one turn before cancelling it | Local: a wait on those requests, with its own limit | Local: the same, over Codex's own pending requests | Local: the same, over the SDK's callbacks |
+| 8 | **is the opening still held** | Do not build on an opening that went away | Local: by exact attempt | Local: the same check | Local: the same check |
+| 9 | **accept settings** | Take in what the harness reported and say what the session can do | Local | Local: from what resume reported | Local: from what the query reported |
+| 10 | **activate** | Start listening and admitting requests | Local: callbacks made eligible; the Host starts the reader and registers the folder grant | Local: connect the reader; listening came with resume | Local: read the query's stream |
+| 11 | **use settings** | Install the agreed settings for this run | Local | Local | Local |
+| 12 | **admit again** | Undo "closing" after a refused close | Local: clears the mark for that exact attempt | Local | Local. It cannot bring back a query the SDK has closed |
+| 13 | **retire** | Let go of this connection, claiming nothing about the session | Local: drop the route, stop the reader | Local; stopping listening is a separate wire call | Local; closing the query is a separate call |
+| 14 | **set scope** | Say which turn a request from the harness belongs to | Local: its map of turns | Local: checked against the thread and turn Codex's requests carry | Local: bound to the query's callbacks |
+| 15 | **send** | Hand work to the harness: a prompt, a steer, a setting | Wire, **in two steps today: offer, then hand over** | Wire: start a turn; steer an exact turn; settings | Wire: input to the query; setters. None: an exact-turn steer |
+| 16 | **take back** | Withdraw work not yet handed over | Local: the offer record | Local | Local |
+| 17 | **send cancel** | Ask the harness to stop one turn | Wire: a cancel notice; no answer | Wire: interrupt, naming thread and turn | Wire: interrupt the query; no exact turn |
+| 18 | Policy: **decide** | Answer a request the harness raised | Wire and local: checked scope, then the typed answer | Wire and local | Wire and local, through the SDK's callbacks |
+| 19 | Policy: **stop all** | Stop the decisions still open for a turn | Local | Local | Local |
+</script></ex-markdown>
+<p><strong>What this shows.</strong> No row is "nothing to do" for any harness. Eleven of the nineteen are local work that every harness must do the same way: keep the offer record, check an attempt is still held, bind requests to a turn, wait for open requests before a cancel. So the question I put to you as D45 ("does the contract carry ACP's book-keeping?") was the wrong question. It is not ACP's book-keeping; it is the Router's own, and today it happens to live inside ACP's code.</p>
+<p><strong>What I decide from it</strong> (mine, yours to overturn): the contract keeps all nineteen. The local work is written once, as shared code in the contract's companion crate, and each harness uses it; a harness writes only its wire rows. That is how Codex and the Claude SDK avoid re-implementing eleven things each. No choice is asked of you here.</p>
+
+<h3 id="work-calls">The work calls keep today's two steps</h3>
+<p>Row 15 is the one the trial got wrong. It folds "offer" and "hand over" into one <code>send</code>. The <a href="../../evidence/2026-11-25-reading-and-checks/harness-work-seam.md">map of the work seam</a> shows what happens between and around those two steps today, and that it belongs to the caller:</p>
+<ex-markdown id="pd-work-calls" label="What sits between and around offer and hand-over today. Each must survive the contract unchanged"><script type="text/markdown">
+| Kind of work | Before the offer | Between offer and hand-over | Inside the hand-over, under the writer's lock | Afterwards |
+| --- | --- | --- | --- | --- |
+| A prompt | Reserve a place for the answer. Install the approval for this exact turn | Give the approval's lease to the run if the offer succeeded; drop it if not | Is the offer still mine, is the route live, is the turn right, has the writer room | Taken, or not sent, or nothing at all when the writer is full: the offer stays, and a 10-second timer takes it back |
+| An ordinary steer | Reserve; note which operation and approver it is for | | The same, for the exact running turn | Later the harness says: added; refused; or "a prompt is required", with a new turn id, and the Router re-sends it as a prompt after undoing its mark |
+| A message notice's steer | The same, with "refuse if no turn is running" | | **The notice's claim is held by the caller around the whole hand-over**; inside it the time and the session's state are checked | The time is written down only if it was taken. Later: added, or "needs a prompt" (and then nothing more is sent) |
+| A setting | Is it still wanted? Then reserve. A mode that is already right is settled at once with no offer | | Is it still wanted, asked again | Later: the value read back with the catalogue, refused, or unknown |
+| Take back | Discard the cancel wait for that authorization first | | | Revoked, or already taken |
+| Cancel | Mark the turn cancelling, wait for its open requests (limit 10 seconds) | | Offer the cancel and hand it over in one go; if the hand-over fails, take it back | Cancel taken, with whether the wait finished or ran out and which requests were still open |
+</script></ex-markdown>
+<p>So the contract's work calls are: <strong>offer</strong> (one per kind of work, carrying the steer's "what if no turn is running" and able to settle a setting at once); <strong>hand over, with the caller's last question</strong>; <strong>take back</strong>; <strong>begin cancel</strong> and <strong>send cancel</strong>. That is today's shape with ACP's name taken off it. "Not sent, or in the writer's hands" is the Router's rule, and the offer record that keeps it becomes shared code.</p>
+<p id="payloads"><strong>Payload types the contracts crate cannot name cross as type parameters chosen by the controller.</strong> Added 25 November, 22:40 EST, with part two. A session event, a skill view, the capability and settings reports, and the approval and question payloads are types of <code>session-event-model</code>, which depends on the contracts crate; the contracts crate may depend on no crate of ours, so it cannot name them and must not copy them. The contract therefore declares the structure of every fact, answer and request (which exist; their attempt, run and turn; their outcomes) and leaves those payloads as one set of associated types that the controller fixes once for every harness. A harness builds the values; it does not choose their meaning. This qualifies decision D50, which said every type the trait names lives in the contracts crate: every type it names by itself does; these it takes as parameters. The cost is that the trait is generic, and a reader must look at the controller to see what the payloads are.</p>
+<p><strong>The results are today's results, too.</strong> In piece 1 the contract returns exactly what the session machine receives today, at once and later, through the same two channels (the immediate result, and the reserved place for the later one): the existing dispatch result with everything it names. They are declared in the contracts crate with the trait, as your ruling D33 says (the trait and the types of its calls, in a small crate under the controller and every harness). <strong>How they get there (mine, yours to overturn): the types move as they are, and the build rule on that crate is widened to let them.</strong> The contracts crate is held by a build rule to one outside library, <code>uuid</code> (<code>harness_stage_policy.rs</code>, set with pull request 359). Today's types need three more that they already use where they live: the two that save and send the input id, the stop reason and the local cause, and the one that checks prompt data. The rule against depending on any other crate of ours stays. I did not choose the other way that keeps D33, a second copy of every result converted both ways: sixteen kinds of result would each be converted twice on the live path, and a copy can build after silently losing a field, which is how the trial lost them. One thing is split: the settings catalogue's five fields cross as data, and its behaviour stays with the session machine, converted at three named places. The full list, type by type, is in <a href="../../evidence/2026-11-25-reading-and-checks/harness-piece-1-type-closure.md">the closure table</a>. <strong>What I had wrong on 25 November:</strong> my first plan moved the types without reading that build rule, and my second put the trait beside the session machine's ports instead, which contradicts D33. The plan's reviewer caught both before any builder was commissioned; the second is withdrawn. <strong>The trial's reply types are not used in piece 1:</strong> its prompt fact cannot carry the final text, the local cause or a refusal's code; its steer fact cannot carry the replacement turn or tell a notice's refusal from an ordinary one; its setting fact has no catalogue, no "fast" state and no mode reason. The <a href="../../evidence/2026-11-25-reading-and-checks/harness-work-seam.md">map's second table</a> lists every outcome; it is the checklist piece 1 is accepted against. From the trial piece 1 takes only the split between "the harness" and "one connection".</p>
+
+<h3 id="cannot">What each harness cannot do, and what it says instead</h3>
+<ex-markdown id="pd-cannot" label="The contract is the same for all; what each can do is not. Nothing is faked"><script type="text/markdown">
+| Harness | Cannot | So it answers |
+| --- | --- | --- |
+| Codex | Promise a prompt starts a turn only if the session is idle | What happened: a new turn started, or the input joined a turn another client had started |
+| Codex | Close a session | "Not offered". The Router's own saved close stands |
+| Codex | Be the only one answering a request on the shared socket | The first answer wins at Codex; the Router's answer may be late, and it is told so |
+| Claude through its SDK | Check the exact turn for a steer; give a receipt for hand-over | Our own program between the Router and the SDK keeps both. What it speaks to the Router is decision D40 |
+| Claude through its SDK | Confirm a setting took effect | "Acknowledged only" |
+| ACP | Choose when a steer lands | The adapter decides. Claude leaves ACP for this reason |
+</script></ex-markdown>
+
+<h3 id="reconnect">What a lost connection does, harness by harness</h3>
+<p>Your decision D46 is about connections <em>to</em> the Router, a client's and the link to central: none of them stops or stalls a turn. This section is about the third kind, the Router's own connection to a harness, which is my decision D56. What can happen there rests on one fact about each harness: does it keep running when the Router's connection to it breaks? I read each one.</p>
+<ex-markdown id="pd-reconnect-harnesses" label="Does the harness keep running, and what can it tell a Router that connects again?"><script type="text/markdown">
+| Harness | Keeps running when the connection breaks? | What it tells a Router that connects again | Read by me in |
+| --- | --- | --- | --- |
+| **Codex's app-server** | Yes. A closed client connection only removes that client's subscriptions. A thread is shut down only when it is idle and nobody is subscribed | The thread with its running turn and that turn's items so far; then the rest of the turn's events; and each request still waiting, sent again with its original id | Upstream Codex at `ca21fe65d1` (18 Nov): `thread_processor.rs:4000`, `thread_lifecycle.rs:878`, `outgoing_message.rs:565`; its tests `thread_resume.rs:5993` and `:6130` |
+| **An ACP adapter** (Cursor, and Claude today) | No. It is the Router's child process on a pipe, started so that it is killed with its owner. Pipe and process end together | Nothing about the lost turn. A later load opens the session again | `claude_launch.rs:156` and `provider_transport.rs:81` on main |
+| **Our Claude program** (planned, D40) | Ours to decide, in piece 4 | Ours to design | Not built |
+</script></ex-markdown>
+<ex-mermaid id="pd-reconnect-flow" label="DECIDED (D56). Codex only: the adapter restores its own socket"><script type="text/plain">
+flowchart TB
+  l1["a turn is running on Codex"] --> l2["the adapter's socket breaks<br/>(the controller is not told)"] --> l3["the adapter reconnects<br/>and resumes the thread"] --> l4["Codex says what is true"]
+</script></ex-mermaid>
+<table><thead><tr><th>Codex says</th><th>Then</th></tr></thead><tbody>
+<tr><td>the turn is still running</td><td>the adapter carries on: the turn's later output, its waiting approvals and its ending are delivered as if nothing happened</td></tr>
+<tr><td>the turn ended meanwhile</td><td>its ending is delivered</td></tr>
+<tr><td>nothing: the app-server is dead, or the resume fails</td><td>the adapter reports "harness gone": the turn ends, inputs in the queue end as not sent, the session stays open</td></tr>
+</tbody></table>
+<p id="owned-processes"><strong>Whose process each harness is, and how the Router reaches it</strong> (asked by you on 25 November: "Router should just reconnect unless we own the app server and sdk or acp. Are they child process or a process we connect to and how?"). Read by me on main <code>ca31f9ca5</code>.</p>
+<ex-markdown id="pd-owned-processes" label="Every harness the Router holds a connection to is its own child"><script type="text/markdown">
+| Harness | Whose process | How the Router talks to it | Read in |
+| --- | --- | --- | --- |
+| **Codex** | The Router's child. The Host spawns `codex app-server --listen unix://<socket>` at its own start, in its own process group, on the usual global socket; it refuses to start if another process already answers there | A websocket over that unix socket, from the Codex adapter inside the Host. Codex desktop and the Codex CLI attach to the same socket | `codex-native-integration/src/app_server_launch.rs`; `codex-router-host/src/app_server_endpoint_guard.rs`, `process_group_child.rs:152`, `lifecycle_owner.rs:319`, `lifecycle_owner/startup_convergence.rs:185` |
+| **Claude today, Cursor, Antigravity (ACP)** | The Router's child, one per session connection | JSON lines on the child's stdin and stdout; ending the connection kills the child's process group | `acp-client-runtime/src/agent_session_client/provider_transport.rs`; `acp-provider-adapters/src/claude_launch.rs:151` |
+| **Claude Code sessions the owner starts himself** | Not ours | No held connection: per message, the Router opens that session's own unix socket from Claude Code's session registry, authenticates, writes one line, closes | `claude-code-peer-messaging/src/claude_code_peer_socket.rs` |
+| **Claude through its SDK** (planned, D40) | Ours to choose, in piece 4 | Ours to design | Not built |
+</script></ex-markdown>
+<p><strong>What follows.</strong> For a process the Router owns, "harness gone" is not guessed from a broken pipe: the Router holds the child and knows whether it is alive. For ACP the pipe and the child end together, so there is never anything to reconnect to. For Codex the socket can break while the child lives, and only then does "connection lost, connecting again" apply. For the owner's own Claude Code sessions there is no connection to lose.</p>
+<p><strong>A Router restart is not a lost connection for Codex; it restarts Codex.</strong> On an orderly stop the Host shuts down its app-server child (<code>lifecycle_owner/lifecycle_convergence.rs:241</code>), so every running Codex turn ends. On start it never adopts a running app-server: it refuses to start if one answers (<code>lifecycle_owner.rs:319</code>). After a Host crash the child, in its own process group with no kill-on-exit, would be left running and the next start would be refused; that last point I infer from the spawn code and have not run. Keeping Codex turns alive across a Router restart would mean the Host leaving the app-server running and adopting it at start: a change to who owns the process, not part of any piece today.</p>
+
+<p><strong>What the Router does today</strong>, read on main at <code>ca31f9ca5</code>. It has one answer for every harness, the one that fits a harness that dies with its connection:</p>
+<ul>
+<li>The session machine treats a lost connection as a lost run. The running turn is abandoned, inputs waiting in the queue end as "not sent: provider connection closed", and the session is unloaded (<code>provider-session-machines/src/session_owner/owner_reducer/registry_effects.rs:170</code> to <code>:208</code>).</li>
+<li>An approval waiting on a person is abandoned with the cause "provider connection lost", and central is told to stop it (<code>switchboard-approval-holder/src/waiting_request.rs:508</code>, <code>switchboard-approval-ports/src/approval_messages.rs:286</code>).</li>
+<li>Codex is reached through the Router's own adapter inside the Host. When the adapter's caller goes away in the middle of a turn, the adapter leaves Codex's turn running, but drops the turn's later output and its ending, and answers "busy" to a load until the turn is over (<code>codex-acp-adapter/src/prompt_connection_task.rs</code>, test <code>prompt_detach.rs:139</code>). It refuses every approval request Codex raises (test <code>prompt_detach/pending_approval.rs:234</code>).</li>
+</ul>
+<p><strong>What changes</strong> (my decision D56):</p>
+<ol>
+<li><strong>The controller is told one fact about a harness: gone.</strong> There is no "connection lost" fact on the contract and no new state in the session machine. Today's machine event "connection lost" already means "gone" for the ACP harnesses, for the whole session owner, and keeps that meaning. A second event that exists today, "run lost", is about one run only: its reader failed, which can be a local fault, so it does not say the harness is gone. Both stay as they are (corrected 25 November, 22:20 EST, after the builders of part two read the reducer).</li>
+<li><strong>Each adapter keeps its own transport.</strong> An ACP adapter has nothing to restore: its pipe and its process end together. The Codex adapter reconnects its socket and resumes the thread by itself while the app-server child is alive, and reports "harness gone" only when the child is dead or the resume fails. Built in piece 3, with Codex.</li>
+<li><strong>Approvals.</strong> "Provider connection lost" stops a waiting request only when the harness is gone. A request Codex offers again with its old id after a resume is the request already waiting, so the person is asked once. The holder's rule for that is designed with the approvals project in piece 3.</li>
+<li><strong>A Router restart is outside this.</strong> It ends every harness, because each is the Router's child (see above). Whether turns should survive it is a question about who owns the processes, to be put to the owner before the Claude SDK piece.</li>
+</ol>
+<p><strong>Not read by me yet.</strong> Whether Codex lets the Router match a turn it finds running to the work it handed over, when the answer to "start the turn" was the thing lost (rule R4). How long the Codex adapter keeps trying before it says the harness is gone. Whether the version of Codex the Router is built against behaves as the 18 November source does. Each is settled in piece 3's design, from the source.</p>
+
+<h3 id="bindings">Where each thing of the Specification lives</h3>
+<p>The repository's convention: closed Rust enums with Serde, validated constructors, SQLx-checked queries on SQLite. "gap" marks design not done, with the piece that needs it.</p>
+<ex-markdown id="pd-bindings" label="One row per thing. Names in code style exist on main unless marked"><script type="text/markdown">
+| Thing | Who owns its truth | Where its code lives | Where its type lives | Shape where it crosses a boundary | Kept how |
+| --- | --- | --- | --- | --- | --- |
+| E1 Harness | The Host's one list of harnesses | `codex-router-host` (existing) | `collaboration-protocol`, `EndpointRef` (existing) | An endpoint name | Configuration, `providers.json` (existing) |
+| E2 Session | The session machine | `provider-session-machines` (existing) | The Mac's record key: service, endpoint and the harness's own session id (existing). `HarnessSessionId` on the trial branch | The harness's session id, to the harness | Saved: `provider_session_records`, SQLite through SQLx (existing) |
+| E3 Connection | The session machine decides; the harness holds the connection | `provider-session-machines`: `SessionGeneration`, `RunAttempt` (existing, in the contracts crate since pull request 357) | Traits crate: `HarnessBinding` (trial branch; piece 2) | A generation and the attempt that opened it | In memory |
+| E4 Turn | The session machine | `provider-session-machines` (existing) | Traits crate: `TurnId`, made by the Router (existing). The harness's own turn id beside it: `ObservedTurnId` (trial branch) | The Router's turn id; the harness's, when it has one | In memory |
+| E5 Work | The session machine issues it; the harness's writer holds it | `owner_ports.rs`: `AuthorizedWork`, `DispatchAuthorization` with its separate `input_id` and `authorization_seq` (existing) | The traits crate, with the trait (ruling D33), in piece 1: the authorization and the dispatch result with what they name. They move as they are; the catalogue crosses as data (see the work calls) | The authorization; the kind of work; the result as a closed enum | In memory; its operation is saved in `provider_operations` (existing; finished rows are removed after a time) |
+| E6 Request | The harness holds it; a policy the Host supplies answers it | `acp-client-runtime` today (existing) | Traits crate: `RequestPolicy`, `ExactScope` (trial branch; placeholders for the request and the answer). gap: those two types; piece 2, with the approvals project | The scope, the request, one answer | In memory |
+| E7 Fact | The harness reports it; the session machine reads it | The machine's events (existing) | Traits crate: the event port (existing, pull request 359); the fact enums (trial branch) | One fact with its connection and, where known, its turn | Not kept by this layer |
+| E8 Refusal | The traits crate | New | Traits crate: `NotSentReason`, `RefusalReason` (trial branch); the valid moves are new | A closed enum: reason, and the valid moves | Not kept |
+</script></ex-markdown>
+
+<h2 id="send">One piece of work followed end to end</h2>
+<ex-mermaid id="pd-send" label="A message notice steered into a running turn. Offer and hand-over are two steps; the caller holds its own guard around the second"><script type="text/plain">
+sequenceDiagram
+  participant N as Notice hand-over (caller)
+  participant X as Executor (caller)
+  participant H as A harness (its writer)
+  X->>H: offer: steer this turn; refuse if no turn is running
+  H-->>X: on offer
+  Note over N: takes its claim's guard
+  N->>H: hand over, with the last question
+  Note over H: under the writer's lock, in one step:<br/>offer still mine · turn still right · writer has room ·<br/>ask the last question (claim in time? session ready?) · hand over
+  H-->>N: taken
+  Note over N: the guard is released when the hand-over returns,<br/>then the time sampled inside it is written down
+  H-->>X: later: added, or needs a prompt, or refused
+</script></ex-mermaid>
+<p>On main this is <code>session_owner_execution.rs:377-441</code> and <code>session_owner_notice.rs:59-87</code>, calling <code>offer_exact_steer</code> and <code>take_when</code> on the ACP wire by its concrete type. After piece 1 the same two functions call the same two steps through the contract, and nothing about the order, the guard or the timer changes.</p>
+
+<h2 id="pieces">The pieces, in order</h2>
+<p>The first version's order could not be built, as the review showed. This order states, for each piece, what the code depends on afterwards.</p>
+<ex-markdown id="pd-pieces" label="Each piece is a deliverable"><script type="text/markdown">
+| # | Piece | Waits on | Afterwards | Proves |
+| --- | --- | --- | --- | --- |
+| 0 | **The two open pull requests on these files are landed or closed** (329, then 424) | Nothing. My call | The session machine, loop and executor stop moving under the work | Nothing new |
+| 1 | **The work calls cross the contract, with ACP behind them.** Offer, hand over with the last question, take back, begin cancel, send cancel, in today's two-step shape, returning today's results. Rows 7, 15, 16 and 17 of the inventory. No behaviour changes | 0 | The executor and the notice hand-over reach the writer only through the contract. The other fifteen rows are untouched: wherever they are called today, they still are. The loop is still in ACP's crate | The seam carries real work, a message notice included, on the code that runs today |
+| 2 | **The rest of the contract, with ACP behind it.** The other fifteen methods (rows 1 to 6, 8 to 14, 18, 19); the facts a harness reports, as they are today, "harness gone" among them (D56) | 1 | Neither executor names one of ACP's harness types: the production constructors take the contract's traits. The task loop's own types are still imported from ACP's crate until piece 5. ACP is one implementation of the traits | Rules R3, R9, R10, R14 on ACP |
+| 2C | **The Router's own book-keeping moves into shared code**, as declared state machines: the offer record, held attempts, the close mark, turn membership, the cancel wait | 2 | A harness writes only its wire calls | The same suites, with the book-keeping's model tests |
+| 3 | **Codex behind the contract.** Its adapter restores its own socket and resumes the thread (D56); the approval holder's rule for a request Codex offers again | 2 and 2C | Codex sessions run through the same machine and controller | A message reaches a Codex session; rule R2. A running turn and a waiting approval carry on across a cut socket; rules R9 and R11 |
+| 4 | **Claude through its SDK** | 2 and 2C, and your choice D40 | Claude is its own implementation | A steer on Claude does not interrupt; rule R5 |
+| 5 | **The controller leaves the Host and ACP's crate.** The loop, both executors, the 8 controller files, the controller half of the 20 mixed files | 2 | The Host builds and lists; the controller names no harness | Rules R1 and R16. This is several deliverables; its own plan lists the 33 files |
+| 6 | **Antigravity through ACP** | 2 | A fourth harness with no new implementation | Rule R2 again, cheaply |
+| 7 | **The old paths are removed.** Codex's own set-up and its unused delivery route; Claude's route through the ACP adapter | 3 and 4 | One path per harness | Nothing reaches a harness except through the contract |
+</script></ex-markdown>
+<p>Corrected 25 November, 22:26 EST, after the review of part two's plan: moving the book-keeping into shared code is cut out of piece 2 as its own piece, 2C; Codex and Claude wait on it, the controller's move (piece 5) and Antigravity (piece 6) do not.</p>
+<p>Pieces 2C, 5 and 6 can run side by side once 2 is done, and 3 and 4 once 2C is. The initiative's first check on a second harness, "a message reaches a Codex session", needs pieces 0 to 3.</p>
+<p><strong>What I had wrong:</strong> I wrote that Codex could start after piece 1. Codex needs the whole contract, because nothing drives a Codex session through the machine today. And I wrote that piece 2 moved the controller out of the Host; with thirty Host files importing ACP it could not have built.</p>
+
+<h2 id="decision">The structure chosen, and what would reopen it</h2>
+<ex-markdown id="pd-decision" label="Four ways to reach the target"><script type="text/markdown">
+| Way | What it is | Gain | Cost |
+| --- | --- | --- | --- |
+| Types first, traits last | The plan of 22 November: move every type the traits name, then write the traits | Nothing is declared against a placeholder | Two steps merged and no trait existed; nothing could be checked end to end |
+| Merge the trial as it stands | Land the two traits with their placeholders, implement later | The contract is visible at once | A contract nothing implements proves nothing, and its placeholders hide the hard parts (prompt content, the request types) |
+| Rework the core around a smaller trait | Take methods out of the contract and change the session machine to stop asking for them | The smallest contract | The machine's rules are rewritten before anything is proven |
+| **Chosen: the contract grows in two steps, each with ACP working behind it** | Piece 1 takes the trial's work calls and makes them real on ACP. Piece 2 takes the rest | Each step runs on the code that works today, and each can be checked. The trial's thinking is used, not redone | The contract's final shape is fixed only after piece 2. A mistake in piece 1's types costs a second move |
+
+**What would reopen it:** prompt content cannot cross the contract in a neutral form without changing what ACP receives; or Codex cannot answer one of the nineteen methods truthfully when it is actually built.
+</script></ex-markdown>
+
+<h2 id="trace">Every rule, to who carries it and where it is seen</h2>
+<p>One row per rule of the Specification. "gap" is design not done, with the piece that needs it. A row with a gap is not ready to build.</p>
+<ex-markdown id="pd-trace" label="Need · rule · thing · owner · interface · shape and home · state · failure · where it is seen"><script type="text/markdown">
+| Need | Rule | Thing | Owner | Interface | Shape and home | State | Failure | Seen at |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| U1 U2 U8 | R1 only through the contract | none: a build rule | The build's dependency check | The allowed arrows between crates | A list of allowed edges in the architecture check (existing pattern) | none | The build fails naming the edge | The architecture check. Holds for the executor after piece 2, for the whole controller after piece 5 |
+| U1 U2 U3 | R2 every harness, same contract | E1 | The Host's list of harnesses | A table of harnesses by endpoint, handed to the controller | gap: the table's type; piece 2 | built at start | An unknown endpoint is refused | A scripted harness added without touching the controller |
+| U4 | R3 open gives held or refused; replay whole or lost | E2 E3 E7 | The harness holds what arrives; the machine decides | Harness: open | `OpenRequest`, `OpeningFact`, `OpeningHistory` (trial branch; placeholders inside). gap: those placeholders; piece 2 | opening to held | A gap in replay is reported as not known | The trait, against a scripted harness that drops part of a replay |
+| U4 | R4 not sent, or in the writer's hands; at most once | E5 | The harness's writer, under its own lock; the offer record as shared code | Connection: offer, hand over, take back | `DispatchAuthorization`, `DispatchResult` (existing; move to the contract crate in piece 1) | offered to taken, or taken back | The three cases in the Specification | The trait, against a scripted harness and real ACP |
+| U4 | R17 the last check is part of the hand-over | E5 | The harness's writer; the question, and any guard held around it, belong to the caller | Connection: hand over, with the last question | A borrowed question, as `take_when` has today (`acp_transport.rs:371-420`) | none | "No" means not sent | A notice whose claim ends between offer and hand-over |
+| U5 | R5 a steer does not interrupt | E4 E5 | Each harness | Connection: send, as a steer | `SteerFact` (trial branch). gap: how our Claude program says when a steer lands; piece 4, with D40 | a running turn | The harness says it cannot | A long answer with a steer, on each harness that can steer |
+| U4 U5 | R6 a steer with no running turn (proposed; changes today's behaviour) | E4 E5 E8 | The session machine | Connection: send, its refusal | Existing: the machine turns such a steer into a new prompt (`owner_reducer/dispatch_effects.rs:280-294`), except for a notice, which is refused | none | The refusal | Not built until you answer the question on the Specification |
+| U4 | R7 cancel sent is not cancelled | E4 E5 | The session machine | Connection: begin cancel, send cancel | `CancelWait`, `CancelSent` (trial branch) | cancelling to ended, only on a fact | A cancel the writer cannot take is withdrawn | The trait, and the machine's own tests |
+| U4 U7 | R8 a setting: read back, acknowledged only, refused, not offered | E5 E7 | Each harness reports; the machine decides | Connection: send, as a setting; then a fact | `SettingFact` (trial branch); setting kinds (existing) | one attempt | "Acknowledged only" where the harness only acknowledged | Each harness, compared with its own protocol |
+| none: carries approvals | R9 a request is answered at most once, in the right scope | E6 E4 | The harness holds it; the policy answers | Request policy; connection: set scope | `RequestPolicy`, `ExactScope`, `RequestScope` (trial branch). gap: the request and answer types; piece 2 | waiting to answered | Outside any open scope: refused back to the harness | The trait, with a request raised twice and across a turn change |
+| U4 U9 | R10 letting go is not closing | E2 E3 | The session machine | Connection: retire; close | `CloseFact` with "not offered" (trial branch) | live to retired; open to closed | Codex answers "not offered" | The trait, on each harness |
+| U9 | R11 no connection to the Router ends or stalls a turn; an adapter keeps its own transport; the controller hears only "harness gone" | E2 E3 E4 E6 E7 | Each harness adapter (its transport); the session machine ("harness gone") | One fact from the harness: gone | The machine's event for connection lost (existing; for ACP it already means "gone"). The event for run lost stays a separate fact about one run | live; or ended by "harness gone" | A harness that is gone ends the turn; the session stays open | Each harness: its process killed during a turn. Codex: its socket cut with the app-server alive |
+| U4 | R12 every refusal says why and what is valid | E8 | The traits crate | Every call's result | The reason enums (trial branch); the valid moves (new). gap: the valid moves per reason; piece 1 for work, piece 2 for the rest | none | none | One check over every refusal the traits can return |
+| U4 | R13 no fact claims more than the harness knows | E7 | Each harness | The event port | The fact enums (trial branch) | none | A fact that cannot be supported is not sent | Each harness, compared with what it actually reported |
+| U4 | R14 after a controller fails, nothing is sent twice | E5 | The harness's writer | Harness: give up an owner | `OwnerEvidence` (trial branch); ACP's `revoke_incarnation` (existing) | owner replaced | Without proof, nothing is called "not sent" | The trait, with a controller killed mid-send |
+| U6 | R16 the Host holds no session logic | none: a build rule | The build's dependency check | The allowed arrows out of the Host, and a list of the Host's modules that may exist | gap: that list; piece 5's plan, from the harness lead's sorting of the 33 files | none | The build fails naming the file | The architecture check, after piece 5 |
+| U7 | R15 harnesses reached as today | E1 | The Host | How each harness is started | `providers.json` (existing) | none | A harness that cannot start is listed unavailable with a reason | A session started through the Router beside one started by hand |
+</script></ex-markdown>
+<p><strong>Read this table for readiness.</strong> Piece 1 builds R4, R7, R8 and R17 on ACP, and R12 for work. Their one gap is the valid moves for each reason a send can be refused, and it is closed in piece 1's own brief before a builder starts. Every other gap belongs to a later piece.</p>
+
+<h2 id="items">What I assumed, and what I have not read</h2>
+<ex-markdown id="pd-items" label="Each is mine unless it says otherwise. Say so if one is wrong"><script type="text/markdown">
+| Item | Whose | Rests on |
+| --- | --- | --- |
+| The contract is the trial branch's two traits, completed | Mine | I read the branch's three contract files. It was never reviewed or merged |
+| The work calls go first, with ACP behind them | Mine; the harness lead recommends the same | The 22 November plan built types for two steps and no trait |
+| The work calls keep two steps, offer and hand over | Mine. It reverses what I wrote in the second version, where I followed the trial's single "send" | The map of the work seam: the approval's lease, the notice's guard and the setting's second question sit between and around the two steps and belong to the caller |
+| All nineteen methods stay; the eleven local ones become shared code | Mine | The exact inventory above. It replaces the choice I called D45 |
+| Piece 1's contract returns today's results unchanged; the trial's reply types are not used in it | Mine, from the third review | The map's second table: several trial outcomes cannot carry what the session machine receives today |
+| The third review's notes "for the plan" are inputs to piece 1's plan | The reviewer's; accepted | Kept in `evidence/2026-11-25-reading-and-checks/review-harness-3.md`: the bounded list of types that move; prompt content crossing as the Router's neutral content with ACP's conversion and its early "unsupported content" refusal left where they are; checks that follow the production order; the four inventory rows piece 1 moves (7, 15, 16, 17) and the fifteen it does not |
+| Prompt content crosses the contract in the Router's neutral form, and ACP builds its own blocks behind the contract | **Not proven** | Today the Host builds ACP's blocks before the executor sees them (`ProviderPromptContent`). I read the type, not every place that reads it. Read before piece 1 starts; it is the piece's hardest part |
+| The 33 Host files sort as 8, 2, 3 and 20 | The harness lead's reading | I counted the files and their lines myself; I did not read the twenty mixed files |
+| What Codex and the Claude SDK offer for each call | The harness lead's reading of their published types | No live run. Checked when pieces 3 and 4 are built |
+| Pull requests 329 and 424 land before piece 1 | Mine | 424's own text says it waits for you to have watched the first message. I will settle both and tell you |
+| What the Router speaks to our Claude program | **Yours, open: <a href="index.html#initiative%2FD40">D40</a>** | I recommend its own typed protocol |
+| Where the trait and the types it names live | Yours: a small crate under the controller and every harness (ruling D33 of the Mac-side design, 22 November) | So the authorization and the dispatch result, with what they name, move into the contract crate in piece 1. That is a larger move than "three types", as the first review said; its exact list is settled in piece 1's plan |
+| The session machine holds a queue of inputs per session, and the trial has a "queue" kind of work | **Not known: does a caller's explicit "queue this" stay for Claude and Cursor?** | You said no queue for message notices on 24 November. The released Router queues for Claude and Cursor today |
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

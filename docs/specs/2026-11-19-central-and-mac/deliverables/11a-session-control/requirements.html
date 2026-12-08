@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control and delegates: requirements</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Requirements</h1>
+<p><strong>In one sentence:</strong> an agent or person driving a session through the Router's MCP tools or CLI can always get that session running again. When the agent harness underneath (Claude, Codex or Cursor) does something other than what was asked, the answer says so: what was asked, what actually happened, and why. Nothing blocks quietly. A Lead's delegates report back to it when they finish.</p>
+
+<section id="at-a-glance">
+<h2>What gets built, at a glance</h2>
+<p>Three needs from you, each delivered as its own piece of work. The colour shows where each one is on 20 Nov.</p>
+<ex-mermaid id="glance-pic" label="Needs to deliverables" data-width="canvas"><script type="text/plain">
+flowchart LR
+  U14["U14 · restore never blocks,<br/>never fails mysteriously"] --> A["Deliverable (a): PR 291<br/>one owner per session<br/>BUILDING (cutover)"]:::slot2
+  U16["U16 · remove what was<br/>added without need"] --> A
+  U15["U15 · every answer says<br/>asked vs actually did"] --> B["Deliverable (b): summary + differences<br/>on every MCP tool and CLI command<br/>NEXT, after PR 291"]:::slot3
+  DG["DG · one layer of delegates,<br/>parent nudged"] --> C["Deliverable (c): delegates<br/>record stored in central<br/>AFTER (b)"]:::slot3
+  A --> B --> C
+</script></ex-mermaid>
+</section>
+
+<section id="scope">
+<h2>What this set covers</h2>
+<p>This set covers what's left of the CLI and MCP work, cut down on 19 Nov to two capabilities. It keeps the needs you approved on 14 Nov (<a href="../../../2026-11-13-cli-mcp-sessions/requirements.html">the original set</a>, U1–U13) and links them; it doesn't copy them. It adds the three needs you set on 19 Nov (U14–U16).</p>
+
+<aside class="design-item" id="D1" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~07:02 ET">
+<p>The lane covers session control and delegates only. Another agent owns the approval system, and D2 is blocked.</p>
+<blockquote>ok you have your fockus session control and delgates.  make new design son wahts elft.  othe ragen twill work on aproval system and d2 is blcoekc.</blockquote>
+</aside>
+<aside class="design-item" id="D2" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~07:04 ET">
+<p>The board MCP waits for central. Cleanup of what the Lead added is part of this design.</p>
+<blockquote>the board mcp is gonna ony bes tarted after cetnral is done consier it blcoked.  clean kup anything new nocnes eyou aded. maek it aprt of the desing</blockquote>
+</aside>
+<aside class="design-item" id="A1" data-design-item="assumption" data-authority="author" data-reads="D1" data-confirmed-by="D16">
+<p>I read "d2 is blocked" as the delegate-approval part of the original D2 deliverable (U4: a delegate's approvals go to whoever started it). The rest of session control, starting, sending, steering and restoring, stays in scope, because D1 names session control as this lane's focus.</p>
+<p>Depends on it: <a href="#map">the capability map</a>, and U4 marked out of scope.</p>
+</aside>
+
+<ex-mermaid id="map" label="Two capabilities, and what's out" data-width="canvas"><script type="text/plain">
+flowchart TB
+  subgraph SC["SC · Session control: start, send, steer, restore and see any session the Router runs"]
+    U1["U1 one way to run a session"]
+    U2["U2 steering always works"]
+    U3["U3 auto by default"]
+    U7["U7 honest answers"]
+    U14["U14 restore never blocks (NEW)"]
+    U15["U15 summary and difference in every answer (NEW)"]
+    U6["U6 well-designed tools"]
+    U8["U8 same tool for every agent"]
+    U11s["U11 the session endpoint"]
+    U12["U12 the CLI does what the tool does"]
+    U13["U13 the Codex CLI keeps working"]
+  end
+  subgraph DG["DG · Delegates: a Lead's helper sessions report back"]
+    U5["U5 one layer of delegates; the parent is woken when one finishes"]
+  end
+  subgraph CL["Cleanup, part of this design"]
+    U16["U16 remove what was added without need (NEW)"]
+  end
+  subgraph OUT["Out of scope"]
+    U4["U4 approvals: another agent"]
+    U9["U9, U10 mail, wakes, workspace tools: wait for central"]
+    U11o["U11 coordination and workspace endpoints: wait for central"]
+  end
+  class U14,U15,U16 slot1
+  class U4,U9,U11o slot3
+</script></ex-mermaid>
+<p>The map's groups are the two capabilities you named, "session control and delgates", plus the cleanup you asked to be part of the design. Out of scope sits apart, so nobody builds it by mistake.</p>
+</section>
+
+<section id="who">
+<h2>Who this is for</h2>
+<ul>
+<li><strong>You,</strong> using the CLI or reading what your Leads report.</li>
+<li><strong>Lead agents,</strong> which start and steer helper sessions through MCP and the CLI, and need a true picture of each session to plan their next move.</li>
+<li><strong>Delegates:</strong> helper sessions a Lead starts. They work, finish, and must be noticed.</li>
+<li><strong>The harnesses underneath:</strong> Claude, Codex and Cursor. They are not users, but their behaviour is what the Router has to tolerate. OpenCode is a "maybe" (A2).</li>
+</ul>
+<aside class="design-item" id="A2" data-design-item="assumption" data-authority="author" data-reads="D5">
+<p>OpenCode isn't in scope. You said "maybe open code", and the Router has no OpenCode adapter today. This set doesn't add one. It will say what OpenCode would need, if you ask.</p>
+<p>Depends on it: <a href="#U14">U14</a>'s list of harnesses.</p>
+</aside>
+</section>
+
+<section id="needs-sc">
+<h2>SC · Session control</h2>
+<p><strong>Kept from 14 Nov, linked, not copied:</strong> <a href="../../../2026-11-13-cli-mcp-sessions/requirements.html">U1, U2, U3, U6, U7, U8, U11 (the session endpoint), U12 and U13</a>. U7, "honest answers", is sharpened by U15 below.</p>
+
+<section id="U14">
+<h3>U14 · Restore never blocks, and never fails mysteriously</h3>
+<p>What it looks like: when a session is loaded again, every way it can end leads to a usable session or a plain answer with a next step. None of them hold anyone up.</p>
+<ex-mermaid id="u14-pic" label="Every restore ends usable or plainly failed" data-width="canvas"><script type="text/plain">
+flowchart LR
+  R["Session loaded again<br/>(Router restart, cold send, explicit load)"] --> Q{"What does the harness do?"}
+  Q -->|"comes back as saved"| OK["Usable"]:::slot1
+  Q -->|"mode not offered, refused,<br/>or a different mode"| DIFF["Usable, and the answer says<br/>what differs (U15)"]:::slot1
+  Q -->|"lost the session"| LOST["Plain answer + next step:<br/>start a new session"]:::slot2
+  Q -->|"refuses or errors"| REF["Plain answer + next step"]:::slot2
+  Q -->|"never answers (30 s)"| NA["Plain answer + next step;<br/>other sessions kept working"]:::slot2
+</script></ex-mermaid>
+<p>When the Router restarts, or a session has to be loaded again, the session starts again and keeps working, even when the agent harness underneath doesn't come back exactly as it was. That covers a mode it no longer offers, a change it refuses, an answer it never gives, or a session it has lost. People and agents aren't blocked while the Router works around a harness's quirks. Whatever couldn't be restored is said plainly (U15). There is no "mode hold", meaning no rule that refuses prompts until someone resets a mode.</p>
+<aside class="design-item" id="D3" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~06:50 ET">
+<blockquote>i dont want mode hold i just want the session to start again with fault taulrrence no tmysterious faiures.</blockquote>
+</aside>
+<aside class="design-item" id="D4" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~06:50 ET">
+<blockquote>i want fault tolerence not to block people and agents while teh router is workign with mysteriosu agents.</blockquote>
+</aside>
+<aside class="design-item" id="D5" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~06:50 ET">
+<p>The harnesses this has to hold for.</p>
+<blockquote>we useing claude, codex and cursor.</blockquote>
+</aside>
+<aside class="design-item" id="A3" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~08:16 ET" data-reads="D3">
+<p>When the harness has lost a session, the Router doesn't replace it. The answer tells the agent the session is gone and recommends that it start a new one, with the same saved setup. You answered "yes" to my recommendation that a lost session be offered, not replaced automatically:</p>
+<blockquote>yes to a3, mesage recommends agent to start new one</blockquote>
+<p>Depends on it: U14, <a href="specification.html#R32">R32</a>.</p>
+</aside>
+</section>
+
+<section id="U15">
+<ex-callout title="What a &quot;difference&quot; is" tone="tldr">
+<p>A <strong>difference</strong> is one line in an answer that says: <em>you asked for X, the harness is actually running Y, and here's why</em>. There's one per setting that came out differently, and none when everything matched.</p>
+<p><strong>A case we actually saw</strong> (live run on the debug Router, 19 Nov): a Claude session on Haiku has no "fast" option. If an agent asks for fast off on Haiku, the answer would carry: setting <code>fast</code>, asked <code>off</code>, actual none, reason <code>notOffered</code>.</p>
+<p><strong>The kinds of reason</strong> (these are categories, not observed cases):</p>
+<ul>
+<li>not offered;</li>
+<li>refused;</li>
+<li>no answer within 30 s;</li>
+<li>unconfirmed;</li>
+<li>the harness reported another value;</li>
+<li>the harness fell back.</li>
+</ul>
+<p>The <strong>summary</strong> is the same thing in one plain sentence for the agent to read. The differences are the exact fields beside it. The point is that an agent never believes its session is in a state it isn't.</p>
+</ex-callout>
+<ex-callout title="What's built and tested, honestly" tone="risk">
+<p>The summary-and-differences answer is deliverable (2). <strong>It isn't built yet, and nothing has tested it with any harness.</strong> PR 291 keeps today's answer format and adds sentences only.</p>
+</ex-callout>
+<p><strong>U15 in one picture</strong> (the observed Haiku case):</p>
+<ex-mermaid id="u15-pic" label="Asked, actually did, and why" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent (MCP tool or CLI)
+  participant R as Router
+  participant H as Claude on Haiku
+  A->>R: change setting: fast = off
+  R->>H: (checks the settings Haiku offers)
+  Note over R: Haiku offers no fast option, so nothing is sent
+  R-->>A: summary: "fast isn't offered for this model; nothing changed"
+  Note over R,A: differences: [{ setting: "fast", asked: "off", actual: none, reason: "notOffered" }]
+  Note over A: the agent decides; no automatic retry or replacement
+</script></ex-mermaid>
+<h3>U15 · Every session-control answer carries a summary and its differences</h3>
+<p>Every MCP tool and CLI command that controls a session (start, send, steer, restore, change a setting, close, status) answers with what the caller asked for, what the harness actually did, and why they differ. Then an agent's picture of the session matches reality. It is a plain summary first, with the exact fields beside it.</p>
+<aside class="design-item" id="D14" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~08:17 ET">
+<p>The Router doesn't act on an agent's behalf: no automatic replacement, retry or fix-up. It reports what happened and nudges toward a next step, in the same summary line, and the agent decides.</p>
+<blockquote>no need for magic behhavour thesea re itnelligent agents they need nudges</blockquote>
+</aside>
+<aside class="design-item" id="D6" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~06:55 ET">
+<blockquote>if somethign oes wrong with harnes kudnerneath we need to propagate summary and differences  9so we dont fool agent context for any mcp contorl)</blockquote>
+</aside>
+</section>
+</section>
+
+<section id="needs-dg">
+<h2>DG · Delegates</h2>
+<ex-mermaid id="dg-pic" label="One layer of delegates"><script type="text/plain">
+flowchart LR
+  P["Parent session"] -->|"starts"| D1["Delegate 1"]
+  P -->|"starts"| D2["Delegate 2"]
+  D1 -.->|"can't start sessions"| X["✗"]
+  D1 -->|"last live turn: completed"| P
+  D2 -->|"last live turn: failed"| P
+  N["Start answer nudges the parent:<br/>keep your own wake; check status"] --- P
+</script></ex-mermaid>
+<p><strong>Kept from 14 Nov:</strong> <a href="../../../2026-11-13-cli-mcp-sessions/requirements.html">U5</a>, one layer of delegates. When a delegate finishes, its parent is woken once, and the parent is reminded to keep a wake running until then. A delegate can't start sessions of its own. None of this is built yet. The approval part, where a delegate's approvals go to its parent, is out (A1).</p>
+</section>
+
+<section id="needs-cl">
+<h2>Cleanup</h2>
+<section id="U16">
+<h3>U16 · Remove what was added without need</h3>
+<ex-mermaid id="u16-pic" label="What goes, what stays"><script type="text/plain">
+flowchart LR
+  subgraph Goes
+    G1["mode hold and its ranking"]
+    G2["extra mismatch states"]
+    G3["shared session table writers,<br/>close guard, restore relay,<br/>mode lock, delivery lock"]
+    G4["two 10-second wall-clock waits"]
+  end
+  subgraph Stays
+    S1["run fences, ordering,<br/>late-callback checks"]
+    S2["each kept fix's tests"]
+  end
+</script></ex-mermaid>
+<p>Anything the Lead's earlier work added that no need here requires is removed as part of this design, not left behind: the mode hold and its ranking, extra states, shims, unused paths, and local tool behaviour that duplicates central. The list comes from a code inventory, and each removal names the test that shows it's safe.</p>
+<aside class="design-item" id="D7" data-design-item="decision" data-authority="owner-words" data-source="CLI+MCP Lead session 2352c15e, 2026-11-19 ~07:04 ET">
+<blockquote>clean kup anything new nocnes eyou aded. maek it aprt of the desing</blockquote>
+</aside>
+</section>
+</section>
+
+<section id="out">
+<h2>Out of scope, and why</h2>
+<ul>
+<li><strong>U4, approvals:</strong> another agent owns them (D1).</li>
+<li><strong>U9 and U10, mail, wakes, schedules and workspace tools, and the coordination and workspace endpoints of U11:</strong> they wait for central (D2). On 19 Nov you said: "what needs to be done is central work befor eyou can proceed".</li>
+<li><strong>OpenCode</strong> (A2).</li>
+</ul>
+</section>
+
+<section id="open">
+<h2>Open for you</h2>
+<p>Nothing on this page is open. A3 is decided (<a href="#A3">above</a>): a lost session isn't replaced, and the message recommends the agent start a new one. Open decisions, when there are any, are on <a href="decisions.html">Open decisions</a>.</p>
+</section>
+</ex-document>
+</body>
+</html>

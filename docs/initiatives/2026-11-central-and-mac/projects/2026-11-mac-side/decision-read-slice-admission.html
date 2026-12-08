@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Decided: the Phase 2 client is admitted through the approval system, with no interim rule</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#D34">Back to the records</a></p>
+<h1>Decided: the Phase 2 client is admitted through the approval system, with no interim rule</h1>
+<p data-design-record="mac-cutover/D34"></p>
+
+<ex-card id="d34-answer" title="Build the approval system; no shortcut" tone="decision" tag="Owner selected · 22 Nov · D34" pick>
+<p>"Just build the approval system or some part to fit. Please don't do shortcuts." and "You can build by components. I don't want shortcuts. Nothing is going to be deployed until you are done with central on approval system."</p>
+<p>So none of A, B or an interim version of them: the approval system is built, in components, and the client is admitted through it. The Router does not serve the new requests on an unproven socket in the meantime. The rest of this page is kept as the record of what was put to you.</p>
+</ex-card>
+<p><strong>In one sentence:</strong> you decided that a call on your own Mac with no proof of who it is does nothing and goes through the approval system; the approval system and session secrets are not built yet, and the first thing I build lets the Phase 2 client open and watch a session, so I need your word on what that client may do in the meantime.</p>
+<p>Written by the Mac Lead on 22 November 2026. Nothing here is built. It concerns only the first build, the read slice (<a href="../2026-11-mac-cutover/index.html#DEL-11">DEL-11</a>): inspect a session, watch it, and load a saved one.</p>
+
+<h2 id="decided">What you already decided</h2>
+<ex-card id="q4-card" title="No proof, no effect: it goes through the approval system" tone="decision" tag="Owner selected · 22 Nov · sessions Q4" pick>
+<p>"Either I approve things in the client. It goes through approval system. Approval system is what I wanted, I mentioned many times." Recorded as: on your own Mac a call that shows no proof does nothing on its own; it goes through the approval system, where you approve it in the client. Turning on full access needs your sign-in.</p>
+</ex-card>
+<ex-card id="daemon-card" title="The AgentStudio daemon has the CLI's permission" tone="decision" tag="Owner selected · 21 Nov · D6" pick>
+<p>The daemon may use the Router's local endpoint like the CLI does. Today that endpoint is a socket only you can open, and whatever opens it can do everything: read, load, create and prompt.</p>
+<footer><a href="../2026-11-mac-cutover/index.html#D6">D6</a></footer>
+</ex-card>
+
+<h2 id="today">How it is today, and where the gap is</h2>
+<ex-mermaid id="today-pic" label="Today: opening your socket is the only check. The approval system and session secrets do not exist yet" data-width="canvas"><script type="text/plain">
+flowchart LR
+  cli["CLI, on your Mac"]
+  tui["Phase 2 client and daemon, on your Mac"]
+  sock["The Router's local socket<br/>only your user can open it"]
+  all["Everything<br/>read · load · create · prompt"]
+  later["Not built yet<br/>approval system · session secrets"]
+  cli --> sock
+  tui --> sock
+  sock --> all
+  later -.-> sock
+</script></ex-mermaid>
+<p>Your Q4 answer describes the end state. Until the approval system exists there is nothing to send an unproven call to, so for the read slice one of the three below has to hold.</p>
+
+<h2 id="choice">The choice</h2>
+<ex-mermaid id="options-pic" label="What a caller on your socket, with no other proof, may do in the read slice under each option. The dashed arrow waits for the approval system" data-width="canvas"><script type="text/plain">
+flowchart TB
+  sock["A caller on your local socket, no other proof"]
+  a["A · read only<br/>inspect and watch"]
+  b["B · read and load<br/>inspect, watch, and load a saved session"]
+  c["C · nothing<br/>until the approval system exists"]
+  never["Never, in any option<br/>create · prompt<br/>change a setting<br/>answer an approval"]
+  sock --> a
+  sock --> b
+  sock --> c
+  sock -.-> never
+</script></ex-mermaid>
+<ex-choice id="read-admission" title="Before the approval system exists, what may the Phase 2 client do over your local socket?">
+<ex-option id="read-only" title="**A · Read only**: inspect and watch">
+<template slot="summary">
+The client can see sessions and follow them. It cannot start an agent program.
+
+- **Gain:** nothing it does changes anything. The narrowest step that is still useful.
+- **Cost:** after the Router restarts every session is saved but not loaded, and the client can only say so. You load it from the CLI.
+- **Who pays:** you, each time you want to watch a session after a restart.
+</template>
+</ex-option>
+<ex-option id="read-and-load" title="**B · Read and load** (recommended): inspect, watch, and load a saved session">
+<template slot="summary">
+As A, and the client may also ask for a saved session to be loaded. Loading starts the agent program on an existing session; it sends the agent no new instruction.
+
+- **Gain:** the client is usable on its own after a restart, which is the normal case.
+- **Cost:** a caller with only your socket can make an agent program start. That is less than the CLI can do today, and more than "does nothing".
+- **Who pays:** the risk is yours; it is bounded to sessions that already exist on this Mac.
+</template>
+</ex-option>
+<ex-option id="nothing-yet" title="**C · Nothing** until the approval system exists">
+<template slot="summary">
+Exactly your Q4 answer from the first day. The read slice is built and proven with a stand-in for the approval system, and the real client cannot use it until central's approvals are built.
+
+- **Gain:** no interim rule to remove later.
+- **Cost:** Phase 2a cannot open a real session until the approval system ships, which is not scheduled.
+- **Who pays:** the Phase 2 work, in time.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>I recommend B.</strong> It gives Phase 2a something real now and keeps every action that tells an agent to do something, or answers for you, behind the approval system from the start. In all three options the types record how a caller was admitted, so when the approval system and session secrets arrive the rule tightens without changing a shape.</p>
+
+<h2 id="waits">What waits, and what does not</h2>
+<p><strong>Waits on this choice:</strong> the last step of the read slice, where the Router serves the new requests on your socket. <strong>Does not wait:</strong> the types themselves, the published schema, and the watch's records, which are the same under all three.</p>
+<p><strong>What would change my recommendation:</strong> if loading a saved session can cost you something you would want to approve each time, for example if it spends tokens or reconnects tools without a prompt, then A is right. I have not measured what a load costs for Claude or Cursor.</p>
+</ex-document>
+</body>
+</html>

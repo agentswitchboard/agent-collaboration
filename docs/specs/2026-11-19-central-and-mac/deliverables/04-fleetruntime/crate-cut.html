@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FleetRuntime: how the crates are cut today, beside your target</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="index.html">Back to this set's home</a></p>
+    <h1>How the crates are cut today, beside your target</h1>
+    <p>Written by the central Lead on 20 November 2026 at 20:58 EST. You asked for this on 20 November: "crates/collaboration-central-core/src/* organizaiton is poor is that the whole stack?  and i thokguht we talekda bout creates perservice", then "the crate coposition seem suspect", then "ok i trust you, move forwrd make srue the cratse decompsion is slated later". It was owed once the engine and the first job crates existed. They do now: the engine is on main (pull request 322) and wakes and schedules are pull request 324, accepted, reviewed and green, waiting only on merge order with the Mac Lead.</p>
+
+    <ex-callout title="Since this page was written: at 22:47 EST on 20 November" tone="note">
+      <p><strong>Wakes, schedules and mail are now crates on main</strong> (pull requests 324 and 325, merged, main green). Core is down to 14,480 lines in 95 files; <code>fleet-mail</code> is 1,591 lines in 18 files. The notices crate is being built. The numbers and pictures below are as measured before mail moved.</p>
+      <p><strong>What mail, the third job crate, settled about the shared crates.</strong> All three job crates use the three row helpers in the ports crate, so they are shared plumbing with real users. The independent reviewer's recommendation, which I will follow in the tidy slice after notices: move them into the existing storage crate, which owns the statement and value types they work on. The contracts crate gained one named module of eight delivery-result types that mail, core and both hosts name; the reviewer's judgment was that this "helps" that crate. Mail uses the message-ready value directly; notices will be the first job to use the control and outcome items. So the picture is: most of what is in the contracts crate has a real second user after all, and the misplaced part is the three helpers in the ports crate.</p>
+    </ex-callout>
+
+    <ex-callout title="The answer" tone="tldr">
+      <p><strong>The cut is going the way your design says, and it is about a third done.</strong> Ten fleet crates exist. Three of them are what you asked for: the engine with no job in it, and a crate each for wakes and schedules. But core still holds every other service, about 16,300 lines in 106 files, so your first reaction to that folder is still right today.</p>
+      <p><strong>Your worry about the shared crates is partly confirmed.</strong> The contracts crate took nine items in the engine slice; the two job crates use two of them. The ports crate holds three helpers that are not ports. Neither is large (509 and 238 lines), and I am not moving anything on a guess: the next job crate, mail, is the test of which items have a second real user.</p>
+      <p><strong>Nothing here needs a decision from you.</strong> The order below is mine to set. Say so if you want a different order or a different rule for the shared crates.</p>
+    </ex-callout>
+
+    <h2 id="today">The crates as they are</h2>
+    <p>Measured at the head of pull request 324, counting source lines without test files. An arrow means "depends on".</p>
+    <ex-mermaid id="crates-today" label="OBSERVED at pull request 324's head. Green: a crate your design names, holding what it should. Amber: still to be split. Grey: shared layers"><script type="text/plain">
+flowchart TB
+  hosts[Two hosts<br/>Cloudflare 5,181<br/>Tokio 2,065]
+  core[collaboration-central-core<br/>16,309 lines, 106 files<br/>every other service]
+  wakes[fleet-wakes<br/>517]
+  sched[fleet-schedules<br/>834]
+  policy[fleet-timer-policy<br/>120]
+  engine[fleet-engine<br/>2,703<br/>no job inside]
+  access[fleet-workspace-access<br/>607]
+  runtime[fleet-runtime<br/>1,400]
+  shared[fleet-contracts 509<br/>fleet-runtime-ports 238]
+  hosts --> core
+  core --> wakes
+  core --> sched
+  core --> access
+  wakes --> policy
+  sched --> policy
+  wakes --> engine
+  sched --> engine
+  engine --> runtime
+  access --> runtime
+  runtime --> shared
+  class engine,wakes,sched,access,runtime slot2
+  class core slot3
+  class hosts,policy,shared slot6
+</script></ex-mermaid>
+    <p>Not drawn: the two storage crates the hosts use (<code>fleet-storage-schema</code>, 62 lines, and <code>fleet-store-sqlx</code>, 324), and the direct edges from core and the jobs to the shared crates. Each job crate depends on the engine, the shared crates and leaf crates, and on neither the other job nor core. A layer check fails the build if that changes, including through an intermediate crate.</p>
+
+    <h2 id="core">What is still inside core, by the crate your design gives it</h2>
+    <p>I sorted core's 106 source files by file name into the crates your revision 3 names, plus the notices crate from your decision of 20 November. <strong>This is an estimate from names, not from reading each file</strong>; a file can hold two jobs. It adds up to core's whole 16,309 lines.</p>
+    <ex-markdown id="core-table" label="Core's remaining source, grouped by where your design puts it"><script type="text/markdown">
+| Belongs in | Lines | Files | What it is | Slice |
+| --- | ---: | ---: | --- | --- |
+| `fleet-signin` | 4,400 | 33 | Sign-in with the organization service, issuer keys and signatures, trust settings | S5 |
+| `fleet-workspace-requests` | 2,854 | 13 | The person request path, the request gate, reads, and the owed-reply machine (corrected at 21:17 EST: the mail cut showed it never touches a mail row) | After mail |
+| `fleet-mail` | 1,776 | 15 | Mail requests, rows, acknowledgement, the direct-message and expiry machines. The written cut found 2,312 lines in 20 files counting tests and the parts of mixed files | **Next** |
+| `fleet-admin` | 1,931 | 10 | Organization admin, provisioning, authorization revisions | S5 |
+| `fleet-machine-login` | 1,776 | 10 | Machine login, tokens, the checked machine connection | S5 |
+| `fleet-application` | 1,449 | 16 | What should be left at the end: the ordered list of jobs, the joined alarm statement, the wiring | Last |
+| Not placed yet | 876 | 3 | Workspace rule dispatch and inputs, request status. Probably requests; to be read | With requests |
+| A notices crate | 713 | 3 | Notice windows, notice plans, the drain | After mail |
+| `fleet-workspace-directory` | 458 | 2 | The directory | With requests |
+| Other | 76 | 1 | A module root | |
+</script></ex-markdown>
+    <p>So when the cut is finished, core's place is taken by an application crate of roughly 1,500 lines that only joins the others. Today it is eleven times that.</p>
+
+    <h2 id="target">Your target, and how far each crate is</h2>
+    <ex-mermaid id="crates-target" label="PROPOSED end state, from your revision 3 and your decision of 20 November. Green: exists. Amber: its code is still in core"><script type="text/plain">
+flowchart TB
+  hosts[Two hosts]
+  app[fleet-application<br/>joins the jobs]
+  jobs1[wakes · schedules]
+  jobs2[mail · notices]
+  jobs3[requests · directory]
+  jobs4[sign-in · machine login · admin]
+  engine[fleet-engine]
+  access[fleet-workspace-access]
+  runtime[fleet-runtime<br/>and the shared crates]
+  hosts --> app
+  app --> jobs1
+  app --> jobs2
+  app --> jobs3
+  app --> jobs4
+  jobs1 --> engine
+  jobs2 --> engine
+  jobs3 --> access
+  jobs4 --> access
+  engine --> runtime
+  access --> runtime
+  class jobs1,engine,access,runtime slot2
+  class app,jobs2,jobs3,jobs4 slot3
+  class hosts slot6
+</script></ex-mermaid>
+    <p>One thing in the picture is not in your revision 3 and I added it: <code>fleet-timer-policy</code>, 120 lines, the seven-day lifetime and the finishing state machine that wakes and schedules share. The independent reviewer called it "a clear boundary today". It is closed to those items by ruling.</p>
+
+    <h2 id="shared">The two shared crates</h2>
+    <p>You said the composition looked suspect. Here is what the first job crates showed, with the reviewer's reading.</p>
+    <ex-markdown id="shared-table" label="What is in each shared crate that may not belong there"><script type="text/markdown">
+| Crate | What was found | What I will do |
+| --- | --- | --- |
+| `fleet-contracts` | The engine slice added nine items. Wakes and schedules use one directly (the attempt subject) and one through the engine's adapter (the raw version). Four of the other seven describe the engine's own attempts and failures; core's drain uses two of those. The remaining three are real handoffs between crates | Nothing moves on this evidence alone: the reviewer's advice is not to move the seven as a group. When mail and notices are crates, any of the four engine items that only the engine and the application use moves into the engine crate, in one small slice |
+| `fleet-runtime-ports` | Six frozen port files, unchanged since the first slice. Three further files are helpers, not ports: building guarded statements, reading stored values, and the decode error. Both job crates use all three | They are shared row plumbing and need a truthful home. Decided when mail becomes the third user, so the home is chosen from three real users and not two. No new crate is made for them before that |
+| The engine's public shapes | The finishing descriptor's fields and the store adapter's failure SQL are public, so any Rust caller holding one can call or replace them. The live admin path is not affected | Recorded. Reconsidered when the application crate is the only caller, which is when the fields can be closed without a workaround |
+</script></ex-markdown>
+
+    <h2 id="tests">What checks the cut, and what does not</h2>
+    <ex-markdown id="tests-table" label="Each property of the cut and what guards it"><script type="text/markdown">
+| Property | Guard today |
+| --- | --- |
+| Dependencies point down; a job never reaches core, a host, mail or another job, directly or through another crate | A layer test with closed allow-lists and a reachability check, each with a control that must fail |
+| No module cycles | A ratchet against a fixed baseline, unchanged through five slices |
+| Behaviour is unchanged by a move | The alarm statement and every due list compared byte for byte; test bodies compared; both hosts' suites |
+| A validated row cannot be built or changed outside its crate | Compile-fail probes |
+| **The cut itself is good: each crate has one job, files are named for what they hold, shared crates do not collect leftovers** | **No test can show this.** It is judged three times per slice: the Verifier challenges the written cut before code moves, an independent reviewer answers named questions on organization, and my acceptance has a row for it. In the wakes and schedules slice that caught the folder names carried over from core and they were fixed before the pull request |
+</script></ex-markdown>
+
+    <h2 id="order">The order from here</h2>
+    <ex-markdown id="order-table" label="The remaining slices, in order"><script type="text/markdown">
+| Next | Why this order |
+| --- | --- |
+| 1. `fleet-mail`, with its two machines and the one INSERT into the mail table | It is the first message's path, and it is the third user that settles the shared-crate questions above |
+| 2. A notices crate | It writes mail, so it follows mail |
+| 3. The small tidy of the two shared crates | Done on evidence from three job crates |
+| 4. Requests and directory | The request path calls mail and notices |
+| 5. Sign-in, machine login, admin | The largest part of core and the least tangled with the engine. Its design page already exists in this set |
+| 6. The application crate; core is deleted | Last, when only joining code is left |
+</script></ex-markdown>
+    <p>Each is cut the same way as the last two: a written cut, challenged before code moves, then the move, an observation, my acceptance, an independent review and hosted checks.</p>
+  </ex-document>
+</body>
+</html>

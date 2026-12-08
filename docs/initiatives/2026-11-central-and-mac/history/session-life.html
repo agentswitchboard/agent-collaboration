@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The life of a session</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../overview.html">Project overview</a> · <a href="big-rocks.html">The big rocks</a> · <a href="../work-logs/worklog-2026-11-24.html">Work logs</a></p>
+<h1>The life of a session, on the Mac and in central</h1>
+<p>Written by the Lead, Tuesday 24 November 2026; rewritten at 18:55 Eastern after we talked it through that evening. Nothing here is built by this page.</p>
+
+<ex-callout title="What you decided on the evening of 24 November" tone="decision">
+<ul>
+<li><strong>Make the session, then register it with central.</strong> Your words: "I think it's less complex if we do session and have to register it after with central. Else it's unauthenticated." Until it is registered a session is unauthenticated and can do nothing through the Router.</li>
+<li><strong>A durable state machine, no engine.</strong> Your words: "simple durability for our state machine", "a correlation id and know to start it", and "let's use this paradigm, same durable state machine system we discussed". The Mac keeps one saved record per session start.</li>
+<li><strong>The Router supplies a session's identity</strong> from the connection it set up (decision R1, that morning).</li>
+</ul>
+<p>This replaces the order in the earlier design, where central was asked before the launch and held a reservation with a deadline. What I kept from your "no central, no new session" of 16 November: the Router does not launch at all while its link to central is down.</p>
+</ex-callout>
+
+<h2 id="life">One session, start to end</h2>
+<ex-mermaid id="life-seq" label="Make, register, open"><script type="text/plain">
+sequenceDiagram
+  participant A as Whoever asks
+  participant R as Router on the Mac
+  participant H as Harness: Claude, Cursor, Codex
+  participant C as Central
+  A->>R: start a session
+  Note over R: link to central is up? if not, refuse now
+  Note over R: mint the start's id, save the record, save "about to launch"
+  R->>H: start a conversation
+  H-->>R: the harness's own session id
+  Note over R: save that id on the record
+  R->>C: register this session: the start's id, the harness id
+  Note over C: record the session, mint its secret
+  C-->>R: registered, with the secret
+  Note over R: save the secret, open this session's own tool address
+  R-->>A: started
+  R->>C: end
+</script></ex-mermaid>
+<ul>
+<li><strong>Unauthenticated until registered.</strong> Before central answers, the session has no address for the Router's tools. It cannot send, read or act through the Router.</li>
+<li><strong>One id made first.</strong> The Router mints the start's own id before anything else. The record is keyed by it, and central uses it to recognise a repeat, so asking twice after a crash gives the same session, not a second one.</li>
+<li><strong>Central needs no rebuild.</strong> It has "create" and "bind" today. The Mac sends them back to back after the launch. Making them one call is optional and can wait.</li>
+</ul>
+
+<h2 id="states">The states, and what a crash leaves</h2>
+<ex-mermaid id="life-states" label="A session start on the Mac; each state is saved before the next step is taken"><script type="text/plain">
+stateDiagram-v2
+  direction LR
+  [*] --> Asked
+  Asked --> Launching
+  Launching --> Registering
+  Launching --> LaunchUnknown
+  Registering --> Open
+  Open --> Ended
+</script></ex-mermaid>
+<ex-markdown id="state-table" label="What each state means, the ways a start stops early, and what a restart does"><script type="text/markdown">
+| State | Saved when | Can stop here as | After a Router restart |
+| --- | --- | --- | --- |
+| Asked | the start's id is minted and the record written | **Refused**: the link to central is down | starts over from here; nothing has happened yet |
+| Launching | "about to launch" is saved, before the harness is called | **Launch unknown**: the answer was lost | does **not** launch again; it cannot know whether a conversation exists |
+| Registering | the harness answered and its id is saved | **Closing**: central refused, so the conversation is closed | sends the register again with the same id; central answers the same |
+| Open | central answered, the secret is saved, its tool address is live | | brings the session's tool address back from the record |
+| Ended | the session is over; its address is never used again | | |
+</script></ex-markdown>
+<p><strong>What wakes the machine, and nothing else does:</strong> someone asks for a session; an answer arrives from the harness or from central; the Router starts and finds a record that is not finished. A state machine decides the next step; the saved record remembers; a small driver performs the step and feeds the result back. That is a small durable workflow, and it needs no workflow engine.</p>
+<p><strong>Launch unknown stays the hard state, and it is harness specific, as you said.</strong> With your order it is easier than before: central was never told, so there is nothing at central to clean up.</p>
+<ex-markdown id="harness-table" label="When the id exists, and what can be asked after a lost answer"><script type="text/markdown">
+| Harness | When the id exists | After a lost answer to "start" |
+| --- | --- | --- |
+| Claude, through its adapter | in the answer to "start"; the Router cannot choose it | nothing to ask with: a conversation may exist that the Router cannot name. It is written down and never offered |
+| Cursor | the same | the same |
+| Codex | the thread is real only after its first turn; before that it lives in the running Codex only | Codex can list its threads, but nobody has checked that a listed thread can be tied to the one lost start |
+</script></ex-markdown>
+
+<h2 id="record">The Mac's record</h2>
+<p>One saved record per session start, keyed by the start's id, written at "asked" and kept for the session's life. It holds what only the Mac has: how far the start got, the harness's session id, central's id for the session, and the secret, stored encrypted with its key in the Keychain, the way the Mac's own enrollment credential is kept. Central stays the place of truth about the session; it keeps a check value for the secret, not the secret.</p>
+<p>This is option A of the question that had been open in your Mac side design since 23 November (one new table). I am recording it as decided by what you said this evening. <strong>Tell me if you meant a different shape</strong>: it is a new table, and a new table is yours.</p>
+
+<h2 id="today">What exists today</h2>
+<ex-markdown id="today-table" label="Read on main on 24 November; source only; decisive lines checked by the Lead"><script type="text/markdown">
+| Piece | State |
+| --- | --- |
+| Central: create, bind, end, stored, on both hosts | **built** |
+| Central: checking a session's secret on a later call | built for approvals only; a stub elsewhere, as you allowed on 23 November |
+| The Mac's start state machine | written last week for the earlier order, **used by nothing**; it is reshaped to the order above |
+| The Mac registering a session with central | **not done**: Claude and Cursor are launched, a hook runs afterwards that calls nothing, and its result is only logged. Codex skips it |
+| The Mac making calls to central at all | **not possible today**: a Mac can tell central what it can take; it cannot send create, bind or end |
+| The Mac's record for a start | **does not exist** |
+| A session's own tool address | **not built**: every session gets the same shared address and the inbox tool asks the agent for its id |
+</script></ex-markdown>
+
+<h2 id="decisions">The two choices behind the first piece</h2>
+<p>You chose the first piece on the page (option A below) and then said to get Focus 1 and 2 done. So I went ahead on the other open point with my recommendation, stated here so you can overrule it.</p>
+<ex-callout title="How a Mac makes calls to central · taken by the Lead on your go, yours to overrule" tone="note">
+<p>Registering a session is a call from the Mac to central, and today a Mac cannot make one. The options are on <a href="../respec/for-you/delivery-7-one-kind-of-call.html">one kind of call on the link</a>. <strong>My recommendation for this work is the middle one:</strong> give the Mac its way to call central and leave the message traffic that works today alone. The larger clean-up, one kind of call for everything, stays a separate decision.</p>
+</ex-callout>
+
+<ex-choice id="S1" title="Decision 3 · What goes into the first piece?">
+<ex-option id="S1-claude" title="**A · The whole path for Claude, with central's check of the secret still a stub** (recommended)">
+<template slot="summary">
+- **What it is:** for a Claude session the Router runs: the record, the launch, the register with central, the session's own tool address, and the inbox tool on that address taking no caller. Central issues the secret; mail does not yet refuse a session without one, which is the stub you allowed.
+- **Gain:** the first message works end to end on staging, and the Router no longer launches while central is unreachable. Nothing built is thrown away later.
+- **Cost:** needs decision 2. Cursor follows the same path next; Codex is its own piece because of how its threads become real.
+</template>
+</ex-option>
+<ex-option id="S1-door" title="**B · Only the tool address, with no register yet**">
+<template slot="summary">
+- **Gain:** smallest; needs no decision 2.
+- **Cost:** sessions stay unknown to central, and the address has to be tied to the record later. It is an interim shortcut of the kind you told me on 22 November not to build.
+</template>
+</ex-option>
+</ex-choice>
+
+<h2 id="build">The build, started on the evening of 24 November</h2>
+<p>You chose the first piece (the whole path for Claude) and said to get it done. A builder read the code and wrote a plan; I ruled on it. Four pieces, three built side by side, each in its own worktree with its own builder, each reviewed by a different session before it merges.</p>
+<ex-markdown id="build-table" label="State at 19:37 Eastern"><script type="text/markdown">
+| Piece | What it is | State |
+| --- | --- | --- |
+| A · the Mac calls central | the Mac can send "create", "bind" and "end" on its existing link, using frames that already exist; central is not changed | starts when the shared interfaces are pushed |
+| B · the record, the state machine, the driver | one table in the Mac's core database; a session is not listed, attachable or reachable by mail until central has registered it | in progress: shared interfaces first, then the state machine for me to read |
+| C · the session's own tool address | handed over at launch, tied to the start's id; three message tools that take no caller | starts when the shared interfaces are pushed |
+| D · join and prove | the three joined; the first message on staging, the session reading it by itself | after A, B and C |
+</script></ex-markdown>
+<p><strong>Two things I decided for this first piece that are yours before it ships beyond staging:</strong></p>
+<ul>
+<li><strong>Who may start a session.</strong> A start from your own account on the Mac is sent to central as "the Router's operator". Central accepts that today from any Mac whose enrollment is current, with no approval by a person. The place where your approval step goes is named in the code and stated as a limit. This is the allowance you gave on 23 November.</li>
+<li><strong>What a session the Router runs may load.</strong> The simple way to stop such a session seeing the production Router's tools is a strict setting that also removes your other MCP servers from it. The builder is first checking whether replacing only that one registration works. If not, strict is used for the staging proof, and what Router-run sessions may load comes to you as a decision.</li>
+</ul>
+<p>The builder's full plan, with its six questions and my answers: <a href="../work-logs/2026-11-24/readings/session-start-step-zero.md">session start, step zero</a>.</p>
+
+<h2 id="knows">How the Router knows which session is calling</h2>
+<ex-mermaid id="knows-seq" label="Two connections: the Router opens one, the session opens the other"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant H as The session (Claude, Cursor)
+  Note over R: mints the start's id and a random value for this session only
+  R->>H: start a conversation, and here is YOUR address for my tools
+  H-->>R: my session id
+  Note over R: saves: this start, this session id, this address
+  Note over R: after central has registered it: the address is live
+  H->>R: tool call on that address: read my inbox
+  Note over R: the address tells me the start, the record tells me the session
+  R-->>H: that session's messages
+</script></ex-mermaid>
+<ul>
+<li><strong>Today:</strong> every session is given the same address, so a call arriving there could be from anyone, and the tool has to ask the agent for its id.</li>
+<li><strong>With this:</strong> the address itself identifies the session. Before central has registered the session, calls on it are refused. After the session ends, the address is dead and cannot be reused.</li>
+<li><strong>Codex:</strong> the same address idea, handed to Codex per thread. The Router knows the thread because it started it.</li>
+<li><strong>A session the Router did not start</strong> (a Claude or Codex you open in a terminal) uses the shared address and reports its id, as today.</li>
+</ul>
+
+<h2 id="interface">The session's own tool address, and the two-addresses problem</h2>
+<ul>
+<li><strong>What "tool address" means.</strong> The Router's tools (read the inbox, send a message) are reached over MCP at an address. Today every session gets the same address, so the Router cannot tell which session is calling. A session the Router runs will get an address of its own; a call arriving there can only be that session. <strong>It goes live at "open" and is retired at "ended".</strong> It is one step of the lifecycle.</li>
+<li><strong>A session the Router runs must see one set of the Router's tools.</strong> Today it sees two: the one the Router hands it, and the one from your Claude settings. After the cutover both lead to the same Router, so most of today's failure goes away by itself. Before the cutover it bites every test, because the address in your settings leads to the production Router on its older version, so the debug Router's sessions must not load it.</li>
+<li><strong>Sessions the Router does not run</strong>, a Claude or Codex in a terminal, keep the shared address and report their id, as you allow for messaging.</li>
+</ul>
+
+<h2 id="considered">Considered and not taken</h2>
+<ul>
+<li><strong>A durable-execution library</strong> (Microsoft's duroxide, which you raised). It fits the Mac and not Cloudflare. Not taken for this: it runs a step again after a crash, and our one hard step, launching the harness, cannot be made safe to repeat; it also brings its own tables, and central would keep a different model. Worth a time-boxed trial only if the Mac's list of durable processes keeps growing.</li>
+<li><strong>Asking central before the launch</strong>, with a reservation and a deadline: the earlier design. Replaced by your order this evening.</li>
+</ul>
+
+<h2 id="sources">Where this comes from</h2>
+<ul>
+<li>Your designs: <a href="../projects/2026-11-sessions/index.html">Sessions</a> (central's half) and <a href="../projects/2026-11-mac-side/del-14-sessions-through-central.html">sessions through central</a> (the Mac's half, written for the earlier order).</li>
+<li>The three readings of 24 November: <a href="../work-logs/2026-11-24/readings/session-life-your-decisions.md">your decisions in every home</a>, <a href="../work-logs/2026-11-24/readings/session-life-mac-today.md">the Mac today</a>, <a href="../work-logs/2026-11-24/readings/session-life-central-today.md">central today</a>.</li>
+<li>The names of the states are the Leads' wording, not yours. Tell me if you want different words.</li>
+</ul>
+</ex-document>
+</body>
+</html>

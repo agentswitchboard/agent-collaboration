@@ -1,0 +1,216 @@
+[
+  {
+    "probe": "E1a session GET (open)",
+    "variant": "shim",
+    "reply": "404 NotFound",
+    "result": "threw name=NotFound _tag=NotFound toast=\"Session is outside this attachment\"",
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E1b session GET (refresh after session.viewed)",
+    "variant": "shim",
+    "reply": "404 NotFound",
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": [
+      "NotFound"
+    ]
+  },
+  {
+    "probe": "E2 newest page GET",
+    "variant": "shim",
+    "reply": "404 NotFound",
+    "result": "threw name=NotFound _tag=NotFound toast=\"Session is outside this attachment\"",
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E1a session GET (open)",
+    "variant": "client-name",
+    "reply": "404 SessionNotFoundError",
+    "result": "threw name=SessionNotFoundError _tag=SessionNotFoundError toast=\"Session not found\"",
+    "missing": true,
+    "sessionInfoHeld": false,
+    "rows": 0,
+    "onError": []
+  },
+  {
+    "probe": "E1b session GET (refresh after session.viewed)",
+    "variant": "client-name",
+    "reply": "404 SessionNotFoundError",
+    "missing": true,
+    "sessionInfoHeld": false,
+    "rows": 0,
+    "onError": []
+  },
+  {
+    "probe": "E2 newest page GET",
+    "variant": "client-name",
+    "reply": "404 SessionNotFoundError",
+    "result": "threw name=SessionNotFoundError _tag=SessionNotFoundError toast=\"Session not found\"",
+    "missing": true,
+    "sessionInfoHeld": false,
+    "rows": 0,
+    "onError": []
+  },
+  {
+    "probe": "E3 message GET (after model.selected)",
+    "variant": "shim",
+    "reply": "404 NotFound",
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 3,
+    "onError": [
+      "NotFound"
+    ]
+  },
+  {
+    "probe": "E3 message GET (after model.selected)",
+    "variant": "client-name",
+    "reply": "404 MessageNotFoundError",
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 3,
+    "onError": []
+  },
+  {
+    "probe": "E4 permission reply",
+    "variant": "shim",
+    "reply": "400 BadRequest",
+    "result": "threw name=BadRequest _tag=BadRequest toast=\"Session mutations are disabled in attach-only mode\"",
+    "permissionsLeft": 1,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E4 permission reply",
+    "variant": "shim-404",
+    "reply": "404 NotFound",
+    "result": "threw name=NotFound _tag=NotFound toast=\"Capability unavailable in this fixture\"",
+    "permissionsLeft": 1,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E4 permission reply",
+    "variant": "client-name",
+    "reply": "404 PermissionNotFoundError",
+    "result": "resolved",
+    "permissionsLeft": 0,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E5 form reply",
+    "variant": "shim",
+    "reply": "400 BadRequest",
+    "result": "threw name=BadRequest _tag=BadRequest toast=\"Session mutations are disabled in attach-only mode\"",
+    "formsLeft": 1,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E5 form reply",
+    "variant": "client-name NotFound",
+    "reply": "404 FormNotFoundError",
+    "result": "resolved",
+    "formsLeft": 0,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E5 form reply",
+    "variant": "client-name Settled",
+    "reply": "409 FormAlreadySettledError",
+    "result": "resolved",
+    "formsLeft": 0,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E6 prompt POST",
+    "variant": "shim",
+    "reply": "400 BadRequest",
+    "result": "threw name=BadRequest _tag=BadRequest toast=\"Session mutations are disabled in attach-only mode\"",
+    "promptRowKept": false,
+    "pending": 0,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E6 prompt POST",
+    "variant": "client-name busy",
+    "reply": "409 SessionBusyError",
+    "result": "threw name=SessionBusyError _tag=SessionBusyError toast=\"Session is busy\"",
+    "promptRowKept": false,
+    "pending": 0,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E6 prompt POST",
+    "variant": "client-name missing",
+    "reply": "404 SessionNotFoundError",
+    "result": "threw name=SessionNotFoundError _tag=SessionNotFoundError toast=\"Session not found\"",
+    "promptRowKept": false,
+    "pending": 0,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E6 prompt POST",
+    "variant": "undeclared 503",
+    "reply": "503 ServiceUnavailableError",
+    "result": "threw name=ClientError _tag=undefined toast=\"UnexpectedStatus: 503\"",
+    "promptRowKept": false,
+    "pending": 0,
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E8 interrupt POST",
+    "variant": "shim",
+    "reply": "400 BadRequest",
+    "result": "threw name=BadRequest _tag=BadRequest toast=\"Session mutations are disabled in attach-only mode\"",
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  },
+  {
+    "probe": "E8 interrupt POST",
+    "variant": "client-name",
+    "reply": "404 SessionNotFoundError",
+    "result": "threw name=SessionNotFoundError _tag=SessionNotFoundError toast=\"Session not found\"",
+    "missing": false,
+    "sessionInfoHeld": true,
+    "rows": 2,
+    "onError": []
+  }
+]

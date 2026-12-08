@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S4b · Schedules and runs · Decisions</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="decisions">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">S4b home</a>
+    <a href="audit.html">1 · Audit</a>
+    <a href="requirements.html">2 · Requirements</a>
+    <a href="plan.html">6 · Plan</a>
+    <a href="decisions.html">7 · Decisions</a>
+    <a href="inventory.html">8 · Inventory</a>
+  </nav>
+</ex-nav>
+<ex-document id="decisions">
+<h1>S4b · Schedules and runs: decisions</h1>
+<p>Every decision for this deliverable: yours (with your words), mine (with whether it should have been mine), and the open ones, each with a picker.</p>
+<section id="owner"><h2>Yours</h2>
+<table><thead><tr><th>Decision</th><th>Your words</th><th>Source</th></tr></thead><tbody>
+<tr><td>Schedules never expire unless the user sets an end</td><td>"no schedules do not expire"; "no it make no sense for schedules to have expiry unless the user says so"</td><td>owner, 2026-11-15</td></tr>
+<tr><td>Run logs at central: what ran where</td><td>"if everything is in central we need to know what ran where and what run logs we store for automations"</td><td>owner, 2026-11-15</td></tr>
+<tr><td>Schedules live only in central; nothing is migrated</td><td>U14</td><td>central reset, 2026-11-02</td></tr>
+<tr><td>Your September design is the base, moved with its tests</td><td>"obviously that's how I design in the beginning I designed the schedule tables already"</td><td>owner, 2026-11-15</td></tr>
+<tr><td>Every table starts with its concern's prefix</td><td>U11</td><td>2026-11-02</td></tr>
+</tbody></table></section>
+<section id="lead"><h2>Mine, and whether they should have been mine</h2>
+<p>These are decisions I made, not you. Each says whether it was mine to make, and what happens to it now. The ones marked <strong>no</strong> are how your wake behaviour got lost; this design reverses them. You don't need to act on this list. It's here so you can see every decision and correct any of mine.</p>
+<table><thead><tr><th>Decision</th><th>Who, when</th><th>Mine to make?</th><th>What happens now</th></tr></thead><tbody>
+<tr><td>Make automations timing-only definitions with a 7-day expiry</td><td>Lead, 2026-11-12 design (a batch "yes" to a storage list)</td><td>No: you've now rejected it</td><td>Reversed in S4b: schedules never expire; runs and instructions come back</td></tr>
+</tbody></table></section>
+<section id="open"><h2>Open for you</h2><p><a href="../2026-11-15-central-s4a-wakes/decisions.html#d5">D5</a> (shared with S4a): how long before a failing item retires. Where Luna summaries run once schedules are central gets a picker when the S4b Specification is written.</p></section>
+</ex-document>
+</body>
+</html>

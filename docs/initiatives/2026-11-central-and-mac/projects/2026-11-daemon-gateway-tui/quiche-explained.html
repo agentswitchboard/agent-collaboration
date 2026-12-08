@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>quiche and tokio-quiche, explained: what they do, and what they cost us</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Daemon, Gateway, and TUI</a> · <a href="../2026-11-session-stream/session-design-from-the-evidence.html">The session design: the plan</a> · <a href="../2026-11-session-stream/session-design-research-record.html">Research record</a></p>
+<h1>quiche and tokio-quiche, explained: what they do, and what they cost us</h1>
+<ex-callout id="superseded-2026-12-05" title="Superseded on 5 December" tone="risk">
+<p>This page stops at the tenth round of tests and has not been updated. Its results are replaced by section 7 of <a href="gateway-design-proposal.html#transport">the Gateway design proposal</a>, which adds the later Mac rounds, the timer measurements and two runs on Linux. One line here is overstated: the cut-off runs were not shown to be "slow, not stuck"; one of them went on past the cut-off when rerun and the other's cut-off did not reproduce.</p>
+</ex-callout>
+<p>Written for the owner by the M3 and M4 design Lead on 5 December 2026, after he asked: "so quiche also has tradeoffs? Why does quiche only work on Linux for this feature?" Every statement about the libraries was checked against their source; every number comes from a test named beside it.</p>
+<ex-mermaid id="d-layers" label="Four layers between our code and the network, and the one job each has"><script type="text/plain">
+flowchart TB
+  ours["OUR CODE<br/>decides what to send:<br/>lanes, and how much is handed over"]
+  q["QUICHE · the library<br/>turns streams into packets, re-sends lost ones<br/>BBR v2 decides how fast<br/>stamps every packet with the time it should leave"]
+  tq["TOKIO-QUICHE · the wrapper<br/>owns the network socket and the loop<br/>that takes packets from quiche and sends them"]
+  os["THE OPERATING SYSTEM<br/>puts packets on the network"]
+  ours --> q --> tq --> os
+  class ours slot6
+  class q slot2
+  class tq slot4
+  class os slot1
+</script></ex-mermaid>
+
+<ex-callout title="The answer" tone="tldr">
+<p>quiche itself is not tied to Linux: it builds and runs on this Mac (an iPhone build has not been tried). The part that is Linux-only is one job in the wrapper, tokio-quiche: holding each packet until its send time. It hands that job to the Linux operating system and has no other way to do it. On a Mac or an iPhone the wrapper sends each packet as soon as it is built.</p>
+</ex-callout>
+
+<h2 id="layers">What each layer is</h2>
+<ex-markdown id="t-layers" label="The four layers in plain words"><script type="text/markdown">
+| Layer | What it is | What it does not do |
+|---|---|---|
+| **QUIC** | The way two programs talk across the internet here. One connection carries many separate streams, and a lost packet holds up only the streams whose data was in it | It is a set of rules, not a program |
+| **quiche** | Cloudflare's library that follows those rules. It is handed bytes and hands back packets, each stamped with the time it should leave | It never touches the network itself |
+| **tokio-quiche** | Cloudflare's wrapper around quiche. It owns the socket and the loop that sends quiche's packets | It only spreads packets out in time on Linux |
+| **The operating system** | Linux, macOS or iOS. It puts packets on the network | Only Linux can be told "send this packet at this time" |
+</script></ex-markdown>
+
+<h2 id="pacing">What "spreading packets out" means, and why BBR v2 needs it</h2>
+<ex-mermaid id="d-pacing" label="The same 20 packets, sent two ways. This is what pacing is for in general, not a measurement of ours"><script type="text/plain">
+flowchart LR
+  b0["IN A BURST<br/>20 packets leave at once"] --> b1["The link's queue fills"] --> b2["Live text waits<br/>behind history"]
+  p0["PACED<br/>one packet every few milliseconds,<br/>at the rate BBR v2 chose"] --> p1["The queue stays short"] --> p2["Live text slips through"]
+  class b0,b1,b2 slot5
+  class p0,p1,p2 slot6
+</script></ex-mermaid>
+<p>BBR v2 is the part of quiche that decides how fast to send. It does not only pick an amount; it picks a rate, and it is built on the packets actually leaving at that rate. quiche does its half: it stamps each packet with "the time to send the packet out" (<code>quiche/src/lib.rs:538</code>). Something then has to hold each packet until that time. That holding is called pacing.</p>
+
+<h2 id="linux">Why it is done for us only on Linux</h2>
+<ex-mermaid id="d-linux" label="The same packet on two operating systems. The Linux side was measured on a Fly microVM at the machine's own interface; the Mac side is read from source and round 10 is counting it"><script type="text/plain">
+flowchart TB
+  q["quiche: this packet should leave at time T"]
+  l1["ON LINUX<br/>tokio-quiche passes the packet<br/>and T to the operating system"]
+  l2["Linux is asked to hold the packet until T"]
+  l3["On Fly it left on time<br/>(within 0.3 ms, two runs)"]
+  m1["ON A MAC OR AN IPHONE<br/>the operating system has no such feature<br/>tokio-quiche turns pacing off"]
+  m2["The packet is sent the moment it is built"]
+  m3["Packets leave as fast as they are built"]
+  q --> l1 --> l2 --> l3
+  q --> m1 --> m2 --> m3
+  class q slot2
+  class l1,l2,l3 slot6
+  class m1,m2,m3 slot5
+</script></ex-mermaid>
+<p>Linux has a feature that lets a program attach a send-time to a packet; its name is <code>SO_TXTIME</code>. tokio-quiche uses it and calls this "pacing offload". Its own words: "By default, all options are assumed to be disabled (including on OSes besides Linux)" (<code>tokio-quiche/src/socket/capabilities.rs:321-323</code>). I checked the Mac's own system headers: that feature is not there.</p>
+<p>The other way to pace is for the program itself to wait before sending each packet. tokio-quiche does not do that: its loop only waits for quiche's send-time when the Linux feature is on (<code>tokio-quiche/src/quic/io/worker.rs:775-781</code>). So this is a choice in the wrapper, not a limit of quiche. quiche's own documentation names both ways: delay packets "through platform-specific mechanisms (such as the SO_TXTIME socket option on Linux), or custom methods (for example by using user-space timers)" (<code>quiche/src/lib.rs:247-250</code>). quiche never holds a packet back itself; the time it gives is a hint.</p>
+
+<h2 id="platforms">What that means on your three platforms</h2>
+<ex-mermaid id="d-platforms" label="Who sends the bytes, and whether the stock wrapper spaces them. Most bytes flow from the machine to the device"><script type="text/plain">
+flowchart TB
+  fly["DAEMON ON A FLY LINUX VM<br/>stock wrapper can pace through the kernel<br/>kernel side measured; the wrapper there not yet run"]
+  mac["DAEMON ON A MAC<br/>stock wrapper does not pace<br/>the open case"]
+  dev["DEVICE: MAC OR IPHONE GATEWAY<br/>receives history and live text<br/>sends little, so its own pacing matters less"]
+  fly -- "history, live text" --> dev
+  mac -- "history, live text" --> dev
+  class fly slot6
+  class mac slot5
+  class dev slot1
+</script></ex-mermaid>
+<ex-markdown id="t-platforms" label="Your platforms: Macs, iPhones and Linux VMs. Most data flows from the machine to the device, so the daemon's side matters most"><script type="text/markdown">
+| Platform | Its role | tokio-quiche as shipped | Tested by us? |
+|---|---|---|---|
+| **Linux VM** (Fly microVMs) | Machine: runs the daemon, sends history and live text | Can pace through Linux when four things hold: the wrapper's pacing setting is turned on (it starts off), the send-time option, segment offload, and a network queue of the "fq" kind | **The kernel part, yes** (5 Dec, one Fly microVM, two runs): the queue is "fq" as it comes up, and 50 packets stamped 10 ms apart left 10 ms apart; unstamped they left inside 1 ms. Segment offload together with a send time also works there (five segments stamped 200 ms ahead left at 200.2 to 200.3 ms). Not yet run through tokio-quiche, and not measured at the far end |
+| **Mac** | Machine or device | Does not pace | Through the wrapper on this Mac, 3 of 6 runs finished cleanly (all three on the phone link, none on the worse link); the machine was too busy to time any of them |
+| **iPhone** | Device: sends requests and what is in view | Does not pace | Nothing has been built or run on an iPhone |
+</script></ex-markdown>
+<p>The wrapper's pacing setting starts off and overrides quiche's own default of on (<code>tokio-quiche/src/settings/quic.rs:229-233</code>, <code>settings/config.rs:194</code>), and it passes the send time to Linux only together with segment offload (<code>worker.rs:877-883</code>). A helper found both on 5 December; I opened them. One more detail from the source: the pacing-off line at <code>tokio-quiche/src/quic/raw.rs:113</code> belongs to one special entry point only. The ordinary connecting side follows its socket's abilities like the listening side does (<code>quic/mod.rs:190</code>, <code>quic/router/mod.rs:356-360</code>), so on a Mac or an iPhone it does not pace either. A device sends little, so this matters less. I had this wrong on an earlier version of this page; the design partner caught it.</p>
+
+<h2 id="cost">What changes when pacing is wrong: mostly worse, one thing better</h2>
+<ex-mermaid id="d-cost" label="Pacing is a trade, measured on raw quiche with a simulated phone link. Numbers are in the table below"><script type="text/plain">
+flowchart LR
+  p["PACED CORRECTLY<br/>live text steadier<br/>caught up sooner<br/>first text after a switch arrived later<br/>(why is not known)"]
+  w["PACED WRONG<br/>live text later<br/>caught up later, much later on a bad link<br/>first text after a switch arrived sooner<br/>(why is not known)"]
+  p ~~~ w
+  class p slot6
+  class w slot5
+</script></ex-mermaid>
+<ex-markdown id="t-cost" label="Your link arrangement on raw quiche with a simulated phone link, 20 runs, recomputed by me. The middle column paces correctly. The right column asks for the send-time too late"><script type="text/markdown">
+| | Paced correctly | Paced wrong |
+|---|---|---|
+| Live text for the session in view, typical | 212 ms | 305 ms |
+| Caught up after a switch, phone link | 1.9 s | 2.2 s |
+| Caught up after a switch, worse phone link | 10.8 s | 20.9 s |
+| **First fresh text after a switch, phone link** | **864 ms** | **317 ms (quicker)** |
+</script></ex-markdown>
+<p>So the result cuts both ways: correct pacing had steadier live text and caught up sooner, and its first text after a switch arrived later. The two columns are two ways of driving raw quiche, not the stock wrapper with and without the Linux feature, and why the first text differs is not explained. The helper's paired figures for the worse link say the same (first fresh text 828 ms quicker when paced wrong, caught up 10 s slower); I have not recomputed those two.</p>
+<ex-markdown id="t-socket" label="The only runs through tokio-quiche itself: this Mac, real sockets, pacing off, a simulated link, three pairs a link. The machine was too busy for the timings to count, so read only what finished"><script type="text/markdown">
+| Link | tokio-quiche, your arrangement | quinn reference |
+|---|---|---|
+| Phone | 3 of 3 finished. First fresh text 207 to 255 ms | 3 of 3 finished. 288 to 352 ms |
+| Worse phone | 0 of 3 finished cleanly. In one the device received everything but the sender missed its closing deadline; 2 were cut off by the test's time limit with all six catch-up pieces delivered and none of the six history pieces complete | 3 of 3 finished |
+</script></ex-markdown>
+<p>On the phone link, tokio-quiche with no pacing finished every time; the timings cannot be compared. On the worse link it did not finish in time twice, and nobody has looked at whether it was slow or stuck. A timed measurement on a quiet machine has not been done.</p>
+
+<h2 id="ways">Ways forward, after your "no fork" rule</h2>
+<ex-mermaid id="d-ways" label="Both keep quiche and BBR v2 and use only public interfaces. Changing the wrapper itself is not drawn: you ruled out forks on 5 December, so it lives only as a change Cloudflare might take"><script type="text/plain">
+flowchart TB
+  first["THE CHECK IS DONE (5 December)<br/>a Mac daemon through tokio-quiche does send in bursts:<br/>up to about 60 KB inside one millisecond"]
+  b["B · DRIVE QUICHE OURSELVES<br/>our own loop: ask quiche when<br/>the next packet may go, wait, send<br/>needed only where the daemon runs on a Mac"]
+  b2["Public interface only, application code you own<br/>The test has a one-connection scratch form<br/>A real one must also: accept many devices,<br/>route packets to connections, keep deadlines,<br/>close cleanly, and be observable<br/>Devices and Fly daemons can stay on the stock wrapper<br/>TESTED as a scratch loop: no bursts, no refused packets,<br/>but history slower, and 0 of 5 finished on the worse link"]
+  first --> b --> b2
+  c["C · LEAVE THE STOCK WRAPPER<br/>BBR v2 with no pacing on a Mac<br/>our admission loop does the shaping"]
+  c2["No new code<br/>Cloudflare recommends BBR v2 only with pacing<br/>TESTED: finished 5 of 5 on the phone link,<br/>3 of 5 on the worse link, with 18 packets refused<br/>by the link's queue and about 2.6 times the loss"]
+  first --> c --> c2
+  class first slot4
+  class b,c slot2
+  class b2,c2 slot1
+
+</script></ex-mermaid>
+<p>How big would the ruled-out change be, if Cloudflare were to take it? The wrapper's loop has a wait already, but it is a short wake so packets can be handed to the Linux kernel a little early, not a wait until the send time (<code>tokio-quiche/src/quic/io/worker.rs:609-623</code>). The design partner read the whole send path and sizes a narrow version at 25 to 60 lines and a version Cloudflare could defend at 80 to 180 lines, plus tests; it lists ten places the change touches. That is an estimate from reading. There is an open draft upstream that adds software waiting for the older congestion controllers, not BBR v2 (pull request 2771, a draft since September 2026, not merged).</p>
+<p>Cloudflare says the same in its own words. When it deleted quiche's older pacer in January 2026 it wrote: "pacing only works correctly on Linux and if TxTime is available (qdisc fq kernel module enabled)" (pull request 2297 in the quiche repository). So even on a Linux VM, pacing depends on how that machine's network queue is set up.</p>
+<ex-markdown id="t-round10" label="Round 10, 5 December: this Mac, real sockets, a simulated worse phone link, five runs each, each arm with quiche's pacing turned on. Counts recomputed by me from the raw rows; the bursts recounted by me from raw kernel timestamps; two cells rerun"><script type="text/markdown">
+| Worse phone link | C · stock wrapper | B · our own timed loop | quinn reference |
+|---|---|---|---|
+| All history delivered in the time allowed | 3 of 5 | **0 of 5** | 5 of 5 |
+| Bursts of 17 or more packets inside 1 ms | **147** | 0 | 51 |
+| Largest burst | 52 packets | 3 packets | 23 packets |
+| Packets the link's queue refused | **18** | 0 | 1 |
+| Lost packets, typical run | 2,389 | 904 | 1,776 |
+</script></ex-markdown>
+<p>Neither is good enough yet for a daemon on a Mac with a bad link. The stock wrapper bursts and pays for it. Our own loop, as first written, removes the bursts and delivers too slowly. On the ordinary phone link all three finished every run; the own loop was 7 to 23 seconds slower to deliver history in every pair. The millisecond timings of these runs cannot be compared, because the machine was too busy for any run to pass the timer test; the counts above do not depend on that.</p>
+<p>Why the own loop is slow has a likely cause in quiche's source, not yet tested. quiche never makes up for a late send: the next send time is the later of the planned time and when the last packet really went, plus the gap (<code>quiche/src/recovery/gcongestion/pacer.rs:187-188</code>). The loop waited with an ordinary millisecond timer and woke 8 to 14 ms late in the slow case, with packets 4.6 to 9 ms apart. Every late wake is throughput lost for good. Linux does not have this problem because the packet is handed to the kernel early and the kernel holds it. So the next test is a loop that wakes early and sends on time, and the same loop on the spare Mac to see how much of the lateness was this Mac being busy.</p>
+
+<h2 id="tradeoffs">quiche's other tradeoffs</h2>
+<ex-mermaid id="d-tradeoffs" label="What choosing quiche gives us and what it costs. Each line has a test or a source under it in the table below"><script type="text/plain">
+flowchart LR
+  g["WHAT IT GIVES<br/>re-ranks waiting data the moment focus changes<br/>BBR v2, the most even of four after an outage<br/>tells us which stream can take data, in priority order<br/>live datagrams take turns with streams"]
+  c["WHAT IT COSTS<br/>pacing is done for us only on Linux<br/>a phone leaving a network abruptly needs a patch or a second fetch<br/>a device that changes network opens a fresh connection<br/>it needs a C and C++ library to build<br/>our use of the wrapper is less travelled"]
+  g ~~~ c
+  class g slot6
+  class c slot5
+</script></ex-mermaid>
+<ex-markdown id="t-tradeoffs" label="The evidence under each line. Simulated links on one Mac unless it says otherwise"><script type="text/markdown">
+| | What was found | Where |
+|---|---|---|
+| **Re-ranks at once** | When focus moved, none of the old stream went out first. quinn let 1,297 to 7,297 bytes out first | Small probe, rerun by the previous Lead |
+| **BBR v2** | After a 10 s outage it was back in 220 to 618 ms where the others stalled for seconds. With Cubic in its place, live text's slow case was 2,260 ms against 738 ms | Two tests; the second recomputed by me |
+| **Helps admission** | It refuses writes it cannot send and lists writable streams in priority order. It still accepted 48,000 bytes on room for 12,000, so our own admission is still needed | Small probe |
+| **Pacing only on Linux** | This page | Source, opened by me |
+| **A phone leaves a network abruptly** | With a page in flight, quiche as shipped finished 0 of 24 and quinn 24 of 24. A 43-line patch from quiche's own open proposal: 12 of 12. Fetching the rest again on a fresh stream: 12 of 12, in 1.7 to 7.1 s | Tests of 4 December |
+| **A fresh connection on a network change** | On the connecting side, which is the gateway on a device, the wrapper supports one connection per socket (<code>tokio-quiche/src/quic/mod.rs:144-146</code>); the listening side, the daemon, serves many devices on one socket. A fresh connection had the view useful in 100 ms, 50 ms when resumed | Source, opened by me; timings simulated, both ends |
+| **Needs a C and C++ library** | The first build took about five minutes. Building for an iPhone has not been tried | A helper's note |
+| **Less travelled** | The wrapper ships one example, a web server. On the worse link 2 of 3 of our runs through it were cut off with catch-up delivered and no history piece complete; why is not known | Source; test of 5 December |
+</script></ex-markdown>
+
+<h2 id="unknown">What is not known, and what the experiment has to show</h2>
+<ex-mermaid id="d-unknown" label="The open questions now, in the order I would have them answered. Answered on 5 December and no longer here: a Mac daemon does burst through the stock wrapper; our logic fits its interface; the cut-off runs were slow, not stuck"><script type="text/plain">
+flowchart TB
+  u1["1 · Can a loop of ours that wakes early<br/>and sends on time keep the calm<br/>and get the speed back?"]
+  u2["2 · Does tokio-quiche itself pace on a Fly VM<br/>with its pacing setting on?<br/>(the kernel side is answered: yes)"]
+  u3["3 · How much of the lateness was this Mac<br/>being busy? (the spare Mac tells)"]
+  u4["4 · What does a real driver cost?<br/>five pieces of work, not yet sized"]
+  u5["5 · Does it build and run on an iPhone?"]
+  u1 --> u2 --> u3 --> u4 --> u5
+  class u1,u2,u3,u4 slot2
+  class u5 slot5
+</script></ex-mermaid>
+<p>Questions 1 to 4 can be answered with the machines we have: this Mac, the spare Mac and Fly. Question 5 needs a phone. None of them reopens your direction; they decide how we carry it out.</p>
+</ex-document>
+</body>
+</html>

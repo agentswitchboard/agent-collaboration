@@ -1,0 +1,1567 @@
+{
+  "count": 32,
+  "processCount": 64,
+  "errorCount": 0,
+  "errors": [],
+  "cases": [
+    {
+      "run": "native/runs/basic-0-jlrqPr",
+      "cell": "basic",
+      "skew": 0,
+      "result": {
+        "draftSurvives": true,
+        "ownPlusRemotePending": [
+          "PROMPT-REMOTE-IDLE",
+          "PROMPT-REMOTE-DRAFT",
+          "PROMPT-A-PENDING",
+          "PROMPT-B-WHILE-PENDING"
+        ],
+        "scrolledBefore": [
+          {
+            "marker": "HIST-08",
+            "y": 1
+          },
+          {
+            "marker": "HIST-09",
+            "y": 5
+          },
+          {
+            "marker": "HIST-10",
+            "y": 9
+          },
+          {
+            "marker": "HIST-11",
+            "y": 13
+          },
+          {
+            "marker": "HIST-12",
+            "y": 17
+          },
+          {
+            "marker": "HIST-13",
+            "y": 21
+          },
+          {
+            "marker": "HIST-14",
+            "y": 25
+          }
+        ],
+        "scrolledAfter": [
+          {
+            "marker": "HIST-08",
+            "y": 1
+          },
+          {
+            "marker": "HIST-09",
+            "y": 5
+          },
+          {
+            "marker": "HIST-10",
+            "y": 9
+          },
+          {
+            "marker": "HIST-11",
+            "y": 13
+          },
+          {
+            "marker": "HIST-12",
+            "y": 17
+          },
+          {
+            "marker": "HIST-13",
+            "y": 21
+          },
+          {
+            "marker": "HIST-14",
+            "y": 25
+          }
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 45.20068359375,
+      "endLoad": 45.20068359375,
+      "snapshots": 7,
+      "requests": 73
+    },
+    {
+      "run": "native/runs/clock-0-XkxQs7",
+      "cell": "clock",
+      "skew": 0,
+      "result": {
+        "deltaMs": 2,
+        "log": [
+          "PROMPT-A-RACE",
+          "PROMPT-B-RACE"
+        ],
+        "submitIDs": [
+          "msg_2445bb4e1001I83JtqGrnBeo82",
+          "msg_2445bb4e3001L4RfTy5xPQDPCJ"
+        ],
+        "wireIDs": [
+          "msg_2445bb4e1001I83JtqGrnBeo82",
+          "msg_2445bb4e3001L4RfTy5xPQDPCJ"
+        ],
+        "alsoInPending": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-B-RACE",
+            "PROMPT-A-RACE"
+          ]
+        ],
+        "converged": true,
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-A-RACE"
+        ],
+        "actualAfterRevert": [
+          [
+            "PROMPT-A-RACE"
+          ],
+          [
+            "PROMPT-A-RACE"
+          ]
+        ],
+        "right": true
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 45.20068359375,
+      "endLoad": 45.20068359375,
+      "snapshots": 3,
+      "requests": 67
+    },
+    {
+      "run": "native/runs/clock-2000-I7Bj9e",
+      "cell": "clock",
+      "skew": 2000,
+      "result": {
+        "deltaMs": 7,
+        "log": [
+          "PROMPT-A-RACE",
+          "PROMPT-B-RACE"
+        ],
+        "submitIDs": [
+          "msg_2445bc0ec001nm5JM4w4CkqFwr",
+          "msg_2445bb91c001g2q3TDwukrcknl"
+        ],
+        "wireIDs": [
+          "msg_2445bc0ec001nm5JM4w4CkqFwr",
+          "msg_2445bb91c001g2q3TDwukrcknl"
+        ],
+        "alsoInPending": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-B-RACE",
+            "PROMPT-A-RACE"
+          ]
+        ],
+        "converged": true,
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-A-RACE"
+        ],
+        "actualAfterRevert": [
+          [],
+          []
+        ],
+        "right": false
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 45.20068359375,
+      "endLoad": 43.5029296875,
+      "snapshots": 3,
+      "requests": 67
+    },
+    {
+      "run": "native/runs/clock-600000-KIkvYa",
+      "cell": "clock",
+      "skew": 600000,
+      "result": {
+        "deltaMs": 0,
+        "log": [
+          "PROMPT-A-RACE",
+          "PROMPT-B-RACE"
+        ],
+        "submitIDs": [
+          "msg_24464e5fb001uruFXuMfxIEO0M",
+          "msg_2445bbe3b0014CrBq0SNohkSbH"
+        ],
+        "wireIDs": [
+          "msg_24464e5fb001uruFXuMfxIEO0M",
+          "msg_2445bbe3b0014CrBq0SNohkSbH"
+        ],
+        "alsoInPending": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-B-RACE",
+            "PROMPT-A-RACE"
+          ]
+        ],
+        "converged": true,
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-A-RACE"
+        ],
+        "actualAfterRevert": [
+          [],
+          []
+        ],
+        "right": false
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 43.5029296875,
+      "endLoad": 43.5029296875,
+      "snapshots": 3,
+      "requests": 65
+    },
+    {
+      "run": "native/runs/canonical-only-2000-Cmg7jo",
+      "cell": "canonical-only",
+      "skew": 2000,
+      "result": {
+        "deltaMs": 0,
+        "log": [
+          "PROMPT-A-RACE",
+          "PROMPT-B-RACE"
+        ],
+        "submitIDs": [
+          "msg_2445bca7c001oBqJz9vVWVpUW4",
+          "msg_2445bc2ab001k7Bxypxn3XAY9b"
+        ],
+        "wireIDs": [
+          "msg_2445bc1a1001AAAAAAAAAAAAAA",
+          "msg_2445bc1a1003AAAAAAAAAAAAAA"
+        ],
+        "alsoInPending": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-B-RACE",
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "converged": false,
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE",
+            "PROMPT-A-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-A-RACE"
+        ],
+        "actualAfterRevert": [
+          [],
+          []
+        ],
+        "right": false
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 43.5029296875,
+      "endLoad": 43.5029296875,
+      "snapshots": 3,
+      "requests": 67
+    },
+    {
+      "run": "native/runs/canonical-retract-2000-wEAt4b",
+      "cell": "canonical-retract",
+      "skew": 2000,
+      "result": {
+        "deltaMs": 0,
+        "log": [
+          "PROMPT-A-RACE",
+          "PROMPT-B-RACE"
+        ],
+        "submitIDs": [
+          "msg_2445bcf18001Ns644gyJ4qN1Wc",
+          "msg_2445bc748001qSRFeC04pVWmCJ"
+        ],
+        "wireIDs": [
+          "msg_2445bc614001AAAAAAAAAAAAAA",
+          "msg_2445bc614003AAAAAAAAAAAAAA"
+        ],
+        "alsoInPending": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "converged": true,
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-A-RACE"
+        ],
+        "actualAfterRevert": [
+          [
+            "PROMPT-A-RACE"
+          ],
+          [
+            "PROMPT-A-RACE"
+          ]
+        ],
+        "right": true
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 43.5029296875,
+      "endLoad": 43.5029296875,
+      "snapshots": 4,
+      "requests": 67
+    },
+    {
+      "run": "native/runs/canonical-retract-600000-hfeBIE",
+      "cell": "canonical-retract",
+      "skew": 600000,
+      "result": {
+        "deltaMs": 1,
+        "log": [
+          "PROMPT-A-RACE",
+          "PROMPT-B-RACE"
+        ],
+        "submitIDs": [
+          "msg_24464f41c001iyW51femj9PB0s",
+          "msg_2445bcc5b001x7rD747jtmnbRr"
+        ],
+        "wireIDs": [
+          "msg_2445bcad7001AAAAAAAAAAAAAA",
+          "msg_2445bcad7003AAAAAAAAAAAAAA"
+        ],
+        "alsoInPending": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "converged": true,
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-A-RACE"
+        ],
+        "actualAfterRevert": [
+          [
+            "PROMPT-A-RACE"
+          ],
+          [
+            "PROMPT-A-RACE"
+          ]
+        ],
+        "right": true
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 43.5029296875,
+      "endLoad": 42.58154296875,
+      "snapshots": 4,
+      "requests": 67
+    },
+    {
+      "run": "native/runs/canonical-ack-2000-pbp78w",
+      "cell": "canonical-ack",
+      "skew": 2000,
+      "result": {
+        "deltaMs": 0,
+        "log": [
+          "PROMPT-A-RACE",
+          "PROMPT-B-RACE"
+        ],
+        "submitIDs": [
+          "msg_2445bd907001v4WnU4IV3mMTsT",
+          "msg_2445bd137001X7ArGjTVt1aaqA"
+        ],
+        "wireIDs": [
+          "msg_2445bd00b001AAAAAAAAAAAAAA",
+          "msg_2445bd00b003AAAAAAAAAAAAAA"
+        ],
+        "alsoInPending": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "converged": true,
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-A-RACE"
+        ],
+        "actualAfterRevert": [
+          [
+            "PROMPT-A-RACE"
+          ],
+          [
+            "PROMPT-A-RACE"
+          ]
+        ],
+        "right": true
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 42.58154296875,
+      "endLoad": 42.58154296875,
+      "snapshots": 4,
+      "requests": 67
+    },
+    {
+      "run": "native/runs/canonical-ack-600000-pZq3jD",
+      "cell": "canonical-ack",
+      "skew": 600000,
+      "result": {
+        "deltaMs": 0,
+        "log": [
+          "PROMPT-A-RACE",
+          "PROMPT-B-RACE"
+        ],
+        "submitIDs": [
+          "msg_24464fd64001PPg6uhXaeFoGra",
+          "msg_2445bd5a3001iRF9CZFEobh3cr"
+        ],
+        "wireIDs": [
+          "msg_2445bd4cc001AAAAAAAAAAAAAA",
+          "msg_2445bd4cc003AAAAAAAAAAAAAA"
+        ],
+        "alsoInPending": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "converged": true,
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-A-RACE"
+        ],
+        "actualAfterRevert": [
+          [
+            "PROMPT-A-RACE"
+          ],
+          [
+            "PROMPT-A-RACE"
+          ]
+        ],
+        "right": true
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 42.58154296875,
+      "endLoad": 42.58154296875,
+      "snapshots": 4,
+      "requests": 67
+    },
+    {
+      "run": "native/runs/canonical-ack-failed-reply-2000-8kPOTd",
+      "cell": "canonical-ack-failed-reply",
+      "skew": 2000,
+      "result": {
+        "deltaMs": 0,
+        "converged": true,
+        "serverAccepted": true,
+        "restoredDraft": "PROMPT-A-RACE",
+        "screenOrder": [
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE",
+            "PROMPT-A-RACE"
+          ],
+          [
+            "PROMPT-A-RACE",
+            "PROMPT-B-RACE"
+          ]
+        ],
+        "canDuplicateIfResubmitted": true
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 42.58154296875,
+      "endLoad": 42.58154296875,
+      "snapshots": 3,
+      "requests": 66
+    },
+    {
+      "run": "native/runs/pending-clock--2000-MV7WE3",
+      "cell": "pending-clock",
+      "skew": -2000,
+      "result": {
+        "nativeLocalID": "msg_2445bd720001HbVUp0V43rQZUm",
+        "boundaryID": "msg_2445bde7f001Y6nnFJVJigY9VI",
+        "pendingBefore": [
+          {
+            "id": "msg_2445bd720001HbVUp0V43rQZUm",
+            "type": "user"
+          }
+        ],
+        "pendingAfterRevert": [
+          {
+            "id": "msg_2445bd720001HbVUp0V43rQZUm",
+            "type": "user"
+          }
+        ],
+        "messagesAfterRevert": [],
+        "endingDraft": "PROMPT-A-PENDING",
+        "pendingAfterReject": []
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 42.58154296875,
+      "endLoad": 41.25341796875,
+      "snapshots": 4,
+      "requests": 66
+    },
+    {
+      "run": "native/runs/pending-clock--600000-U9bDvg",
+      "cell": "pending-clock",
+      "skew": -600000,
+      "result": {
+        "nativeLocalID": "msg_24452bced001fBtntOemLeSpjL",
+        "boundaryID": "msg_2445be432001c3RKI9irjdCg0w",
+        "pendingBefore": [
+          {
+            "id": "msg_24452bced001fBtntOemLeSpjL",
+            "type": "user"
+          }
+        ],
+        "pendingAfterRevert": [
+          {
+            "id": "msg_24452bced001fBtntOemLeSpjL",
+            "type": "user"
+          }
+        ],
+        "messagesAfterRevert": [],
+        "endingDraft": "PROMPT-A-PENDING",
+        "pendingAfterReject": []
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 41.25341796875,
+      "endLoad": 41.25341796875,
+      "snapshots": 4,
+      "requests": 66
+    },
+    {
+      "run": "native/runs/pending-canonical--600000-2NCDzR",
+      "cell": "pending-canonical",
+      "skew": -600000,
+      "result": {
+        "nativeLocalID": "msg_24452c1ef001JcOlhh0UNuK24w",
+        "boundaryID": "msg_2445be833001AAAAAAAAAAAAAA",
+        "pendingBefore": [
+          {
+            "id": "msg_24452c1ef001JcOlhh0UNuK24w",
+            "type": "user"
+          }
+        ],
+        "pendingAfterRevert": [],
+        "messagesAfterRevert": [],
+        "endingDraft": "PROMPT-A-PENDING",
+        "pendingAfterReject": []
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 41.25341796875,
+      "endLoad": 41.25341796875,
+      "snapshots": 4,
+      "requests": 65
+    },
+    {
+      "run": "native/runs/pending-canonical-newdraft--2000-zXYovT",
+      "cell": "pending-canonical-newdraft",
+      "skew": -2000,
+      "result": {
+        "nativeLocalID": "msg_2445bf1b100199MW77DfP55wb4",
+        "boundaryID": "msg_2445becda001AAAAAAAAAAAAAA",
+        "pendingBefore": [
+          {
+            "id": "msg_2445bf1b100199MW77DfP55wb4",
+            "type": "user"
+          }
+        ],
+        "pendingAfterRevert": [],
+        "messagesAfterRevert": [],
+        "endingDraft": "DRAFT-A-NEW",
+        "pendingAfterReject": []
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 41.25341796875,
+      "endLoad": 38.91064453125,
+      "snapshots": 4,
+      "requests": 64
+    },
+    {
+      "run": "native/runs/pending-admitted-clock--2000-J4Bvmv",
+      "cell": "pending-admitted-clock",
+      "skew": -2000,
+      "result": {
+        "admitted": true,
+        "nativeLocalID": "msg_2445bf737001M5grbtng3JD2J8",
+        "boundaryID": "msg_2445bfe750012YcKL0alADVAZk",
+        "pendingID": "msg_2445bf737001M5grbtng3JD2J8",
+        "pendingAfter": [
+          1,
+          1
+        ],
+        "messagesAfterRevert": [
+          [],
+          []
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 38.91064453125,
+      "endLoad": 38.91064453125,
+      "snapshots": 4,
+      "requests": 65
+    },
+    {
+      "run": "native/runs/pending-admitted-canonical--2000-5s3PPD",
+      "cell": "pending-admitted-canonical",
+      "skew": -2000,
+      "result": {
+        "admitted": true,
+        "nativeLocalID": "msg_2445bfd88001d5YS3Oyi6HQ9X4",
+        "boundaryID": "msg_2445c020b001AAAAAAAAAAAAAA",
+        "pendingID": "msg_2445c020b007AAAAAAAAAAAAAA",
+        "pendingAfter": [
+          0,
+          0
+        ],
+        "messagesAfterRevert": [
+          [],
+          []
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 38.91064453125,
+      "endLoad": 38.91064453125,
+      "snapshots": 4,
+      "requests": 66
+    },
+    {
+      "run": "native/runs/delivery-order-0-1rMHfk",
+      "cell": "delivery-order",
+      "skew": 0,
+      "result": {
+        "original": [
+          "msg_2445c083e001AAAAAAAAAAAAAA",
+          "msg_2445c083e003AAAAAAAAAAAAAA"
+        ],
+        "placed": [
+          "msg_2445c083e003AAAAAAAAAAAAAA",
+          "msg_2445c083e001AAAAAAAAAAAAAA"
+        ],
+        "admissionOrder": [
+          "PROMPT-A-QUEUE",
+          "PROMPT-B-STEER"
+        ],
+        "deliveryOrder": [
+          "PROMPT-B-STEER",
+          "PROMPT-A-QUEUE"
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-B-STEER"
+        ],
+        "actualAfterRevert": [
+          [],
+          []
+        ],
+        "right": false
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 38.91064453125,
+      "endLoad": 40.11865234375,
+      "snapshots": 3,
+      "requests": 65
+    },
+    {
+      "run": "native/runs/delivery-rekey-0-FzGDeT",
+      "cell": "delivery-rekey",
+      "skew": 0,
+      "result": {
+        "original": [
+          "msg_2445c0d87001AAAAAAAAAAAAAA",
+          "msg_2445c0d87003AAAAAAAAAAAAAA"
+        ],
+        "placed": [
+          "msg_2445c0d87007AAAAAAAAAAAAAA",
+          "msg_2445c0d8700bAAAAAAAAAAAAAA"
+        ],
+        "admissionOrder": [
+          "PROMPT-A-QUEUE",
+          "PROMPT-B-STEER"
+        ],
+        "deliveryOrder": [
+          "PROMPT-B-STEER",
+          "PROMPT-A-QUEUE"
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-B-STEER"
+        ],
+        "actualAfterRevert": [
+          [
+            "PROMPT-B-STEER"
+          ],
+          [
+            "PROMPT-B-STEER"
+          ]
+        ],
+        "right": true
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 40.11865234375,
+      "endLoad": 40.11865234375,
+      "snapshots": 3,
+      "requests": 66
+    },
+    {
+      "run": "native/runs/delivery-rekey-2000-1D0l43",
+      "cell": "delivery-rekey",
+      "skew": 2000,
+      "result": {
+        "original": [
+          "msg_2445c13a5001AAAAAAAAAAAAAA",
+          "msg_2445c13a5003AAAAAAAAAAAAAA"
+        ],
+        "placed": [
+          "msg_2445c13a5007AAAAAAAAAAAAAA",
+          "msg_2445c13a500bAAAAAAAAAAAAAA"
+        ],
+        "admissionOrder": [
+          "PROMPT-A-QUEUE",
+          "PROMPT-B-STEER"
+        ],
+        "deliveryOrder": [
+          "PROMPT-B-STEER",
+          "PROMPT-A-QUEUE"
+        ],
+        "expectedAfterRevert": [
+          "PROMPT-B-STEER"
+        ],
+        "actualAfterRevert": [
+          [
+            "PROMPT-B-STEER"
+          ],
+          [
+            "PROMPT-B-STEER"
+          ]
+        ],
+        "right": true
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 40.11865234375,
+      "endLoad": 40.11865234375,
+      "snapshots": 3,
+      "requests": 65
+    },
+    {
+      "run": "native/runs/interrupt-race-0-3X7Ah2",
+      "cell": "interrupt-race",
+      "skew": 0,
+      "result": {
+        "deltaMs": 4,
+        "requests": [
+          {
+            "kind": "action",
+            "at": 1796443216877,
+            "ms": 1280.122584,
+            "side": "A",
+            "n": 35,
+            "path": "/api/session/ses_two_devices/interrupt",
+            "query": "?resume=true",
+            "body": null,
+            "targetAtDispatch": "ONE"
+          },
+          {
+            "kind": "action",
+            "at": 1796443216881,
+            "ms": 1271.812375,
+            "side": "B",
+            "n": 34,
+            "path": "/api/session/ses_two_devices/interrupt",
+            "query": "?resume=true",
+            "body": null,
+            "targetAtDispatch": "ONE"
+          }
+        ],
+        "stopped": true,
+        "draft": "DRAFT-INTERRUPT",
+        "afterRows": [
+          {
+            "marker": "HIST-15",
+            "y": 4
+          },
+          {
+            "marker": "HIST-16",
+            "y": 8
+          },
+          {
+            "marker": "HIST-17",
+            "y": 12
+          },
+          {
+            "marker": "HIST-18",
+            "y": 16
+          },
+          {
+            "marker": "HIST-19",
+            "y": 20
+          },
+          {
+            "marker": "HIST-20",
+            "y": 24
+          }
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 40.11865234375,
+      "endLoad": 39.94873046875,
+      "snapshots": 1,
+      "requests": 75
+    },
+    {
+      "run": "native/runs/interrupt-arm-0-pZI2mU",
+      "cell": "interrupt-arm",
+      "skew": 0,
+      "result": {
+        "remoteStopped": true,
+        "afterArm": {
+          "kind": "action",
+          "at": 1796443218458,
+          "ms": 1302.129875,
+          "side": "A",
+          "n": 39,
+          "path": "/api/session/ses_two_devices/interrupt",
+          "query": "?resume=true",
+          "body": null,
+          "targetAtDispatch": "TWO"
+        },
+        "draft": "DRAFT-INTERRUPT",
+        "finalRunning": "running"
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 39.94873046875,
+      "endLoad": 39.94873046875,
+      "snapshots": 2,
+      "requests": 80
+    },
+    {
+      "run": "native/runs/interrupt-guard-0-iFYQls",
+      "cell": "interrupt-guard",
+      "skew": 0,
+      "result": {
+        "oldArmRefused": true,
+        "fresh": {
+          "kind": "action",
+          "at": 1796443219817,
+          "ms": 1251.103542,
+          "side": "A",
+          "n": 37,
+          "path": "/api/session/ses_two_devices/interrupt",
+          "query": "?resume=true",
+          "body": null,
+          "targetAtDispatch": "TWO"
+        },
+        "finalStatus": "idle",
+        "draft": "DRAFT-INTERRUPT"
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 39.94873046875,
+      "endLoad": 39.94873046875,
+      "snapshots": 2,
+      "requests": 81
+    },
+    {
+      "run": "native/runs/interrupt-scroll-0-mLG1rS",
+      "cell": "interrupt-scroll",
+      "skew": 0,
+      "result": {
+        "deltaMs": 4,
+        "requests": [
+          {
+            "kind": "action",
+            "at": 1796443221177,
+            "ms": 1213.82075,
+            "side": "A",
+            "n": 35,
+            "path": "/api/session/ses_two_devices/interrupt",
+            "query": "?resume=true",
+            "body": null,
+            "targetAtDispatch": "ONE"
+          },
+          {
+            "kind": "action",
+            "at": 1796443221181,
+            "ms": 1209.653375,
+            "side": "B",
+            "n": 35,
+            "path": "/api/session/ses_two_devices/interrupt",
+            "query": "?resume=true",
+            "body": null,
+            "targetAtDispatch": "ONE"
+          }
+        ],
+        "stopped": true,
+        "draft": "DRAFT-INTERRUPT",
+        "beforeRows": [
+          {
+            "marker": "HIST-05",
+            "y": 3
+          },
+          {
+            "marker": "HIST-06",
+            "y": 7
+          },
+          {
+            "marker": "HIST-07",
+            "y": 11
+          },
+          {
+            "marker": "HIST-08",
+            "y": 15
+          },
+          {
+            "marker": "HIST-09",
+            "y": 19
+          },
+          {
+            "marker": "HIST-10",
+            "y": 23
+          },
+          {
+            "marker": "HIST-11",
+            "y": 27
+          }
+        ],
+        "afterRows": [
+          {
+            "marker": "HIST-05",
+            "y": 3
+          },
+          {
+            "marker": "HIST-06",
+            "y": 7
+          },
+          {
+            "marker": "HIST-07",
+            "y": 11
+          },
+          {
+            "marker": "HIST-08",
+            "y": 15
+          },
+          {
+            "marker": "HIST-09",
+            "y": 19
+          },
+          {
+            "marker": "HIST-10",
+            "y": 23
+          },
+          {
+            "marker": "HIST-11",
+            "y": 27
+          }
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 39.94873046875,
+      "endLoad": 39.94873046875,
+      "snapshots": 2,
+      "requests": 76
+    },
+    {
+      "run": "native/runs/permission-after-0-Dm3hf2",
+      "cell": "permission-after",
+      "skew": 0,
+      "result": {
+        "aRequests": 0,
+        "bRequests": 1,
+        "retargetedPrompt": false,
+        "guardRefusals": 0,
+        "ended": true,
+        "draft": "DRAFT-PERMISSION",
+        "afterRows": [
+          {
+            "marker": "HIST-14",
+            "y": 2
+          },
+          {
+            "marker": "HIST-15",
+            "y": 6
+          },
+          {
+            "marker": "HIST-16",
+            "y": 10
+          },
+          {
+            "marker": "HIST-17",
+            "y": 14
+          },
+          {
+            "marker": "HIST-18",
+            "y": 18
+          },
+          {
+            "marker": "HIST-19",
+            "y": 22
+          },
+          {
+            "marker": "HIST-20",
+            "y": 26
+          }
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 39.94873046875,
+      "endLoad": 37.79052734375,
+      "snapshots": 1,
+      "requests": 68
+    },
+    {
+      "run": "native/runs/permission-race-0-CEFKBt",
+      "cell": "permission-race",
+      "skew": 0,
+      "result": {
+        "aRequests": 1,
+        "bRequests": 1,
+        "retargetedPrompt": false,
+        "guardRefusals": 0,
+        "ended": true,
+        "draft": "DRAFT-PERMISSION",
+        "afterRows": [
+          {
+            "marker": "HIST-14",
+            "y": 2
+          },
+          {
+            "marker": "HIST-15",
+            "y": 6
+          },
+          {
+            "marker": "HIST-16",
+            "y": 10
+          },
+          {
+            "marker": "HIST-17",
+            "y": 14
+          },
+          {
+            "marker": "HIST-18",
+            "y": 18
+          },
+          {
+            "marker": "HIST-19",
+            "y": 22
+          },
+          {
+            "marker": "HIST-20",
+            "y": 26
+          }
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 37.79052734375,
+      "endLoad": 37.79052734375,
+      "snapshots": 1,
+      "requests": 64
+    },
+    {
+      "run": "native/runs/permission-enter-after-0-PZYqy2",
+      "cell": "permission-enter-after",
+      "skew": 0,
+      "result": {
+        "aRequests": 0,
+        "bRequests": 1,
+        "retargetedPrompt": true,
+        "guardRefusals": 0,
+        "ended": true,
+        "draft": "DRAFT-PERMISSION",
+        "afterRows": [
+          {
+            "marker": "HIST-14",
+            "y": 2
+          },
+          {
+            "marker": "HIST-15",
+            "y": 6
+          },
+          {
+            "marker": "HIST-16",
+            "y": 10
+          },
+          {
+            "marker": "HIST-17",
+            "y": 14
+          },
+          {
+            "marker": "HIST-18",
+            "y": 18
+          },
+          {
+            "marker": "HIST-19",
+            "y": 22
+          },
+          {
+            "marker": "HIST-20",
+            "y": 26
+          }
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 37.79052734375,
+      "endLoad": 37.79052734375,
+      "snapshots": 2,
+      "requests": 66
+    },
+    {
+      "run": "native/runs/permission-guard-0-MP25K1",
+      "cell": "permission-guard",
+      "skew": 0,
+      "result": {
+        "aRequests": 0,
+        "bRequests": 1,
+        "retargetedPrompt": false,
+        "guardRefusals": 1,
+        "ended": true,
+        "draft": "DRAFT-PERMISSION",
+        "afterRows": [
+          {
+            "marker": "HIST-14",
+            "y": 2
+          },
+          {
+            "marker": "HIST-15",
+            "y": 6
+          },
+          {
+            "marker": "HIST-16",
+            "y": 10
+          },
+          {
+            "marker": "HIST-17",
+            "y": 14
+          },
+          {
+            "marker": "HIST-18",
+            "y": 18
+          },
+          {
+            "marker": "HIST-19",
+            "y": 22
+          },
+          {
+            "marker": "HIST-20",
+            "y": 26
+          }
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 37.79052734375,
+      "endLoad": 37.79052734375,
+      "snapshots": 1,
+      "requests": 66
+    },
+    {
+      "run": "native/runs/permission-scroll-0-uHOZtO",
+      "cell": "permission-scroll",
+      "skew": 0,
+      "result": {
+        "aRequests": 0,
+        "bRequests": 1,
+        "retargetedPrompt": false,
+        "guardRefusals": 0,
+        "ended": true,
+        "draft": "DRAFT-PERMISSION",
+        "beforeRows": [
+          {
+            "marker": "HIST-04",
+            "y": 1
+          },
+          {
+            "marker": "HIST-05",
+            "y": 5
+          },
+          {
+            "marker": "HIST-06",
+            "y": 9
+          },
+          {
+            "marker": "HIST-07",
+            "y": 13
+          },
+          {
+            "marker": "HIST-08",
+            "y": 17
+          },
+          {
+            "marker": "HIST-09",
+            "y": 21
+          },
+          {
+            "marker": "HIST-10",
+            "y": 25
+          }
+        ],
+        "duringRows": [
+          {
+            "marker": "HIST-04",
+            "y": 1
+          },
+          {
+            "marker": "HIST-05",
+            "y": 5
+          },
+          {
+            "marker": "HIST-06",
+            "y": 9
+          },
+          {
+            "marker": "HIST-07",
+            "y": 13
+          },
+          {
+            "marker": "HIST-08",
+            "y": 17
+          },
+          {
+            "marker": "HIST-09",
+            "y": 21
+          },
+          {
+            "marker": "HIST-10",
+            "y": 25
+          }
+        ],
+        "afterRows": [
+          {
+            "marker": "HIST-04",
+            "y": 1
+          },
+          {
+            "marker": "HIST-05",
+            "y": 5
+          },
+          {
+            "marker": "HIST-06",
+            "y": 9
+          },
+          {
+            "marker": "HIST-07",
+            "y": 13
+          },
+          {
+            "marker": "HIST-08",
+            "y": 17
+          },
+          {
+            "marker": "HIST-09",
+            "y": 21
+          },
+          {
+            "marker": "HIST-10",
+            "y": 25
+          }
+        ]
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 37.79052734375,
+      "endLoad": 35.24462890625,
+      "snapshots": 3,
+      "requests": 67
+    },
+    {
+      "run": "native/runs/form-0-m7oQpU",
+      "cell": "form",
+      "skew": 0,
+      "result": {
+        "actualNative": true,
+        "draft": "DRAFT-FORM",
+        "a": [],
+        "b": [],
+        "winnerAnswer": {
+          "choice": "one"
+        }
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 35.24462890625,
+      "endLoad": 35.24462890625,
+      "snapshots": 1,
+      "requests": 64
+    },
+    {
+      "run": "native/runs/form-race-0-fsc0BF",
+      "cell": "form-race",
+      "skew": 0,
+      "result": {
+        "actualNative": true,
+        "draft": "DRAFT-FORM",
+        "a": [],
+        "b": [],
+        "winnerAnswer": {
+          "choice": "one"
+        },
+        "rejectedAnswer": {
+          "choice": "two"
+        }
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 35.24462890625,
+      "endLoad": 35.24462890625,
+      "snapshots": 1,
+      "requests": 69
+    },
+    {
+      "run": "native/runs/scroll-revert-api-0-tgNC61",
+      "cell": "scroll-revert-api",
+      "skew": 0,
+      "result": {
+        "boundary": "msg_2442e879c001AAAAAAAAAAAAAA",
+        "removedAnchor": "HIST-04",
+        "rowsBefore": 20,
+        "rowsAfter": 2,
+        "anchorsBefore": [
+          {
+            "marker": "HIST-04",
+            "y": 1
+          },
+          {
+            "marker": "HIST-05",
+            "y": 5
+          },
+          {
+            "marker": "HIST-06",
+            "y": 9
+          },
+          {
+            "marker": "HIST-07",
+            "y": 13
+          },
+          {
+            "marker": "HIST-08",
+            "y": 17
+          },
+          {
+            "marker": "HIST-09",
+            "y": 21
+          },
+          {
+            "marker": "HIST-10",
+            "y": 25
+          }
+        ],
+        "anchorsAfter": [
+          {
+            "marker": "HIST-01",
+            "y": 3
+          },
+          {
+            "marker": "HIST-02",
+            "y": 7
+          }
+        ],
+        "draft": "DRAFT-SCROLL"
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 35.24462890625,
+      "endLoad": 35.24462890625,
+      "snapshots": 3,
+      "requests": 63
+    },
+    {
+      "run": "native/runs/notice-0-rBeomZ",
+      "cell": "notice",
+      "skew": 0,
+      "result": {
+        "noticeA": true,
+        "noticeB": false,
+        "draftPreserved": true,
+        "attributedEvents": 1
+      },
+      "exited": [
+        "kill",
+        "kill"
+      ],
+      "startLoad": 35.24462890625,
+      "endLoad": 33.0625,
+      "snapshots": 1,
+      "requests": 64
+    }
+  ]
+}

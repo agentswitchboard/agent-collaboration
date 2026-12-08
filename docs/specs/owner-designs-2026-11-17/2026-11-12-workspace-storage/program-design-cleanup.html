@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Program Design: clean up and cutover · Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Program Design: clean up and cutover</h1>
+<p>The system changes in place. Old code comes out only when nothing we keep still needs it, and the app keeps working after every step. The tests decide what stays: a test that shows behaviour we want is kept, and pointed at the new path when the path changes; a test of behaviour you removed, or of the cruft itself, goes with its code.</p>
+<p>Two kinds of thing nothing needs today come out first, as the bottom layers of one stacked set of PRs: the one-time system migration machinery on central's side, and the Router's old board upgrade import. Everything else (replication, today's link and mail, durable-steps, the query generator, the custom migration runner, Turso) goes in the deliverable that replaces its last caller.</p>
+<ex-callout tone="risk" title="What changed on this page, and why">
+<p>The first version of this page planned to remove the old board, replication, link, mail and wake stack whole in deliverable A, and rebuild it in B–D. That was implemented as PR #254 (about 550k lines, 2,705 tests) and you closed it unmerged: it deleted working behaviour and its tests before anything replaced them, and went past the four parts you named. This version replaces it. Production was never touched.</p>
+</ex-callout>
+
+<section id="rule">
+<h2>How we decide what stays</h2>
+<p>Your rule (2026-11-12): "keep the behaviour based tests that show the behaviour we want, or delete tests and code that don't match". Applied per test, at the moment its code changes, not as one list up front:</p>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>The test shows</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td>behaviour we want in the new design</td><td>kept. If the behaviour now goes another way (central instead of the Mac, no replication), the assertion stays and the setup is pointed at the new path.</td></tr>
+<tr><td>behaviour one of your decisions removed (dropped entities, <code>place</code>, today's link and mail format)</td><td>deleted, with the code that exists only for it</td></tr>
+<tr><td>the cruft itself (system migration, replication, query generator, migration runner, durable-steps)</td><td>deleted with the cruft</td></tr>
+</tbody>
+</table></div>
+<p>Code follows the tests: it goes when no kept test or kept behaviour needs it. Code that is still needed but sits on cruft moves first; then the cruft goes.</p>
+<p>No one reviews a list. Each removal starts with a cut sheet the Implementer writes from the code (every path, what it does, who calls it, keep or delete with the reason), the Lead checks it against this rule before anything is deleted, and the Verifier confirms afterwards that every test that disappeared belonged to deleted code. Only a test the rule can't decide comes to you, one question each.</p>
+</section>
+
+<section id="chains">
+<h2>The old chain and the new one</h2>
+<p>Today a board write travels through five owners before central has it. In the new design it travels through two. The cleanup is the path from the first picture to the second, one replaced piece at a time.</p>
+<ex-mermaid id="cu-old-chain" label="Today: a post goes through the holder Mac, replication and a Copy object"><script type="text/plain">
+flowchart LR
+  T([Tool]) --> Svc[Mac application: ProjectAdmission]
+  Svc --> PF[(Project file on the holder Mac, Turso)]
+  PF --> Cap[Capture and replication sender]
+  Cap --> Fl[Fleet object: session, lease, forwarding]
+  Fl --> Cp[(Copy object per project)]
+  Fl --> Fw[Forward to holder Mac when the poster is not the holder]
+  Cp --> Rd[Read copies downloaded to other Macs]
+  Q[Query generator, custom migration runner, durable-steps journal] -.- PF
+  Q -.- Cp
+</script></ex-mermaid>
+<ex-mermaid id="cu-new-chain" label="New: a post goes to central, central writes the workspace store"><script type="text/plain">
+flowchart LR
+  T([Tool]) --> R[Router: central link]
+  R --> C[Central: rules]
+  C --> S[(Workspace store)]
+  M[SQLx migrations] -.- S
+  M -.- C
+</script></ex-mermaid>
+</section>
+
+<section id="stack">
+<h2>The stack</h2>
+<p>One linear <code>gh stack</code>, each layer one PR, based on <code>main</code>. Each layer is built in its own worktree by a Sol pair (an Implementer and a Verifier) and stacked in this order. You merge. Layer 1 is PR #256, B's slice 1 is #257, and the debug-host move is #259 (GitHub stack #258). The board-import layer goes on top, because it waits on your answer about the two-Mac harness and doesn't touch the layers below.</p>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Layer</th><th>Removes</th><th>Keeps, on purpose</th><th>Why it can go now</th></tr></thead>
+<tbody>
+<tr id="layer-1"><th scope="row">1 Central-side system migration</th><td><code>board-staging-cutover</code> and its examples; <code>tools/central-migration</code> (#248's in-place D1 migration Worker); <code>verification/central-seed-worker</code> if it only serves those rehearsals; the in-place migration observations; UW-15; central code #248 added only for the one-time migration</td><td>anything the running central opens, reads or writes; central's migration runner and SQL corpora (B)</td><td>one-time cutover machinery; no running code calls it (nothing depends on <code>board-staging-cutover</code>)</td></tr>
+<tr id="layer-b1"><th scope="row">2 B slice 1: storage layer</th><td>nothing</td><td>adds the statement-batch storage layer on both hosts beside today's path</td><td>built and verified at <code>25b4f64b2</code>; carried onto <code>main</code> by cherry-pick because its first base was #254</td></tr>
+<tr id="layer-debug-hosts"><th scope="row">3 Debug hosts into proper bins</th><td>the five debug Hosts in <code>codex-router-host/examples/</code> and <code>src/bin/</code></td><td>the programs themselves, unchanged, as <code>[[bin]]</code>s of the dev-only <code>codex-router-debug-hosts</code>; their 56 unit tests now run</td><td>item 3; your rule "real ones made proper bins and tests"</td></tr>
+<tr id="layer-2"><th scope="row">4 Router board upgrade import</th><td>inside <code>agent-router-update</code>: the legacy board, message and project readers, copy and transform, import and upload to central; <code>legacy-upgrade-test-support</code>; the Host's import claim and message-upgrade startup; the board-upgrade verification and its skill pages</td><td>the updater: update command and barrier, root layout, settings carried into <code>settings.jsonc</code>, the provider-proxy store rename, dead-file removal including the approval-route import, and whatever makes those steps safe to rerun after a crash; all their tests</td><td>no data migration (your decision): old board data isn't carried forward. Account, settings and approval state still is, so that part stays.</td></tr>
+<tr id="layer-5"><th scope="row">5 The updater, replaced by a one-off script</th><td>all of <code>agent-router-update</code>, the Host and CLI "update required" guards, its release and signing entries, and its tests</td><td>a one-off TypeScript script that converts each of your two Macs once at E: back up <code>~/.codex-router</code>, rename <code>state.sqlite</code> to <code>provider-proxy.sqlite</code>, write <code>settings.jsonc</code>, rename <code>routers.jsonc</code></td><td>your decision (2026-11-13): "We could have just written a TypeScript one-off update. It's just two computers."</td></tr>
+<tr id="layer-later"><th scope="row">Later layers</th><td colspan="3">Each removal is its own PR in the stack, sized to review in one pass, right after the layer that replaces its last caller: the debug hosts into proper bins; after B's slices, the query generator, migration runner and central's durable-steps; after C, replication and the dropped entities (split in two if large); after D, the Mac's durable-steps, Turso and the last agent-fleet-sync crates.</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="rip-out">
+<h2>What goes, when, and what replaces it</h2>
+<p>The items are the rip-out list in <code>owner-decisions.md</code>. "Goes when" names the step after which nothing kept calls it.</p>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>#</th><th>Item</th><th>Replaced by</th><th>Goes when</th></tr></thead>
+<tbody>
+<tr id="item-1"><td>1</td><td>Custom query pipeline: <code>*-queries.json</code>, <code>fleet-sync-query-gen</code>, generated wrappers, fingerprints (including <code>generate_project_fingerprints</code>), build-script checks</td><td>statements as <code>const</code> SQL beside their decoders (<a href="program-design.html#storage-boundary">storage boundary</a>)</td><td>B, once central's enrollment and session code run on the storage layer; the Mac's copies when <code>message-board-storage</code> goes (C)</td></tr>
+<tr id="item-2"><td>2</td><td>Central's own migration runner (<code>object_bootstrap.rs</code> <code>apply_corpus</code>)</td><td>stock <code>sqlx::migrate!</code> per object kind</td><td>B</td></tr>
+<tr id="item-3"><td>3</td><td>Programs hiding in <code>examples/</code></td><td>migration examples: none. Debug hosts AGENTS.md and the verify skill name: proper bins in a dev-only crate (your rule: "real ones made proper bins and tests")</td><td>migration examples in layers 1 and 2; the debug-host move as its own layer after them</td></tr>
+<tr id="item-4"><td>4</td><td>#248's converter, <code>board-staging-cutover</code>, the decode gate</td><td>none: no data migration</td><td>layer 1</td></tr>
+<tr id="item-6"><td>6</td><td>UW-15, and the pin to an unmerged SDK branch</td><td>our own <code>sqlx-durable-object</code> (B slice 1)</td><td>UW-15 in layer 1; the pin when no crate depends on agent-fleet-sync (D)</td></tr>
+<tr id="item-7"><td>7</td><td>#253, the release timeout raise</td><td>faster CI as crates leave</td><td>E</td></tr>
+<tr id="item-8"><td>8</td><td>Heavy proof apparatus, stale docs and runbooks</td><td>Verification Design O1–O6</td><td>with the code each one proves</td></tr>
+<tr id="item-9"><td>9</td><td>Project replication, leases and holders, Copy objects, Mac project files, <code>project_feed</code></td><td>central plus the workspace store</td><td>C, once the Router's board tools call central instead of a local project file</td></tr>
+<tr id="item-10"><td>10</td><td>Turso</td><td>stock <code>sqlx</code> SQLite</td><td>central in B; the board stack with item 9 (C); the interaction store in D</td></tr>
+<tr id="item-11"><td>11</td><td>Dropped entities: subtasks, task link history, workstreams, plan revisions, owner grants, stand-downs, refilings, ADRs, facts</td><td>the model on the Specification page</td><td>with the board stack (C); their tests go with them, since your decisions removed the behaviour</td></tr>
+<tr id="item-12"><td>12</td><td>The old workflow system, <code>durable-steps</code></td><td>the storage layer (B); the message path (D)</td><td>central in B; the Mac's mail engine in D</td></tr>
+<tr id="item-mail"><td>—</td><td>Today's machine link and mail (client in <code>board-fleet-sync</code>, <code>fleet.sqlite</code> session state, mail custody, central's relay)</td><td>the central link (C) and central mail (D); the adapters that hand text to Codex, Claude and ACP sessions stay</td><td>link in C, mail in D</td></tr>
+<tr id="item-interaction-tables"><td>—</td><td>The interaction store's dead mail and delivery tables</td><td>a dropping migration</td><td>D, only with your OK: it changes stored data on every Mac</td></tr>
+<tr id="item-u20"><td>U20</td><td>Mac wake and schedule workers, <code>automation-storage</code></td><td>central's timers</td><td>D</td></tr>
+</tbody>
+</table></div>
+<p><code>agent-router-update</code> went in two steps: its board import in layer 4, then the whole updater in layer 5, replaced by the one-off script. Item 5, the project fingerprint check, is part of item 1.</p>
+</section>
+
+<section id="gates">
+<h2>The check every removal passes</h2>
+<p>The same three conditions for every layer and deliverable, run on its final commit:</p>
+<ol>
+<li>The workspace builds and lints: <code>cargo check</code> and <code>cargo clippy -D warnings</code> on all targets, and the verification tooling's checks when it changed.</li>
+<li>Every test that disappeared belonged to deleted code. The Verifier compares the workspace test list on <code>main</code> with the commit and accounts for each missing test.</li>
+<li>Every kept test still passes: nextest for each package whose code or dependencies changed, and the full CI on the PR.</li>
+</ol>
+<p>A deliverable that replaces a path (B, C, D) also passes its Verification Design gate: the kept tests now pointed at the new path pass there, and O5 for that deliverable shows the replaced code gone.</p>
+</section>
+
+<section id="keep">
+<h2>What stays working, and what moves</h2>
+<ul>
+<li><strong>Unchanged:</strong> the proxy, accounts and quota, sessions and their TUIs, approvals and questions, the harness connections and the session adapters, the secret store and the signing runner. The updater goes in layer 5.</li>
+<li><strong>Working until replaced:</strong> the board tools, threads, posts, work trails, messages, wakes and automations keep working on today's path until C and D move them to central. Their tests are the record of the behaviour the new path must keep.</li>
+<li><strong>Moved, not rewritten:</strong> where <code>message-board</code>'s rules cover an entity the new model keeps (threads, posts, work log, read marks, roles), B carries the rules and their tests onto the storage layer. Rules over dropped entities go with their tests. B decides each module by reading it against the <a href="program-design.html#bindings">binding table</a>; a rule that can't carry over cleanly is brought to you before it is rewritten.</li>
+<li><strong>Central:</strong> its code is built around replication and the generated wrappers, so it is rebuilt on the storage layer rather than ported line by line. Its roughly 500 tests are the list of behaviour the rebuild keeps, sorted by the rule above.</li>
+</ul>
+</section>
+
+<section id="order">
+<h2>Order, and what works after each step</h2>
+<ex-mermaid id="cu-order" label="Steps in order; the app keeps working after each"><script type="text/plain">
+flowchart LR
+  L1[Layer 1: central system migration out] --> B1[Layer 2: B slice 1, storage layer added]
+  B1 --> L3[Layer 3: debug hosts into proper bins]
+  L3 --> L4[Layer 4: board upgrade import out]
+  L4 --> L5[Layer 5: updater replaced by a one-off script]
+  L5 --> B
+  B[B: central rules and stores on the storage layer] --> C[C: Router talks to central; replication out]
+  B --> D[D: messages and timers through central; durable-steps and Turso out]
+  C --> E[E: staging with two Macs, then release after your go-ahead]
+  D --> E
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>After</th><th>Works</th><th>Production</th></tr></thead>
+<tbody>
+<tr><th scope="row">Layers 1–5 (merged)</th><td>everything that works today</td><td>untouched</td></tr>
+<tr><th scope="row">B</th><td>everything that works today; the new central passes its rules on both hosts in tests</td><td>untouched</td></tr>
+<tr><th scope="row">C, D</th><td>a debug Router on the new central: board, messages, notices, wakes; kept tests green on the new path</td><td>untouched</td></tr>
+<tr><th scope="row">E</th><td>two Macs through staging, then production after you approve</td><td>new central deployed only with your go-ahead</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="release">
+<h2>Release and fresh start (deliverable E)</h2>
+<ol>
+<li>Back up each Mac's project databases to a dated archive, recording each file's byte count. Nothing is downloaded from Cloudflare (L5, R15).</li>
+<li>On each Mac, right before the upgrade, run the one-off conversion script (layer 5): it backs up <code>~/.codex-router</code>, keeps the provider accounts, quota and settings, and leaves collaboration to start fresh. It's tested first on a copy of a real 0.1.125 folder. Stopping the running Router for this needs your "replace the production Codex router process".</li>
+<li>Advance the workspace version, update <code>Cargo.lock</code>, and revert #253 once CI time allows (AGENTS.md "Release And Homebrew Distribution").</li>
+<li>Deploy the new central to staging and run O3. Then, with your go-ahead, deploy production as a new Worker with new Durable Object namespaces, <code>CENTRAL</code> and <code>WORKSPACE_STORE</code>; the old namespaces are left as they are.</li>
+<li>Publish the release and Homebrew formula. Each Mac upgrades with <code>brew upgrade codex-router</code> and re-enrolls. The running production Router is replaced only when you say "replace the production Codex router process".</li>
+<li><strong>Your decision, later:</strong> whether to delete the old Cloudflare central's data.</li>
+<li><strong>After E (backlog):</strong> split the provider proxy out of the Host so it runs as its own process, not as the Host's child process (your words, 2026-11-13).</li>
+</ol>
+</section>
+</ex-document>
+</body>
+</html>

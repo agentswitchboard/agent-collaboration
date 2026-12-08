@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "pages": [
+    { "id": "home", "title": "8b · Schedules and runs", "href": "index.html", "icon": "folder" },
+    { "id": "schedules", "title": "Schedules", "href": "schedules.html", "icon": "clock" },
+    { "id": "decisions", "title": "Decisions", "href": "decisions.html", "icon": "user" },
+    { "id": "overview", "title": "Back to the overview", "href": "../../overview.html", "icon": "path" }
+  ],
+  "map": [
+    { "title": "Decisions", "description": "Decided and open for schedules.", "icon": "user", "children": [
+      { "title": "Decided", "description": "Retries and closed-session runs.", "icon": "user", "target": { "page": "decisions", "fragment": "decided" } },
+      { "title": "Open", "description": "Open items from the overview.", "icon": "file", "target": { "page": "decisions", "fragment": "open" } }
+    ] },
+    { "title": "Schedules", "description": "Schedules and runs.", "icon": "clock", "children": [
+      { "title": "One run, start to finish", "description": "The steps in a run.", "icon": "path", "target": { "page": "schedules", "fragment": "run" } },
+      { "title": "What we agreed on 19 November", "description": "The 19 November scope.", "icon": "user", "target": { "page": "schedules", "fragment": "agreed" } },
+      { "title": "What is kept from today's design", "description": "Scope carried into this design.", "icon": "book-open", "target": { "page": "schedules", "fragment": "keep" } },
+      { "title": "The three tables", "description": "Schedule and run data.", "icon": "database", "target": { "page": "schedules", "fragment": "tables" } },
+      { "title": "The state machine for a run", "description": "Run states and transitions.", "icon": "gear", "target": { "page": "schedules", "fragment": "states" } },
+      { "title": "What needs you", "description": "Owner decisions on this page.", "icon": "user", "target": { "page": "schedules", "fragment": "decisions" } },
+      { "title": "Smaller choices the Lead made", "description": "The Lead's choices.", "icon": "book-open", "target": { "page": "schedules", "fragment": "lead-calls" } },
+      { "title": "Where the code is today", "description": "The code's location.", "icon": "code", "target": { "page": "schedules", "fragment": "today" } }
+    ] }
+  ]
+}

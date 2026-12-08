@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Decision register</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Decision register for design 2</h1>
+
+<p><strong>Every decision on design 2, in your words, with its date and where it lands in the design.</strong> All design decisions are made; one item is a to-do for after design 2 and one number is my proposal. What each decision means for the design is further down this page, with a picture of the decided design; my own calls that you haven't reviewed are on <a href="assumptions.html#lead">Assumptions</a>.</p>
+
+<table>
+<thead><tr><th>#</th><th>Decision</th><th>Your words</th><th>Date</th><th>Status</th><th>Where it lands</th></tr></thead>
+<tbody>
+<tr><td>R1</td><td>Design 2 doesn't depend on design 1; long operations stay on today's engine behind one seam</td><td>"i dont think changes to 1 need to work on 2"</td><td>2026-11-07</td><td>Decided</td><td><a href="requirements.html#u6">U6</a>, <a href="program-design.html#long-requests">Program Design</a></td></tr>
+<tr><td>R2</td><td>Design 2 fully designed, then reviewed by an independent new Opus and Sol</td><td>"needs to be fully designed, but also verified or reviewed with an independent new opus and sol"</td><td>2026-11-07</td><td>Done: both reviewers call it ready at revision 5.7</td><td><a href="program-design.html#review">Review disposition</a></td></tr>
+<tr><td>R3</td><td>Batches no closer than 30 s; unanswered push resent after 30 s, doubling to 10 min</td><td>"ok yes 30s is fine"</td><td>2026-11-07</td><td>Decided</td><td><a href="#d2">Brief</a>, <a href="program-design.html#scheduler">alarm</a></td></tr>
+<tr><td>R4</td><td>When a batch has run, push the alarm out</td><td>"yes, if there was a batch we push out the alarm"</td><td>2026-11-07</td><td>Decided (already the rule)</td><td><a href="program-design.html#pipeline">Pipeline step 4</a></td></tr>
+<tr><td>R5</td><td>All attempt and failure state in one table; repeated failures retired so nothing stays stuck</td><td>"then we only have to maintain one table and its failures or repeated failures to retire and stop them from making things stuck"</td><td>2026-11-07</td><td>Decided. 24 h retirement is my proposed number</td><td><a href="#d3">Brief</a>, <a href="program-design.html#failures"><code>central_work_attempts</code></a>, <a href="program-design.html#retire">retirement</a></td></tr>
+<tr><td>R6</td><td>Every key is a UUIDv7; table names follow the codebase's prefixes</td><td>"no it must be uuidv7 i keep telling you agents"; "lets properly use prefix … not following convention"</td><td>2026-11-07</td><td>Decided. Two agent-fleet-sync tables fixed; table named <code>central_work_attempts</code></td><td><a href="program-design.html#keys">Keys</a></td></tr>
+<tr><td>R7</td><td>The Router acknowledges notices; polling to central is removed</td><td>"why can't router ack? why we need polling in event driven websocket system?"; "yes we should clean up. you do central for polling"</td><td>2026-11-07</td><td>Decided (tell me if I read the acknowledgment wrongly)</td><td><a href="#d4">Brief</a>, <a href="owed-work.html#polls">Owed work</a></td></tr>
+<tr><td>R8</td><td>Router-local polling removed in its own PR by another Lead</td><td>"other lead must take over as another PR the local, its a stupid system"</td><td>2026-11-07</td><td>Assigned: design-3 Lead, "PR L"</td><td>Outside design 2</td></tr>
+<tr><td>R9</td><td>Cutover keeps project data; transient data is dropped</td><td>"i only care about the project data. not the rest transient data"</td><td>2026-11-07</td><td>Decided. Exact drop list and staging rehearsal come back before production</td><td><a href="#d5">Brief</a>, <a href="work-map.html#cutover">Work map</a></td></tr>
+<tr><td>R10</td><td>Batches for every request type: an ordered array of one type; the order is known</td><td>"yes i allow batches for all request types which is an ordered array of same request type"; "i meant know the order"</td><td>2026-11-07</td><td>Decided. ≤ 32 items or 1 MiB; one batch per sender→recipient pair in flight</td><td><a href="#d1">Brief</a>, <a href="owed-work.html#batch">Batches</a>, <a href="owed-work.html#order">Order</a></td></tr>
+<tr><td>R13</td><td>Every request and answer carries a UUIDv7 send id</td><td>"for responses all must have uuid"</td><td>2026-11-07</td><td>Decided</td><td><a href="owed-work.html#answers">Answer matching</a></td></tr>
+<tr><td>R14</td><td>Central stores each Router's acknowledged notice position as <code>applied_through</code> on <code>machine_control_project_progress</code></td><td>"yes" (to the column)</td><td>2026-11-07</td><td>Decided</td><td><a href="owed-work.html#notice-ack">Notice acknowledgment</a></td></tr>
+<tr><td>R15</td><td>Call it agent-fleet-sync</td><td>"just call it agent-fleet-sync, this is the problematic durable workflow engine you made"</td><td>2026-11-07</td><td>Done on every page</td><td>—</td></tr>
+<tr><td>R11</td><td>After design 2, review the whole workflow system (the 8 long operations)</td><td>"we should add todo and note to look at the whole workflow system after 2 is done"</td><td>2026-11-07</td><td>To do</td><td><a href="work-map.html#after">Work map</a></td></tr>
+<tr><td>R12</td><td>Window of 32 unanswered pushes per connection</td><td>—</td><td>—</td><td>My proposal, not yet reviewed by you</td><td><a href="owed-work.html#flow">Flow control</a></td></tr>
+</tbody>
+</table>
+
+
+<h2 id="decided">What each decision means for the design</h2>
+
+<h3 id="d1">Mail order: batches of one request type, in a known order</h3>
+<p>Any request, in either direction, can go as a batch: an ordered array of one request type, each item with a UUIDv7 send id, at most 32 items or 1 MiB. The receiver handles items in array order and answers with one result per item. For one sender→recipient pair, the next batch goes only after the previous one is answered. On the Router, one delivery lane per (sender, recipient session) hands mail to the agent in id order and waits on a held item until it's delivered or ends. <a href="owed-work.html#batch">Batches</a>, <a href="owed-work.html#order">order</a>.</p>
+<ex-mermaid id="dec-batch" label="Decided: ordered batches, answered per item, delivered in order"><script type="text/plain">
+sequenceDiagram
+  participant S as Sender
+  participant O as Fleet object
+  participant R as Recipient Router
+  participant A as Agent session
+  S->>O: mail 1, 2, 3
+  O->>R: batch [1, 2, 3] (one frame, send ids)
+  R->>A: 1, then 2, then 3 (delivery lane)
+  R-->>O: answers [1 ok, 2 ok, 3 ok] (echo send ids)
+  Note over O,R: next batch for this pair only after this answer
+</script></ex-mermaid>
+
+<h3 id="d2">Cadence and resend numbers</h3>
+<p>Batches no closer than 30 s apart; when a batch has run, the alarm is pushed out to at least 30 s later. An unanswered push is resent after 30 s, doubling to 10 min. Healthy traffic never waits for these: answers and reconnects are events.</p>
+
+<h3 id="d3">Storage: one attempts table, UUIDv7 keys</h3>
+<p>All attempt and failure state lives in one <code>central_work_attempts</code> table per object store, keyed by the subject's UUIDv7 and a short kind; existing tables gain no attempt columns. Something that keeps failing is retired after 24 h (proposed number): it stops waking anything and shows in health, and an admin can retry or discard it. The one table that broke the UUIDv7 rule, <code>_fleet_sync_staged_parts</code>, gets a UUIDv7 key. <a href="program-design.html#failures">The table</a>.</p>
+<ex-mermaid id="dec-attempts" label="Decided: one table holds every attempt"><script type="text/plain">
+flowchart LR
+  O["Owed rows, unchanged<br/>(mail, status, summary…)"] --- W["central_work_attempts<br/>subject UUIDv7 + kind · state · send id · next try · error"]
+  C["Cleanup subjects, unchanged"] --- W
+  W --> S["Scheduler: earliest next try"]
+  W --> H["Health: stuck, retired, why"]
+</script></ex-mermaid>
+
+<h3 id="d4">Notices: the Router acknowledges, polling to central goes</h3>
+<p>An upgraded Router sends "applied notices through N"; central stores it as <code>applied_through</code> on the machine's progress row and resends anything behind. The Router's 60 s refresh and 10 min mail-status poll are removed. Released Routers keep polling until they upgrade, with no resends. Router-local polling is a separate PR by the design-3 Lead. <a href="owed-work.html#notice-ack">Notice acknowledgment</a>.</p>
+<ex-mermaid id="dec-ack" label="Decided: notices acknowledged, no poll"><script type="text/plain">
+flowchart LR
+  F["Fleet object"] -- "notices" --> R["Router"]
+  R -- "applied through N" --> F
+  F -- "resend if behind (30 s backoff)" --> R
+</script></ex-mermaid>
+
+<h3 id="d5">Cutover: keep project data, drop in-flight work</h3>
+<p>Kept: boards, workspaces, project directory, Copy data, leases, machine enrollments and the notice log. Dropped: job rows, undelivered mail (senders get <code>ExpiredAtUpgrade</code>), sessions (every socket closed, Routers reconnect). Before it runs: no long operation in progress, reserved readmissions activated, admitted notices appended. Directory summaries and half-settled claims are rebuilt from kept data. The exact runbook and a staging rehearsal come back to you before production. <a href="work-map.html#cutover">Cutover list</a>.</p>
+
+<details>
+<summary>Options that were considered (history)</summary>
+<ul>
+<li><strong>Mail order:</strong> A, one message in flight per pair (slow drain); B, the Router reorders (Router change, gap handling); C, no order; D, pipelined single pushes with ordered Router apply. Replaced by your batch decision.</li>
+<li><strong>Storage:</strong> retry columns on each owed table plus a failures table (repeated columns, four agent-fleet-sync tables altered); per-table failure tables with foreign keys (can't cover agent-fleet-sync rows or the feed floor). Replaced by one attempts table.</li>
+<li><strong>Notices:</strong> decline (polls stay); close the connection when a notice send fails (no wire change, but a workaround). Replaced by the acknowledgment.</li>
+<li><strong>Cutover:</strong> convert every job row in place (migration code); drain the old engine first (downtime, a stuck job blocks it); wipe everything including enrollments (every machine re-enrolls). Replaced by keeping project data and dropping transient work.</li>
+<li><strong>Cadence:</strong> 5 s batches and 2 s resends were the first proposal; nothing needs that speed.</li>
+</ul>
+</details>
+</ex-document>
+</body>
+</html>

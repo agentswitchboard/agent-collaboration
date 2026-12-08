@@ -1,0 +1,45 @@
+   Experiment S1high             +
+
+  ┃                                                                                                 Experiment S1high
+  ┃  Run the example checks on src/example.ts
+  ┃                                                                                                 Context
+                                                                                                    4,100 tokens
+     Looking at the example module.                                                                 41% used
+
+     + Thought · 503ms                                                                              ▼ Todo
+                                                                                                    [✓] Write the example module
+  ┃                                                                                                 [•] Run the example checks
+  ┃  $ cd src && echo hello                                                                         [ ] Summarise the result
+  ┃
+  ┃  hello
+  ┃  Exit code: 2
+  ┃
+
+  ┃
+  ┃  ← Patched src/example.ts
+  ┃
+  ┃    1   export function greet() {
+  ┃    2 -   return "hi"
+  ┃    2 +   return "hello"
+  ┃    3   }
+  ┃
+
+  ┃
+  ┃  # Created src/example-two.ts
+  ┃
+  ┃    1 + export const two = 2
+  ┃
+                                                                                                      ⬖ Getting started                ✕
+     → Explored: 1 read, 2 searches, 1 fetch
+     → Read src/example.ts:1-40                                                                         OpenCode includes free models so
+     ↳ Loaded src/AGENTS.md                                                                             you can start immediately.
+     ✱ Grep "greet" in src (3 matches)
+     ✱ Glob "src/**/*.ts" (2 matches)                                                                   Connect from 75+ providers to
+                                                                                Jump to latest ↓        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/exp-sc…/runs/S1high-065825/tmp/agentswitchboard-tui-rrrCnH/cwd  4.1K (41%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-rrrCnH/cwd
+

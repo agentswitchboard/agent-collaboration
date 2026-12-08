@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Central execution model: Work map</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content">
+  <nav slot="pages" aria-label="Pages">
+    <a href="index.html">Overview</a>
+    <a href="plan.html">Plan</a>
+    <a href="repo-split.html">Repo split</a>
+    <a href="system-map.html">System map</a>
+    <a href="requirements.html">Requirements</a>
+    <a href="specification.html">Specification</a>
+    <a href="program-design.html">Program Design</a>
+    <a href="owed-work.html">Owed work</a>
+    <a href="work-map.html">Work map</a>
+    <a href="how-work-runs.html">How work runs</a>
+    <a href="verification.html">Verification</a>
+    <a href="assumptions.html">Assumptions</a>
+    <a href="decisions.html">Decision register</a>
+  </nav>
+</ex-nav>
+<ex-document id="content">
+<p><a href="index.html">← Overview</a></p>
+<h1>Work map: every job kind, the storage changes, and the cutover</h1>
+
+<p><strong>All 24 production job kinds have a new home: 6 become handlers (three of them also leave an owed row), 8 become owed work (one of them, the delivery report, owed by the Router; one, fleet notices, a retained notice), 2 become due items, and 8 long operations stay on today's engine until design 1.</strong> No new database. One new table, <code>central_work_attempts</code>, holds all attempt state, one agent-fleet-sync table gets a UUIDv7 key, and <code>machine_control_project_progress</code> gains <code>applied_through</code>; all approved 2026-11-07. The cutover converts stored job rows, which changes stored production data, so it is your decision too.</p>
+
+<h2 id="map">Every current job kind, and what it becomes</h2>
+<p>Kinds marked "Router" run in agent-fleet-sync on the Router; their rows are placed by design 3.</p>
+<table>
+<thead><tr><th>Kind today</th><th>Becomes</th><th>Commit and call boundary</th></tr></thead>
+<tbody>
+<tr><td><code>fleet-sync.publish-schema-support</code> (Hello)</td><td><strong>Handler</strong></td><td>One event: save the opening connection; call the schema registry with an event deadline; attach; send Welcome. On failure, refuse or close; the Router re-Hellos</td></tr>
+<tr><td><code>central.end-sessions</code></td><td><strong>Handler</strong> + owed session end</td><td>Atomic local end; physical closes are owed (below)</td></tr>
+<tr><td><code>fleet-sync.preview-takeover</code></td><td><strong>Handler</strong></td><td>Read Copy (network, outside any transaction); then one transaction: recheck lease, save the preview token</td></tr>
+<tr><td><code>central.machine-notice-append</code></td><td><strong>Handler</strong> + owed control notice</td><td>Append and receipt commit before the ack; push live after commit</td></tr>
+<tr><td><code>central.fleet-notice</code></td><td><strong>Notice</strong> (retained, outside the window)</td><td>Pushed live after commit, caught up on Welcome; retained until expiry, or closed by "applied through N" with decision 4</td></tr>
+<tr><td><code>fleet-sync.delivery.push-item</code></td><td><strong>Owed</strong> mail custody</td><td>Custody commits in the MailSubmit handler before its ack; push after commit; the effect id is the item id</td></tr>
+<tr><td><code>fleet-sync.delivery.publish-status</code> (Project)</td><td><strong>Owed</strong> publication</td><td>Owed until the holder's <code>Published</code> answer</td></tr>
+<tr><td><code>fleet-sync.delivery.publish-status</code> (Machine)</td><td><strong>Owed</strong> status publication (socket request)</td><td>No longer best effort. Central keeps, per machine, the status stream position the Router has acked. Owed until the ack; resent on Welcome and at its retry time while connected</td></tr>
+<tr><td><code>fleet-sync.delivery.report-outcome</code> (Router)</td><td><strong>Owed</strong> on the Router; <strong>handler</strong> on central</td><td>The recipient Router owes the report (design 3's rows) and retires it on central's <code>ReportResult::Ack</code>. Central answers the report in its event and owes the sender a status publication</td></tr>
+<tr><td><code>fleet-sync.delivery.submit-item</code> (Router)</td><td><strong>Owed</strong> outbox</td><td>Keeps the submit gate and attempted state; rows are design 3's</td></tr>
+<tr><td><code>fleet-sync.delivery.deliver-locally</code> (Router)</td><td><strong>Owed</strong> inbox attempt</td><td>Non-repeating: reconcile by effect id from <code>maybe_reached</code> before any resend</td></tr>
+<tr><td><code>fleet-sync.settle-reservation</code></td><td><strong>Owed</strong> settlement</td><td>Owed through a failed holder change until settled</td></tr>
+<tr><td><code>fleet-sync.apply-follow-up</code> (Copy)</td><td><strong>Owed</strong> directory summary</td><td>Admitted in the same transaction as the Copy apply; retried on its own</td></tr>
+<tr><td><code>central.revoke-machine</code></td><td><strong>Handler</strong> + owed session end (F6)</td><td>Revocation and a session-end record commit together. The session-end owner retries the physical close at its retry time until the connection is confirmed gone, even if the peer stays quiet. Admission still refuses the revoked peer</td></tr>
+<tr><td><code>central.readmit-machine</code></td><td><strong>Handler</strong></td><td>The credential reservation and activation become one transaction (today they are two commits, <code>machine_enrollment.rs:321–361</code>, <code>readmission.rs:54–78</code>), so no continuation is needed</td></tr>
+<tr><td><code>fleet-sync.delivery.remove-record</code></td><td><strong>Due</strong> retention</td><td>Due at the item's UUIDv7 creation + 60 days</td></tr>
+<tr><td><code>fleet.writer-renewal</code> (agent-fleet-sync)</td><td><strong>Due</strong> renewal</td><td>One request at its due time; the next due time is saved with the answer</td></tr>
+<tr><td><code>fleet-sync.register</code>, <code>.import</code>, <code>.retire</code>, <code>.holder-change</code>, <code>.holder-change-cancel</code>; <code>fleet.writer-registration</code>, <code>fleet.writer-seed</code>, <code>fleet.install-snapshot</code></td><td><strong>Long operation</strong>: stays on durable-steps (U6)</td><td>Unchanged. Its next due time is one input to the object's alarm. Design 1 later moves these to the workflow engine</td></tr>
+</tbody>
+</table>
+
+
+<h2 id="storage">Storage changes, for your approval</h2>
+<ul>
+<li><strong>No new database.</strong> The cadence is a memory hint (no stored value); Tokio derives its alarm from the sources at start-up (no stored value).</li>
+<li><strong>One new table per object store, your decision:</strong> <code>central_work_attempts</code> (id UUIDv7; subject UUIDv7 + kind, unique; state; send_id, connection_id, session_id, sent_version for socket requests; next_attempt_at, attempts, first_failed_at, last_error_class, last_error). It holds all attempt and failure state; no existing table gains attempt columns. <a href="program-design.html#failures">The table</a>.</li>
+<li><strong>UUIDv7 key on one agent-fleet-sync table:</strong> <code>_fleet_sync_staged_parts</code> gets a UUIDv7 <code>id</code>, its old pair kept as a unique index. (<code>_fleet_sync_sessions</code> already has one.)</li>
+<li><strong>One column, approved 2026-11-07:</strong> <code>applied_through</code> on <code>machine_control_project_progress</code>, for the notice acknowledgment.</li>
+<li><strong>Removed after cutover:</strong> request, owed and due rows in <code>_fleet_sync_operations</code> / <code>_fleet_sync_steps</code>. The tables stay for the long operations until design 1.</li>
+<li><strong>Rules:</strong> no SQL CHECK constraints beyond booleans; Rust validates every row it reads and rejects invalid rows explicitly (AGENTS.md).</li>
+</ul>
+
+<h2 id="cutover">Cutover: decided, keep project data, drop in-flight work</h2>
+<p>Your decision (2026-11-07): "I only care about the project data, not the rest transient data".</p>
+<table>
+<thead><tr><th>Data</th><th>At cutover</th></tr></thead>
+<tbody>
+<tr><td>Boards, workspaces, project directory, Copy data, leases</td><td>Kept</td></tr>
+<tr><td>Machine enrollments</td><td>Kept: no re-enrollment. Before cutover, any readmission with credentials reserved but not activated is activated</td></tr>
+<tr><td>Notice log (7 days)</td><td>Kept, so Router cursors still line up. Before cutover, any admitted notice not yet appended is appended</td></tr>
+<tr><td>Job rows (request, owed, timed)</td><td>Dropped</td></tr>
+<tr><td>Mail accepted but not yet delivered</td><td>Dropped. Each sender gets the protocol's <code>ExpiredAtUpgrade</code> outcome for it, so nothing shows "sent" forever</td></tr>
+<tr><td>Long operations in progress</td><td><strong>Precondition:</strong> cut over only when none is running (a half-done move can leave a released holder with no grant)</td></tr>
+<tr><td>Sessions</td><td>Dropped, and every open socket is closed (a code update alone can leave hibernated sockets connected), so every Router reconnects and gets a fresh Welcome</td></tr>
+<tr><td>Directory summaries, half-settled claims</td><td>Rebuilt once from kept project data; checked on the staging rehearsal</td></tr>
+<tr><td>Every kept row that still owes work: pending <code>_fleet_sync_status_owed</code> rows, the notice log for acknowledging Routers, status for <code>ExpiredAtUpgrade</code></td><td>Given their <code>central_work_attempts</code> rows during the cutover, so they are sent</td></tr>
+</tbody></table>
+<p>The exact drop list and a staging rehearsal come back to you before production (J12).</p>
+
+<h2 id="after">After design 2: review the whole workflow system</h2>
+<ex-callout title="To do, your request (2026-11-07)" tone="decision" icon="bell">
+<p>Once design 2 is done, look at the whole workflow system again: which of the 8 long operations below really need to be durable workflows, how each should be shaped, and how design 1's engine runs them. Recorded here and on the work thread so it isn't lost.</p>
+</ex-callout>
+<p>After design 2, a durable workflow is any operation that spans several parties and has to resume after a crash. There are 8 kinds; everything else is a request, an owed message or timed work.</p>
+<table>
+<thead><tr><th>Workflow</th><th>Where</th><th>What it does</th><th>Steps that make it durable</th></tr></thead>
+<tbody>
+<tr><td>Register a project lease (<code>fleet-sync.register</code>)</td><td>Central (Fleet)</td><td>A machine registers a project so central knows who holds it</td><td>Check the request → create the project's Copy object → grant the lease → answer. Crosses the Fleet and a Copy object; the Router retries the same attempt if it gets no answer</td></tr>
+<tr><td>Holder change: move / takeover / claim (<code>.holder-change</code>)</td><td>Central (Fleet)</td><td>Moves a project from one machine to another</td><td>Ask the old holder to release (wait) → fence the Copy so the old holder can't write → wait for the Copy's ack → grant the new holder. The real long one: it waits on another machine</td></tr>
+<tr><td>Cancel a holder change (<code>.holder-change-cancel</code>)</td><td>Central (Fleet)</td><td>Backs out a move that's halfway done</td><td>Withdraw the release request from the old holder → mark the holder change Cancelled</td></tr>
+<tr><td>Admin import (<code>.import</code>)</td><td>Central (Fleet)</td><td>Brings existing boards into central</td><td>Many pages across several requests, then commit</td></tr>
+<tr><td>Retire (<code>.retire</code>)</td><td>Central (Fleet)</td><td>Removes a project for good (machines are revoked separately, <code>/admin/v1/machines/revoke</code>)</td><td>Refused while a lease is held, while a transfer is in progress, or if the Copy check fails; otherwise retire the project and clear its Copy and directory entries</td></tr>
+<tr><td>Writer registration with seed (<code>fleet.writer-registration</code>)</td><td>Router</td><td>A Router becomes the writer for a new project</td><td>Register with central → seed the first copy</td></tr>
+<tr><td>Seed copy (<code>fleet.writer-seed</code>)</td><td>Router</td><td>Uploads a project's data to its Copy object</td><td>Begin → pages → complete, resumable partway</td></tr>
+<tr><td>Snapshot install (<code>fleet.install-snapshot</code>)</td><td>Router</td><td>A Router downloads a project to take it over</td><td>Manifest → pages → install → switch, resumable partway</td></tr>
+</tbody></table>
+<p><strong>No longer workflows after design 2:</strong> Hello / Welcome, reads, board edits, renew, settle and forwarded posts are answered in the event; mail delivery, status messages, notices, summaries and session closes are owed rows in <code>central_work_attempts</code>; expiry and retention are due times on their own rows. Today all of those are jobs on the engine too: 24 job kinds, against these 8.</p>
+<p><strong>Where they run until then:</strong> on today's engine (durable-steps), unchanged, until design 1 moves them. Design 2 changes only two things: a request that starts one drives only that one (<code>drive_one</code>), and their next due time feeds the same alarm.</p>
+</ex-document>
+</body>
+</html>

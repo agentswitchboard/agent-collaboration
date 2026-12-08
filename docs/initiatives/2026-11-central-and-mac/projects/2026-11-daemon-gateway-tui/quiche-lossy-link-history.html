@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lossy links: why history catch-up is slower with stock quiche (not known)</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<h1>Lossy links: why history catch-up is slower with stock quiche (not known)</h1>
+<p>One finding, laid out so you can dig into it yourself. "History" here means the past session text the daemon re-sends after the link comes back from an outage. "Stock quiche" means Cloudflare's quiche through its tokio-quiche wrapper, as you settled on.</p>
+<p>Two terms. A <strong>congestion controller</strong> is the part of the transport that decides how fast to send. <strong>BBR v2</strong> is the congestion controller we use in quiche: it estimates the link's rate and round-trip time and paces sending to match.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p>On the worse simulated link (128 KiB/s, 230 ms each way, 14% loss in bursts), stock quiche took about 1.5 times as long as quinn with BBR to deliver the history on the Mac (median 79.9 against 53.4 s) and about twice as long on Fly Linux (109.9 against 54.6 s). Why is not known, and part of the gap may come from our own test code.</p>
+</ex-callout>
+
+<ex-callout id="read-first" title="Read this first: the comparison is not fair yet" tone="risk">
+<ul>
+<li><strong>Our stock quiche setup had a second, hidden limit.</strong> Besides the 256 KiB shared limit, our test code capped each background history or catch-up stream at 16 KiB in flight (<code>round19/code/src/quiche_workload.rs:263-270</code>). So the 256 KiB limit was never reached.</li>
+<li><strong>The quinn setup had none of that.</strong> It had no per-stream cap, sent the history in order through one writer, and was told the link's true rate.</li>
+<li>So the history gap is mixed up with how we wrote the test. Found this morning by a second verifier; confirmed by the Lead in the code.</li>
+<li><strong>But quiche's own window was usually the tighter limit.</strong> In the Mac runs on the worse link, quiche's congestion window was smaller than the data our code had handed over and not yet seen confirmed in 93 to 98 of every 100 sampled seconds after the link returned (median window 17 to 33 KB, against 80 to 89 KB handed over; six runs, recounted from the round 18 sender logs). That points to quiche, not our cap, as the main limit for most of each run. It is not proof: what was handed over also counts bytes delivered but not yet reported. Our cap can still bind near the end, when one history stream is left; for how long is not measured.</li>
+<li><strong>Every link is simulated.</strong> Mac: real sockets through a simulated link. Fly: shaped loopback inside VMs. No real network path has been tested, and none of the runs charted here passed the test's own timing check.</li>
+</ul>
+<p>The diagnostic in the second chart below compared two quiche setups that shared the same per-stream limits, so this fault does not bias that pair against each other.</p>
+</ex-callout>
+
+<h2 id="what-we-saw">What we saw</h2>
+<ex-mermaid id="c-gap" label="Worse simulated link: 128 KiB/s, 230 ms each way, 14% loss in bursts. Median seconds to deliver all history. Mac: round 18, six runs each. Fly Linux: run 3, four runs each. 240 s time limit; every run finished. Lower is better"><script type="text/plain">
+xychart-beta
+  title "Worse link: seconds to deliver all history (median)"
+  x-axis ["Mac stock quiche", "Mac quinn BBR", "Fly stock quiche", "Fly quinn BBR"]
+  y-axis "seconds" 0 --> 120
+  bar "median seconds" [79.9, 53.4, 109.9, 54.6]
+</script></ex-mermaid>
+<p>On the four runs the two platforms share, quinn with BBR took 52.7 to 55.2 s on the Mac and 52.7 to 60.3 s on Fly; stock quiche took longer on Fly on every one of them. Why is also not known. On the phone link (5% loss) the two were level: medians 25.0 and 24.6 s on the Mac.</p>
+
+<ex-mermaid id="c-diagnostic" label="Round 14 diagnostic. Not the stock setup: our own sending loop on raw quiche, 256 KiB shared limit, 120 s time limit, worse link, three loss patterns with two runs each per setup. Only the hidden loss setting differs between the bars"><script type="text/plain">
+xychart-beta
+  title "Diagnostic: runs that finished history within 120 s"
+  x-axis ["default 0.015", "setting changed"]
+  y-axis "runs of 6" 0 --> 6
+  bar "runs finished" [1, 6]
+</script></ex-mermaid>
+<p>With the hidden setting changed, all six finished in 48 to 59 s. With the default, one of six finished, in 108.1 s. Round 14 also ran three more default runs at 256 KiB in its first part, and none finished: 1 of 9 with the default in all. This ran on our own sending loop on raw quiche, at a 256 KiB limit with a 120 s time limit, not on the stock setup.</p>
+<p>It repeats round 13 (two runs: 53.1 and 56.0 s against not finished). There, quiche's own log showed far fewer mode changes (10 and 6 against 116 and 120) and a larger window (167 KB against 77 to 82 KB) with the setting changed. Those are clues, not proof: <strong>quiche does not record the per-round figures that would show the gate was what acted</strong>, so the verdict stays inconclusive.</p>
+<p>The logs we already have add three more clues:</p>
+<ex-markdown id="t-telemetry" label="Telemetry already in the round 14 and round 18 records. Worse link. Clues only"><script type="text/markdown">
+| What | Default setting | Setting changed, or quinn | Source |
+|---|---|---|---|
+| Largest window in quiche's log, round 14 | 36 to 91 KB | 148 to 176 KB with the setting changed | `round14/FINDINGS.md:144` |
+| Probe timeouts per run, round 14 | 60 to 68 | 6 to 21 with the setting changed | `round14/rows.json` |
+| Window at the end of the run, round 18 | stock quiche: smaller than the data handed over most of the time (above) | quinn with BBR: 0.6 to 4.3 MB, on a link that holds about 60 KB in flight | `round18/rows.json`, `send.jsonl` |
+</script></ex-markdown>
+<p>quinn's BBR grew its window far past what the link holds while losing packets, which fits a research helper's reading that its BBR takes little account of loss. quiche's BBR v2 kept a small window under the same loss.</p>
+
+<h2 id="hidden-setting">What the hidden setting is</h2>
+<p>BBR v2 in quiche reacts to loss in two ways that the source shows. The first drawing is what every loss does. The second is the gate. The hidden setting changes only the rose step in the second drawing. Set to "never" (<code>f32::MAX</code>, as in the diagnostic), that step never says yes; the lower-bounds cut in the first drawing stays on.</p>
+<ex-mermaid id="d-loss" label="What every loss does in quiche's BBR v2, as the cited lines show. Blue: counting. Amber: a check. Teal: the cut that runs whatever the setting. Rose: the gate, drawn next. Violet: the cap on the window"><script type="text/plain">
+flowchart TD
+  ack["An acknowledgement reports loss<br/>one loss event, however many packets"]
+  count["This round's counters go up<br/>lost bytes; loss events by 1"]
+  roundEnd{"Round over, not probing,<br/>and any loss this round?"}
+  cut["Lower-bounds cut<br/>bandwidth_lo and inflight_lo toward 70%<br/>not below the latest sample"]
+  gate["The gate check<br/>next drawing"]
+  cap["The window is capped<br/>STARTUP: by inflight_lo<br/>PROBE_BW: by inflight_lo and inflight_hi"]
+  ack --> count
+  count --> roundEnd
+  count --> gate
+  roundEnd -->|yes| cut
+  roundEnd -->|no| cap
+  cut --> cap
+  gate -.-> cap
+  class ack,count slot1
+  class roundEnd slot2
+  class cut slot3
+  class gate slot5
+  class cap slot4
+</script></ex-mermaid>
+<ex-mermaid id="d-gate" label="The gate in quiche's BBR v2. It is checked only in STARTUP and PROBE_BW. Amber: checks before the gate. Rose: the check the hidden setting changes. Green: what happens when the gate fires. Settings are quiche's defaults"><script type="text/plain">
+flowchart TD
+  mode{"Which mode?"}
+  st{"STARTUP, at a round's end:<br/>sample not app-limited, no bandwidth growth,<br/>full bandwidth not yet reached?"}
+  pb{"PROBE_BW:<br/>did the sample come from probing up?"}
+  valid{"Is the sample valid?"}
+  events{"Loss events this round:<br/>at least 8 in STARTUP, 2 in PROBE_BW?"}
+  share{"Bytes lost this round more than<br/>in flight at send x 0.015?"}
+  none["Gate does nothing"]
+  fire["Gate fires<br/>STARTUP: set inflight_hi, mark full bandwidth, leave STARTUP<br/>PROBE_BW: stop treating samples as probing;<br/>set inflight_hi to the largest of bytes delivered since send,<br/>70% of the target, most delivered this round"]
+  mode -->|STARTUP| st
+  mode -->|PROBE_BW| pb
+  st -->|yes| valid
+  pb -->|yes| valid
+  st -->|no| none
+  pb -->|no| none
+  valid -->|no| none
+  valid -->|yes| events
+  events -->|no| none
+  events -->|yes| share
+  share -->|no| none
+  share -->|yes| fire
+  class st,pb,valid,events,mode slot2
+  class share slot5
+  class fire slot6
+  class none slot4
+</script></ex-mermaid>
+<p>Two things the drawings make plain. Loss is counted per acknowledgement, not per packet: eight packets lost in one burst and reported together count as one loss event. And in STARTUP the gate is skipped while the sample is app-limited, so a workload that does not keep the link full may not reach it there. In PROBE_BW, when the gate fires, inflight_hi can end higher or lower than before.</p>
+<p>Exact names, in quiche 0.30.1 (paths under <code>quiche/src/</code>; the vendored copy the tests built matches at these lines):</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>What</th><th>Identifier</th><th>Default</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>The gate's loss share</td><td><code>Params.loss_threshold</code> (private)</td><td><code>0.015</code></td><td><code>recovery/gcongestion/bbr2.rs:147</code> (field), <code>:336</code> (default)</td></tr>
+<tr><td>Loss counted per acknowledgement</td><td><code>bytes_lost_in_round</code>, <code>loss_events_in_round</code></td><td></td><td><code>recovery/gcongestion/bbr2/network_model.rs:393-396</code>; reset in <code>on_new_round</code>, <code>:633</code></td></tr>
+<tr><td>The gate itself</td><td><code>is_inflight_too_high</code></td><td></td><td><code>network_model.rs:596-625</code>; the 0.015 multiply at <code>:618</code></td></tr>
+<tr><td>Loss events needed first</td><td><code>startup_full_loss_count</code>, <code>probe_bw_full_loss_count</code></td><td><code>8</code>, <code>2</code></td><td><code>bbr2.rs:292</code>, <code>:306</code>; callers <code>bbr2/startup.rs:170-189</code>, <code>bbr2/probe_bw.rs:486-515</code></td></tr>
+<tr><td>When STARTUP checks the gate</td><td>not app-limited, no bandwidth growth, full bandwidth not reached</td><td></td><td><code>startup.rs:106-112</code>; the exit is recorded as <code>StartupExitReason::Loss</code>, <code>:118</code></td></tr>
+<tr><td>What the gate sets in PROBE_BW</td><td><code>use_bytes_delivered_for_inflight_hi</code>, <code>limit_inflight_hi_by_max_delivered</code></td><td><code>true</code>, <code>true</code></td><td><code>bbr2.rs:348</code>, <code>:344</code>; applied at <code>probe_bw.rs:481-510</code></td></tr>
+<tr><td>The cut that stays on</td><td><code>adapt_lower_bounds</code>, <code>beta</code></td><td><code>0.3</code></td><td><code>network_model.rs:443-561</code>, default branch <code>:446-472</code>; <code>bbr2.rs:338</code></td></tr>
+<tr><td>The cap on the window</td><td><code>get_cwnd_limits</code></td><td></td><td>applied at <code>bbr2.rs:641-645</code>; STARTUP <code>startup.rs:130-135</code>; PROBE_BW <code>probe_bw.rs:159-178</code></td></tr>
+<tr><td>The override field</td><td><code>BbrParams.loss_threshold: Option&lt;f32&gt;</code></td><td><code>None</code></td><td><code>recovery/gcongestion/mod.rs:201-202</code>; applied at <code>bbr2.rs:256</code></td></tr>
+<tr><td>The hidden switch</td><td><code>Config::set_custom_bbr_params</code></td><td>not set</td><td><code>lib.rs:1139-1151</code>: <code>#[cfg(feature = "internal")]</code>, <code>#[doc(hidden)]</code>, "experimental and will be removed in the future"</td></tr>
+<tr><td>A second hidden switch</td><td><code>set_custom_bbr_settings_in_handshake</code></td><td>not set</td><td><code>lib.rs:2533-2558</code>: same warning; needs both <code>internal</code> and <code>boringssl-boring-crate</code> (<code>:2547</code>)</td></tr>
+<tr><td>The public loss option (a different thing)</td><td><code>Config::set_enable_relaxed_loss_threshold</code></td><td><code>false</code></td><td><code>lib.rs:1195-1200</code>; it changes when a packet is declared lost (<code>recovery/gcongestion/recovery.rs:396-415</code>), not the 0.015</td></tr>
+<tr><td>tokio-quiche's config builder</td><td><code>make_quiche_config</code></td><td></td><td><code>tokio-quiche/src/settings/config.rs:124-240</code>: passes the relaxed option (<code>:187-189</code>), never calls <code>set_custom_bbr_params</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Why it is not shippable:</strong> the switch is behind quiche's <code>internal</code> feature, hidden from the docs and marked for removal, and tokio-quiche's settings do not pass it on, so using it means leaving stock tokio-quiche or carrying a patch, and we do not fork.</p>
+
+<h2 id="tried">What we ruled in and out</h2>
+<p>Nothing below settles the cause. Each card is one thing tried, what happened, and the limit on it.</p>
+<ex-card title="Spacing packets more evenly" tone="question" icon="path" tag="Fly Linux, 2 runs">
+<p>With stock tokio-quiche's pacing on (it gives the kernel a send time), packets arrived in small groups (4 to 6 in 1 ms), and quiche still did not finish the worse link within 125 s; quinn beside it did. Small clumps were not enough. That does not clear pacing as part of the cause.</p>
+</ex-card>
+<ex-card title="Our own sending loop" tone="question" icon="code" tag="Mac, 5 runs per loop">
+<p>Four loops of our own with different kinds of wait all trailed quinn. None of them woke on time when it mattered most, so this does not clear timing.</p>
+</ex-card>
+<ex-card title="Not waiting for release times" tone="question" icon="clock" tag="Mac, rounds 16 and 17">
+<p>Round 16: the loop that did not wait finished the worse link 3 of 3, the waiting loop 1 of 3. Round 17, new runs, longer time limit: the large gain did not repeat; both finished 3 of 3. Does not settle it.</p>
+</ex-card>
+<ex-card title="quiche's public relaxed loss detection" tone="question" icon="gear" tag="Mac, round 17">
+<p>Helped history on two runs and hurt on one. In the source it changes when a packet counts as lost, not the BBR v2 gate. Does not settle it.</p>
+</ex-card>
+<ex-card title="A wider hand-over limit" tone="question" icon="stack" tag="Mac, round 14">
+<p>At the default setting, widening or removing the shared limit did not raise the finished count on the worse link (2, 1, 0 and 1 of 3 at 64, 128, 256 KiB and off). That is not evidence the limit has no effect there.</p>
+</ex-card>
+<ex-card title="The ACK timing check" tone="question" icon="envelope" tag="30 earlier runs">
+<p>The device built its ACKs fast in both setups (1.27 ms for 99 in 100). There is no timing on the wire, so this does not show the ACKs reached the daemon promptly. Our waiting loop can hold the daemon's own ACK-only packets: 36 ms from receiving a packet to building its ACK with the default setting, against 6 ms with it changed. Does not settle it.</p>
+</ex-card>
+
+<h2 id="not-known">What is not known</h2>
+<ul>
+<li>Why stock quiche delivers history more slowly than quinn on the worse link.</li>
+<li>How much of that gap is our test code: the 16 KiB per-stream cap on the stock setup, quinn's single writer, and quinn being told the link's rate.</li>
+<li>Whether the 1.5% gate was what acted in the diagnostic. quiche does not record the per-round figures.</li>
+<li>Whether the lower-bounds cut, which runs on any loss, matters on these links.</li>
+<li>Why stock quiche is slower on Fly than on the Mac.</li>
+<li>What happens on a real network path.</li>
+<li>What setting upstream supports for links with heavy loss that is not congestion. I found none.</li>
+</ul>
+
+<h2 id="dig">Where to dig</h2>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Question</th><th>Start from</th><th>Upstream pointer</th></tr></thead>
+<tbody>
+<tr><td>Was the gate what acted?</td><td><code>is_inflight_too_high</code>, <code>network_model.rs:596-625</code>; the counters at <code>:393-396</code> and their reset in <code>on_new_round</code>, <code>:633</code>. No log records them per round.</td><td>None found. The gateway page's own next step is to ask upstream for these records.</td></tr>
+<tr><td>Does the cut that ignores the setting hold the rate down?</td><td><code>adapt_lower_bounds</code>, <code>network_model.rs:446-472</code>; <code>beta</code> <code>0.3</code> at <code>bbr2.rs:338</code>; <code>bw_lo_mode</code> default at <code>bbr2.rs:356</code></td><td>None found</td></tr>
+<tr><td>What supported setting does upstream recommend for heavy non-congestion loss?</td><td>The warning on <code>BbrParams</code>, <code>recovery/gcongestion/mod.rs:134-141</code></td><td>DeepWiki named no setting and no value, and no pull request or issue (from DeepWiki, not opened by me). It pointed to its "BBRv2 Congestion Control" wiki page (from DeepWiki, not opened by me).</td></tr>
+<tr><td>Does relaxed loss detection touch the gate at all?</td><td><code>recovery/gcongestion/recovery.rs:396-415</code>; constants at <code>recovery/mod.rs:75-85</code>; tokio-quiche <code>settings/quic.rs:205-208</code></td><td>DeepWiki agrees they are separate (from DeepWiki, not opened by me)</td></tr>
+<tr><td>Can stock tokio-quiche reach the hidden switch at all?</td><td><code>make_quiche_config</code>, <code>config.rs:124-240</code>; <code>Config</code> is <code>pub(crate)</code> at <code>config.rs:49</code>; feature <code>quiche_internal</code> at <code>tokio-quiche/Cargo.toml:20</code>; <code>ConnectionHook::create_custom_ssl_context_builder</code> at <code>quic/hooks.rs:33-45</code> beside quiche's <code>set_custom_bbr_settings_in_handshake</code>, <code>lib.rs:2533-2558</code>. Untested, and still hidden and marked for removal.</td><td>None found</td></tr>
+<tr><td>How much of the gap is our test?</td><td><code>quiche_workload.rs:262-269</code> (the 16 KiB cap, <code>Admission::SharedAndStream</code>, chosen by <code>--treat Q3</code> at <code>:60</code>; round 19's copy at <code>:263-270</code>); the verifier's notes in <code>tmp/2026-12-06-gemini-verify/FINDINGS.md</code></td><td>Not upstream: needs a like-for-like run</td></tr>
+<tr><td>Did STARTUP end because of loss?</td><td>quiche records why STARTUP ended (<code>StartupExitReason::Loss</code>, <code>startup.rs:118</code>) and reports it in the path's statistics (<code>PathStats.startup_exit</code>, <code>path.rs:1084</code>). Our test logs did not record it.</td><td>Not upstream: log it in our next run</td></tr>
+<tr><td>Does waiting for release times cost rate?</td><td>quiche's pacer: <code>recovery/gcongestion/pacer.rs:125-193</code> (<code>on_packet_sent</code>); <code>ideal_next_packet_send_time</code> is set to send at once at <code>:153</code> while burst tokens last, and moved on at <code>:189-190</code></td><td>None found</td></tr>
+<tr><td>Has anyone upstream reported the same thing?</td><td>Public issues and pull requests on <code>cloudflare/quiche</code></td><td>Reported by a research helper from the public threads; not opened by me. Pull request #2858 (open, 30 Oct 2026) says BBR v2 lowers its lower bounds on any loss outside probing, and that a 20 ms path with 5% random loss settles near a 100 KB window. Issue #2496 (open) reports a window plateau on paths with a 1 s round trip. In pull request #2297 a Cloudflare maintainer writes that pacing "only works correctly on Linux and if TxTime is available". quiche's default controller is Cubic; BBR v2 is opt-in.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Paths above are relative to the quiche 0.30.1 source (<code>~/.cargo/registry/src/*/quiche-0.30.1/src/</code>) or the tokio-quiche 0.23.0 copy the tests built (<code>tmp/2026-12-04-experiments/sol-holdback/code/vendor/upstream/tokio-quiche/</code>). Test-code paths are under <code>tmp/2026-12-04-experiments/sol-holdback/round16/code/src/</code> unless a round is named; round folders are under <code>tmp/2026-12-04-experiments/sol-holdback/</code>. Every number and line is listed in <code>tmp/2026-12-06-next-steps/lossy-link.sources.md</code>.</p>
+</ex-document>
+</body>
+</html>

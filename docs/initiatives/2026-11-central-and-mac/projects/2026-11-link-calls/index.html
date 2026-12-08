@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project · The Mac and central can call each other</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>Project · The Mac and central can call each other</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <p>All four are written: <a href="requirements.html">requirements</a>, <a href="specification.html">specification</a>, <a href="program-design.html">program design</a> and <a href="verification.html">verification design</a>.</p>
+</ex-callout>
+<p>Number 1 in the initiative "Central and the Mac". Written by the Lead, 25 November 2026, from the code on main at <code>97b37e636</code> and two unmerged branches. Fourth version, after three independent reviews.</p>
+<p><strong>What it achieves:</strong> the Mac's run is registered with central on every connection, the Mac makes a typed call to central, and it answers one from central. <strong>What you check:</strong> on staging, one call each way including a lost answer, and a refused call when the run is not registered.</p>
+
+<ex-callout title="Where this stands, and what I need from you" tone="decision">
+<p><strong>Reviewed and ready: the independent reviewer says "ready to decide" for piece 1</strong> (its sixth pass, 10:40 Eastern, on the code at main <code>97b37e636</code>; it read source and ran nothing). Pieces 2 to 5 are designed and not yet reviewed to that depth.</p>
+<p><strong>Piece 1 is built, verified, reviewed and accepted by me. It is draft pull request 442 and is not merged.</strong> I started it under what you said from the train: move forward where it is reversible and moves things. At 12:55 Eastern, on its final commit <code>eaa3e2b53</code>:</p>
+<ul>
+<li><strong>Built</strong> by an implementer from <a href="plans/2026-11-25-piece-1-run-registers.md">the plan</a>. It stopped at the plan's boundary four times and asked; each answer is an amendment in the plan.</li>
+<li><strong>Verified</strong> by a separate verifier on clean checkouts: 439 passed, 0 failed, every row of the proof supported. It challenged the proof before any code was written.</li>
+<li><strong>Reviewed</strong> by an independent reviewer who wrote none of it: first "accept with fixes" (three, all in what the operator reads), then "accept" after they were fixed and re-observed.</li>
+<li><strong>Hosted checks:</strong> all eleven pass. The broad local suite: 1,549 passed, 0 failed.</li>
+<li><strong>Read by me:</strong> the production code (the registration exchange, the write path, parking a retired run, the answer matcher, the status and its reasons, the build rules) and a sample of the tests. It matches the design.</li>
+</ul>
+<p><strong>What I could not verify, and what is not proven on purpose:</strong></p>
+<ul>
+<li>One test failed once in one local run (the Host's single-instance lock after a failed restart) and never again: 0 of 25 on main, 0 of 25 on this change, and the code on its path is unchanged. Its cause is unknown.</li>
+<li>The builder, the verifier and the reviewer are the same model family. No reviewer of a different family looked at it.</li>
+<li>Not proven by this piece: that nothing but housekeeping is written before "registered" (piece 2); anything against the real Worker; staging.</li>
+</ul>
+<p><strong>The risk of merging it,</strong> so you can weigh it: the word "connected" now needs central's answer "registered". If central cannot answer, status will say why instead of "connected"; messages still flow, because message custody is not touched until piece 2. The one behaviour that is new and sharp: a run that central retires (because a newer run of the same Mac registered) closes its connection and stops dialling. That is your rule, one Mac one Router, and it would stop messages for a stale second Router on the same enrollment.</p>
+<p><strong>What I need from you to merge it:</strong> your word on the version. The repository's rule is to advance the version before merging a change users can see, and your rule is no version change without you. This one changes the status people read.</p>
+<p><strong>What happened.</strong> Three independent reviews each said "not ready for a go on piece 1". All three were right. I wrote the design before reading the code beside it, and each review sent me to code that already had the answer:</p>
+<ul>
+<li>a state machine for registering a run, on main, that nothing runs;</li>
+<li>a signal "this connection is registered", on main, that nothing sets;</li>
+<li>a working call lane with tests against real central, on a branch nobody merged (23 November);</li>
+<li>and, in the driver itself, a scope per enrollment where token renewal already lives as a small exchange of its own.</li>
+</ul>
+<p><strong>So the design is now mostly connecting what exists.</strong> Registration becomes one more exchange in that scope, beside renewal, decided by the existing state machine. The driver sets the existing signal. Message custody and the status you read wait for that signal.</p>
+<p><strong>Where the registration lives took me three tries,</strong> and the Program design shows all three with why two fail. The third review also held me to your wording of 22 November, "a mismatched answer settles nothing", where I had chosen something else. I have gone back to your wording.</p>
+<p><strong>Nothing is open for you.</strong> One cost you should know, from following your rule: <strong>messages will wait on registration</strong> (from piece 2). If central cannot answer "register this run", messages stop going out until it can, and status says why. The fallback is small.</p>
+</ex-callout>
+
+<h2 id="decisions-list">Decisions</h2>
+<ex-markdown id="decisions-done" label="Decided"><script type="text/markdown">
+| Decided by you | When |
+| --- | --- |
+| Everything is tied to central | 21 and 22 November |
+| A Router is connected only when its run's registration is acknowledged; a call is never sent again by the link; a mismatched answer settles nothing; a rebuilt owner registers a new run (your rule and its check for this connection) | 22 November |
+| A websocket and proper typed calls with a shared contract crate | 25 November |
+| A connection is not a session; the transport is separate from the contract ([D44](../../decisions.html#D44)) | 25 November |
+| No magic in a state transition ([D43](../../index.html#D43)) | 25 November |
+| One Mac runs one Router | 22 November |
+
+| Decided by me, yours to overturn | Why | Cost |
+| --- | --- | --- |
+| Registration lives in the driver, in its scope for one enrollment, beside token renewal, and the existing state machine decides it | Everything it needs is already there: the exact connection, the frame, the reply, the clock, the close. An enrollment changing in place ends that scope, and its run with it | The state machine moves to a small crate of its own, and the build's rules gain two allowed arrows |
+| The run id is made when that scope starts: at start, when the runtime is rebuilt, and when the enrollment is replaced | Your check says a rebuilt owner is a new run and a reconnect is not | None known |
+| Incoming messages are kept from the welcome; every write waits for "registered" | Central sends saved messages straight after the welcome; your rule says nothing is written before registration | **Messages wait on registration.** Fallback: only typed calls wait |
+| A failed registration is tried again on the same connection only when its frame was fully written or not written at all; otherwise that connection is closed first | The existing machine allows it; a half-written frame must never share a connection with a new one | None known |
+| A retired run closes its connection and dials no more | One Mac runs one Router | A person must restart the Router's link if this was a mistake |
+| When central refuses registration because authority lapsed, the Mac does not close first | Central follows with a close that carries the reason | None known |
+| The unmerged call lane is brought to main in piece 3, corrected in four places | It exists, with a state machine per call and tests against real central | It is 30 commits behind main |
+| The typed ways in for sessions and approvals live beside the status | Only that part can say why the Mac is not connected | One more export from the protocol crate |
+</script></ex-markdown>
+
+<h2 id="pieces-list">The five pieces, in order</h2>
+<ex-markdown id="pieces-table" label="Each piece is a deliverable"><script type="text/markdown">
+| # | Piece | Exists today | Waits on | Proves |
+| --- | --- | --- | --- | --- |
+| 1 | **The run registers on every connection, and status tells the truth** | The run-registration state machine and the "registered" signal, both on main and unused. The driver's scope per enrollment, with renewal as the pattern | Nothing | One "register" per try, from one place; every way it can end has its consequence; the same run after a cut and a new one after a rebuild or a new enrollment; a reply that does not fit settles nothing; status says "connected" only when registered, and why when not |
+| 2 | **Nothing but housekeeping before "registered"** | Message custody and its outbox read the earlier signal for everything | 1 | Only housekeeping is written before "registered"; messages survive a failed registration |
+| 3 | **Sessions and approvals can call central** | Both families of reply check; central's side; the call lane on an unmerged branch | 1 | A call ends one of five ways and is never written twice; a reply that does not fit is never the answer |
+| 4 | **The Mac answers a call from central, once** | Nothing; the driver refuses | 1 | A handler runs once even when central repeats; no answer on a later connection |
+| 5 | **The joined check on staging** | Last night's message journey used an already-connected Mac | 1 to 4 | A real Mac enrolls, connects, registers, calls and is called, across a restart and a cut; and the real driver against the real Worker |
+</script></ex-markdown>
+<p>Pieces 2, 3 and 4 can be built side by side. The initiative's first meeting, "a Claude session registered with central", needs pieces 1 and 3.</p>
+
+<h2 id="first">The first piece, in five lines: the run registers on every connection</h2>
+<ex-markdown id="link-first-lines" label="Five lines"><script type="text/markdown">
+1. **Your design:** rule R45 of 22 November: a Router is connected only when the socket is open, central has welcomed it as that machine, and central has acknowledged that run's registration on that connection. Its check: "the same run id registered again; then a new run id" when the approval-holding part is replaced inside one process; and "a mismatched answer settles nothing".
+2. **What exists:** the state machine for registering a run, `switchboard-approval-holder/src/run_gate.rs`, 370 lines, used by nothing. The "registered" signal on the driver's lane, never set (`link_lane.rs:44`), and the matcher that makes its evidence only from the exact frame written and its fitting answer (`ready_lane.rs:115-185`). In the driver, one scope per enrollment (`link_driver.rs:219-246`) with token renewal as an exchange of its own (`666-712`). A status that reads "connected" at the welcome (`status.rs:45`).
+3. **The edit:** move the state machine to a small crate of its own and allow the driver and the approvals crate to depend on it. In the driver's scope for one enrollment: make a run id when the scope starts; after admission, feed the machine and carry out its three actions (write "register this run" and keep the exact frame and a time limit; close this exact connection; end); set "registered" when the matcher accepts the answer. Ask the enrollment port for the organisation to register with. Extend the link's status with "registering", "registration failed, with why" and "run retired", and stop the message system calling "welcomed" connected.
+4. **Open:** nothing for you. Not read by me: what central does with a second "register" on a connection; the reviewer read it, and the piece's own test decides it.
+5. **Proof:** in the existing crate that joins the real driver to real native central, with the test's clock: each way registration can end; an acknowledgement lost without the connection closing, then a second try that succeeds with one run at central; a wrong reply then the right one; a wrong reply then the limit; the same run after a cut; a new run after the enrollment is replaced in place. A Host test for a new run after the runtime is rebuilt. The Worker's answers by its own tests. The real driver against the real Worker waits for piece 5 on staging.
+</script></ex-markdown>
+
+</ex-document>
+</body>
+</html>

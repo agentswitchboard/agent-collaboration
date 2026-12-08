@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session stream · Specification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a> · <a href="m3-stage-1-design.html">M3 Stage 1 design</a></p>
+<h1>The session stream · Specification</h1>
+<ex-callout id="superseded-2026-12-06" title="This page's prose is older than its records" tone="risk">
+<p>The rules, checks and decisions shown on this page by their ids are current: the typed records were brought up to the M3 and M4 design on 6 December. The prose and pictures around them on this page are older and have not been rewritten yet. For the current explanation read <a href="m3-whole.html">M3, whole</a>, its four parts, <a href="m4-driving.html">M4 · Driving</a> and <a href="m3-m4-deliverables.html">the deliverables</a>.</p>
+</ex-callout>
+
+<p>Rewritten on 2 December 2026 by the M3 Design Lead after your direction that day. It replaces the 1 December version, which kept only each item's latest state. This page says what a client of the Router can see and rely on about a session. How the Router is built to do it is the <a href="program-design.html">program design</a>, which is redrawn next. The picture of the whole system, with the measurements behind it, is on <a href="event-log.html">the event log page</a>.</p>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>The Router saves every lasting fact about a session once, as a numbered <strong>event</strong> in that session's log: a turn admitted, sent, ended or interrupted; an item opened, finished or interrupted. The readable view and the search are derived from the log in the same save. While an item is being written, readers get only the added text, a few times a second, and that text is never saved. A reader continues from the last event number it saw, even across a Router restart. The item itself, what a tool call carries and where it is drawn, is unchanged from the 1 December page.</p>
+</ex-callout>
+
+<ex-callout title="Two choices are open for you on this page" tone="question">
+  <p>Whether a lasting event is saved before readers see it, or shown first (<a href="#D28">D28</a>), and which text can be searched (<a href="#D31">D31</a>). Two choices I made without you are here for your review: the kept-view tables are not built (<a href="storage-the-tables.html#D19">D19</a>), and the log's last number replaces the "in doubt" state (<a href="#D24">D24</a>).</p>
+</ex-callout>
+
+<ex-callout title="Your answer on the log's own file meets an older rule" tone="risk">
+  <p>You chose on 2 December that the session log gets its own database file (<a href="#D32">D32</a>). That is a fifth database file on a Mac. Rule R24 of the <a href="../2026-11-mac-cutover/index.html">Mac cut-over project</a> says a Mac holds exactly four: model proxy, provider sessions, the core database, UI preferences. I did not show you this when I asked. One of the two has to change; nothing is built on either yet.</p>
+</ex-callout>
+
+<h2 id="who-reads">Who reads a session, and through what</h2>
+<p>The Router is one box here: what happens inside it is the program design's business. Every reader gets the same events with the same numbers. The daemon, the gateway and the TUI belong to the daemon, gateway and TUI project (initiative D109); this page fixes what the Router gives them.</p>
+<ex-mermaid id="spec-context" label="Who reads a session from the Router, and what they receive"><script type="text/plain">
+flowchart LR
+  agents["Agents<br/>Claude, Cursor, Antigravity over ACP;<br/>Codex when it is behind the harness contract"]
+  router["The Router<br/>one opaque box"]
+  daemon["Daemon<br/>on the Mac that runs the session"]
+  gateway["Gateway"]
+  tui["OpenCode TUI<br/>on this Mac or another"]
+  cli["The CLI and other clients"]
+  agents -->|"what they report"| router
+  router -->|"numbered events,<br/>and additions while an item is open"| daemon
+  daemon --> gateway --> tui
+  router -->|"the same events"| cli
+  tui -.->|"continue from event N<br/>· search for words"| router
+  class agents slot1
+  class router slot2
+  class daemon,gateway slot3
+  class tui,cli slot6
+</script></ex-mermaid>
+
+<h2 id="entities">The things this page talks about</h2>
+<p>These are the nouns two readers could read differently. Each is defined by what makes two of them the same, what it belongs to, and what states it passes through. None of this says how the Router stores them.</p>
+<ex-mermaid id="spec-entities" label="The entities and how they relate"><script type="text/plain">
+flowchart TB
+  session["E1 · Session<br/>machine + session id"]
+  history["E6 · History<br/>one unbroken run of the log"]
+  event["E9 · Event<br/>one lasting fact, numbered"]
+  number["E5 · Event number<br/>also a reader's place"]
+  turn["E10 · Turn<br/>one prompt and what came of it"]
+  item["E2 · Item<br/>user, assistant or session"]
+  group["E8 · Group<br/>one assistant message on screen"]
+  tool["E3 · Tool call<br/>an assistant item's body"]
+  place["E4 · Place<br/>where an item is drawn"]
+  addition["E11 · Addition<br/>text added to an open item"]
+  view["E7 · View<br/>latest state of every item, derived"]
+  session -->|"has one current"| history
+  history -->|"holds many, in order"| event
+  event -->|"has one"| number
+  event -->|"is about one"| turn
+  event -->|"or about one"| item
+  turn -->|"holds many"| item
+  item -->|"has one fixed"| place
+  item -->|"assistant items belong to one"| group
+  item -->|"may be a"| tool
+  addition -->|"belongs to one open"| item
+  view -->|"is derived from"| event
+  class session,history slot2
+  class event,number,view slot3
+  class turn,item,group,tool,place slot4
+  class addition slot6
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Entity</th><th>The same one when</th><th>Belongs to</th><th>Must always hold</th><th>States</th></tr></thead>
+<tbody>
+<tr><td><strong>E1 · Session</strong>: one conversation with one agent</td><td>Same portable <code>central_session_id</code> (UUIDv7), separated from mutable current host attachment (<code>current_machine_id</code>, <code>current_enrollment_id</code>, <code>current_agent_session_id</code>, <code>attachment_generation</code>; <code>initiative/D111</code>)</td><td>One current host attachment at a time (re-attachable via Owner-authorized <code>AuthorizeSessionReattachmentRpc</code> + <code>ReattachSessionRpc</code>)</td><td>Portable <code>central_session_id</code> never changes; current host attachment updates on re-attachment</td><td>Running, idle, not loaded, closed</td></tr>
+<tr><td><strong>E2 · Item</strong>: one thing in the transcript</td><td>Same session, same history, same item id</td><td>One turn, where it has one</td><td>One id per item across every kind; its latest finished body is what the view shows</td><td>Opened, finished, interrupted</td></tr>
+<tr><td><strong>E3 · Tool call</strong>: an item saying a tool ran</td><td>As its item</td><td>One assistant group</td><td>Its action is one of a closed set or "other" with the raw input</td><td>Pending, running, completed, failed, declined</td></tr>
+<tr><td><strong>E4 · Place</strong>: where an item is drawn</td><td>Same item</td><td>One item</td><td>Set when the item is first seen; never changes</td><td>None</td></tr>
+<tr><td><strong>E5 · Event number</strong>: an event's position in its log, and how far a reader has read</td><td>Same session, same history, same number</td><td>One event</td><td>Starts at 1, no gap, no repeat; survives a Router restart; means nothing in another history</td><td>Current, stale (from a replaced history)</td></tr>
+<tr><td><strong>E6 · History</strong>: one unbroken run of a session's log</td><td>Same session, same history number</td><td>One session</td><td>A new history starts only when the whole log is refilled from the agent</td><td>Live, replaced</td></tr>
+<tr><td><strong>E7 · View</strong>: the latest state of every item, for reading</td><td>Same session, same history</td><td>One history</td><td>Holds nothing its log does not say; can be rebuilt from the log</td><td>None of its own</td></tr>
+<tr><td><strong>E8 · Group</strong>: one assistant message on screen</td><td>Same session, same history, same group id</td><td>One turn</td><td>Has a fixed place of its own; its items keep theirs</td><td>None</td></tr>
+<tr><td><strong>E9 · Event</strong>: one lasting fact about a session</td><td>Same session, same history, same event number</td><td>One history</td><td>Saved once; never changed; names its format version and body encoding</td><td>None: an event does not change</td></tr>
+<tr><td><strong>E10 · Turn</strong>: one prompt and everything the agent did with it</td><td>Same session, same history, same turn id</td><td>One history</td><td>Ends exactly once, as ended or as interrupted</td><td>Admitted, may have been sent, ended, interrupted</td></tr>
+<tr><td><strong>E11 · Addition</strong>: text added to an item that is still open</td><td>Never compared: it is not kept</td><td>One open item</td><td>Never saved; the finished item holds all of it</td><td>None</td></tr>
+</tbody>
+</table>
+</div>
+<p>Exact gap: the event kinds beyond turns and items (a setting changed, an approval asked and answered, a notice from the Router) are listed when the program design draws the log; each is an event by <a href="#R34">R34</a>.</p>
+
+<h2 id="the-item">What an item is</h2>
+<p>This is the one shape every client reads, whatever agent produced it. It is published once, with examples the Router itself wrote, and an older client gets a plain fallback rather than a refusal.</p>
+<p data-design-record="R21"></p>
+<p data-design-record="R22"></p>
+<p data-design-record="R23"></p>
+<p data-design-record="R27"></p>
+<p data-design-record="R26"></p>
+
+<h2 id="filling">Every agent fills the same item</h2>
+<p>Each agent reports tool calls in its own way. Whatever it reports that the item can hold must reach the item; this is what fixes today's loss of commands, output and file changes. Which agents this covers in each milestone is on the <a href="m3-stage-1-design.html#four-agents">M3 Stage 1 page</a>.</p>
+<p data-design-record="R28"></p>
+
+<h2 id="place-and-position">Where an item is drawn</h2>
+<p>An item's place is fixed when it is first seen, so a tool call that finishes late stays where it started. How far a reader has read is a different number, the event number, and is under <a href="#streaming">streaming</a>. The first attempt, on 26 November, used one number for both and failed review.</p>
+<ex-mermaid id="spec-place-and-number" label="Two numbers that are not the same: where an item is drawn, and when an event was saved"><script type="text/plain">
+flowchart TB
+  e2["Event 4<br/>tool call opened"]
+  e5["Event 7<br/>tool call finished, late"]
+  e3["Event 5<br/>reply opened"]
+  e4["Event 6<br/>reply finished"]
+  p2["Place 2 on screen<br/>the tool call"]
+  p3["Place 3 on screen<br/>the reply"]
+  e2 --> p2
+  e5 -->|"finishes last, still drawn second"| p2
+  e3 --> p3
+  e4 --> p3
+  class p2,p3 slot4
+  class e2,e3,e4,e5 slot3
+</script></ex-mermaid>
+<p>Event numbers only grow; a place never changes. The numbers are an example, and turn events take numbers too.</p>
+<p data-design-record="R24"></p>
+<p data-design-record="R25"></p>
+
+<h2 id="size">How big an item can get</h2>
+<p>Every item is cut to fixed limits, so every hop can hand it out in one frame and no hop ever splits or joins one. You chose the numbers on 1 December (<a href="#D22">D22</a>).</p>
+<p data-design-record="R32"></p>
+
+<h2 id="the-log">The log: what the Router saves</h2>
+<p>You asked on 2 December for an event-log based system with the search materialized from it (<a href="#D26">D26</a>). So the log is the only thing the Router saves as fact. Everything a reader reads later, the view and the search, says only what the log says, and is saved in the same step as the event, so the three can never disagree after a kill.</p>
+<ex-mermaid id="spec-turn-item-states" label="A turn and an item: every arrow is one saved event"><script type="text/plain">
+stateDiagram-v2
+  state "A turn" as turn {
+    state "admitted" as admitted
+    state "may have been sent" as maybe
+    state "ended" as ended
+    state "interrupted" as turnStopped
+    [*] --> admitted
+    admitted --> maybe: about to reach the agent
+    maybe --> ended: the agent finished
+    maybe --> turnStopped: the Router restarted first
+  }
+  state "An item" as item {
+    state "opened" as opened
+    state "finished" as finished
+    state "interrupted" as itemStopped
+    [*] --> opened
+    opened --> finished: saved whole, once
+    finished --> finished: a late correction, saved whole again
+    opened --> itemStopped: the Router restarted first
+  }
+</script></ex-mermaid>
+<p data-design-record="R34"></p>
+<p data-design-record="R35"></p>
+<p>Events stay readable as the Router changes. Bodies are plain JSON today, by your decision (<a href="#D27">D27</a>); each event says so, which is what lets a later version compress new events without touching old ones. The measurements behind that choice are on <a href="event-log.html#compression">the event log page</a>.</p>
+<p data-design-record="R41"></p>
+
+<h2 id="stages">The store's stages: rows, sealed frames, shipped</h2>
+<p>Events do not stay as rows for ever. Once a turn has ended, its events can be sealed: compressed together into a frame in a file for that session, and removed from the database. Later the same frames are what is shipped off the Mac (<a href="#D23">D23</a>). The view and the search stay in the database throughout, and they hold pointers and words, never a second copy of a body. Nothing is let go before it has been shipped. The picture and the measurements are on <a href="event-log.html#pipeline">the event log page</a>.</p>
+<ex-mermaid id="spec-stages" label="Where an event lives, and what moves it on"><script type="text/plain">
+stateDiagram-v2
+  state "Live: an open item's text, in memory" as live
+  state "Row: a saved event, plain JSON" as row
+  state "Sealed: in a compressed frame on this Mac" as sealed
+  state "Shipped: the same frame, off this Mac" as shipped
+  [*] --> live
+  live --> row: the item finishes, or a turn event happens
+  row --> sealed: its turn has ended and the session has gone quiet
+  sealed --> shipped: log shipping, later
+  shipped --> [*]: let go here only after shipping is confirmed, not built now
+</script></ex-mermaid>
+<p data-design-record="R42"></p>
+<p data-design-record="R43"></p>
+<p data-design-record="R44"></p>
+<p data-design-record="R45"></p>
+<p>In M3 and M4 only the first two stages are built. Sealing and shipping are a later deliverable, and rules R43 and R44 are written now so that what is built first does not have to change when they arrive: every event already names its encoding (<a href="#R41">R41</a>), and the view already points at events and does not copy them.</p>
+
+<h2 id="search">Search</h2>
+<p>Today the TUI's session search matches titles only. Search here is over the text of finished items, and a result says whose words matched, so a reader can look for what they typed without wading through tool output.</p>
+<p>Which text is searchable at all is your open choice (<a href="#D31">D31</a>). It matters more than it looks: in the 2 December prototype, with every tool's text searchable, the search index was the largest thing kept and most of the cost of each save.</p>
+<ex-mermaid id="spec-search-what" data-width="canvas" label="What reaches the search index, and what never does"><script type="text/plain">
+flowchart LR
+  u["What the person typed"] --> cu["Index · the person's words"]
+  r["The agent's reply"] --> cr["Index · reply words"]
+  t["A tool call · what it was asked<br/>command, paths, patterns"] -.->|"D31 · your choice"| ct["Index · tool words"]
+  o["A tool call · what it printed"] -.->|"D31 · your choice"| ct
+  n["Router notices · settings · thinking"] -.-> never["Never searchable"]
+  open["An item that is still open"] -.-> wait["Not found until it finishes"]
+  repl["A body the agent replaced"] -.-> gone["Its words are removed from the index"]
+  class u,r slot1
+  class t,o slot5
+  class cu,cr,ct slot2
+  class n,open,repl slot6
+  class never,wait,gone slot4
+</script></ex-mermaid>
+<p data-design-record="R36"></p>
+
+<h2 id="streaming">Streaming: additions, and continuing from a number</h2>
+<p>Today every piece of text the agent sends makes the Router resend the whole item, so a reply costs each reader many times its own size. Here a reader gets only what was added, and the finished item once. A reader's place is the last event number it saw; because that number is saved, it still means something after the Router restarts.</p>
+<ex-mermaid id="spec-stream-resume" label="A reader drops off mid-turn and continues from its number"><script type="text/plain">
+sequenceDiagram
+  participant Agent
+  participant Router
+  participant Reader
+  Agent->>Router: tool A starts
+  Router->>Reader: event 7 · item A opened
+  Agent->>Router: A prints output
+  Router-->>Reader: additions to A (not saved)
+  Note over Reader: reader drops off
+  Agent->>Router: tool A finishes
+  Note over Router: event 8 · item A finished, saved whole
+  Agent->>Router: reply text, then the turn ends
+  Note over Router: events 9, 10, 11 saved
+  Reader->>Router: continue from 7
+  Router->>Reader: events 8, 9, 10, 11, each once
+  Router->>Reader: then live events
+</script></ex-mermaid>
+<p data-design-record="R37"></p>
+<p data-design-record="R38"></p>
+<p data-design-record="R39"></p>
+<p>In M3 the Router publishes this contract and its examples; serving it live waits for M2's session and approval work, as you decided on 30 November (initiative D104).</p>
+
+<h2 id="restart">Restarts</h2>
+<p>A Router restart stops its agents too: each agent runs as the Router's child and its process group is killed when the connection retires. So a tool that was running at the restart is dead everywhere and nothing holds its partial output. The log records that plainly instead of keeping a view "in doubt" (<a href="#D24">D24</a>). Your 26 November decision that the Router's own record stands at a load while it is whole still holds (<a href="storage-what-the-router-keeps.html#D18">D18</a>).</p>
+<ex-mermaid id="spec-restart-steps" data-width="canvas" label="What a restart does, in order"><script type="text/plain">
+flowchart TB
+  kill["The Router is killed · its agents die with it"] --> start["The Router starts"]
+  start --> close["Before any reader is served, every open item and turn<br/>gets an interrupted event"]
+  close --> serve["Readers continue from their numbers and see interrupted"]
+  serve --> load["When the session is opened again, the agent's replay may fill<br/>the interrupted turns. It never replaces a saved event"]
+  class kill slot5
+  class start,close slot3
+  class serve slot6
+  class load slot1
+</script></ex-mermaid>
+<p data-design-record="R40"></p>
+
+<h2 id="what-this-does-not-cover">What this page does not cover</h2>
+<ul>
+  <li><strong>Driving a session</strong> from a client (prompt, steer, interrupt, answer approvals): M4, specified after the read side settles.</li>
+  <li><strong>Approvals inside a stream</strong> (a read waiting for approval, the list of pending approvals): Stage 2, with the approvals work.</li>
+  <li><strong>What the daemon and the gateway do with events</strong> on the way to the TUI: the daemon, gateway and TUI project. This page fixes only what the Router hands them.</li>
+  <li><strong>Shipping a log off the Mac, and compressing it:</strong> later, with log shipping (<a href="#D23">D23</a>). <a href="#R41">R41</a> keeps that door open now.</li>
+  <li><strong>Images:</strong> not in M3 or M4. That was a lead's choice on 1 December, not yours; it is on <a href="event-log.html#not-covered">the event log page</a> as an open point.</li>
+  <li><strong>The agent's own transcript files</strong> stay the agent's (<a href="#D20">D20</a>).</li>
+</ul>
+
+<h2 id="decisions">Choices on this page</h2>
+<ex-section id="spec-open" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="spec-agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="spec-settled" title="You decided" holds="settled"></ex-section>
+
+<ex-section-item record="D20">
+  <ex-choice>
+    <template data-record-body>
+      <p>The harness reports what the agent did; the session hub gives each report its id and place; the TUI reads the result. The question is whether the harness builds the published definitions directly or its own versions that a translation step turns into the published ones. The <a href="m3-stage-1-design.html#decide-one-definition">M3 Stage 1 page</a> has the comparison. Piece 3 of Stage 1 waits on this; the other pieces don't.</p>
+    </template>
+    <ex-option data-option="one-definition">
+      <template slot="summary">
+- **Gain:** a new field is added once; nothing can be lost in a translation. A second copy lost fields in an earlier trial.
+- **Cost:** the harness and the hub use the published types, which changes a handful of dependency rules. No dependency loop.
+      </template>
+    </ex-option>
+    <ex-option data-option="two-definitions">
+      <template slot="summary">
+- **Gain:** the published item can change without the harness noticing, and the reverse.
+- **Cost:** every change is made twice, and the translation can quietly drop a field.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D21">
+  <p>The log design's records were never removed after you chose the database, and they made it look as if sessions were stored as JSON-line files with compressed parts. They are gone from this project; git keeps them. Nothing that was built depended on them.</p>
+</ex-section-item>
+
+<ex-section-item record="D22">
+  <ex-choice>
+    <template data-record-body>
+      <p>Each limit cuts a long part and records what was cut and its full size. The numbers follow what T3 Code and Orca do with tool output (whole or a large head, diffs cut around 32 KiB). A heavy hour measured on 26 November was 7.3 MiB without any limits; limits only lower it.</p>
+    </template>
+    <ex-option data-option="frame-512-item-384">
+      <template slot="summary">
+- **Gain:** large diffs and long command output mostly arrive whole; still well under a megabyte per frame.
+- **Cost:** a slow link takes longer per frame.
+      </template>
+    </ex-option>
+    <ex-option data-option="frame-256-item-224">
+      <template slot="summary">
+- **Gain:** smaller frames, smaller saved rows.
+- **Cost:** more output and diffs arrive cut.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D23">
+  <ex-choice>
+    <template data-record-body>
+      <p>The kept view is a copy, so letting go of it loses only what the Router alone knew (such as which approval was asked and how it ended), and the next load refills it from the agent. You floated 60 days on 26 November.</p>
+    </template>
+    <ex-option data-option="idle-60-days">
+      <template slot="summary">
+- **Gain:** the database stays small without anyone tending it.
+- **Cost:** opening a session idle for two months starts the agent to refill it.
+      </template>
+    </ex-option>
+    <ex-option data-option="keep-forever">
+      <template slot="summary">
+- **Gain:** every session reads instantly, forever.
+- **Cost:** the database grows without limit.
+      </template>
+    </ex-option>
+    <ex-option data-option="total-size-cap">
+      <template slot="summary">
+- **Gain:** a hard ceiling on disk.
+- **Cost:** a busy week can push out sessions you still use.
+      </template>
+    </ex-option>
+    <ex-option data-option="wait-for-log-shipping">
+      <template slot="summary">
+- **Gain:** nothing is built before we know where sessions go when they leave this Mac.
+- **Cost:** the database grows until log shipping is designed.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D24">
+  <ex-choice>
+    <template data-record-body>
+      <p>This question was asked of the kept-view design. With the event log (<a href="#D26">D26</a>) the first option below answers it, and I chose it on 2 December for your review. What a restart does is rule <a href="#R40">R40</a>.</p>
+    </template>
+    <ex-option data-option="log-number-is-the-marker">
+      <template slot="summary">
+- **Gain:** nothing extra is saved. An event is in the log with its view row and search entry, or it is not there; the three detectors have nothing left to detect.
+- **Cost:** it depends on the event log (D26). A tool's output shown before a restart is lost, as in the option below.
+      </template>
+    </ex-option>
+    <ex-option data-option="three-triggers">
+      <template slot="summary">
+- **Gain:** a view is refilled only when something may really be missing.
+- **Cost:** three conditions to build and test.
+      </template>
+    </ex-option>
+    <ex-option data-option="any-unclean-stop">
+      <template slot="summary">
+- **Gain:** one simple rule.
+- **Cost:** every crash refills every open session from its agent, even ones that lost nothing.
+      </template>
+    </ex-option>
+    <ex-option data-option="saved-through-marker">
+      <template slot="summary">
+- **Gain:** one saved number and two small states replace three detectors: a failed write, dropped changes and a stop mid-turn are each caught, and a restart says exactly which turn to fetch again, so only the turns from there are refilled. Drawn on [the storage options page](storage-options.html#doubt-marker).
+- **Cost:** the session hub's change number is saved with every batch, with its Router run; turns and items carry a state; a refill matches replayed items to kept ones, and falls back to the whole view when they don't line up. A tool's output shown before a restart is lost.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D26">
+  <ex-choice>
+    <template data-record-body>
+      <p>On 26 November the page you chose from offered a file of changes, a table of latest states, or both (<a href="storage-what-the-router-keeps.html#questions">the two questions</a>). It did not offer a numbered log inside the database with the view derived from it, which is what OpenCode does and what you asked for on 2 December. The reason given then for the table, that a killed database stays whole while a file needs damage rules, is a reason against a file, and applies to a log in the database just as well.</p>
+    </template>
+    <ex-option data-option="event-log-with-derived-view-and-search">
+      <template slot="summary">
+- **Gain:** one saved truth. A reader's place survives a restart, the view and the search can be rebuilt, and the log is the thing that ships.
+- **Cost:** an event row is written beside each view row, so more is written per change; saving comes before showing if you choose that (D28).
+      </template>
+    </ex-option>
+    <ex-option data-option="latest-state-rows">
+      <template slot="summary">
+- **Gain:** least written per change; one table to design.
+- **Cost:** a reader's place dies with the Router, a stamp and two state machines are needed to know what was lost, and nothing ordered exists to ship.
+      </template>
+    </ex-option>
+    <ex-option data-option="file-of-changes">
+      <template slot="summary">
+- **Gain:** a file that only grows is the easy shape to ship.
+- **Cost:** damage rules for a half-written line that we would write and keep; search and paging need a second store anyway.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D27">
+  <p>Measured on 2 December on real Claude, Codex and Cursor sessions: compressing each event as it is written with a trained dictionary makes it about 3 times smaller, and compressing a whole turn when it is shipped about 3.3 to 4 times smaller, with no dictionary to keep. The dictionary would become part of the saved format for good. So bodies stay plain now and the format names its encoding. The numbers are on <a href="event-log.html#compression">the event log page</a>.</p>
+</ex-section-item>
+
+<ex-section-item record="D28">
+  <ex-choice>
+    <template data-record-body>
+      <p>This is only about lasting events: an item opened or finished, a turn admitted or ended. Streaming text never waits, whichever you choose (<a href="#R37">R37</a>). The earlier design ruled "shown, then saved" (D7 and D12 on <a href="index.html">the project home</a>, both a lead's rulings); choosing the first option replaces them.</p>
+<ex-mermaid id="d28-saved-first" label="Saved, then shown: a kill at any point leaves the reader and the log in step"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant L as Log
+  participant T as Reader
+  R->>L: save event 8
+  L->>R: saved
+  R->>T: event 8
+  Note over R,T: killed anywhere here · the reader never holds an event the log lacks
+</script></ex-mermaid>
+<ex-mermaid id="d28-shown-first" label="Shown, then saved: a kill between the two leaves the reader ahead of the log"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant L as Log
+  participant T as Reader
+  R->>T: event 8
+  Note over R: killed before the save
+  Note over L: the log ends at 7
+  T->>R: continue after 8
+  R->>T: refused · 8 is past the log's last number · start again
+</script></ex-mermaid>
+      <table>
+        <thead><tr><th>Position</th><th>After a Router crash</th><th>After a power cut</th><th>Wait added at an item's start and finish</th></tr></thead>
+        <tbody>
+          <tr><td>Shown first</td><td>A reader can be ahead of the log</td><td>The same</td><td>None</td></tr>
+          <tr><td><strong>Saved with the ordinary durable setting, then shown</strong> (recommended)</td><td>Nothing shown is lost</td><td>The last saves can be lost</td><td>Typically 0.13 to 0.2 ms; the slow one in a hundred about 8 ms on a busy Mac</td></tr>
+          <tr><td>Saved with a forced disk flush, then shown</td><td>Nothing shown is lost</td><td>Nothing shown is lost</td><td>Typically 5 to 10 ms; the slow one in a hundred 25 to 70 ms</td></tr>
+        </tbody>
+      </table>
+      <p>All measured on 2 December on real sessions, on a loaded Mac (<a href="../../evidence/2026-12-02-event-log-measurements/README.md">measurement folder</a>). One thing weighs towards the forced flush: after an agent compacts its context, the Router's log can be the only complete copy of that session.</p>
+      <p id="D28-shared-connection"><strong>You asked "what shared connections?"</strong> I worded that badly. Today the provider sessions database has one connection, and a prompt waits for two small writes through it. The 26 November test sent the old view's writes through that same connection, behind one queue. One write took 4.2 seconds; all but 0.15 ms of that was waiting in the test's own queue, on a Mac that was also running the Host's test suite, and its cause was never found (<a href="storage-the-tables.html#writer-table">the 26 November table</a>). With your answer on <a href="#D32">D32</a> the log has its own file and its own connection, so an event save no longer waits behind a prompt, or a prompt behind it.</p>
+    </template>
+    <ex-option data-option="saved-then-shown">
+      <template slot="summary">
+- **Gain:** a reader never holds an event the log lacks, so "continue from N" is always exact and the view never disagrees with what was shown. This is what OpenCode does.
+- **Cost:** an item's start and finish reach readers after their save. If the disk stalls, those two moments stall with it; the turn itself does not.
+      </template>
+    </ex-option>
+    <ex-option data-option="shown-then-saved">
+      <template slot="summary">
+- **Gain:** nothing a reader sees ever waits for the disk.
+- **Cost:** after a kill a reader can hold events the log never got, so its number can be ahead of the log and it must start again; a failed save needs its own detector, which is the "in doubt" machinery this design removes.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D29">
+  <ex-choice>
+    <template data-record-body>
+      <p>A reply of 5 KB that arrives in 100 pieces costs each reader about 250 KB today, because every piece resends the whole item. Your real replies are small: across 1,992 replies in your 40 largest Claude logs the middle one is 167 bytes and the largest 25.9 KB. So the waste today is real but measured in megabytes at worst, not the 1.5 GB an earlier draft claimed.</p>
+    </template>
+    <ex-option data-option="additions-live-only">
+      <template slot="summary">
+- **Gain:** a reader receives about the reply's own size, plus the finished item once.
+- **Cost:** a reader that joins mid-item needs the text so far first; a turn cannot be replayed piece by piece later.
+      </template>
+    </ex-option>
+    <ex-option data-option="whole-item-each-change">
+      <template slot="summary">
+- **Gain:** no change to today's code; a reader never has to join text.
+- **Cost:** each reader receives many times the reply's size, through every hop.
+      </template>
+    </ex-option>
+    <ex-option data-option="save-every-addition">
+      <template slot="summary">
+- **Gain:** a turn can be replayed exactly as it streamed.
+- **Cost:** hundreds of rows a second while an agent types (363 pieces a second measured for Cursor), for text the finished item already holds.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D31">
+  <ex-choice>
+    <template data-record-body>
+      <p>You selected "messages only" on 2 December and said not to treat it as decided, so this stays open. You asked what you would search for, whether some tools write to sessions or call approvals, and what not searching tools costs. This is what I found.</p>
+<ex-mermaid id="d31-what-each-finds" data-width="canvas" label="What each option lets you find, and what none of them does"><script type="text/plain">
+flowchart TB
+  o1["Option 1 · messages only<br/>what you typed · what the agent replied"]
+  o2["Option 2 adds what tools were asked<br/>the command a shell ran · the path a file tool read or changed ·<br/>a search's pattern · a fetch's address ·<br/>a message to another agent sent through the command line, first 2 KiB"]
+  o3["Option 3 adds what tools printed<br/>command output · test results · error text ·<br/>the contents of files that were read"]
+  none["In none of the three, as measured<br/>the old and new text of an edit ·<br/>a message to another agent sent through a messaging tool ·<br/>the prompt given to a sub-agent ·<br/>thinking · Router notices · settings · approvals"]
+  o1 --> o2 --> o3
+  o3 -.- none
+  class o1 slot1
+  class o2 slot5
+  class o3 slot4
+  class none slot6
+</script></ex-mermaid>
+<ex-mermaid id="d31-loss-chart" label="With messages only, how much of what tools touched can still be found"><script type="text/plain">
+xychart-beta
+  title "Found with messages only, out of every hundred"
+  x-axis ["File names", "Full file paths", "Shell commands", "Distinct words"]
+  y-axis "Percent findable" 0 --> 100
+  bar "Findable with messages only" [50.9, 15.8, 0.8, 43.4]
+</script></ex-mermaid>
+      <table>
+        <thead><tr><th>You are looking for</th><th>Messages only</th><th>Plus what tools were asked</th><th>Plus what tools printed</th></tr></thead>
+        <tbody>
+          <tr><td>The session where a topic was discussed</td><td>Found</td><td>Found</td><td>Found</td></tr>
+          <tr><td>The session that changed or read a given file</td><td>About half the time, by the file's name: 1,103 of 2,169</td><td>Found</td><td>Found</td></tr>
+          <tr><td>The session that ran a given command</td><td>Almost never: 22 of 2,632</td><td>Found</td><td>Found</td></tr>
+          <tr><td>The session where a given error or output appeared</td><td>Only if a message quoted it</td><td>Only if it was in a command</td><td>Found</td></tr>
+          <tr><td>The session where an agent told another agent something</td><td>Only if a reply repeats it</td><td>Only when sent from the command line, and cut at 2 KiB (105 of 184 were cut)</td><td>The same</td></tr>
+          <tr><td>The session that briefed a sub-agent on something</td><td>Only if a reply repeats it</td><td>Not found</td><td>Not found</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><strong>Tools that write to other sessions exist, and their text is the gap.</strong> In 95 sessions: 59 messages or hand-backs sent through a messaging tool (about 165 KB), 103 sub-agent prompts (about 158 KB), and 184 messages sent through the command line (about 477 KB). "What a tool was asked" as I measured it reads commands, paths, patterns and addresses, so it skips the first two groups. The rule for what counts as "asked" is ours to write; adding those fields is about 323 KB more text on top of about 17 MB.</li>
+        <li><strong>Approvals are not items of text.</strong> A tool call that a person refused is an item whose state is "declined" (<a href="#R23">R23</a>), and the command it wanted is found under option 2. The ask and the answer themselves are events not yet listed, with the approvals work in Stage 2.</li>
+        <li><strong>The cost of messages only, counted on 2 December</strong> (<a href="../../evidence/2026-12-02-event-log-measurements/search-scope/overlap-NOTES.md">notes</a>): in 62 of 69 sessions at least one file a tool touched is never named in any message. The real loss is larger than the chart shows, because "messages" in this count includes text the harness injects, and matching a bare file name over-counts. Codex has no file numbers: its edits happen inside scripts with no path field.</li>
+        <li><strong>What it costs to keep:</strong> the index is 3.9 MB for messages, 9.7 MB with what tools were asked and 23.5 MB with all output, for 71.5 MB of events. A typical save goes from about 0.07 ms to about 0.11 ms. The cost of a save follows how many things are indexed, not how much text.</li>
+        <li><strong>This choice can be changed later</strong> by rebuilding the index from the log. Nothing saved has to change.</li>
+      </ul>
+    </template>
+    <ex-option data-option="messages-only">
+      <template slot="summary">
+- **Gain:** the smallest index and the cheapest save.
+- **Cost:** you cannot find a session by a command that was run or a file that was changed.
+      </template>
+    </ex-option>
+    <ex-option data-option="messages-and-what-tools-were-asked">
+      <template slot="summary">
+- **Gain:** finds "the session where I ran this" and "the session that touched this file", without indexing the bulk, which is output.
+- **Cost:** a word that appears only in a command's output is not found. The index is two and a half times the messages-only one.
+      </template>
+    </ex-option>
+    <ex-option data-option="messages-and-all-tool-text">
+      <template slot="summary">
+- **Gain:** anything that appeared on screen can be found.
+- **Cost:** the index is the largest thing kept, and each save is slower by its insert.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D32">
+  <ex-choice>
+    <template data-record-body>
+      <p><strong>Your answer adds a sixth database file on the Mac (with zero auth secrets per <code>initiative/D110</code>).</strong> Rule R24 of the <a href="../2026-11-mac-cutover/index.html">Mac cut-over project</a> (updated under <code>initiative/D110</code>, 2026-12-04) sets five M2 database files: dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (<code>machine_identity</code> + universal <code>session_credentials</code>), queues-only <code>machine_local.sqlite</code>, metadata-only <code>provider-operations.sqlite</code>, <code>provider-proxy.sqlite</code>, and <code>agent-proxy-ui.sqlite</code>. The M3 event-log database is a sixth database file (plus frame files) and holds <strong>ZERO auth secrets</strong> per <code>initiative/D110</code>.</p>
+<ex-mermaid id="d32-arrangements" label="The three arrangements: what a prompt's write waits behind"><script type="text/plain">
+flowchart TB
+  subgraph a["Its own file · your answer"]
+    direction LR
+    pa["Prompt writes"] --> fa[("provider sessions database")]
+    ea["Event saves"] --> la[("session log database")]
+  end
+  subgraph b["Same file, one connection"]
+    direction LR
+    pb["Prompt writes"] --> qb["One queue"]
+    eb["Event saves"] --> qb
+    qb --> fb[("provider sessions database")]
+  end
+  subgraph c["Same file, two connections"]
+    direction LR
+    pc["Prompt writes"] --> fc[("provider sessions database<br/>one writer at a time")]
+    ec["Event saves"] --> fc
+  end
+  class pa,pb,pc slot1
+  class ea,eb,ec slot3
+  class fa,fb,fc,la slot2
+  class qb slot5
+</script></ex-mermaid>
+<ex-mermaid id="d32-chart" label="A prompt's write, the slow one in a hundred, when every save survives a power cut"><script type="text/plain">
+xychart-beta
+  title "A prompt's write when every save survives a power cut: the slow one in a hundred (ms)"
+  x-axis ["Own file", "Shared · arrival order", "Shared · prompts first", "Two connections"]
+  y-axis "Milliseconds" 0 --> 500
+  bar "Slow one in a hundred" [27, 119, 40, 482]
+</script></ex-mermaid>
+      <p>Measured on 2 December with 37,073 real-shaped events and a prompt every 200 ms beside them (two rounds; <a href="../../evidence/2026-12-02-event-log-measurements/file-arrangement/NOTES.md">notes</a>). A prompt's write, slow one in a hundred and worst:</p>
+      <table>
+        <thead><tr><th>Arrangement</th><th>Ordinary durable save</th><th>Save that survives a power cut</th></tr></thead>
+        <tbody>
+          <tr><td>Own file</td><td>10 ms / 94 ms</td><td>27 ms / 91 ms</td></tr>
+          <tr><td>Same file and connection, in arrival order</td><td>15 ms / 61 ms</td><td>119 ms / 1,181 ms</td></tr>
+          <tr><td>Same file and connection, prompts first</td><td>13 ms / 68 ms</td><td>40 ms / 132 ms</td></tr>
+          <tr><td>Same file, two connections</td><td>13 ms / 187 ms</td><td>482 ms / 14,682 ms</td></tr>
+        </tbody>
+      </table>
+      <p>With the ordinary setting the four are within the noise of a busy machine. Whatever the file, the operations table stays the one authority on whether an operation happened (D9 on <a href="index.html">the project home</a>); the log records it and decides nothing.</p>
+    </template>
+    <ex-option data-option="own-file">
+      <template slot="summary">
+- **Gain:** the store is a separate system in fact: tested, rebuilt, sealed and shipped without touching the tables that run sessions. A prompt never queues behind event saves. Best or tied-best in every measured case.
+- **Cost:** a prompt's "admitted" and the log's "turn admitted" event cannot share a transaction; after a crash the log catches up from the operations table at start. Two files still share the disk's flush.
+      </template>
+    </ex-option>
+    <ex-option data-option="same-file-one-connection">
+      <template slot="summary">
+- **Gain:** one transaction can hold a prompt's admission and its event; one file to back up.
+- **Cost:** prompts and event saves share a queue; even with prompts first, a prompt waits for the save already running. The store cannot be tested apart from the session store.
+      </template>
+    </ex-option>
+    <ex-option data-option="same-file-two-connections">
+      <template slot="summary">
+- **Gain:** no shared queue in our code.
+- **Cost:** the database still allows one writer; with power-cut-safe saves the prompt's connection was starved and its worst write took about 15 seconds.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+<h2 id="your-answers">Your answers</h2>
+<p id="D20-answer">Decision session-stream/D20. Your words, 2026-12-01, in review a56b7738-03dc-4445-8541-d709d1ee17ca: "this is good but dotn interfere with the harness&#39;s operantions and how it store sits own itnernal state and sesion logs"</p>
+<p id="D21-answer">Decision session-stream/D21. Your words, 2026-12-01, in the same review: "yup"</p>
+<p id="D22-answer">Decision session-stream/D22. You selected frames up to 512 KiB and items up to 384 KiB in the same review.</p>
+<p id="D23-answer">Decision session-stream/D23. Your words, 2026-12-01, in the same review: "we wont build pruning now, we gonna ahve to figure out the log shippping"</p>
+<p id="D24-answer">Decision session-stream/D24, decided by the M3 Design Lead on 2 December for your review. Your words, 2026-12-01, in the same review: "can we not keep a marker? isnt there a msarter veriosn to do this?  i feel like this is nto be best soluiton"</p>
+<p id="D26-answer">Decision session-stream/D26. Your words, 2026-12-02, to the M3 Design Lead (claude-local session b6c5a046): "what i wnate dis a event lgo base dsytem that ha smatrizlation for sreachinb.  must allow stremaign thourhg deamon gateway and clent (opencod etui) and shoud b efast."</p>
+<p id="D27-answer">Decision session-stream/D27. Your words, 2026-12-02, in the same session: "we can leave plain row sif we can design a future forward ssytem."</p>
+<p id="D31-source">Decision session-stream/D31, open. Your words, 2026-12-02, in the same session: "for some thign slike search we car eabout user messages and assistant mesages.  but mayb ecerttin typte sof toosl but nto system emssages eytc right?"</p>
+</ex-document>
+</body>
+</html>

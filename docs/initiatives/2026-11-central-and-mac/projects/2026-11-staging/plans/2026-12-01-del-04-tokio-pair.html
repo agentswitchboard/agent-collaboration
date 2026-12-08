@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Plan: DEL-04, the Node sign-in host on a real Tokio pair</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Plan: DEL-04, the Node sign-in host on a real Tokio pair</h1>
+    <p><strong>What gets built, in which steps, and how is each proven?</strong> The Node sign-in host gets a runner that a supervisor can start, two startup guards (the Central socket's owner and the pinned passkey rpID), examples and a Tailscale runbook. Then a permanent test runs the real Node host against a real <code>codex-router central serve</code> on one Mac, first for a person and then for a device approval. This is the first time the two halves meet. The deliverable is <a href="../index.html#DEL-04">DEL-04 on the staging page</a>; its record holds the steps and their state.</p>
+
+    <ex-markdown id="plan-record" label="Plan record"><script type="text/markdown">
+| | |
+| --- | --- |
+| Plan path | `projects/2026-11-staging/plans/2026-12-01-del-04-tokio-pair.html` |
+| Originating planner | `plan-implementation` · supersedes: none |
+| Planning result | ready for steps `supervised-node-sign-in-service` through `tokio-pair-device-approval-proof`. The real staging run of V8 on the second Mac is outside this plan; it waits on staging/DEL-02, staging/DEL-05 and the owner's A7/A8 step |
+| Governing basis | staging rules R9 and R2; central-foundation rule R16; checks central-foundation/V15 and staging V8. Cleared by the Initiative Lead on 1 Dec (Phases 1–3, PR #35 has no overlap, D1 and D2 held) |
+| Delivery | `pr-ready-unmerged` · one PR in switchboard-public on `feat/sign-in-host-node-complete` (planned at `81a769c2`) · one line in codex-router `crates/collaboration-central-tokio/tests/README.md` on `feat/sign-in-host-node-e2e` (planned at `9219be91e`) |
+| Task guidance | `complete-design`. Anything this page does not settle is a design gap; return it to the Lead with evidence |
+</script></ex-markdown>
+
+    <h2 id="seats">Seats and the work log</h2>
+    <ex-markdown id="seats-table" label="Seats"><script type="text/markdown">
+| Seat | Endpoint / session | Model | Lineage |
+| --- | --- | --- | --- |
+| 🦁 Lead | `claude-local / c5abe652-3fea-46d5-90f7-8fe23d38793d` | Claude Opus high | Claude |
+| 🐒 Implementer | `codex-local / 01a234eb-3529-7f42-a8b9-3078372dc6f9` | OpenAI Sol (`gpt-6.2-sol`) high | OpenAI |
+| 🔬 Verifier | `antigravity-local / f0e45b02-652a-42bd-9163-2870b1f32577` | Gemini Neon (`gemini-4-neon`) high | Gemini |
+
+**Work log:** Router project `01a22d5b-789d-7e50-847c-b70986cde086` (Central & Mac), work tag `del-04-tokio-pair`. The Implementer writes `stream:node-host-runner`; the Verifier writes `stream:tokio-pair-proof`.
+
+**Implementer environment (Lead ruling, 1 Dec).**
+- The Implementer's sandbox writes only the switchboard worktree and the temp dirs. **Never request escalation**: on this build the request aborts your turn.
+- A 🔧 Operator has already run `pnpm install`, added `jsonc-parser@3.3.1` (exact) to this package, and built the workspace dependencies.
+- Run every tool as `env PATH="$NODE24/bin:/usr/bin:/bin" node_modules/.bin/<tool> …` (vitest, tsc, the lint and format binaries) from the worktree root. Don't use `mise exec`, and don't use `pnpm` itself. `NODE24` and the verified command forms are in `tmp/2026-12-01-del-04-operator-env-prep-result.md` once the Operator returns.
+- A step that needs writes outside the worktree (an install, a new dependency) is named in your handback; the Lead routes it to the Operator. If a Router write or a board post is refused, as the Implementer's were (`notMember`, `unknownSession`), keep the row's text and kind and put them in the final message of your turn. The Lead reads every final message.
+
+**Pair exchange:** direct messages between the pair are refused on this build ("Central could not route to that enrolled machine"). Exchange through the Lead instead:
+- The Implementer ends each turn naming the commit SHA it wants observed, plus every test its sandbox could not run.
+- The Lead passes that commit to the Verifier.
+- The Verifier writes its findings to its report file, and the Lead passes the repro back to the Implementer.
+</script></ex-markdown>
+
+    <h2 id="order">Order</h2>
+    <ex-markdown id="order-text"><script type="text/markdown">
+`supervised-node-sign-in-service` → `central-socket-same-os-user` and `pin-machine-name-rpid` → `tailscale-serve-https` in parallel with `tokio-pair-person-proof` → `tokio-pair-device-approval-proof`.
+
+The person proof runs the real runner, so the runner comes first. Both guards must be in before the person proof, so the real pair passes through them.
+</script></ex-markdown>
+
+    <h2 id="write-scope">Write scope</h2>
+    <ex-markdown id="write-scope-text"><script type="text/markdown">
+- **May write:** `packages/sign-in-host-node/**`. Also the root `pnpm-lock.yaml`, only if a dependency is added, and the vitest/tsdown entries needed to register the runner and the gated test.
+- **May not write:** `packages/sign-in-core/**`, which is held for D1/D2 and shared with the Cloudflare host. Not any PR #35 surface (`packages/switchboard-*`, `packages/oauth-approval-ui/**`). Not codex-router: the Lead writes its one README line.
+- **Never:** touch the running production `codex-router` (Sunbook or Sunclaw) or its state root, deploy, print a secret, or merge. Real host, account and address names stay out of the repository (staging R6); examples use placeholders.
+</script></ex-markdown>
+
+    <h2 id="supervised-node-sign-in-service">supervised-node-sign-in-service · the runner</h2>
+    <ex-markdown id="step-runner"><script type="text/markdown">
+- `package.json` gains `"bin": { "sign-in-host-node": "./dist/cli/sign-in-host-node.js" }` and a tsdown entry. One subcommand, `serve --config <path>`, mirroring `codex-router central serve --config FILE` (`crates/codex-router-cli/src/central_command/arguments.rs:85-89`). Arguments are parsed with `node:util` `parseArgs`; no new argument library.
+- **Config file:** JSONC. Comments and trailing commas are allowed, nothing looser (as in `serve_configuration.rs:27-38`). Its shape is `nodeSignInSettingsSchema` (`sign-in-node-host.ts:42-83`) without the secret fields, plus a required absolute `secretsFile`. The existing schema stays the only validator: the loader merges, then calls `startNodeSignInHost({ settings })`. JSONC parser: `jsonc-parser` 3.3.1, already added to this package (exact) by the Operator. Call `parse` with `{ allowTrailingComma: true, disallowComments: false }` and treat any parse error as a refusal. Don't import `config-contracts`: it depends on tool-host-node.
+- **Secrets file:** JSON holding only `secret`, `turnstileSecretKey`, `stagingVerificationSecret`, `google.clientSecret` and `github.clientSecret`, merged onto the config. Before reading it, refuse unless it is a regular file owned by `process.getuid()` with `mode & 0o077 === 0`. Refuse any of those keys in the config file, and any unknown key in the secrets file.
+- **Output:** on start, one stdout line `sign-in listening: <address> (central socket <centralSocketPath>)`, shaped like Central's `mod.rs:161-166`. Errors go to stderr as one JSON record `{ "error": <kind>, "paths": [<zod issue paths>] }` and never include a value.
+- **Exit codes:** 0 after a clean close. 2 for any configuration or loader refusal, including the two guards below. 1 for `database-error` or `listener-error`.
+- **Signals:** the first SIGTERM or SIGINT calls `host.close()` and exits 0 when it resolves. A second signal during close exits 1 at once.
+- **Proof the Implementer owns:** loader acceptance and each refusal (bad JSONC, a secret key in the config, a secrets file at 0644, an unknown secret key, and a foreign owner if it can be simulated, otherwise named as uncovered); exit-code mapping; a planted secret string that appears in neither stdout nor stderr for any failure.
+</script></ex-markdown>
+
+    <h2 id="central-socket-same-os-user">central-socket-same-os-user · the socket directory guard</h2>
+    <ex-markdown id="step-socket"><script type="text/markdown">
+- Lives in `startNodeSignInHost`, so the library and the runner are guarded alike. It runs before the database opens.
+- `dirname(centralSocketPath)` must exist, be a directory, be owned by `process.getuid()` and have `mode & 0o077 === 0`. Otherwise the result is `{ kind: 'unavailable', reason: 'central-socket-directory-refused' }`. The socket itself may not exist yet, because Central may start later. Central already ties its socket to the owner uid (`workspace_server.rs:48-50`, `mod.rs:157`).
+- **Proof:** a 0755 directory is refused, a missing directory is refused, a foreign owner is refused (or named uncovered), and 0700 is admitted. Every existing host integration test still passes.
+</script></ex-markdown>
+
+    <h2 id="pin-machine-name-rpid">pin-machine-name-rpid · the rpID pin</h2>
+    <ex-markdown id="step-pin"><script type="text/markdown">
+- The rpID is `new URL(configuration.issuer).hostname`, which is what `provider-configuration.ts:116-119` gives the passkey plugin.
+- The first start writes it to `stateDirectory/passkey-relying-party-id`: mode 0600, the hostname plus a newline. Every later start compares. A mismatch returns `{ kind: 'unavailable', reason: 'passkey-relying-party-changed' }` before the database opens or anything else is written.
+- Extend `StartNodeSignInHostResult['reason']` with both literals. The runner maps them to exit 2.
+- **Proof:** the first start pins; a matching restart is admitted; a changed issuer hostname is refused with the database untouched (assert its file is unchanged). If any existing test shares a `stateDirectory` across issuers, return it to the Lead rather than rewriting it.
+</script></ex-markdown>
+
+    <h2 id="tailscale-serve-https">tailscale-serve-https · examples, launchd and the runbook</h2>
+    <ex-markdown id="step-runbook"><script type="text/markdown">
+- Examples, with placeholders only: `examples/sign-in-host-node.jsonc` and `examples/sign-in-host-node.secrets.example.json`, plus `examples/central-serve.jsonc` (Central's `listen`, `root` and `signIn`, per `sign_in_trust_settings.rs:9-30`). If codex-router already checks in a `central-serve.jsonc`, link to it instead and say so.
+- `examples/launchd/`: one plist per process, with `KeepAlive` and `RunAtLoad`, logs under `~/Library/Logs/<label>/`, and no secrets. Both processes run as the same login user, and Central's `root` is the parent of `signin.sock`.
+- README section **Run the Tokio pair on one Mac**. It covers:
+  - the hop diagram from the audit;
+  - the value table below;
+  - `tailscale serve --bg --https=443 http://127.0.0.1:<sign-in-port>` and `--https=8443 http://127.0.0.1:<central-port>`;
+  - `clientAddress: { kind: 'trusted-proxy', peers: ['127.0.0.1', '::1'], header: 'x-forwarded-for' }`, because `tailscale serve` sets X-Forwarded-For to the tailnet source IP (`ipn/ipnlocal/serve.go`, `addProxyForwardedHeaders`);
+  - Turnstile `deployed`, with the tailnet hostname on the widget (D2);
+  - OAuth redirect URIs `https://<host>/api/auth/callback/{google,github}` (D1, A7/A8);
+  - the rpID pin and what re-pinning costs.
+
+| Sign-in setting | Central `signIn` setting | Value on one Mac |
+| --- | --- | --- |
+| `configuration.issuer` | `issuer`, and `allowedWebOrigin` | `https://<machine>.<tailnet>.ts.net` |
+| `configuration.centralPublicOrigin` | `publicOrigin` | `https://<machine>.<tailnet>.ts.net:8443` |
+| `configuration.centralWebSocketOrigin` | — | `wss://<machine>.<tailnet>.ts.net:8443` |
+| `centralIdentityAudience`, `centralAdminAudience` | `audience`, `adminAudience` | distinct values |
+| `centralWebLinkAudience`, `centralCliLinkAudience` | `webLinkAudience`, `cliLinkAudience` | byte-equal pairs |
+| `machineLogin.machineAudience` | `machineAudience` | byte-equal |
+| `machineLogin.linkUrlTemplate` | — | `<publicOrigin>/v1/organizations/{organization_id}/link` |
+| — | `jwksUrl` | `http://127.0.0.1:<sign-in-port>/api/auth/jwks` (the person proof confirms the path) |
+| `centralSocketPath` | (`root`) | `<root>/signin.sock` |
+</script></ex-markdown>
+
+    <h2 id="tokio-pair-person-proof">tokio-pair-person-proof · a person on the real pair</h2>
+    <ex-markdown id="step-person"><script type="text/markdown">
+**Earns:** the loopback part of central-foundation/V15, and R16 observed on two real processes.
+
+The file is a **permanent** `packages/sign-in-host-node/src/sign-in-node-host-tokio-pair.integration.test.ts`. It runs only when `SIGN_IN_PAIR_CENTRAL_BIN` names an executable; otherwise it is skipped, with the reason in its name.
+
+**Apparatus** (Lead-designed; the Implementer builds it and the Verifier runs it):
+- One 0700 temporary root. Two loopback ports reserved up front. Configs are written into the root.
+- **Central:** `$SIGN_IN_PAIR_CENTRAL_BIN central serve --config <root>/central-serve.jsonc`. It is ready at its stdout line `central listening: …`. Teardown is SIGTERM, then `central stopped`.
+- **Sign-in:** the real runner under `process.execPath`, with:
+  - a loopback issuer `http://127.0.0.1:<p1>`;
+  - `turnstile.kind: 'local'`;
+  - `stagingVerificationEntry: { kind: 'enabled' }` plus its secret;
+  - `machineLogin` configured;
+  - `centralSocketPath: <root>/signin.sock`.
+
+  It is ready at the runner's stdout line.
+- The owner session comes from the loopback-only staging verification entry, so no OAuth provider is contacted. Placeholder Google and GitHub credentials satisfy the schema and are never used.
+
+**Journeys and oracles:**
+1. **Keys.** After org setup, Central's stamp check succeeds, which means Central fetched the Node host's real key set over loopback. Negative control: with a wrong `jwksUrl`, Central answers unavailable, not unauthorized.
+2. **Org setup over the socket.** The owner creates the org through sign-in's real route. Central's stamp is then present, observed through a person call, and sign-in's config holds no Central TCP address.
+3. **Web person link.** `POST /api/fleet/organizations/{org}/ws/web-token` with the owner's cookie answers a token and `ws://127.0.0.1:<p2>/v1/organizations/{org}/ws/web`. Dialing it with `Origin: http://127.0.0.1:<p1>` and making one organization read returns a well-formed reply for that org. A wrong Origin is refused, and a replayed token gets an empty 401.
+4. **CLI person link.** The same through `/ws/cli-token` and `/ws/cli`, without an Origin.
+</script></ex-markdown>
+
+    <h2 id="tokio-pair-device-approval-proof">tokio-pair-device-approval-proof · device approval against real Central</h2>
+    <ex-markdown id="step-device"><script type="text/markdown">
+**Earns:** central-foundation/V15 on the Tokio host.
+
+Same file and apparatus.
+- **The machine side is an HTTP device-grant driver in the test, not `codex-router enroll`.**
+  - Reuse switchboard's existing device-grant test driver (the one the B3 and PR #13 joint proofs used, in `sign-in-test-support` or the sign-in-core machine-login tests). If none can be imported, write the smallest driver in the test file: the device-code request, then the device-code token grant, then the refresh grant, with the shapes `sign-in-core/src/machine-login/machine-login-contracts.ts` defines.
+  - **Why (Lead ruling, 1 Dec).** The real `codex-router enroll` refuses any non-HTTPS sign-in origin (`switchboard-machine-enrollment/src/enrollment_binding.rs:52-55`). It also opens the production Keychain custody (`codex-router-cli/src/enrollment_process.rs:36`). Meanwhile the owner session on this pair comes from the staging entry, which the Node host offers only on an `http://` loopback issuer (`sign-in-node-host.ts:61-83`). Both are deliberate invariants, and neither may be weakened for a test. V15 is about device approval against real Central, not the Router client. The real enroll client is proven over HTTPS at staging V8.
+- `GET /.well-known/fleet-login` returns `client_id` and a `link_url` equal to the configured template.
+- The owner approves on sign-in's `/device` page over HTTP with their session, for a workspace created in the person proof.
+
+**Oracles.** These are V15's own three cases, run on the Tokio host. Nothing else is added:
+- **An approval grants a refreshing machine token.** Central answers Approved through `signin.sock`, the page shows it, the token grant returns a machine token for the configured machine audience, and its first refresh succeeds.
+- **A repeat with a different label shows the conflict and writes nothing.** The page shows `RequestConflict` (central-foundation D16), and Central's owning rows are unchanged (observe through a person read or the store, not through the page alone).
+- **The Node host without its Central socket.** With Central stopped, or the socket absent, the device page says Central is unavailable and never shows an approval.
+
+Machine-link admission on `/v1/organizations/{org}/link` is **not** part of this step: it belongs to staging V8 and link-calls.
+</script></ex-markdown>
+
+    <h2 id="proof-returned">Proof each seat returns</h2>
+    <ex-markdown id="proof-returned-text"><script type="text/markdown">
+- **🐒 Implementer.** Returns the diff, plus counts and exit codes for each of these:
+  - `mise exec node@24.7.0 -- pnpm --filter @agent-collaboration/sign-in-host-node build`
+  - `mise exec node@24.7.0 -- pnpm exec vitest run --project unit packages/sign-in-host-node`
+  - `mise exec node@24.7.0 -- pnpm exec vitest run --project integration packages/sign-in-host-node`
+  - typecheck, lint and format
+
+  `codex-local`'s sandbox refuses loopback `listen()`. Run what you can and name every test you could not run; the Verifier runs those and you exchange results directly.
+- **🔬 Verifier.**
+  1. Builds the debug Central in the codex-router worktree.
+  2. Signs it with `scripts/cargo_debug_signing_runner.sh --sign-only <bin>`.
+  3. Runs the package's unit and integration suites and the gated pair file with `SIGN_IN_PAIR_CENTRAL_BIN` set, and reports raw counts and exit codes against the commit it ran.
+  4. Independently of the test file, starts both processes from the examples (loopback variant) and observes org setup, the web person link and device approval, through `verify-auth` where it covers them.
+
+  Report: `codex-router.design-central-and-mac/tmp/2026-12-01-del-04-verifier-report.md`.
+</script></ex-markdown>
+
+    <h2 id="stops">Stop and return to the Lead</h2>
+    <ex-markdown id="stops-text"><script type="text/markdown">
+- Any need to edit `packages/sign-in-core/**`, a PR #35 path or codex-router.
+- A journey fails on a real seam defect in either product rather than in the harness. Report it; do not fix the other product.
+- The machine command needs a daemon.
+- An existing test depends on behavior a guard changes.
+</script></ex-markdown>
+
+    <h2 id="receipt-del-04-loopback">Receipt: loopback scope delivered (2 Dec)</h2>
+    <ex-markdown id="receipt-del-04-loopback-text"><script type="text/markdown">
+**Candidate** `6abce3b6f8ffb168e7636a457bdbe26832559e22` on switchboard-public `feat/sign-in-host-node-complete` ([agentswitchboard/switchboard#36](https://github.com/agentswitchboard/switchboard/pull/36)). codex-router `feat/sign-in-host-node-e2e` @ `f36fbaafe51dc26eca12b04451bd9297087c9b1c` ([ShravanSunder/codex-router#495](https://github.com/ShravanSunder/codex-router/pull/495)). Both are open, unmerged and unsigned.
+
+| Receipt | Where (initiative docs worktree `tmp/`) | Result |
+| --- | --- | --- |
+| Verifier report at the candidate | `2026-12-02-del-04-verifier-report-6abce3b.md` | Rebuilt dist; unit 14/14, integration 59/59 with 0 skipped (signed `codex-router` @ `9219be91e`), executable 6/6; tsc, oxlint and oxfmt exit 0; symlinked socket dir and `__proto__` refusals checked by hand |
+| Independent review (correction check) | `2026-12-02-del-04-review-6abce3b.md` (closes `2026-12-02-del-04-review-369e2c9.md`) | Clean: F1 must-fix (symlinked socket dir), F2, F3 and F4 closed; no new defects |
+| Lead acceptance, revision 2 | `2026-12-02-del-04-lead-acceptance.md` | Five conditions met for steps `supervised-node-sign-in-service`, `central-socket-same-os-user`, `pin-machine-name-rpid`, `tokio-pair-person-proof` and `tokio-pair-device-approval-proof`, and for central-foundation/V15 on the Tokio host over loopback |
+
+**Sidekick provenance (verified):**
+
+| Seat | Session | Model | Lineage |
+| --- | --- | --- | --- |
+| 🦁 Lead | `claude-local / c5abe652-3fea-46d5-90f7-8fe23d38793d` | Claude Opus | Claude |
+| 🐒 Implementer | `codex-local / 01a234eb-3529-7f42-a8b9-3078372dc6f9` | OpenAI Sol `gpt-6.2-sol` high | OpenAI |
+| 🔬 Verifier | `antigravity-local / f0e45b02-652a-42bd-9163-2870b1f32577` | Gemini Neon `gemini-4-neon` high | Gemini |
+| 🔎 Reviewer | `antigravity-local / c5c89f22-c393-4ed4-8b4f-a4f5f642a6c5` | Gemini Neon `gemini-4-neon` high, fresh session | Gemini |
+
+Verifier and Reviewer lineage differs from the Implementer's ✓. No owner waiver was used.
+
+**Still open:** `tailscale-serve-https` (live) and staging V8, which waits on staging/DEL-02, staging/DEL-05, A7/A8 and D2.
+</script></ex-markdown>
+
+    <h2 id="waits">What this waits on and leaves for later</h2>
+    <p>The deliverables DEL-04 waits on are in its record and the <a href="../index.html#DEL-04">staging page</a>. The steps above need none of them. They do block the real V8 run on the second Mac: Central standing on that Mac, the per-pair values, the owner's Console step (A7/A8) and D2. That run is not planned here.</p>
+  </ex-document>
+</body>
+</html>

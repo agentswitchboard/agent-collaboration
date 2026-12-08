@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The milestones for Session and Gateway: the design proposal</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="session-design-proposal.html">Session: the design proposal</a> · <a href="../2026-11-daemon-gateway-tui/gateway-design-proposal.html">Gateway: the design proposal</a> · <a href="../../milestones.html">The initiative's milestone map</a></p>
+<h1>The milestones for Session and Gateway: the design proposal</h1>
+<p>A proposal by the M3 and M4 design Lead for the owner's review, 5 December 2026, second draft, rebuilt after the design partner's attack on the first. It says what a person can do at the end of each milestone, which parts of the two designs each one builds, and what has to be designed now so a later milestone does not force a redo. It changes nothing on the initiative's map. M3 to M6 below are the map as it stands; the hardening steps are my proposal, and where they go is not decided.</p>
+
+<ex-mermaid id="d-ladder" label="Amber: the two milestones this design covers, as the map has them. Violet: on the map already, and not this design. Teal: hardening steps this proposes; their order and place are yours and the Initiative Lead's"><script type="text/plain">
+flowchart TB
+  m2["M2 · ADMISSION<br/>who may reach a session"]
+  s1["M3 STAGE 1 · THE TYPED ITEM AND ITS CONTRACT<br/>the rich item, published examples;<br/>ACP stops dropping tool detail;<br/>the TUI reads recorded turns<br/>through its local gateway"]
+  s2["M3 STAGE 2 · WATCH A REAL TURN<br/>the Router serves a live watch from memory;<br/>the daemon carries it; the TUI shows it,<br/>on Claude, Cursor and Antigravity"]
+  m4["M4 · THE TUI DRIVES, AND HISTORY IS KEPT<br/>prompt (steer or queue), edit or cancel a queued prompt,<br/>interrupt, answer approvals and questions;<br/>history survives a restart<br/>and pages without starting the agent"]
+  m5["M5a, then M5b and M5c side by side, then M6<br/>the harness; Claude's own SDK and Codex;<br/>integration"]
+  h["PROPOSED HARDENING · place not decided<br/>a bad link, and a changed network<br/>a second device, and a second machine<br/>a daemon on Fly Linux; an iPhone as the device"]
+  s1 --> s2
+  m2 --> s2
+  s2 --> m4 --> m5
+  m4 -.-> h
+  class s1,s2,m4 slot2
+  class m2,m5 slot4
+  class h slot3
+</script></ex-mermaid>
+
+<ex-callout title="What this proposes" tone="tldr">
+<p>M3 stays what the map says: watching a real turn on the three ACP agents, in two stages. It is watch-only: the TUI's reads are admitted and served; it sends no prompts or other driving commands.</p>
+</ex-callout>
+<ul>
+<li>M4 adds the named requests and a history that survives a restart.</li>
+<li>Bad links and more devices and machines are hardening after that, as you said on 5 December; qualifying the other platforms later is my proposal, and depends on which path you choose for M3.</li>
+<li>What later steps depend on is designed now: the typed item, ids and places, and two kinds of position. M3 issues only the kind that is good for a single run; the lasting kind is designed now and issued from M4.</li>
+<li>M3 has to prove one working transport on one agreed path; the final choice for bad links can wait, because the link's contract does not name a library.</li>
+</ul>
+
+<h2 id="person">1 · What a person can do at the end of each</h2>
+<ex-markdown id="t-person" label="Each milestone as something a person can do, and the proof that it is done"><script type="text/markdown">
+| Milestone | A person can | Proven by |
+|---|---|---|
+| **M3 stage 1** | See recorded real turns from Claude, Cursor and Antigravity in OpenCode's TUI with every tool row intact: command, output, exit code, file changes | Recorded turns through the TUI's local gateway and a test peer over QUIC, byte for byte; a closed watch stops the peer |
+| **M3 stage 2** | Open the TUI and watch a real turn as it happens, on each of the three agents, started through an entry that exists today (not from the TUI): earlier messages, then live text, tool rows, a pending approval shown as pending. See "lost" when the link is lost. After a Router restart the view starts again | The real TUI, through the gateway and the daemon, admitted by the real Router after M2, on one agreed path. Anything typed in the TUI stays a local draft |
+| **M4** | Send a prompt as a steer or a queued prompt, edit or cancel a queued prompt, interrupt, and answer approvals and questions. Restart the Router mid-turn and come back to the same history, with the interrupted item marked. Page back without starting the agent. After a lost reply, learn what became of a request, or be told honestly that it is unknown | One real journey per request and per agent, with kills at the points the Session design names, and a refusal where an agent cannot do it |
+| **A bad link** (proposed) | Do all of that on a phone-quality network within stated delays, and change network without losing the session | The two test links with their delays agreed beforehand, then a real phone network |
+| **A second device and a second machine** (proposed) | Use two devices on one session, and one device on several machines, within stated bounds on what each costs the other | Real devices and machines; the orderings of the Session design forced |
+| **The other platforms** (proposed) | Run the daemon on a Fly Linux VM; use an iPhone as the device | The same journeys on each |
+</script></ex-markdown>
+
+<ex-callout title="Typing in M3: we both say no" tone="note">
+<p>My first draft recommended adding one prompt to M3. The design partner argued against it and I agree. Your own names for these two milestones are "TUI MVP" and "TUI full driving", and the map titles M3 "watch a real turn". Sending even one prompt safely needs most of what M4 builds: who admits it, the check where the agent is asked, what the client is told, and what happens to it across a restart. If you do want typing in M3, the narrow form is: a new prompt only, on an idle session, checked where the agent is asked, and never sent again by itself after a Router restart. That changes the map and is yours to ask for.</p>
+</ex-callout>
+
+<h2 id="builds">2 · What each milestone builds, from the two designs</h2>
+<ex-mermaid id="d-builds" label="The parts of the system, and what each has to be in M3 and in M4. Hardening is named where it lands"><script type="text/plain">
+flowchart TB
+  subgraph dev["ON THE DEVICE"]
+    direction TB
+    ad["ADAPTER<br/>M3: start-up, the event feed, page reads, labels;<br/>refuses driving commands; drafts stay local<br/>M4: the named requests, each with its exact target"]
+    cp["THE SESSION'S COPY<br/>M3: ranges, holes, one cut, in memory<br/>later: kept across a restart of the device"]
+    gw["GATEWAY<br/>M3: one connection to one machine,<br/>interest and a grant<br/>later: one budget across machines"]
+    ad --- cp --- gw
+  end
+  subgraph mac["ON THE MACHINE"]
+    direction TB
+    dm["DAEMON<br/>M3: admits a device after M2's rules; one attachment;<br/>a bounded, cancellable watch<br/>later: many attachments, leases, pacing"]
+    rt["ROUTER · SESSION<br/>M3: the typed item, live text, positions good for one run<br/>M4: saved history, interval saves,<br/>lasting positions, receipts"]
+    dm --- rt
+  end
+  gw === dm
+  class ad,cp,gw,dm,rt slot2
+</script></ex-mermaid>
+<ex-markdown id="t-rules" label="Which rules of the two designs each milestone must prove. L, A and C rules are Gateway's; S rules are Session's; R rules exist already"><script type="text/markdown">
+| Milestone | Rules proven there |
+|---|---|
+| **M3 stage 1** | Gateway R1, R3, R4, R5: the published shape, every item kind on the right OpenCode part, tool input untouched, items whole. Session R21 to R28 and R32 with your D22: the typed item, each agent's fill, sizes and limits |
+| **M3 stage 2** | Gateway R2 and R6: an admitted live watch with one end-of-history marker; clean close; "lost" shown apart. L9: admitted only when allowed, nothing disclosed on refusal. L5 on the agreed path: bounded frames, an item larger than the credit, control with room. A1, A2, C1: the local feed stays up, one cut per screen, no invented end of history. A3 for the watch-only path: driving commands are refused. S1, S3, S12. S6 in its one-run form: after a restart the device starts again |
+| **M4** | S2, S4, S5: saved then sent, interval saves, the restart. S6 in its lasting form. S7 to S11: keys, status, "may have happened", exact targets, queued prompts. A3 in full: unsafe requests refused by the adapter. L8 on the agreed path |
+| **A bad link** | L1 under loss, L6, L7, L8 |
+| **A second device and machine** | L2, L3, L4, and S10 with two senders |
+</script></ex-markdown>
+
+<h2 id="now">3 · What has to be designed now, even though it is built later</h2>
+<ex-mermaid id="d-carry" label="What M3's contract must already carry, and what later depends on each. If M3 ships without one, a later milestone has to rebuild M3"><script type="text/plain">
+flowchart LR
+  a1["A turn and an attempt<br/>have ids"] --> b1["M4: a steer and an interrupt<br/>name the turn they meant"]
+  a2["An item has an id<br/>and a fixed place"] --> b2["M4: a revert, if offered, cuts<br/>by place, not by a device's clock"]
+  a3["Two kinds of position:<br/>good for one run,<br/>and lasting"] --> b3["M4: a device continues after<br/>a restart only on a lasting one"]
+  a4["A live piece names its item,<br/>part and version"] --> b4["M4: an interrupted item shows<br/>the last saved text"]
+  a5["The words for a request<br/>and its outcomes are reserved"] --> b5["M4: keys and receipts,<br/>built when requests are offered"]
+  class a1,a2,a3,a4,a5 slot2
+  class b1,b2,b3,b4,b5 slot6
+</script></ex-mermaid>
+<ex-markdown id="t-cutover" label="The step from M3 to M4 is a cutover, not a continuation"><script type="text/markdown">
+| Question | Proposed answer |
+|---|---|
+| Can an M3 position become a lasting one | Never. M4 issues a new named history, and a device holding M3 positions is told to start again |
+| Does M4 start from what M3 held | **Yours**: import an authorised, verified copy as the start of the kept history, or start with a history marked incomplete |
+| What must not happen | A device treating an M3 position as lasting, or matching old rows to new ones by number |
+| What the adapter gives the client across machines | Ids scoped so two machines cannot collide. The scope is a namespace, not the machine's address, because a session can move |
+</script></ex-markdown>
+
+<h2 id="transport">4 · What M3 needs from the transport, and what can wait</h2>
+<ex-mermaid id="d-when" label="Two different questions. M3 has to answer the first. The second is the large open choice of the Gateway design"><script type="text/plain">
+flowchart TB
+  q1["NEEDED IN M3 STAGE 2<br/>one real QUIC transport, proven on one agreed path:<br/>bounded frames and reads, a cancellable watch,<br/>control never starved, no bad resume"]
+  q2["CAN WAIT FOR THE BAD-LINK STEP<br/>which library carries the link on bad networks,<br/>and how a Mac daemon paces"]
+  why["WHY IT CAN WAIT<br/>the link's contract (lanes, grants, a connection's life)<br/>does not name a library; changing it later<br/>does not touch the adapter or the copy"]
+  q1 --> q2
+  q2 --- why
+  class q1 slot2
+  class q2 slot3
+  class why slot6
+</script></ex-mermaid>
+<ex-markdown id="t-transport" label="What the evidence says today. The charts are on the Gateway page"><script type="text/markdown">
+| Where | Finding | Where measured |
+|---|---|---|
+| A Mac daemon, quiche with the stock wrapper | Up to 52 packets in 1 ms on the phone link in round 11 (54 in round 12); finished history on the worse link in 6 of 10 runs, and 3 of 5 in round 12 | Real sockets, simulated link |
+| A Mac daemon, quiche with our own loop | Small clumps; in the four variants of round 11, finished the worse link in 0 or 1 of 5 runs each | same |
+| A Linux daemon on Fly, quiche with the stock wrapper | The kernel is given send times; clumps of 9 packets on the phone link and 4 to 6 on the worse link. It did not finish the worse link in 2 of 2 runs | Separate single-VM loopback runs, one run per cell |
+| quinn with our own scheduler | Finished the worse link in 10 of 10 runs on the Mac and 1 of 1 on Linux, and delivered history fastest on the phone link | both |
+</script></ex-markdown>
+<p>M3 proves one chosen library on the agreed, admitted path, with bounded frames and control that stays usable. Wider qualification and the final pacing policy can wait; neither follows from this evidence. That is also why the contract must stay free of any one library.</p>
+
+<h2 id="yours">5 · What is yours to decide</h2>
+<ex-markdown id="t-yours" label="The decisions on this page, each with what waits on it"><script type="text/markdown">
+| Decision | Options | What waits on it |
+|---|---|---|
+| **The agreed path for M3** | A Mac device to a Mac machine: the smallest thing to prove, and Fly stays unproven. Or a Mac device to a Fly Linux machine: needs a real admitted connection between machines and proof of its route, which the loopback tests are not | Which library is proven in M3, and where the Linux and iPhone steps then go |
+| **Does M4's kept history start from what M3 held** | Import a verified copy, or start incomplete | Section 3 |
+| **Typing in M3** | No, as the map has it and as we both recommend; or the narrow form above | The scope of M3 |
+| **Where the hardening steps go** | Their order, and whether each is a milestone. They do not depend on each other. The Initiative Lead owns the map | Which experiments run next |
+| **The receipt's home; saved before shown; a store that cannot be written** | On the Session page | M4 |
+| **The library under the link; an item bigger than the credit** | On the Gateway page | The bad-link step; M3 for the second |
+</script></ex-markdown>
+
+<h2 id="map">6 · What this would change on the initiative's map, after your review</h2>
+<p>Nothing is changed now, and M3, M4 and M5 to M6 keep their shape. If you accept this: the two-project cut you agreed on 5 December (Session; and Gateway with the link, the device's copy and the adapter inside it) goes to the Initiative Lead to record; M3 stage 2 gains the agreed path and the transport proof named in section 4; and the hardening steps go to the Initiative Lead as proposals to place.</p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,771 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Schema: every table, where it lives, what changes</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Schema: every table, where it lives, what changes</h1>
+    <p>Superseded on 20 November 2026. Kept for the record. <a href="../overview.html">Start from the overview.</a></p>
+    <p>This page is a listing a script produced from the migration files on 19 November 2026, for you to look at once. It is not a design page; each design set will carry its own tables, written by hand. Sources: central and workspace tables from the central link branch at <code>a3beb20a2</code>, the Mac core tables from the Mac link branch. Each card is one table with its real columns. Anything proposed and not yet approved by you is marked <strong>Proposed</strong> or <strong>Not designed</strong>. Nothing here is deployed; production runs none of it.</p>
+    <ex-callout title="What to look at" tone="tldr">
+      <p>Three stores. <strong>Central</strong>: 17 tables, one set per organization. <strong>Each workspace</strong>: 19 tables, data only. <strong>Each Mac</strong>: 3 tables in the core database, beside the provider-sessions and model-proxy databases this work does not touch. Tables that still need your eye: the Mac's three (names and whether delivered text is kept), wakes (widened), schedules (not designed), and approvals (no table yet).</p>
+    </ex-callout>
+    <ex-mermaid id="schema-map" label="The three stores"><script type="text/plain">
+flowchart LR
+  subgraph central[Central, per organization: 17 tables]
+    c1[access_ identities]
+    c2[login_ machines]
+    c3[directory_ workspaces]
+    c4[mail_ messages and notices]
+    c5[automation_<br/>wakes and schedules]
+    c6[signin_ authority]
+    c7[engine_ and runtime_<br/>and admin_]
+  end
+  subgraph wsp[Each workspace: 19 tables, data only]
+    w1[workspace_ areas,<br/>projects, deliverables,<br/>issues]
+    w2[workspace_ threads,<br/>members, posts]
+    w3[workspace_ changes,<br/>read marks, request log]
+  end
+  subgraph macdb[Each Mac core database: 3 tables]
+    m1[outbox]
+    m2[inbox]
+    m3[machine identity]
+  end
+  c3 --> wsp
+  c2 --> macdb
+  class c1,c2,c3,c4,c5,c6,c7 slot1
+  class w1,w2,w3 slot2
+  class m1,m2,m3 slot6
+</script></ex-mermaid>
+    <h2 id="rules">Your schema rules, and where they hold</h2>
+    <ul>
+      <li><strong>Every key is a UUIDv7 stored as text.</strong> Holds for every table below.</li>
+      <li><strong>Every table has a concern prefix.</strong> Holds for all 36 central and workspace tables on the link branch (on main they are still unprefixed). Does not hold yet for the Mac's three.</li>
+      <li><strong>No CHECK except on booleans; states and kinds are validated in Rust.</strong> Holds: the only CHECKs are on two boolean columns.</li>
+      <li><strong>Uniqueness as separate indexes.</strong> Holds except in <code>login_machine_approvals</code>, which has two inline rules to move.</li>
+      <li><strong>SQLx migrations only.</strong> Holds for these files. They are edited in place because nothing is deployed, so any staging store that ran an older version is reset.</li>
+    </ul>
+    <h2 id="mac">The Mac core database</h2>
+    <p>Lives in <code>machine_local.sqlite</code>, separate from the provider-sessions database, as you decided on 15 November. Built on the Mac link branch.</p>
+    <ex-card id="t-outbox_items" title="outbox_items" tone="planned" tag="Mac core · built on the Mac branch">
+<ex-markdown id="m-outbox_items" label="outbox_items"><script type="text/markdown">
+Messages and posts waiting to leave this Mac, and central's answer to each.
+
+| Column | Type and rules |
+| --- | --- |
+| `request_id` | TEXT PRIMARY KEY NOT NULL |
+| `caller_json` | TEXT NOT NULL |
+| `payload_json` | TEXT NOT NULL |
+| `item_state` | TEXT NOT NULL |
+| `flush_at_ms` | INTEGER NOT NULL |
+| `expires_at_ms` | INTEGER NOT NULL |
+| `outcome_json` | TEXT |
+| `created_at` | INTEGER NOT NULL |
+| `updated_at` | INTEGER NOT NULL |
+
+- index on (item_state, flush_at_ms, request_id)
+
+**Proposed rename:** `link_outbox_items`. The text of an unsent write stays here only until central answers.
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-inbox_messages" title="inbox_messages" tone="planned" tag="Mac core · built on the Mac branch">
+<ex-markdown id="m-inbox_messages" label="inbox_messages"><script type="text/markdown">
+Messages central has delivered to this Mac, until handed to the agent; then only their state for 24 hours.
+
+| Column | Type and rules |
+| --- | --- |
+| `message_id` | TEXT PRIMARY KEY NOT NULL |
+| `message_json` | TEXT |
+| `delivery_state_json` | TEXT NOT NULL |
+| `created_at` | INTEGER NOT NULL |
+| `updated_at` | INTEGER NOT NULL |
+
+
+
+**Proposed rename:** `link_inbox_messages`. **Open (question 6):** whether the message text is kept here until the agent accepts it, or the agent loads it from central. Under the recommended answer this table keeps ids and state, not text.
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-machine_identity" title="machine_identity" tone="planned" tag="Mac core · built on the Mac branch">
+<ex-markdown id="m-machine_identity" label="machine_identity"><script type="text/markdown">
+The one machine id of this Router install.
+
+| Column | Type and rules |
+| --- | --- |
+| `machine_id` | TEXT PRIMARY KEY NOT NULL |
+| `created_at` | INTEGER NOT NULL |
+| `updated_at` | INTEGER NOT NULL |
+
+- index unique on ((1))
+
+Name already carries its concern. One row, enforced by the singleton index.
+</script></ex-markdown>
+    </ex-card>
+    <h2 id="central">Central</h2>
+    <p>One set per organization. Built on the central link branch; on main the same tables exist with unprefixed names and without the newer columns.</p>
+    <h3 id="g-access">Identities</h3>
+    <ex-card id="t-access_actor_identities" title="access_actor_identities" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-access_actor_identities" label="access_actor_identities"><script type="text/markdown">
+Every identity that has acted: an agent session, a person, or a Router component. Holds each session's notice cadence (15, 25 or 55 minutes).
+
+| Column | Type and rules |
+| --- | --- |
+| `actor_identity_id` | TEXT PRIMARY KEY |
+| `identity_kind` | TEXT NOT NULL |
+| `identity` | TEXT NOT NULL |
+| `notice_cadence` | TEXT NOT NULL DEFAULT 'm15' |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (identity_kind, identity)
+</script></ex-markdown>
+    </ex-card>
+    <h3 id="g-login">Machines and their login (sign-in lane&#x27;s tables, inside central)</h3>
+    <ex-card id="t-login_machines" title="login_machines" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-login_machines" label="login_machines"><script type="text/markdown">
+One row per Router install, keyed by its machine id.
+
+| Column | Type and rules |
+| --- | --- |
+| `machine_id` | TEXT PRIMARY KEY |
+| `label` | TEXT NOT NULL |
+| `state` | TEXT NOT NULL |
+| `allowed_workspaces` | TEXT NOT NULL |
+| `enrollment_generation` | INTEGER NOT NULL DEFAULT 0 |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-login_machine_approvals" title="login_machine_approvals" tone="changed" tag="Central · built on the link branch">
+<ex-markdown id="m-login_machine_approvals" label="login_machine_approvals"><script type="text/markdown">
+Each time a Mac asks to log in, and who approved it. This is sign-in approval, not agent approvals.
+
+| Column | Type and rules |
+| --- | --- |
+| `approval_id` | TEXT PRIMARY KEY |
+| `request_id` | TEXT NOT NULL UNIQUE |
+| `machine_id` | TEXT NOT NULL REFERENCES login_machines(machine_id) |
+| `label` | TEXT NOT NULL |
+| `allowed_workspaces` | TEXT NOT NULL |
+| `state` | TEXT NOT NULL |
+| `end_reason` | TEXT |
+| `approved_by_person_id` | TEXT NOT NULL |
+| `permission_checked` | TEXT NOT NULL |
+| `base_generation` | INTEGER NOT NULL |
+| `code_expires_at` | TEXT NOT NULL |
+| `machine_client_id` | TEXT UNIQUE |
+| `last_grant_at` | TEXT |
+| `ended_at` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (machine_id) WHERE state='enrolled'
+
+**Breaks your schema rule:** two uniqueness rules are written inline in the table instead of as separate indexes. Fixed in deliverable C2.
+</script></ex-markdown>
+    </ex-card>
+    <h3 id="g-directory">Workspace list</h3>
+    <ex-card id="t-directory_workspaces" title="directory_workspaces" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-directory_workspaces" label="directory_workspaces"><script type="text/markdown">
+The list of workspaces in the organization.
+
+| Column | Type and rules |
+| --- | --- |
+| `workspace_id` | TEXT PRIMARY KEY |
+| `name` | TEXT NOT NULL |
+| `description` | TEXT NOT NULL DEFAULT '' |
+| `state` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (lower(trim(name)))
+</script></ex-markdown>
+    </ex-card>
+    <h3 id="g-runtime">Request log</h3>
+    <ex-card id="t-runtime_request_log" title="runtime_request_log" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-runtime_request_log" label="runtime_request_log"><script type="text/markdown">
+First answer to each write for 24 hours, so a repeat changes nothing.
+
+| Column | Type and rules |
+| --- | --- |
+| `request_id` | TEXT PRIMARY KEY |
+| `caller` | TEXT NOT NULL |
+| `content_digest` | TEXT NOT NULL |
+| `answer` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (created_at)
+</script></ex-markdown>
+    </ex-card>
+    <h3 id="g-mail">Messages and notices</h3>
+    <ex-card id="t-mail_workspace_drains" title="mail_workspace_drains" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-mail_workspace_drains" label="mail_workspace_drains"><script type="text/markdown">
+How far central has read each workspace's changes when making notices.
+
+| Column | Type and rules |
+| --- | --- |
+| `workspace_id` | TEXT PRIMARY KEY REFERENCES directory_workspaces(workspace_id) |
+| `drained_through_position` | INTEGER NOT NULL |
+| `drain_due_at` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (drain_due_at) WHERE drain_due_at IS NOT NULL
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-mail_messages" title="mail_messages" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-mail_messages" label="mail_messages"><script type="text/markdown">
+Every message central holds for a session: direct messages, notices, wake and schedule messages, outcomes.
+
+| Column | Type and rules |
+| --- | --- |
+| `message_id` | TEXT PRIMARY KEY |
+| `sender` | TEXT NOT NULL |
+| `target_machine_id` | TEXT NOT NULL REFERENCES login_machines(machine_id) |
+| `target_session` | TEXT NOT NULL |
+| `message_kind` | TEXT NOT NULL |
+| `body` | TEXT NOT NULL |
+| `state` | TEXT NOT NULL |
+| `failure_reason` | TEXT |
+| `source_change_id` | TEXT |
+| `recipient_actor` | TEXT |
+| `source_workspace_id` | TEXT |
+| `source_thread_id` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+| `cancel_due_at` | TEXT |
+| `sender_request_id` | TEXT |
+| `delivery_window_ends_at` | TEXT |
+
+- index on (target_machine_id, message_id) WHERE state = 'queued'
+- index unique on (source_change_id, recipient_actor) WHERE source_change_id IS NOT NULL
+- index on (source_workspace_id, source_thread_id, recipient_actor) WHERE state = 'queued'
+- index on (cancel_due_at) WHERE state = 'queued' AND cancel_due_at IS NOT NULL
+
+`cancel_due_at`, `sender_request_id` and `delivery_window_ends_at` were added on the link branch for the 15-minute rule and the outcome to the sender. Wake messages would reuse `cancel_due_at` as their retry time (wakes design, draft).
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-mail_notification_windows" title="mail_notification_windows" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-mail_notification_windows" label="mail_notification_windows"><script type="text/markdown">
+One open notice batch per session, waiting for its slot.
+
+| Column | Type and rules |
+| --- | --- |
+| `window_id` | TEXT PRIMARY KEY |
+| `recipient_actor` | TEXT NOT NULL |
+| `first_activity_at` | TEXT NOT NULL |
+| `due_at` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (recipient_actor)
+- index on (due_at)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-mail_notification_window_items" title="mail_notification_window_items" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-mail_notification_window_items" label="mail_notification_window_items"><script type="text/markdown">
+The changes collected into a notice batch.
+
+| Column | Type and rules |
+| --- | --- |
+| `window_item_id` | TEXT PRIMARY KEY |
+| `window_id` | TEXT NOT NULL REFERENCES mail_notification_windows(window_id) |
+| `workspace_id` | TEXT NOT NULL |
+| `thread_id` | TEXT |
+| `change_id` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (window_id, workspace_id, change_id)
+</script></ex-markdown>
+    </ex-card>
+    <h3 id="g-automation">Wakes and schedules</h3>
+    <ex-card id="t-automation_wakes" title="automation_wakes" tone="changed" tag="Central · built on the link branch">
+<ex-markdown id="m-automation_wakes" label="automation_wakes"><script type="text/markdown">
+Wakes.
+
+| Column | Type and rules |
+| --- | --- |
+| `wake_id` | TEXT PRIMARY KEY |
+| `target` | TEXT NOT NULL |
+| `due_at` | TEXT NOT NULL |
+| `text` | TEXT NOT NULL |
+| `state` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (due_at) WHERE state = 'active'
+
+**Proposed (wakes design set, draft, not approved):** add `creator`, `timing_rule`, `anchor_at`, `ends_at`, `next_due_at` (replacing `due_at`), `evaluated_through_at`, `first_fire_due_at`, `first_fire_at`, `finish_reason`; add a separate unique index on `target` where state is active or paused (one slot per session). States become active, paused, cancelled, finished.
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-automation_schedules" title="automation_schedules" tone="changed" tag="Central · built on the link branch">
+<ex-markdown id="m-automation_schedules" label="automation_schedules"><script type="text/markdown">
+Schedules, as a timer only.
+
+| Column | Type and rules |
+| --- | --- |
+| `automation_id` | TEXT PRIMARY KEY |
+| `target` | TEXT NOT NULL |
+| `timing_rule` | TEXT NOT NULL |
+| `anchor_at` | TEXT NOT NULL |
+| `expires_at` | TEXT NOT NULL |
+| `evaluated_through_at` | TEXT |
+| `text` | TEXT NOT NULL |
+| `next_due_at` | TEXT |
+| `state` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (next_due_at) WHERE state = 'active' AND next_due_at IS NOT NULL
+
+**Not designed.** Today this is a timer that sends text. Your schedule design (definitions, instruction text and revisions, thread bindings, the run log) is not in central. It waits on question 5.
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-approvals" title="approvals (no table yet)" tone="question" tag="Not designed">
+      <p>You decided approvals live in central and that the table comes to you first. No approval table exists on any branch. It will be proposed in the approvals design set, which waits on question 1 (whether questions live there too).</p>
+    </ex-card>
+    <ex-card id="t-schedule-runs" title="schedule definitions, instruction text, run log (no tables yet)" tone="question" tag="Not designed">
+      <p>Your Mac design has <code>schedule_definitions</code>, <code>schedule_timing_state</code>, <code>thread_bindings</code>, <code>workflow_runs</code>, <code>instruction_documents</code> and <code>instruction_revisions</code>. None is in central. Under the recommended answer to question 5 they move to central with the <code>automation_</code> prefix.</p>
+    </ex-card>
+    <h3 id="g-signin">Sign-in authority (sign-in lane)</h3>
+    <ex-card id="t-signin_organization_identity" title="signin_organization_identity" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-signin_organization_identity" label="signin_organization_identity"><script type="text/markdown">
+The organization's signed identity from sign-in.
+
+| Column | Type and rules |
+| --- | --- |
+| `id` | TEXT NOT NULL PRIMARY KEY |
+| `organization_statement` | TEXT NOT NULL |
+| `created_at` | INTEGER NOT NULL |
+| `updated_at` | INTEGER NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-signin_change_records" title="signin_change_records" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-signin_change_records" label="signin_change_records"><script type="text/markdown">
+Sign-in authority changes, in order.
+
+| Column | Type and rules |
+| --- | --- |
+| `id` | TEXT NOT NULL PRIMARY KEY |
+| `request_id` | TEXT NOT NULL |
+| `kind` | TEXT NOT NULL |
+| `origin` | TEXT NOT NULL |
+| `actor_person_id` | TEXT |
+| `permission_checked` | TEXT |
+| `target_id` | TEXT NOT NULL |
+| `created_at` | INTEGER NOT NULL |
+| `updated_at` | INTEGER NOT NULL |
+
+- index unique on (request_id)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-signin_authorization_floors" title="signin_authorization_floors" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-signin_authorization_floors" label="signin_authorization_floors"><script type="text/markdown">
+The lowest authorization revision still accepted.
+
+| Column | Type and rules |
+| --- | --- |
+| `id` | TEXT NOT NULL PRIMARY KEY |
+| `minimum_revision` | INTEGER NOT NULL |
+| `state` | TEXT NOT NULL |
+| `permission_policy_digest` | TEXT NOT NULL |
+| `request_reject_through_ms` | INTEGER NOT NULL |
+| `created_at` | INTEGER NOT NULL |
+| `updated_at` | INTEGER NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-signin_person_authorization_floors" title="signin_person_authorization_floors" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-signin_person_authorization_floors" label="signin_person_authorization_floors"><script type="text/markdown">
+The same, per person.
+
+| Column | Type and rules |
+| --- | --- |
+| `id` | TEXT NOT NULL PRIMARY KEY |
+| `organization_id` | TEXT NOT NULL |
+| `person_id` | TEXT NOT NULL |
+| `minimum_revision` | INTEGER NOT NULL |
+| `state` | TEXT NOT NULL |
+| `created_at` | INTEGER NOT NULL |
+| `updated_at` | INTEGER NOT NULL |
+
+- index unique on (organization_id,person_id)
+</script></ex-markdown>
+    </ex-card>
+    <h3 id="g-admin">Admin</h3>
+    <ex-card id="t-admin_used_requests" title="admin_used_requests" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-admin_used_requests" label="admin_used_requests"><script type="text/markdown">
+Admin requests already used, so they cannot be replayed.
+
+| Column | Type and rules |
+| --- | --- |
+| `id` | TEXT NOT NULL PRIMARY KEY |
+| `organization_id` | TEXT NOT NULL |
+| `request_time_ms` | INTEGER NOT NULL |
+| `operation_id` | TEXT |
+| `actor_person_id` | TEXT NOT NULL |
+| `actor_session_id` | TEXT NOT NULL |
+| `intent_digest` | TEXT NOT NULL |
+| `proof_key_thumbprint` | TEXT NOT NULL |
+| `created_at` | INTEGER NOT NULL |
+| `updated_at` | INTEGER NOT NULL |
+
+- index on (request_time_ms)
+</script></ex-markdown>
+    </ex-card>
+    <h3 id="g-engine">Engine</h3>
+    <ex-card id="t-engine_work_attempts" title="engine_work_attempts" tone="note" tag="Central · built on the link branch">
+<ex-markdown id="m-engine_work_attempts" label="engine_work_attempts"><script type="text/markdown">
+The one table of failing and retired timed work.
+
+| Column | Type and rules |
+| --- | --- |
+| `attempt_id` | TEXT PRIMARY KEY |
+| `machine_kind` | TEXT NOT NULL |
+| `subject_key` | TEXT NOT NULL |
+| `state` | TEXT NOT NULL |
+| `failure_count` | INTEGER NOT NULL |
+| `next_try_at` | TEXT |
+| `last_failure` | TEXT NOT NULL |
+| `last_failure_detail` | TEXT |
+| `first_failed_at` | TEXT NOT NULL |
+| `last_failed_at` | TEXT NOT NULL |
+| `retired_at` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (machine_kind, subject_key)
+- index on (machine_kind, state, next_try_at)
+</script></ex-markdown>
+    </ex-card>
+    <h2 id="workspace">Each workspace</h2>
+    <p>One set per workspace. These hold data and run what central gives them; every rule lives in central. No foreign key points from here to central: identities are stored by id and central checks them.</p>
+    <ex-card id="t-workspace_areas" title="workspace_areas" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_areas" label="workspace_areas"><script type="text/markdown">
+Areas.
+
+| Column | Type and rules |
+| --- | --- |
+| `area_id` | TEXT PRIMARY KEY |
+| `name` | TEXT NOT NULL |
+| `description` | TEXT NOT NULL |
+| `state` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_projects" title="workspace_projects" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_projects" label="workspace_projects"><script type="text/markdown">
+Projects, each in one area.
+
+| Column | Type and rules |
+| --- | --- |
+| `project_id` | TEXT PRIMARY KEY |
+| `area_id` | TEXT NOT NULL REFERENCES workspace_areas(area_id) |
+| `title` | TEXT NOT NULL |
+| `description` | TEXT NOT NULL |
+| `status` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_initiatives" title="workspace_initiatives" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_initiatives" label="workspace_initiatives"><script type="text/markdown">
+Initiatives: a name and description linking projects across areas.
+
+| Column | Type and rules |
+| --- | --- |
+| `initiative_id` | TEXT PRIMARY KEY |
+| `name` | TEXT NOT NULL |
+| `description` | TEXT NOT NULL |
+| `status` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_project_roles" title="workspace_project_roles" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_project_roles" label="workspace_project_roles"><script type="text/markdown">
+Lead and advisor of a project; one active holder per role.
+
+| Column | Type and rules |
+| --- | --- |
+| `project_role_id` | TEXT PRIMARY KEY |
+| `project_id` | TEXT NOT NULL REFERENCES workspace_projects(project_id) |
+| `role` | TEXT NOT NULL |
+| `holder` | TEXT NOT NULL |
+| `granted_at` | TEXT NOT NULL |
+| `ended_at` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (project_id, role) WHERE ended_at IS NULL
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_deliverables" title="workspace_deliverables" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_deliverables" label="workspace_deliverables"><script type="text/markdown">
+Deliverables of a project.
+
+| Column | Type and rules |
+| --- | --- |
+| `deliverable_id` | TEXT PRIMARY KEY |
+| `project_id` | TEXT NOT NULL REFERENCES workspace_projects(project_id) |
+| `title` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_deliverable_roles" title="workspace_deliverable_roles" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_deliverable_roles" label="workspace_deliverable_roles"><script type="text/markdown">
+Implementer, verifier and reviewer of a deliverable.
+
+| Column | Type and rules |
+| --- | --- |
+| `deliverable_role_id` | TEXT PRIMARY KEY |
+| `deliverable_id` | TEXT NOT NULL REFERENCES workspace_deliverables(deliverable_id) |
+| `role` | TEXT NOT NULL |
+| `holder` | TEXT NOT NULL |
+| `granted_at` | TEXT NOT NULL |
+| `ended_at` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (deliverable_id, role) WHERE ended_at IS NULL
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_deliverable_dependencies" title="workspace_deliverable_dependencies" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_deliverable_dependencies" label="workspace_deliverable_dependencies"><script type="text/markdown">
+Which deliverable blocks which.
+
+| Column | Type and rules |
+| --- | --- |
+| `dependency_id` | TEXT PRIMARY KEY |
+| `blocking_deliverable_id` | TEXT NOT NULL REFERENCES workspace_deliverables(deliverable_id) |
+| `blocked_deliverable_id` | TEXT NOT NULL REFERENCES workspace_deliverables(deliverable_id) |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (blocking_deliverable_id, blocked_deliverable_id)
+- index on (blocked_deliverable_id)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_issues" title="workspace_issues" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_issues" label="workspace_issues"><script type="text/markdown">
+Issues: a title and a status, each in one deliverable.
+
+| Column | Type and rules |
+| --- | --- |
+| `issue_id` | TEXT PRIMARY KEY |
+| `deliverable_id` | TEXT NOT NULL REFERENCES workspace_deliverables(deliverable_id) |
+| `title` | TEXT NOT NULL |
+| `status` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_threads" title="workspace_threads" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_threads" label="workspace_threads"><script type="text/markdown">
+Threads, each in one area.
+
+| Column | Type and rules |
+| --- | --- |
+| `thread_id` | TEXT PRIMARY KEY |
+| `area_id` | TEXT NOT NULL REFERENCES workspace_areas(area_id) |
+| `title` | TEXT NOT NULL |
+| `creator` | TEXT NOT NULL |
+| `state` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_thread_members" title="workspace_thread_members" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_thread_members" label="workspace_thread_members"><script type="text/markdown">
+Participants and observers of a thread, with the notifications switch.
+
+| Column | Type and rules |
+| --- | --- |
+| `thread_member_id` | TEXT PRIMARY KEY |
+| `thread_id` | TEXT NOT NULL REFERENCES workspace_threads(thread_id) |
+| `actor_identity_id` | TEXT NOT NULL |
+| `member_role` | TEXT NOT NULL |
+| `notifications` | INTEGER NOT NULL CHECK (notifications IN (0, 1)) |
+| `left_at` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (thread_id, actor_identity_id) WHERE left_at IS NULL
+
+The CHECK on `notifications` is a boolean check, which your rule allows.
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_posts" title="workspace_posts" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_posts" label="workspace_posts"><script type="text/markdown">
+Posts.
+
+| Column | Type and rules |
+| --- | --- |
+| `post_id` | TEXT PRIMARY KEY |
+| `thread_id` | TEXT NOT NULL REFERENCES workspace_threads(thread_id) |
+| `author` | TEXT NOT NULL |
+| `body` | TEXT NOT NULL |
+| `addressees` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (thread_id, post_id)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_work_log_entries" title="workspace_work_log_entries" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_work_log_entries" label="workspace_work_log_entries"><script type="text/markdown">
+Work log entries; redaction clears the text.
+
+| Column | Type and rules |
+| --- | --- |
+| `entry_id` | TEXT PRIMARY KEY |
+| `project_id` | TEXT NOT NULL REFERENCES workspace_projects(project_id) |
+| `author` | TEXT NOT NULL |
+| `body` | TEXT |
+| `redacted` | INTEGER NOT NULL CHECK (redacted IN (0, 1)) |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (project_id, entry_id)
+
+The CHECK on `redacted` is a boolean check, which your rule allows.
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_work_log_tags" title="workspace_work_log_tags" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_work_log_tags" label="workspace_work_log_tags"><script type="text/markdown">
+Tags on work log entries.
+
+| Column | Type and rules |
+| --- | --- |
+| `work_log_tag_id` | TEXT PRIMARY KEY |
+| `entry_id` | TEXT NOT NULL REFERENCES workspace_work_log_entries(entry_id) |
+| `tag` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (tag, entry_id)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_backlog_items" title="workspace_backlog_items" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_backlog_items" label="workspace_backlog_items"><script type="text/markdown">
+Backlog items of an area.
+
+| Column | Type and rules |
+| --- | --- |
+| `item_id` | TEXT PRIMARY KEY |
+| `area_id` | TEXT NOT NULL REFERENCES workspace_areas(area_id) |
+| `title` | TEXT NOT NULL |
+| `description` | TEXT NOT NULL |
+| `creator` | TEXT NOT NULL |
+| `status` | TEXT NOT NULL |
+| `closing_note` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_item_references" title="workspace_item_references" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_item_references" label="workspace_item_references"><script type="text/markdown">
+Internal references between items.
+
+| Column | Type and rules |
+| --- | --- |
+| `reference_id` | TEXT PRIMARY KEY |
+| `source_kind` | TEXT NOT NULL |
+| `source_id` | TEXT NOT NULL |
+| `target_kind` | TEXT NOT NULL |
+| `target_id` | TEXT NOT NULL |
+| `details` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (source_id, reference_id)
+- index on (target_kind, target_id)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_links" title="workspace_links" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_links" label="workspace_links"><script type="text/markdown">
+External links.
+
+| Column | Type and rules |
+| --- | --- |
+| `link_id` | TEXT PRIMARY KEY |
+| `source_kind` | TEXT NOT NULL |
+| `source_id` | TEXT NOT NULL |
+| `url` | TEXT NOT NULL |
+| `title` | TEXT NOT NULL |
+| `details` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (source_id, link_id)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_changes" title="workspace_changes" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_changes" label="workspace_changes"><script type="text/markdown">
+Every change in order; notices and read marks count against its position.
+
+| Column | Type and rules |
+| --- | --- |
+| `change_id` | TEXT PRIMARY KEY |
+| `position` | INTEGER NOT NULL |
+| `change_kind` | TEXT NOT NULL |
+| `item_kind` | TEXT NOT NULL |
+| `item_id` | TEXT NOT NULL |
+| `thread_id` | TEXT |
+| `project_id` | TEXT |
+| `actor` | TEXT NOT NULL |
+| `subject_actor` | TEXT |
+| `role` | TEXT |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (position)
+- index on (thread_id, position)
+- index on (item_kind, item_id, position)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_read_marks" title="workspace_read_marks" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_read_marks" label="workspace_read_marks"><script type="text/markdown">
+How far each session has read.
+
+| Column | Type and rules |
+| --- | --- |
+| `read_mark_id` | TEXT PRIMARY KEY |
+| `actor_identity_id` | TEXT NOT NULL |
+| `scope` | TEXT NOT NULL |
+| `through_position` | INTEGER NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index unique on (actor_identity_id, scope)
+</script></ex-markdown>
+    </ex-card>
+    <ex-card id="t-workspace_request_log" title="workspace_request_log" tone="note" tag="Workspace · built">
+<ex-markdown id="m-workspace_request_log" label="workspace_request_log"><script type="text/markdown">
+First answer to each workspace write for 24 hours.
+
+| Column | Type and rules |
+| --- | --- |
+| `request_id` | TEXT PRIMARY KEY |
+| `caller` | TEXT NOT NULL |
+| `content_digest` | TEXT NOT NULL |
+| `answer` | TEXT NOT NULL |
+| `created_at` | TEXT NOT NULL |
+| `updated_at` | TEXT NOT NULL |
+
+- index on (created_at)
+</script></ex-markdown>
+    </ex-card>
+    <h2 id="gone">What is deleted on the Mac</h2>
+    <p>About 97 tables in eight storage crates today. After the cleanup the Mac keeps the model proxy database (18 tables), the provider-sessions database (2 tables), the three core tables above and UI preferences (1 table). The old board (about 44 tables), local wakes and schedules (12), the old delivery store (15) and the session journal (5) are deleted in plan steps M1 to M4.</p>
+  </ex-document>
+</body>
+</html>

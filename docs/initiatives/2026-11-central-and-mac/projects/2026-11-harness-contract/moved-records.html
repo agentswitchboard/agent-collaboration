@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>One contract for every harness</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a></p>
+    <h1>One contract for every harness</h1>
+    <p>One session controller, outside the Host, talks to every harness through one small trait: Claude through its SDK, Codex through its app-server, Cursor and Antigravity through ACP.</p>
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+    <h2 id="from-mac-side">From mac-side</h2>
+    <section id="why">
+<h2>Why this is a move and nothing more</h2>
+<p>You said on 21 November that the Host only starts and wires processes and holds no logic. Today it holds the session controller, the request records and four state machines. The earlier plan moved them out and, in the same step, put a provider interface between the controller and the ACP client. The source shows those are two different jobs.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What the source shows</th><th scope="col">What it means</th></tr></thead>
+<tbody>
+<tr><td>The controller's code calls the ACP client in many more ways than the provider interface we ruled on has calls: open a route, activate it, restore, offer a prompt, offer a steer, take the offered work, begin and take a cancellation, publish settings, read the stream, and more (<code>session_owner_execution.rs</code>)</td><td>Fitting those onto the ruled interface decides again where the controller ends and a provider begins. That is design work with its own risks, and it comes next, as <a href="../2026-11-mac-side/index.html#DEL-07">DEL-07</a></td></tr>
+<tr><td>The controller's code reaches back into the rest of the Host in a small number of places, each of which can be cut cleanly</td><td>The line between "controller" and "the rest of the Host" can be drawn without changing what the code does, if those places are dealt with first</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>What you get from it:</strong> the session logic has a crate whose name says what it is, and the build stops it reaching back into the Host, an interface, the service crate or the old interfaces' crate. <strong>What you do not get yet:</strong> the controller still calls the ACP client directly, as the Host does today; DEL-07 removes that. And the Host still holds the delivery routes, the old interfaces' adapters and the pruning of old records; those leave with later deliverables.</p>
+<p><strong>The rule this deliverable delivers (R39).</strong> The session controller, the request admission and records, the four state machines the Host drives, and the files that exist only to serve them are the crate <code>switchboard-harness-controller</code>. In shipping code it uses directly only the crates of ours listed for it below; it does not use the Host, an interface, <code>collaboration-service</code> or <code>collaboration-runtime</code>. Every answer a caller gets is the same as before.</p>
+<p data-design-record="R39"></p>
+
+</section>
+    <section id="proof">
+<h2>How we will know the move holds (V6)</h2>
+<p data-design-record="V6"></p>
+
+<p>Nothing below has been run. Each row names a wrong build and why the check fails it.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What must be true</th><th scope="col">Proven by</th><th scope="col">The wrong build that fails it</th><th scope="col">What it does not show</th></tr></thead>
+<tbody>
+<tr><td>No test is lost in the move</td><td>The names of the test cases per crate and per feature, taken from the test runner before and after, compared through the old-name-to-new-name list, ignored ones included</td><td>A test module left out of the new crate's module list. The supervisor's tests are reached through a chain of files named by path; one broken link drops dozens of cases silently</td><td>That the cases assert enough; unchanged from today</td></tr>
+<tr><td>Behaviour is unchanged</td><td>Those cases pass with assertions untouched. One scheduling rule names a moved test, the queue's first-in-first-out case. It is pointed at the new crate, and the check reads back from the runner that the case is selected by the rule and runs in the same group, alone, at the same priority</td><td>A move that alters a function a test exercises; a case that silently loses its scheduling rule</td><td>Behaviour no existing test exercises</td></tr>
+<tr><td>The new crate uses only what is on its closed list</td><td>The closed comparison. Shown refusing two made-up graphs first: the controller with an edge to <code>collaboration-runtime</code>, and to <code>collaboration-mcp</code>. The real workspace is the passing case</td><td>The controller reaching back into the old interfaces' crate for a type</td><td>That the Host holds no logic; that tests are isolated</td></tr>
+<tr><td>The five cuts changed no answer</td><td>The "what must stay true" column of the cuts table, each as a test in the change that makes the cut</td><td>A snapshot function copied and altered; a model list that drops the provider default; a scratch folder stamped from the wrong clock</td><td>Nothing beyond those five</td></tr>
+<tr><td>The module tangle does not grow</td><td>The existing module-cycle ratchet, run normally after the move. Shown failing once when two of the new crate's top-level modules are made to depend on each other</td><td>A move that only compiles because two modules were made to import each other</td><td>Nothing between crates</td></tr>
+<tr><td>Files and facts the tests take from their own crate are the right ones</td><td>For each of the three script locations and the embedded hook, the plan records the resolved path and the file's digest before and after. One test reads the crate's own version number into a message it sends; its existing assertion on that message is kept</td><td>A path that still resolves, but to a file left behind in the Host's folder</td><td>Nothing else</td></tr>
+<tr><td>The interface and the supervisor share one store and one hub</td><td>The saved-session restart check designed in DEL-01, with its additions: the same database file across a Host restart, the session listed before load, history then live after load</td><td>A start-up that hands the supervisor a different store or hub than the interface reads</td><td>Anything about the pruning worker or the old interfaces, which have their own rows</td></tr>
+<tr><td>The pruning worker is wired to the supervisor that is actually running</td><td>A new test, added before the move and passing today, that goes through the Host's real start-up, not a hand-built worker. It carries the existing hand-built test's sequence through real start-up, with the injected clock. Two request records are both finished, resolved and old enough to prune; one of them is still held in the running supervisor's custody. First: the worker runs and goes back to sleep; the free record is gone and the held one is kept. Second: with the clock not moved and nothing written to the store, the held result is published through that supervisor; the held record is then gone. Third: once the worker has finished that pass and is asleep with no timer set, and with the clock still not moved and nothing published, one more record that is already old enough is committed through the running Host's own store; the worker makes a new pass and that record is gone</td><td>A start-up that gives the worker a different supervisor than the interfaces use: the held record is pruned in the first step, or never pruned in the second. One that gives it a different store: the third step's record stays. The existing pruning tests build their own worker and would notice neither</td><td>The keeping-time rule itself, which the existing pruning tests cover</td></tr>
+<tr><td>An unknown outcome stays unknown and is not sent again</td><td>The existing <code>unconfirmedCancel</code> journey on the debug Router, Claude on Haiku, with one addition. Today it counts sends of the original prompt once, early, while the reply is held. The addition: it keeps the original prompt's marker and counts its sends over the whole run, from the first send to the completed successor prompt, on the journey's own record of the wire. Pass is exactly one send of the original, the outcome Unknown before and after being asked about, and one send of a differently marked successor. If the real provider finishes before the cancel reaches it the journey reports inconclusive; that is not a pass, and it is run again within the approved budget until it is conclusive</td><td>A build that keeps the answer Unknown and sends the original again while being asked about it</td><td>Cursor's path</td></tr>
+<tr><td>The old interfaces' command port and the delivery route still work</td><td>The existing suites, unchanged: the old interfaces' tests and the existing <code>refusedSteer</code> journey (Cursor on Grok, through the Router's ACP socket) for the command port; the delivery-route integration tests; the Claude <code>cancelQueued</code> journey for the queue</td><td>A command port left unwired: ordinary front-door use would still pass, these would not</td><td>A successful steer on Haiku; no existing journey offers one, and none is invented here</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Not counted as proof:</strong> the checks in the repository that read source text. Two of them name files that move (a catalogue of source anchors used by the node-tap tooling); their entries are updated, and nothing here relies on them.</p>
+</section>
+    <section id="calls">
+<h2>The calls</h2>
+<p data-design-record="R42"></p>
+
+<p>One call for each thing the deciding code asks of a harness today. The left column is the name at the line; the second is the step it replaces. Where one step today reaches several places (the harness, then the Host's registry, then the event hub), the controller's code that carries out the step stays the one place accountable for it and calls them in the order shown.</p>
+<p>The calls are of two kinds, and the difference is part of the contract:</p>
+<ul>
+<li><strong>Decided on the spot.</strong> The call does only local work under the provider's lock and its answer is complete when it returns, in the same turn of the controller's task: is the opening held; accept settings and report; activate; use settings; admit again; retire; say whose requests are accepted; send; take back; send the cancel; give up an owner.</li>
+<li><strong>Starts work.</strong> The call sets work going that the provider owns, and answers at once only "started" or "not started". Room for the later answer is set aside before the call, so the answer can never be dropped for lack of space; it arrives stamped with the exact owner, run and attempt: open; configure a created session; put a setting back; close; begin cancelling; the model list. Retiring a run stops its streamed events and anything of its not yet taken by the writer. It does not cancel the answer to a setting already sent to the harness: that answer is still delivered while the request it belongs to can be answered, and its room is given back when that request ends or its owner or connection does. A late answer frees a hold only if that exact attempt still owns the hold, and changes nothing in the run that replaced it. This is one rule for one kind of answer; other reserved answers (a cancel wait, the steps of a create) end with their run as today.</li>
+</ul>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Call</th><th scope="col">Today's step</th><th scope="col">What the controller is asking, and the answers</th><th scope="col">Codex · Claude SDK</th></tr></thead>
+<tbody>
+<tr><th scope="row" colspan="4">The attachment</th></tr>
+<tr><td><strong>Open</strong></td><td>Create; Restore (load or resume)</td><td>Create a session, or attach again to a saved one. The provider starts receiving before it asks, and holds what arrives in its own way (ACP without a bound, as today; a later harness may bound it). The rule for every provider: what was held is either handed on complete and in order, or reported lost; a known gap before the opening is ready means "history not known" and no claim that history is complete, and a gap that races activation is reported as a lost stream, never passed off as a complete replay. Facts: for a create, "the harness gave this id"; opened, with what it offers and has set and how far its history goes; or failed, saying whether anything may have happened</td><td>Start or resume a thread · start or resume a query. Both can hold early frames in order. A resume's answer does not prove the history is complete: "history up to here" is a separate fact and may be "not known"</td></tr>
+<tr><td><strong>Configure a created session</strong></td><td>The second half of "adopt the id"</td><td>After the controller has adopted the id, and only then: apply the initial settings and report them. Kept separate so that an id that collides is refused before anything is configured, and so that a failure here is settled as it is today: the session is known to have been created at the harness, and configuring it failed</td><td>Settings given at start are reported; anything else is "not confirmed"</td></tr>
+<tr><td><strong>Is the opening still held</strong></td><td>Prepare route</td><td>Is the attachment opened by this exact attempt still here. Held, or not held. The controller keeps the time limit and the caller-visible "route" failure</td><td>A local check for both</td></tr>
+<tr><td><strong>Accept these settings and report</strong></td><td>Prepare Host</td><td>Take the catalogue the controller accepted, and report what the session offers, has set and was seen to have. A report, or a setup failure. This is not the harness's own readback: it is the provider's view after the controller's decisions</td><td>Each field may be observed, not confirmed, or not available</td></tr>
+<tr><td><strong>Activate</strong></td><td>Publish, for a session becoming live</td><td>With this exact setup and the settings the controller accepted: start forwarding. It cannot fail, as today. History that a load replayed has already been handed to the controller before the open answered and goes into the first commit to the event hub; from here the provider's own worker hands on what arrives live, waiting its turn for room like any other event. No request is granted on the spot until the accepted settings are in force. The controller commits to the event hub afterwards, as today. Details in <a href="../2026-11-mac-side/del-07-provider-interface.html#order">the orders</a></td><td>Same for both</td></tr>
+<tr><td><strong>Use these settings on the live run</strong></td><td>Publish, for a settings-only change</td><td>The controller accepted new settings for a run that is already live. They govern what is granted automatically from now</td><td>A local update for both</td></tr>
+<tr><td><strong>Retire</strong></td><td>Retire route</td><td>Drop this Router's attachment for one exact run. It is the Router's own act and claims nothing about the harness. If the provider also releases something at the harness, that is reported separately</td><td>Unsubscribe · end the query's process: each a separate, reported effect</td></tr>
+<tr><td><strong>Close</strong></td><td>Close</td><td>Ask the harness to end the session; from this moment no new work is offered or sent for that attachment. Answers to requests the harness already asked still go out. Answers as facts: closed, refused and still live, not offered, unknown</td><td>Not offered, for both. The Router's own saved close is the authority</td></tr>
+<tr><td><strong>Admit again after a refused close</strong></td><td>Reopen route</td><td>The controller decided that this exact close attempt was refused and the same run stays live. Only that attempt's fence is lifted; an older close can never lift a newer one's</td><td>Never used: neither can refuse a close it does not offer</td></tr>
+<tr><th scope="row" colspan="4">The work</th></tr>
+<tr><td><strong>Send</strong>: a prompt, a steer, a queued input, an explicit setting</td><td>Authorize</td><td>Offer one exact piece of work, then try to give it to the writer. The intent is stated: let the harness choose, steer this exact turn, or add to the harness's queue. A prompt carries the approval context for its turn. A setting carries a way to ask, on the spot, whether anyone still wants it. Answers are in <a href="../2026-11-mac-side/del-07-provider-interface.html#send">the send rule</a></td><td>Codex: "start or steer" (the harness chooses), steer a named turn, or add to its queue, each a different native call with its own receipt · SDK: feed a message carrying the Router's id; exact steer and native queue are "not offered" until proven</td></tr>
+<tr><td><strong>Take back</strong></td><td>Revoke</td><td>Withdraw one exact offer, and drop any cancel wait that belongs to it. Taken back, already taken, or no record</td><td>Same for both</td></tr>
+<tr><td><strong>Begin cancelling a turn</strong></td><td>Drain cancel</td><td>Tell the requests still waiting on this turn to stop, and report when none are left. If none are waiting it answers at once. The controller keeps the time limit</td><td>Refuse the waiting requests · complete or abort the pending callbacks</td></tr>
+<tr><td><strong>Send the cancel</strong></td><td>Take cancel</td><td>The controller says whether the wait finished or ran out of time. The provider gives the cancel to the writer and, when time ran out, answers with the exact requests still unanswered at that moment. If the writer cannot take it, it is withdrawn at once and reported not sent. In the writer's hands is not "cancelled"</td><td>Codex: asks for a named turn to be interrupted; the harness does not hold the interrupt to that name when it carries it out, so "exact cancel" is not offered until that is proven, and an interrupt that may have been sent has an unknown effect · SDK: interrupts the current query, no turn name</td></tr>
+<tr><td><strong>Put a setting back after opening</strong></td><td>Restore mode; restore Fast off</td><td>One setting, one value, one exact attempt, outside the send rule as today. The answer may arrive after the controller's time limit and still counts for that attempt only</td><td>Not offered, or not confirmed, where there is no mapping</td></tr>
+<tr><th scope="row" colspan="4">The harness's own requests</th></tr>
+<tr><td><strong>Say whose requests are accepted</strong></td><td>Callback membership</td><td>For a turn: provisionally when work is offered, for certain once the work is taken or a replacement turn is adopted, no longer when the turn or run ends. For the session: for requests that belong to no turn. A request outside both is refused, never given to the newest turn</td><td>Codex's standalone elicitation is session-scoped · the SDK's callbacks carry no turn id, so only a proven local association counts</td></tr>
+<tr><td><strong>A request arrives, and is answered</strong></td><td>Not a step today: the ACP client calls a policy the Host supplies, and writes the answer itself</td><td>Kept in that shape. The contract names the policy as a trait the Host implements and hands to the provider when it is built. The provider keeps hold of the harness's request, asks the policy with the exact scope, and writes the decision back on that same request, once. Details in <a href="../2026-11-mac-side/del-07-provider-interface.html#requests">requests</a></td><td>Typed answers to exact server requests · completing the pending callback</td></tr>
+<tr><th scope="row" colspan="4">After a failure</th></tr>
+<tr><td><strong>Give up an owner</strong></td><td>What the Host does today when a controller task fails and is replaced</td><td>Asked of the provider, for one exact owner, by whoever won the right to replace it. In one step under the provider's lock: withdraw everything that owner still has on offer, so nothing of its can be taken afterwards; hand back the proof of what was taken; drop its routes. The answer says whether the proof was kept (and then an empty list means "nothing was sent") or is no longer available (and then nothing may be called "not sent")</td><td>Same for both</td></tr>
+</tbody>
+</table>
+</div>
+<p>One read sits on the provider rather than on an attachment, because it needs no open session: the list of models an agent offers. It exists for ACP today and moves as it is. Looking at a saved session without opening it, and checking what happened to a request without sending again, are already done for Claude and Cursor at the Router's level, from the saved record and what the controller holds; they stay there. DEL-02 may add the harness's own versions of both for Codex.</p>
+<p>"Forward a tool" is a step the deciding code gives out and that nothing in the shipping Host carries out. It is removed, with the tests that assert it. How a tool's request reaches the right turn is a different path (the provider's own routing) and is untouched.</p>
+
+<h3 id="sketch">The traits, as a sketch</h3>
+<p>The plan settles names and exact types against the code. The shape is the design.</p>
+<pre><code>// In the contract crate. No dependency on the controller or on any harness.
+
+/// One per connection to a harness. Outlives any single attachment.
+pub trait HarnessProvider: Send + Sync + 'static {
+    // Start work. `reply` is room already set aside for the final answer.
+    fn open(&amp;self, request: OpenRequest, reply: Reserved, events: EventPort)
+        -> Result&lt;Arc&lt;dyn HarnessBinding&gt;, NotStarted&gt;;
+    fn model_catalogue(&amp;self, request: CatalogueRequest, reply: Reserved) -> Started;
+
+    // Decided on the spot. Seals the owner's offers, returns the proof,
+    // drops its routes: one step under the provider's lock.
+    fn give_up_owner(&amp;self, owner: OwnerIncarnation) -> OwnerEvidence;
+}
+
+pub enum OwnerEvidence {
+    Kept(Vec&lt;(Authorization, Evidence)&gt;),  // empty means nothing was sent
+    Unavailable,                           // nothing may be called "not sent"
+}
+
+/// One attachment, shared and type-erased so that providers of different
+/// kinds sit in one table. Every method takes &amp;self and is safe to call
+/// after `retire`: it then answers "not held" or "not sent".
+pub trait HarnessBinding: Send + Sync + 'static {
+    // Start work.
+    fn configure_created(&amp;self, setup: CreatedSetup, reply: Reserved) -> Started;
+    fn put_setting_back(&amp;self, change: SettingAttempt, reply: Reserved) -> Started;
+    fn close(&amp;self, attempt: CloseAttempt, reply: Reserved) -> Started;
+    fn begin_cancel(&amp;self, authorization: &amp;Authorization, reply: Reserved) -> CancelWait;
+
+    // Decided on the spot.
+    fn opening_is_held(&amp;self, attempt: OpenAttempt) -> Held;
+    fn accept_settings(&amp;self, accepted: &amp;AcceptedSettings) -> Result&lt;SetupReport, SetupFailed&gt;;
+    fn activate(&amp;self, setup: ActivationSetup, accepted: AcceptedSettings);
+    fn use_settings(&amp;self, accepted: AcceptedSettings);
+    fn admit_again(&amp;self, refused: CloseAttempt);
+    fn retire(&amp;self, run: RunId);              // same call twice is harmless
+    fn set_scope(&amp;self, scope: RequestScope);
+    fn send(&amp;self, authorization: &amp;Authorization, work: Work) -> SendResult;
+    fn take_back(&amp;self, authorization: &amp;Authorization) -> TakeBackResult;
+    fn send_cancel(&amp;self, authorization: &amp;Authorization, wait: WaitOutcome) -> CancelSent;
+}
+
+pub enum Work {
+    Prompt  { input: PromptInput, approval: Option&lt;ApprovalContext&gt;, reply: Reserved },
+    Steer   { input: SteerInput, reply: Reserved },
+    Queue   { input: QueueInput, reply: Reserved },
+    Setting { change: SettingChange, still_wanted: StillWanted, reply: Reserved },
+}
+
+pub enum SendResult {
+    Taken, AlreadyTaken,                  // in the writer's hands
+    NotSent(NotSentReason), StaleTarget,  // definitely not sent
+    LeftAsIs(LeftAsIsReason),             // a setting plan chose to write nothing
+    StillOffered(WriterState),            // writer Full or Stopped
+}
+
+pub enum WaitOutcome { Finished, RanOutOfTime }
+pub enum CancelSent {
+    Taken { unanswered: Vec&lt;RequestKey&gt; },   // empty unless time ran out
+    AlreadyTaken { unanswered: Vec&lt;RequestKey&gt; },
+    NotSent(NotSentReason),
+}
+
+/// Implemented by the Host, handed to a provider when it is built.
+pub trait RequestPolicy: Send + Sync + 'static {
+    fn decide(&amp;self, scope: ExactScope, request: HarnessRequest) -> BoxFuture&lt;'_, Decision&gt;;
+    fn stop_all(&amp;self, turn: ExactTurn) -> BoxFuture&lt;'_, ()&gt;;
+}
+</code></pre>
+<p><code>Reserved</code> is the room for one later answer: used once and stamped with the exact owner. For a setting already sent it lives as long as that request can still be answered; for everything else it ends with the run. <code>EventPort</code> is the separate allowance for streamed events, which waits for room and never drops. Both are today's carrier, moved; nothing about how much room there is or who waits changes. <code>StillWanted</code> is a check the provider calls inside its own lock, after reserving room on the writer: it may take one short lock of the controller's own (the list of waiting callers), never the other way round, never waits, and never calls back into the provider. That is today's order, written down. "Left as is" means the plan for that setting decided to write nothing; it does not mean the value was confirmed.</p>
+</section>
+    <h2>How we will know it holds (V9)</h2>
+<p data-design-record="V9"></p>
+
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Check</th><th scope="col">What is done and seen, at the real boundary</th><th scope="col">The wrong build it catches</th></tr></thead>
+<tbody>
+<tr><td>The ledger, as a declared state machine</td><td>Generated orders of offer, take, withdraw and give-up over the ledger alone: a withdrawn or stale offer never returns its frame; a second take returns none; the same authorization cannot be offered again after it ended; one owner's give-up touches no other owner's entries</td><td>A ledger that hands a frame out twice, or after it was withdrawn, or lets an ended authorization back in</td></tr>
+<tr><td>The eight steps under one lock, in the ACP provider</td><td>Against the real ACP transport with a counting writer: a close, an admit-again and a take-back are each made to try for the lock just before and just after the writer's room is reserved, and are seen to wait until the take is finished; the setting stops being wanted between reserve and record; the writer is full, then stopped, for each kind of work; a callback for the new turn arrives immediately after a successful take, and while the work is only offered; the approval cannot be set up; the offer fails after the approval was set up. Seen: the number of frames the writer received, whether the callback was accepted and found its approval, what stayed offered, and the answer the controller got</td><td>A turn that can receive callbacks before its prompt can reach the writer, or after a failed take; a frame published through a closing route; a setting written that nobody wants; an approval left behind by a prompt that was never sent</td></tr>
+<tr><td>Proof after a failed controller task</td><td>Through the real replacement path: the task fails after a take and before it records the answer, with a second replacement competing. Seen at the interface and in the store: that input settles as "unknown", an input never taken settles as "not sent", the old owner's offers can no longer be taken and the old writer receives no new frame after the give-up, the store's clean-up is queued ahead of the replacement's store work, and exactly one replacement wins. Repeated with the connection's state gone: nothing settles as "not sent"</td><td>A recovery that reports "not sent" for work the writer holds, or that reads an empty proof where the proof was lost</td></tr>
+<tr><td>A harness that only ever says "received"</td><td>A scripted Codex-like provider is driven through the controller's real entry and settlement, with the outcome read at the interface and in the store: inputs are received without any "running"; a setting is answered with nothing; close is "not offered"; an interrupt is answered after the turn ended normally</td><td>A controller that records "started", "applied", "closed" or "interrupted" on that evidence, or that waits forever for a fact this harness never sends</td></tr>
+<tr><td>A harness that batches</td><td>A scripted SDK-like provider reports one response for several inputs, "running" with no turn id, and loses its bridge after the writer took a message</td><td>A controller that credits the wrong input, invents a turn, or reports "not sent" after the bridge was lost</td></tr>
+<tr><td>A turn that credits no request</td><td>The scripted provider reports something running while a request waits. Seen: the interface shows it running, the waiting request has not begun, and a later exact completion settles the right request. Repeated with a stale run and with a request scoped to the session</td><td>A controller that marks the waiting request as begun; an adapter that drops the uncredited turn</td></tr>
+<tr><td>Opening and going live</td><td>Through the ACP provider: a load replays history and then live events arrive before the open answers, between "ready" and activate, and just after; the room for streamed events is exhausted while they are handed on; a request arrives in each of those windows; an event from an earlier run arrives. Seen in the controller's ordered stream, the event hub's first commit and the interface's result: the replayed history in the first commit, each live event once and in order after it, each request answered as its kind is answered today, nothing granted before the accepted settings are in force, and the controller's task never blocked. Then the stream is reported lost after go-live, with a caller's success already told and a prompt waiting to be taken: that exact run is retired, the success is not taken back, the waiting prompt settles by the usual rules and is never given to the writer. Then the stream is reported lost while a close is waiting for its answer on a connection that is still up, and the answer then confirms the close: the interface and the event hub show the session closed, as today. And the connection itself is lost during a close: it settles by the close's time limit, as today</td><td>A provider that drops, reorders or duplicates across go-live, forwards before activate, grants from the old settings, or stalls the controller when room runs out; a controller that keeps offering work on a run whose stream is lost; a lost stream that stops a close from being confirmed</td></tr>
+<tr><td>A form, with and without a turn</td><td>Through the ACP provider: a form arrives with a running turn's approval in place, and without one; then the turn is replaced while the form waits. Seen: what the agent receives each time, what joins the turn's wait, and that the cancel which follows a refusal reaches only the turn it was for</td><td>A form treated as belonging to the session alone; a cancel that lands on the turn that replaced it</td></tr>
+<tr><td>Create, and restore interrupted</td><td>A second create returns a taken id: refused before any configure. A create whose id was adopted and whose configuring then fails settles as created at the harness with configuring failed. The existing tests for close and connection loss before the load answer and while each setting waits, the late mode answer, the mode time limit tied with its answer, and both readiness failures pass unchanged, with their exact attempt stamps. Through the moved path: a mode answer for a run that has since been retired and replaced arrives; it frees the old attempt's hold and leaves the new run's settings untouched</td><td>Any change to how a create collision, a failed configure or an interrupted restore is settled</td></tr>
+<tr><td>Requests, and the cancel wait</td><td>Through the ACP provider with a real policy double: a request for the eligible turn; for a retired turn; with two possible owners; naming an unseen tool with exactly one eligible turn; a duplicate while the first is in hand; one scoped to the session. Then a cancel whose wait runs out with one request unanswered. Seen: which reach the policy, the exact answer the agent got and that it was written once, and the unanswered list the controller got with the cancel</td><td>A request given to the newest turn; a session-scoped request used as a reason to hold or cancel a turn; an answer written twice; a cancel that hides a request still owed</td></tr>
+<tr><td>The older mode call</td><td>An agent that uses ACP's older mode call acknowledges a change to Auto without a readback. Seen: the automatic grant that follows is the one today's build gives</td><td>A "corrected" fact that silently changes what Auto grants</td></tr>
+<tr><td>The build</td><td>The dependency comparison on the real shipping graph and the test graph, in both directions, with a provider added to the controller's dependencies and with a provider made to depend on the controller through a third crate</td><td>A controller that reaches a harness without the trait, directly or through another crate</td></tr>
+<tr><td>Real sessions</td><td>The named journeys on the debug Router, Claude on Haiku and Cursor on Grok: create and prompt; cancel; change a setting; saved mode across a restart; reopen with no answer, and close. For each harness the journey states which of steer and close the agent offers, and a refusal is an expected result where it does not</td><td>Anything the move broke for a real agent</td></tr>
+</tbody>
+</table>
+</div>
+<p>No test waits on real time and none reads source text. Every new test is shown failing on its wrong build before it counts. The Codex and SDK providers themselves are proven in DEL-02 and in the SDK work, against the real programs; the scripted ones here prove the controller, not those harnesses.</p>
+    <h3>D7 · The three old client interfaces and both bridge commands are retired</h3>
+<p data-design-record="D7"></p>
+
+    <p>Owner, 21 November 2026: "we are nto suign teh appserver -> apc shipm for clietn."; for each of the two commands, choosing: "Retire it (recommended)"; and "yeah we dont need the nateive thing we have diffne whas in pahse 2 twui to do this thats ocmpetley out ofs cope." <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/old-client-doors.html">The old client interfaces</a>.</p>
+    <h3>D9 · One session program, separate crates, clear boundaries</h3>
+<p data-design-record="D9"></p>
+
+    <p>Owner, 21 November 2026, choosing: "A · One session program, with the seam kept clean so the harness side can be lifted out later (recommended)", and adding: "seperate crates and clear baordanreis pelase." <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-decisions.html">The structural choices</a>.</p>
+    <h3>D11 · One harness service; the deciding crate owns the interface</h3>
+<p data-design-record="D11"></p>
+
+    <p>Owner, 21 November 2026: "our harness service talsk to all harness -> claudesdk, codex appserver, acp or whteer we shodku endevour to dcokuple", and choosing: "A · No. The deciding crate owns the interface; the providers implement it (recommended)". <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-plan.html#harness-trait">The plan: seam T5</a>.</p>
+    <h3>D12 · Codex through generated formats, no Codex crates imported</h3>
+<p data-design-record="D12"></p>
+
+    <p>Owner, 21 November 2026: "the shcema lead shoud work on this we have a schema genaerion ssytem no codex creats shoukb e improtatne dtheyare heavy and nto well decouped". <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11e-router-structure/program-design.html">Program design</a>.</p>
+    <h3>D14 · Codex Remote Control stays on for now</h3>
+<p data-design-record="D14"></p>
+
+    <p>Owner, 21 November 2026: "we can turn it off later, its usefkul for me for now, it wont cause issues right?" <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-open-questions.html">Your answers to the eight questions</a>.</p>
+    <h3>D15 · The Router says what close is, and never changes queue into steer</h3>
+<p data-design-record="D15"></p>
+
+    <p>Owner, 21 November 2026: "its what we tell it we control wthorkuhg our router what close is.  not thorugh harness"; choosing: "Refuse, and say why (recommended; the Phase 1 Lead recommends the same)"; and "i think later rotuer can offer it sown memroy queue, for reject and explain options as we discced tahts valid". <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-open-questions.html">Your answers to the eight questions</a>.</p>
+    <h3>D17 · The whole picture is right</h3>
+<p data-design-record="D17"></p>
+
+    <p>Owner, 21 November 2026: "The whole picture looks good we might ened to tell the central lead abou twhoel picture so they can plan work well with you." <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-plan.html#spine">The plan: the whole picture</a>.</p>
+    <h3>D19 · What a paired Codex client does is recorded, not ruled on</h3>
+<p data-design-record="D19"></p>
+
+    <p>The Mac Lead's call, 21 November 2026, following D14. A turn started from your paired Codex client counts as a running turn; a permission request it resolves is recorded as resolved elsewhere, without naming who, because Codex does not say. The Router's own rules apply only to requests that come through the Router. <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-open-questions.html">Your answers to the eight questions</a>.</p>
+    <h3>D21 · The two mode rules are scoped by cause</h3>
+<p data-design-record="D21"></p>
+
+    <p>The Mac Lead's call, 21 November 2026, on the Schema Lead's proposal. Two earlier rules disagreed. Scoped by cause they do not: a reopened session whose saved mode could not be confirmed stays usable and permits nothing on the unconfirmed value; a change of setting a caller asked for that may have been sent holds later prompts until settled or accepted. <a href="#R36">Specification, R36</a>.</p>
+    <h3>D22 · A managed Codex keeps refusing permission requests until central's approvals exist</h3>
+<p data-design-record="D22"></p>
+
+    <p>The Mac Lead's call, 21 November 2026, from what exists: you decided on 19 November that approvals are central's, central's approvals are not built, and the Router at main refuses each kind of Codex request in the form that grants nothing. This work keeps that behaviour exactly. <a href="#R20">Specification, R20</a>.</p>
+    <h3>A4 · What happens to a session when its controller stops is not designed</h3>
+<p data-design-record="A4"></p>
+
+    <p>Open. What happens when a controller fails is already built on main, inside the Host: a failed controller is replaced only while it is still the registered one, a late result from the old one cannot change the new one, and an input is answered as unsent or as possibly applied. The design assumes this moves with the controller unchanged. Two gaps were found: nothing recovers a controller whose task panics, and waiting requests other than inputs are dropped without a typed answer.</p>
+    <h3>A5 · No new table, column or database</h3>
+<p data-design-record="A5"></p>
+
+    <p>Open. The structure moves code between crates and stores nothing new. The one exception, the inbox expiry column, is recorded in <a href="../2026-11-messages/index.html#D1">the messages milestone</a>, where you decided it.</p>
+    <h3>A6 · The provider interface can carry what each harness does today</h3>
+<p data-design-record="A6"></p>
+
+    <p>Open. One interface for Codex, Claude over ACP and Cursor over ACP, including the per-message completed-write signal the messages milestone relies on. It follows the Schema Lead's proposal and is not yet checked line by line against each connection.</p>
+    <h3 id="D54-source">D54 · Decided by you: Claude Code is driven through its SDK</h3>
+<p data-design-record="D54"></p>
+
+<p>Your words, 24 November about 21:40 Eastern, to the Mac Lead: "Just do sdk then for Claude code". It replaces D13's order, where Claude over ACP came first and its SDK afterwards. ACP stays for Cursor and the other ACP agents; Codex stays the app-server. Rule R26 still says "Claude as driven today"; its wording is the Mac Lead's to update.</p>
+<p>Confirmed in chat on 25 November, morning: "Yes, use Claude SDK." Cursor stays on ACP. Not built; it rests on the harness trait (DEL-07), which is not written.</p>
+    <h3 id="DEL-10">DEL-10 · An interface for the store, and the event hub stops reading it</h3>
+    <p>Split out of DEL-07 on 21 November 2026 after review: the event hub reaches the store through four read paths, not two, and an interface declared by the controller and implemented by the store would make a dependency cycle. It needs a design of its own. Not written yet. Waits on DEL-01, which makes the store and the events crates.</p>
+    <h3 id="DEL-02">DEL-02 · Codex behind the provider interface (Schema Lead)</h3>
+    <p>The Codex provider on generated formats with no Codex crate imported, the Router's own close, the queue refusal and the paired-client record. Built by the Schema Lead; accepted by the Mac Lead. Waits on DEL-07.</p>
+    <h3>N3 · A session has one owner and is always in a known state</h3>
+<p data-design-record="N3"></p>
+
+<p>The picture you confirmed has one harness controller. At any moment one part of the Router decides for a session, the session is in exactly one named state, and a request it cannot take is refused with the reason. <strong>Why:</strong> every defect the reviews of the earlier work found came from two things deciding, or from a state nobody named. Required.</p>
+    <h3>N4 · Every harness sits behind one interface</h3>
+<p data-design-record="N4"></p>
+
+<p>You said: "our harness service talsk to all harness -> claudesdk, codex appserver, acp or whteer we shodku endevour to dcokuple". Codex, Claude and Cursor now, Claude by its SDK and Antigravity later, are reached through one interface, so adding or replacing one changes no code that decides what a session does. <strong>Why:</strong> vendors change their programs often, and each change should cost one place. Required.</p>
+    <section id="ctrl">
+<h2>CTRL · One controller owns each session</h2>
+<ex-mermaid id="request-pic" label="What can become of a request" data-width="canvas"><script type="text/plain">
+flowchart LR
+  r["A request arrives"]
+  n["Refused: no such session"]
+  d["The session's controller decides"]
+  t["Taken"]
+  f["Refused, with a reason<br/>and what the caller can do"]
+  u["Outcome unknown<br/>(never sent again on a guess)"]
+  r -->|"session not known"| n
+  r -->|"session known"| d
+  d --> t
+  d --> f
+  d --> u
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What must be true</th><th scope="col">A wrong build would</th><th scope="col">Decided by</th></tr></thead>
+<tbody>
+<tr><td><strong>R14</strong>
+<p data-design-record="R14"></p>
+</td><td>A session that is loading, live or closing has exactly one registered controller. Every request about it gets exactly one outcome, and the outcomes of requests that arrive together are those of some one order. The records of a session and of its requests are saved in one order through one saving path</td><td>Answer one request twice, lose one, or let two writers disagree in the saved records</td><td>Many requests at once against one session: each answered once, and the saved records match the answers</td></tr>
+<tr><td><strong>R15</strong>
+<p data-design-record="R15"></p>
+</td><td>If the agent program exits, stops answering, or sends something malformed, the session is left in one of E5's states, every request the controller held has an outcome, and the session program keeps running</td><td>Hang, crash the program, or leave a request with no outcome</td><td>Each of those three faults at each point in a turn: every held request is answered and later requests are served</td></tr>
+<tr><td><strong>R35</strong>
+<p data-design-record="R35"></p>
+</td><td>When a controller fails, it is replaced only if it is still the registered one, so two failures produce one replacement. Nothing that arrives late from the replaced controller changes the session or its records. An input the failed controller held is answered <em>not sent</em> if it never left for the agent program, and <em>possibly applied</em> if it did; never the other. The replacement's first read of the saved records comes after everything the failed controller was allowed to save</td><td>Install two controllers; let an old result move the new controller; tell a caller it is safe to resend something that may have been applied</td><td>Fail a controller at each point of a send; deliver its late results after the replacement; compare each answer with what reached the agent program</td></tr>
+<tr><td><strong>R16</strong>
+<p data-design-record="R16"></p>
+</td><td>Closing a Codex session is the Router's act. Its answer is one of: closed and saved; not closed because the save failed; unknown whether the save happened. Once closed and saved, every later request about it is refused whatever Codex then reports. Asking Codex to let the session go is a separate step, and its result (released, not needed, refused, unknown) never undoes a saved close. For Claude and Cursor, close is as today: the agent program may refuse, and then the session stays live</td><td>Wait for Codex to agree; reopen because Codex reported activity; or say closed when the save failed</td><td>Close with the save failing, and with it unknown; close, then have Codex refuse to release and then report activity; close a Claude session that refuses</td></tr>
+<tr><td><strong>R17</strong>
+<p data-design-record="R17"></p>
+</td><td>If a caller asks to queue input on a Codex that cannot queue, the request is refused with a reason that names what the caller can do instead (steer if a turn is running, or wait), and nothing is sent to Codex and nothing is queued by the Router</td><td>Send the input as a steer</td><td>Ask to queue on a Codex without a queue: refused, and Codex received nothing</td></tr>
+<tr><td><strong>R18</strong>
+<p data-design-record="R18"></p>
+</td><td>The way of sending input a caller asked for is the way it is carried out, or the request is refused. An accepted input is reported as accepted in the way it was sent; it is not reported as having started a turn without evidence that it did</td><td>Turn one way into another; or report "started" for an input that was only accepted</td><td>Each way on each harness kind: what reached the agent program is what was asked, and the answer claims no more than was seen</td></tr>
+<tr><td><strong>R19</strong>
+<p data-design-record="R19"></p>
+</td><td>If it cannot be known whether the agent program took a request, the outcome is saved and answered as unknown, and the request is not sent again unless a caller asks. Asking what became of it is read-only: it sends nothing to the agent program</td><td>Report success or failure on a guess; resend; or resume a session in order to look</td><td>Cut the connection after a possible send: the answer is unknown, the agent program sees no second copy, and asking again sends nothing</td></tr>
+<tr><td><strong>R20</strong>
+<p data-design-record="R20"></p>
+</td><td>When Codex, in a session the Router manages, asks for permission or for an answer, the Router refuses at once in the form that kind of request requires, once, on that exact request: command approval and file-change approval are answered cancel; a permissions request is granted nothing; a question is answered with no answers; a tool-server question is answered cancel. Then the turn that asked is interrupted, if there is one. A request from an old or different turn grants nothing and interrupts nothing. This holds until central's approvals exist. What Claude and Cursor do today is unchanged</td><td>Decide an approval on this machine; answer in a form that grants something; interrupt a turn that did not ask</td><td>Each of the five kinds: the reply on the wire, the count of replies, and which turn was interrupted</td></tr>
+<tr><td><strong>R36</strong>
+<p data-design-record="R36"></p>
+</td><td>After a session is reopened, if its saved mode could not be confirmed as applied (not offered, refused, unanswered, or a different mode reported), the session is usable, the answer says what was asked and what was seen, and nothing is permitted on the strength of the unconfirmed value. Separately: a change of setting a caller asked for that may have reached the agent program holds back later prompts for that session until evidence settles it or the caller accepts the current settings. A change that is known not to have been sent holds nothing back</td><td>Leave a reopened session unusable; permit from a mode nobody confirmed; or let a prompt run under a setting that may or may not have changed</td><td>Reopen with the mode unanswered, then prompt once: it reaches the agent program. Lose the reply to a setting change, then prompt: held until accepted. Refuse a setting change unsent, then prompt: it runs</td></tr>
+<tr><td><strong>R21</strong>
+<p data-design-record="R21"></p>
+</td><td>Every lifecycle the session-control design lists as declared stays declared with our state machine library after the move, in the code unit that drives it, with its generated tests: the ten declared at main. The two this work adds are declared the same way: a program's activation (E2's four states) and a version (E3's states). The eight the session-control design says are still implicit are listed on the program design page with which of them this work declares</td><td>Lose a declaration in the move; or leave E2's states as conditions in command code</td><td>The list of declared machines before and after; a generated test for each that fails on a named wrong build</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+    <section id="harn">
+<h2>HARN · Any agent program behind one interface</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What must be true</th><th scope="col">A wrong build would</th><th scope="col">Decided by</th></tr></thead>
+<tbody>
+<tr><td><strong>R22</strong>
+<p data-design-record="R22"></p>
+</td><td>The same request to sessions on different harness kinds has the same kinds of outcome. Where a harness kind lacks an ability, the request is refused with a reason that names the missing ability. Nothing a caller can do exists for one harness kind by name</td><td>Give Codex sessions calls the others lack, or answer differently by harness name</td><td>Every request on every harness kind in this work: the outcomes have the same forms</td></tr>
+<tr><td><strong>R23</strong>
+<p data-design-record="R23"></p>
+</td><td>No code unit above the one that talks to agent programs uses Codex-specific code, and no code unit imports a Codex crate. Codex's message formats are generated from Codex's published schema at a pinned version, and a change in a part of that schema we use fails the build</td><td>Import a Codex code unit from the interface or the deciding code; hand-write a Codex message</td><td>The dependency graph; and a changed schema field we use, which stops the build</td></tr>
+<tr><td><strong>R24</strong>
+<p data-design-record="R24"></p>
+</td><td>The code unit that decides cannot use the code unit that talks to agent programs. The build refuses it</td><td>Compile with the deciding code importing a provider</td><td>Add such an import: the build fails</td></tr>
+<tr><td><strong>R25</strong>
+<p data-design-record="R25"></p>
+</td><td>While Codex Remote Control is on: a turn a paired client starts in a session the Router is responsible for is shown as a turn running, and settles no request of the Router's. If Codex reports a permission request resolved before the Router's refusal was sent, the Router sends no refusal and records it resolved elsewhere. If the report comes after the refusal may have been sent, the Router records that it cannot say who resolved it. In neither order is anything recorded as approved by the Router or by central</td><td>Treat the session as idle and start a second turn; record the other client's answer as the Router's</td><td>Start a turn from a paired client, then send a request through the interface; resolve a permission request from the paired client in each order</td></tr>
+<tr><td><strong>R26</strong>
+<p data-design-record="R26"></p>
+</td><td>In this work the harness kinds are Codex, Claude driven as it is today, and Cursor. Adding one later changes nothing in the deciding code, the interface, the events or the store</td><td>Need a change above the provider to add one</td><td>For this work: R24 and R22. Later: the change set that adds a kind touches only the provider code unit</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+    <section id="kinds">
+<h2>Which kind of check is used when</h2>
+<p>Four kinds, each for one sort of claim. A claim gets the cheapest kind that can fail for the wrong build.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Kind</th><th scope="col">Used when the claim is about</th><th scope="col">Runs</th><th scope="col">Cannot show</th></tr></thead>
+<tbody>
+<tr><td><strong>V1 · Build check</strong>
+<p data-design-record="V1"></p>
+</td><td>What may use what: a boundary between code units, a generated format, a name, the list of declared machines</td><td>With every build. Fixtures that must fail to compile; the dependency graph through the existing architecture check; the schema generator's own check</td><td>That anything behaves correctly when run</td></tr>
+<tr><td><strong>V2 · Generated test (Hegel)</strong>
+<p data-design-record="V2"></p>
+</td><td>A state machine: every order of events one component can receive, compared with an oracle written apart from the code</td><td>With the test suite, on the one injected clock, against the real store on SQLite</td><td>Loss or delay between two components; a real agent program</td></tr>
+<tr><td><strong>V3 · Simulation (Turmoil)</strong>
+<p data-design-record="V3"></p>
+</td><td>Order, delay and loss between components: controller and provider, provider and a scripted agent program</td><td>With the test suite, on simulated time. No wall-clock wait</td><td>What a real vendor program actually sends</td></tr>
+<tr><td><strong>V4 · Verification script</strong>
+<p data-design-record="V4"></p>
+</td><td>What a person or a caller meets: the installed programs, the interface, a real agent program</td><td>By a Verifier, on the debug Router only, through the project's <code>verify-codex-router</code> skill. Claude traffic on Haiku, Cursor on Grok, Codex on Luna</td><td>Every ordering; it shows the paths it drives</td></tr>
+</tbody>
+</table>
+</div>
+<p>No check reads source text to decide a rule. Where the first version said "the code contains no …", the claim is now decided by the build (a missing dependency) or by running against a second implementation.</p>
+</section>
+    <ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+  </ex-document>
+</body>
+</html>

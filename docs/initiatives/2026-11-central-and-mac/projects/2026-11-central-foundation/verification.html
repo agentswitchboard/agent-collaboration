@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central's engine and machine login · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="index.html">Project records</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a> · <a href="verification.html">Verification design</a></p>
+
+    <h1>Central's engine and machine login · Verification design</h1>
+    <p><strong>Milestone:</strong> M0 · Foundation &amp; Reviewed Map · <strong>Retroactive 5-Tier Verification Uplift (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> every SQL statement on central's path is checked against the schema at compile time, every lifecycle state machine is the sole writer with bounded alarm reads on both Tokio and Cloudflare, machine login issues refreshable tokens that survive clock skew and transient database faults without wiping the refresh family, and a revoked machine closes with a typed code and cannot redial.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Already proved &amp; shipped (M0 baseline):</strong> All 16 deliverables (<code>DEL-01</code>–<code>DEL-03</code>, <code>DEL-06</code>–<code>DEL-18</code>) were accepted and merged on <code>codex-router</code> and <code>switchboard-public</code> across commits <code>8711b3044</code> through <code>c36c774de</code>, with compile-time SQLx checks (<code>V1</code>), due-table/alarm row-read measurements (<code>V3</code>, <code>V12</code>, and <code>V13</code> measured by Verifier at <code>bec53e4da</code>; merged CI-covered head <code>8f12f066a</code>), Specta drift proofs (<code>V7</code>), no-test-code binary scans (<code>V10</code>), and dual-host conformance suites passing. In addition, Switchboard <strong>PR #37</strong> fixed production machine-refresh resilience (clock skew, D1 batch atomicity, transient fault classification) and <strong>PR #40</strong> (at <code>4307bf64</code>, locally 4-receipt verified, pending merge after CI recovery) adds <code>@hegeldev/hegel</code> stateful refresh-rotation/skew/fault PBT on real <code>workerd+D1</code> and <code>Node+SQLite</code> plus the cold-start <code>scripts/verify-auth/machine-login.ts</code> journey.</p>
+      <p><strong>Retroactive 5-Tier Verification Uplift Plan (Planned — Not Yet Executed):</strong> Closing accumulated M0 debt still requires (1) Tier 1 <code>@vitest/browser</code> component/DOM/a11y tests for Switchboard auth &amp; device-approval UI (<code>R15</code>), (2) Rust <code>hegeltest</code> pure PBT over stamp/standing/issuer-key/message/due-table/pagination machines (<code>R2</code>, <code>R8</code>, <code>R9</code>, <code>R12</code>, <code>R13</code>, <code>R17</code>) using specification-derived independent oracles, (3) Tier 3 <code>Turmoil</code> deterministic transport simulation covering Router <code>30s</code> <code>SIGN_IN_WAIT</code> vs Sign-in's <code>300s</code> replay window and revoked close delivery (<code>R4</code>, <code>V4</code>, <code>V15</code>), plus near-boundary refresh retries and mid-rotation write-fault rollback, (4) Tier 4 Antithesis <code>Bombadil</code> temporal-invariant UI E2E PBT (with valid-approval host correlation and no-op button red) plus real staging Google/GitHub + 2FA login (<code>N2</code>), and (5) closing <code>Staging sign-in</code> and <code>Machine revocation (B3)</code> in <code>verify-auth</code>.</p>
+      <p><strong>Open / unverified limits:</strong> No <code>@vitest/browser</code>, <code>Turmoil</code>, or <code>Bombadil</code> harness exists or has executed yet; <code>Machine revocation (B3)</code> remains open for unexpired machine access tokens (up to <code>3600s</code>) after Central revocation; <code>Staging sign-in</code> stays open until BG staging runs end-to-end.</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p>This project spans both Rust (<code>codex-router</code> central engine, sign-in trust, machine login, due-table planner, message contract) and TypeScript/Web (<code>switchboard-public</code> sign-in worker, Node sign-in host, device-approval UI). All five tiers apply; nothing is marked <code>N/A</code>.</p>
+
+    <ex-mermaid id="cf-tiers-diagram" data-width="canvas" label="Five-tier verification map for Central's engine and machine login"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Unit &amp; Vitest Browser<br/>SQLx compile checks, Specta drift,<br/>no-test-code scan, device-approval DOM/a11y"]
+  t2["Tier 2: Pure PBT (Hegel)<br/>Stamp, standing, issuer keys, messages,<br/>due-table parity, pagers, refresh model"]
+  t3["Tier 3: Integration PBT &amp; Turmoil<br/>Tokio+SQLite vs Workerd+D1/DO,<br/>refresh rotation/skew/faults, SIGN_IN_WAIT"]
+  t4["Tier 4: Real-Entry E2E &amp; Bombadil<br/>Real dual-host E2E, Bombadil UI PBT,<br/>staging Google/GitHub + 2FA login"]
+  t5["Tier 5: Living verify-&lt;app&gt; Skills<br/>verify-auth (machine-login, B2, open B3/staging)<br/>verify-codex-router (central-runtime)"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Browser Component</td>
+            <td>Rust <code>cargo test</code> / SQLx offline checks / Specta drift / binary no-test-code scan; TypeScript <code>vitest</code> + <code>@vitest/browser</code> (real Chromium)</td>
+            <td>Exact SQLx schema/query binding (<code>R1</code>, <code>V1</code>), pure rename invariance (<code>R6</code>, <code>V6</code>), Specta wire drift &amp; JSON Schema boundaries (<code>R7</code>, <code>V7</code>), dependency-graph binary scan (<code>R10</code>, <code>V10</code>), change-record parser strictness (<code>R14</code>, <code>V14</code>), Unix-socket-only config guard (<code>R16</code>), and real-DOM <code>DeviceLoginDecision</code> UI states (<code>Approved</code>, <code>RequestConflict</code>, refused, unavailable, disabled/loading, keyboard focus, ARIA roles for <code>R15</code>).</td>
+            <td><strong>Observed:</strong> Rust SQLx, Specta, rename, and binary-scan checks shipped in <code>DEL-01</code>..<code>DEL-16</code>; Switchboard <code>vitest</code> unit suite runs. <strong>Unbuilt:</strong> <code>0</code> <code>@vitest/browser</code> component tests exist for auth or device-approval UI.</td>
+            <td><ex-badge tone="note">Partial (Rust shipped; @vitest/browser planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> (and legacy property tests migrated to Hegel); TypeScript <code>@hegeldev/hegel</code></td>
+            <td>Independent pure reference oracles (zero production helper or SQL-view imports) for: organization stamp, cached standing, issuer-key retention, machine login, and separate-field message lifecycle (<code>stored_receipt_phase</code>, <code>deadline_settled_at</code>, <code>outcome</code>, and <code>public_projection</code> per <code>R2</code>, <code>R17</code>, <code>V2</code>, <code>V16</code>); specification-derived due-time eligibility and ordering checked against BOTH the due table / re-check AND the computed SQL view (<code>R12</code>, <code>R13</code>, <code>V12</code>, <code>V13</code>); workspace &amp; retired-attempt pagination with hidden/unknown rows (<code>R8</code>, <code>R9</code>, <code>V8</code>, <code>V9</code>); and machine-refresh token rotation/skew/replay state model.</td>
+            <td><strong>Observed:</strong> Generated lifecycle tests ran in <code>DEL-01</code>, <code>DEL-15</code>, <code>DEL-18</code>; TS <code>@hegeldev/hegel</code> refresh model built and locally verified in PR #40 (<code>4307bf64</code>, pending merge). <strong>Unbuilt:</strong> Formal Rust <code>hegeltest</code> campaigns with structural compound generators and enforced per-transition coverage floors across all <code>R2</code>/<code>R8</code>/<code>R9</code>/<code>R12</code>/<code>R13</code>/<code>R17</code> machines.</td>
+            <td><ex-badge tone="note">Partial (TS PR #40 local; Rust Hegel uplift planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br>Integration PBT &amp; Deterministic Simulation</td>
+            <td>Dual-host <code>workerd+D1</code> vs <code>Node+SQLite</code> (<code>@hegeldev/hegel</code>); dual-host <code>Tokio+SQLite</code> vs <code>Cloudflare DO/SQLite</code>; Rust <code>Turmoil</code> deterministic network/clock simulator</td>
+            <td>Atomic D1/SQLite batch refresh rotation including mid-rotation write faults (interrupting persistence after one effect and before commit, asserting coherent family state on rollback/reopen, one rotation, zero partial rows), clock skew (<code>+5s</code>/<code>-60s</code>), near-boundary retries on both sides of the adopted <code>300s</code> replay window (<code>+31s</code> &amp; <code>+295s</code> original-answer replay vs <code>+301s</code> rejection) strictly exceeding Router's <code>30s</code> <code>SIGN_IN_WAIT</code> timeout, pre-classification DB read faults returning <code>500</code> transient (with <code>503</code> sticky latch, shortened <code>60s</code> window, and split rotation proven in separate red/restore sensitivity runs), typed close codes (<code>Revoked</code>, <code>Expired</code>, <code>Inactive</code>) delivered before socket close (<code>R4</code>, <code>V4</code>), alarm/due-table row-read ceilings at 20 vs 10,000 pending rows (<code>R3</code>, <code>R12</code>, <code>R13</code>), and controlled causal-event wait sensitivity (<code>R11</code>, <code>V11</code>).</td>
+            <td><strong>Observed:</strong> Real Tokio+SQLite and Workerd+DO storage conformance shipped in <code>DEL-01</code>..<code>DEL-18</code>; PR #37 fixed refresh resilience; PR #40 (<code>4307bf64</code>, pending merge) proves <code>@hegeldev/hegel</code> stateful refresh rotation, skew, replay window, and D1 faults on real <code>workerd+D1</code> &amp; <code>Node+SQLite</code>. <strong>Unbuilt:</strong> <code>Turmoil</code> deterministic simulation coupling Router <code>SIGN_IN_WAIT</code> retries with Sign-in refresh replay and Central revoked-close frames across transport cuts, plus near-edge <code>+295s</code>/<code>+301s</code> and mid-rotation write-fault campaign floors on both hosts.</td>
+            <td><ex-badge tone="note">Partial (PR #40 local; Turmoil &amp; fault floors unbuilt)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real-Entry E2E &amp; UI E2E PBT</td>
+            <td>Real <code>workerd+D1</code> &amp; <code>Node+SQLite</code> + Tokio/CF Central host E2E; Antithesis <code>Bombadil</code> temporal-logic UI E2E PBT; real staging (<code>a02</code> &amp; <code>a03</code>)</td>
+            <td>End-to-end device-login approval from browser through real Google/GitHub + 2FA sign-in to real Central and refreshing Mac tokens on both Cloudflare and Tokio pairs (<code>N2</code>, <code>V15</code>); <code>Bombadil</code> randomized browser exploration (reloads, back/forward, double-submit, expired code, conflict banner, unavailable central) proving zero unhandled exceptions, zero stuck loading spinners, zero false-approval UI transitions, AND executing at least one <strong>successful device approval</strong> whose visible DOM outcome is correlated directly with the real host effect (<code>Approved</code> + refreshing machine token granted — <code>RequestConflict</code> may never stand in for a successful approval), with <code>RequestConflict</code> (+ zero store mutation) verified as its own separate control and paired with an explicit <strong>no-op approval-button red</strong> that reaches the generated approval case (<code>R15</code>).</td>
+            <td><strong>Observed:</strong> Local real-host fixture E2E passes on both <code>Node+SQLite</code> and <code>workerd+D1</code> (including PR #13 <code>33e445db</code> / B3 joint proof). <strong>Unbuilt:</strong> <code>Bombadil</code> UI E2E PBT spec/runner (<code>0</code> wired); real staging Google/GitHub + 2FA end-to-end verification on both pairs stays open.</td>
+            <td><ex-badge tone="risk">Unbuilt (Bombadil &amp; full staging open)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-&lt;app&gt;</code> Skills</td>
+            <td><code>switchboard-public/.agents/skills/verify-auth/SKILL.md</code>; <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>Cold-start self-describing scripts with <code>--help</code>, JWKS/readiness checks, adopted-spec assertions, evidence capture, red/restore controls, and owned process/state cleanup.</td>
+            <td><strong>Observed:</strong> 7 runnable <code>verify-auth</code> journeys + <code>scripts/verify-auth/machine-login.ts</code> closing via PR #40; <code>verify-codex-router</code> baseline <code>Central runtime</code> route exists. <strong>Open:</strong> <code>Staging sign-in</code> (Open until BG staging) and <code>Machine revocation (B3)</code> (Open — owned by Central B3).</td>
+            <td><ex-badge tone="note">Partial (PR #40 closing machine-login; B3 &amp; staging Open)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (Tier 2 &amp; Tier 3 Hegel + Mutation Sensitivity)</summary>
+      <ul>
+        <li><strong>Concrete generators:</strong> (a) Refresh-family generator producing enrollment creation, token refreshes, concurrent duplicate refresh retries on both sides of the adopted <code>300s</code> replay boundary (<code>+31s</code>, near-edge <code>+295s</code>, and post-window <code>+301s</code>), forward/backward clock skew (<code>+5s</code>, <code>-60s</code>), pre-classification D1/SQLite read faults, mid-rotation write faults interrupting persistence after one write effect and before batch/transaction commit, and Central revocations; (b) Engine/storage generator producing interleavings of organization stamp renewals, standing updates, issuer-key rotations, wake/schedule/message/due-mark mutations, retries, retirements, source holds/releases, hidden/unknown row kinds, and damaged timestamps; (c) Separate-field message lifecycle generator producing offers with remaining duration (<code>0 &lt; d &lt;= 15m</code>, plus cutoff == acceptance time), duplicate/out-of-order <code>Delivered</code>/<code>Seen</code>/<code>Refused</code> receipts, and deadline ticks before/after receipts.</li>
+        <li><strong>Independent reference oracle:</strong> Every Hegel model maintains its own plain in-memory state transition table and specification-derived due-time/eligibility recomputation written directly from input facts with <strong>zero imports of production state-machine, SQL-view, classification, or repository helper modules</strong>. For <code>V12</code>/<code>V13</code>, BOTH SQL paths (due table / re-check AND computed view) are asserted against that independent specification oracle; for <code>V16</code>, the oracle tracks separate fields (<code>stored_receipt_phase</code>, <code>deadline_settled_at</code>, <code>outcome</code>, and branch-specific <code>public_projection</code>: delivery unconfirmed for <code>Queued</code> at deadline vs delivered-not-seen <code>NotSeen</code> per <code>initiative/D8</code> for <code>Delivered</code> at deadline). Any disagreement reports a defect finding; failing seeds are shrunk and pinned as permanent regression witnesses.</li>
+        <li><strong>Structural compound rules (PR #40 F1 lesson):</strong> Multi-step preconditions are synthesized <em>structurally</em> inside the generator's rule builder rather than filtered with <code>assume()</code>: (1) near-window refresh retries on BOTH sides of the <code>300s</code> boundary — refresh completes inside D1/SQLite transaction, response drops at client, client retries inside window at <code>+31s</code> and near-edge <code>+295s</code> (with <code>+5s</code> skew) receiving the original rotated answer, contrasted with a post-window <code>+301s</code> retry rejected cleanly; (2) mid-rotation write fault interrupting persistence <em>after</em> one persistence effect and <em>before</em> batch/transaction commit, reopening/reading the store to assert coherent family state on rollback, one successful rotation on retry, and zero partial rows; and (3) hidden retired-attempt rows straddling a page cursor boundary.</li>
+        <li><strong>Run-level coverage floors:</strong> Each campaign enforces minimum case counts (at least <code>200</code> sequences in pure Tier 2; at least <code>50</code> stateful sequences per host in Tier 3) and explicit per-transition/per-branch coverage floors on BOTH applicable hosts (<code>workerd+D1</code> and <code>Node+SQLite</code>; Tokio and Workerd for Rust): every refusal variant, inside-window replay (<code>+31s</code> and near-edge <code>+295s</code>), post-window rejection (<code>+301s</code>), mid-rotation write-fault rollback/reopen, injected pre-classification DB read fault returning <code>500</code>, unchanged <code>stored_receipt_phase</code> at deadline, late-<code>Seen</code> after <code>deadline_settled_at</code>, and hidden-row page continuation must execute inside the passing campaign — standalone directed witnesses never substitute for campaign reachability.</li>
+        <li><strong>Behavioral red/restore sensitivity probes (separate runs):</strong> Wrong-build behaviors — specifically returning sticky <code>503</code> on a pre-classification DB read fault, shortening the replay window to <code>60s</code> or <code>30s</code>, splitting D1/SQLite refresh rotation into non-atomic statements, writing a public projection into <code>stored_receipt_phase</code> at deadline or reporting delivery / <code>NotSeen</code> for the <code>Queued</code> branch at deadline, injecting a shared eligibility error into both SQL paths, dropping typed close codes, bypassing due-table writer hooks, using a narrow change-record reader, or replacing an event wait with a fixed delay — are run strictly in <strong>separate isolated scratch sensitivity runs</strong> (never listed inside the passing campaign floor), proving the named test/property turns red and restores green.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N1</code>, <code>N2</code>), rule (<code>R1</code>–<code>R4</code>, <code>R6</code>–<code>R17</code>), and planned check (<code>V1</code>–<code>V4</code>, <code>V6</code>–<code>V16</code>) from <code>central-foundation/design.ts</code> is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule &amp; Need</th>
+            <th scope="col">Planned Check</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>N1</strong>)<br>Every query on the path is checked at compile time</td>
+            <td><strong>V1</strong></td>
+            <td>T1</td>
+            <td>Committed SQLx prepared-query descriptions and migrated SQLite/DO schema (<code>D1</code>, <code>D3</code>, <code>D12</code>), plus <code>DEL-13</code>'s column-specific Rust wrapper types.</td>
+            <td>Offline SQLx preparation check exits <code>0</code> against migrated schema; static scan finds zero runtime-constructed SQL strings outside checked files across path crates.</td>
+            <td>Two distinct compile-time reds plus behavioral scope: (1) <strong>schema-preparation red:</strong> rename a column in a migration without updating its query → build / <code>prepare-sqlx.ts</code> fails at that exact query; (2) <strong>typed-argument red:</strong> swap arguments wrapped in <code>DEL-13</code>'s column-specific Rust guard types → Rust typechecker rejects the swap at compile time. Any same-typed semantic column swap is caught strictly by a behavioral assertion, not the SQLx schema check.</td>
+            <td><ex-badge tone="done">Proved (M0)</ex-badge> Accepted in <code>DEL-01</code> (<code>8711b3044</code>), <code>DEL-02</code> (<code>0d5ca7214</code>), <code>DEL-08</code> (<code>d788c13f4</code>), <code>DEL-09</code> (<code>1eeeccbba</code>), <code>DEL-13</code> (<code>0371f1952</code>). Limit: SQLx proves schema fit and typed wrappers prove distinct column types, not general semantic intent.</td>
+          </tr>
+          <tr>
+            <td><strong>R2</strong> (serves <strong>N1</strong>)<br>Each lifecycle is a state machine that is the only writer</td>
+            <td><strong>V2</strong></td>
+            <td>T2, T3</td>
+            <td>Separately written pure transition tables for organization stamp, cached standing, issuer-key retention, machine login, and message machines (<code>D3</code>, <code>D4</code>); zero prod imports.</td>
+            <td>Generated sequences match the independent oracle step-by-step on both Tokio+SQLite and Workerd+DO storage with recorded seeds; no bypass writer mutates lifecycle columns directly.</td>
+            <td>Remove one transition guard from each lifecycle machine in turn: the exact generated property test for that rule fails on both hosts.</td>
+            <td><ex-badge tone="note">Proved (M0) · Uplift planned</ex-badge> Accepted in <code>DEL-01</code> (<code>8711b3044</code>) &amp; <code>DEL-03</code> (<code>c6d8efdd9</code>). Uplift: enforce structural compound Hegel rules and run-level branch coverage floors across all five lifecycles.</td>
+          </tr>
+          <tr>
+            <td><strong>R3</strong> (serves <strong>N1</strong>)<br>Finding the next alarm reads rows in proportion to unfinished work</td>
+            <td><strong>V3</strong></td>
+            <td>T1, T3</td>
+            <td>Unindexed full-scan alarm query over the exact same fixture rows plus the <code>330</code>-row ceiling (<code>D2</code>, <code>A1</code>).</td>
+            <td>With 50 unfinished rows among 10,000 per table on Workerd and Tokio, alarm calculation reads <code>&lt;= 330</code> rows (<code>317</code> observed in <code>DEL-02</code>), equals the unindexed value, and sets no alarm when 0 rows are unfinished.</td>
+            <td>Drop the partial indexes: alarm value stays equal while row-read count exceeds the <code>330</code> ceiling and fails the test.</td>
+            <td><ex-badge tone="done">Proved (M0)</ex-badge> Accepted in <code>DEL-02</code> (<code>0d5ca7214</code> / PR #332). Limit: local Workerd row meter does not measure hosted Cloudflare billing directly.</td>
+          </tr>
+          <tr>
+            <td><strong>R4</strong> (serves <strong>N1</strong>)<br>A close the Mac must act on carries a shared code</td>
+            <td><strong>V4</strong></td>
+            <td>T1, T3, T5</td>
+            <td>Shared compiled close-code enum (<code>Revoked</code>, <code>Expired</code>, <code>Inactive</code>) and refusal-before-close frame ordering contract (<code>D5</code>, <code>D6</code>, <code>D7</code>).</td>
+            <td>Revoking a connected machine on Cloudflare and Tokio sends the typed refusal then closes with the <code>Revoked</code> code (<code>4101</code>); token expiry closes with the distinct <code>Expired</code> code; Mac stops dialing on <code>Revoked</code>/<code>Inactive</code> and refreshes on <code>Expired</code>.</td>
+            <td>Replace typed close code with a generic text close reason or close socket before flushing refusal: Mac redials a revoked machine or misses refusal, failing <code>V4</code>.</td>
+            <td><ex-badge tone="note">Proved (M0) · Turmoil &amp; B3 open</ex-badge> Accepted in <code>DEL-03</code> (<code>c6d8efdd9</code>) &amp; PR #13 (<code>33e445db</code>). Open: <code>Turmoil</code> transport-cut race simulation and <code>verify-auth</code> <code>Machine revocation (B3)</code> for unexpired tokens (up to <code>3600s</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>R6</strong> (serves <strong>N1</strong>)<br>Names in central's crates say what the thing does</td>
+            <td><strong>V6</strong></td>
+            <td>T1</td>
+            <td>Pre-rename SQL/prepared-query/schema/fixture hashes, literal inventory, unfiltered test inventories on both hosts, and ruled-out name list (<code>initiative/D4</code>).</td>
+            <td>SQL, prepared-query records, schemas, fixtures, and production JS bundles remain byte-identical; literals match with every diff explained; unfiltered Tokio/Workerd test counts match; zero ruled-out names outside protected wire/column spellings.</td>
+            <td>Introduce a single-word or ruled-out identifier, alter a wire string literal, or drop a test during a rename: mechanical diff/inventory check fails.</td>
+            <td><ex-badge tone="done">Proved (M0)</ex-badge> Accepted in <code>DEL-06</code> (<code>0f128fae3</code> / PR #334). Limit: Wasm panic-location path strings shift addresses without changing instructions.</td>
+          </tr>
+          <tr>
+            <td><strong>R7</strong> (serves <strong>N1</strong>)<br>Central's wire types for TypeScript are generated and cannot drift</td>
+            <td><strong>V7</strong></td>
+            <td>T1</td>
+            <td>Pinned Specta export behind non-production feature, strict TypeScript typecheck of central examples, JSON Schema positive/negative corpus (<code>D12</code>, <code>people-without-relay/D1</code>).</td>
+            <td>Drift test matches committed file byte-for-byte; every central example compiles under strict TS; JSON Schema accepts every valid fixture and rejects every negative; production Tokio/Workerd builds omit export symbols and dependencies.</td>
+            <td>Edit a Rust wire field without regenerating TS, assign a wrong field type in TS, or enable export feature in production build: drift/typecheck/build-guard fails.</td>
+            <td><ex-badge tone="note">Proved (M0) · Scope trim open</ex-badge> Accepted in <code>DEL-07</code> (<code>ea77e7b9f</code>) &amp; <code>DEL-10</code> (<code>cdbd0564d</code>). Open limit: built wider than <code>D12</code>/<code>D31</code>; trimming signed-relay person types is tracked in <code>people-without-relay/DEL-16</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>R8</strong> (serves <strong>N1</strong>)<br>Sign-in can list an organization's workspaces</td>
+            <td><strong>V8</strong></td>
+            <td>T1, T2, T3</td>
+            <td>Workspace lookup row contract, deterministic key order, <code>limit &lt;= 100</code> cursor rule, org isolation, and permission table (<code>D9</code>).</td>
+            <td>Empty, single, multi-row (including archived), and multi-page organizations return exact rows in stable order with zero duplicates/skips (even when a new workspace is created mid-walk); missing permission refused; cross-org returns none; unknown stored state rejected.</td>
+            <td>Allow <code>limit &gt; 100</code>, omit continuation cursor, drop org scope filter, or pass unknown stored workspace state through: <code>V8</code> fails on both hosts.</td>
+            <td><ex-badge tone="note">Proved (M0) · Hegel uplift planned</ex-badge> Accepted in <code>DEL-08</code> (<code>d788c13f4</code> / PR #338). Uplift: add Tier 2/3 Hegel concurrent-insert pagination property; note open owner question on keeping route under <code>D31</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>R9</strong> (serves <strong>N1</strong>)<br>The list of retired attempts never strands a row</td>
+            <td><strong>V9</strong></td>
+            <td>T1, T2, T3</td>
+            <td>Independent filtered-sequence model over all attempt rows ordered by ID with bounded per-page row reads (<code>&lt;= 400</code> for page 100) and continuation from last examined row.</td>
+            <td>Hidden rows before a full page or between visible rows (page size 1) never truncate the walk; every visible retired attempt is returned once in order; unknown stored kinds are reported (not silently skipped); identical rows/cursors on Tokio and Workerd.</td>
+            <td>Restore old pager that drops hidden rows after fetching <code>limit + 1</code> and clears cursor, or scan unbounded rows: <code>V9</code> fails immediately.</td>
+            <td><ex-badge tone="note">Proved (M0) · Hegel uplift planned</ex-badge> Accepted in <code>DEL-09</code> (<code>1eeeccbba</code> / PR #348). Uplift: add Hegel randomized interleavings of retrying/hidden/visible/unknown rows with varying page sizes.</td>
+          </tr>
+          <tr>
+            <td><strong>R10</strong> (serves <strong>N1</strong>)<br>The no-test-code check covers every central crate and the program that runs</td>
+            <td><strong>V10</strong></td>
+            <td>T1</td>
+            <td>Cargo dependency graph of shipping central binary + archive/binary marker scanner.</td>
+            <td>New workspace crate reachable from central is auto-required without manual list edits; clean shipping build passes and scans the exact binary <code>central serve</code> executes.</td>
+            <td>Four red controls: (1) covered crate built with test support, (2) fixture marker planted in covered archive, (3) covered crate missing from build records, (4) scanned binary differs from built archives — each fails <code>V10</code>.</td>
+            <td><ex-badge tone="done">Proved (M0)</ex-badge> Accepted in <code>DEL-11</code> (<code>a0eddf519</code> / PR #344), including hosted Linux runner verification.</td>
+          </tr>
+          <tr>
+            <td><strong>R11</strong> (serves <strong>N1</strong>)<br>A verification test waits for the event it needs, never for a clock</td>
+            <td><strong>V11</strong></td>
+            <td>T1, T3</td>
+            <td>Event-barrier completion rules (process exit, readiness frame, driver settlement) with real-time bounds acting strictly as hang guards.</td>
+            <td><strong>Historical load receipt (observed in <code>DEL-12</code>):</strong> 8 concurrent copies under host load pass <code>440/440</code> (vs <code>433/440</code> on prior main) and <code>48/48</code> proof-receipt cases, and a truly hung process-table command reports as command hang, not missing file. <strong>Planned controlled causal-event sensitivity check:</strong> hold one required causal event, assert the wait stays pending while held, release the event under the driver, and observe immediate completion (while a true hang still exercises the separate hang bound).</td>
+            <td>(1) Substitute a fixed-delay sleep for the event wait: fails the controlled held-event schedule even when ordinary load runs pass; (2) break each tested product behavior under the event-driven wait: fails at its own behavioral assertion rather than timing out opaquely.</td>
+            <td><ex-badge tone="note">Proved (M0 load receipt) · Causal-event sensitivity check planned</ex-badge> Accepted in <code>DEL-12</code> (<code>c7d5e0f63</code> / PR #346); controlled held-event sensitivity check closes the fixed-delay loophole.</td>
+          </tr>
+          <tr>
+            <td><strong>R12</strong> (serves <strong>N1</strong>)<br>Re-checking one direct message's due mark reads that one message</td>
+            <td><strong>V12</strong></td>
+            <td>T1, T2, T3</td>
+            <td>Two complementary references: (1) permanent SQL due-mark view comparison across all 29 stored-value states + constant-row-read bound (<code>D2</code>) for static/integration regression; (2) Tier 2/3 <code>Hegel</code> <strong>specification-derived independent oracle</strong> computing expected eligibility and due time directly from input facts (zero SQL-view or production helper imports).</td>
+            <td>At 20 and 10,000 pending marks on Tokio and Workerd, re-check reads <code>1</code> row (constant, non-growing); BOTH the single-message re-check AND the computed due view match the specification-derived oracle across eligible queued/delivered, ineligible, notice, missing/malformed mark, attempt override/retired/malformed, and source hold.</td>
+            <td>Restore old full-view statement (growth test fails), perturb re-check eligibility arithmetic alone (view-parity test fails), or inject a <strong>shared eligibility error into BOTH SQL paths</strong> (independent Hegel specification oracle fails red).</td>
+            <td><ex-badge tone="note">Proved (M0 view parity) · Independent Hegel oracle planned</ex-badge> Accepted in <code>DEL-14</code> (<code>aa3bfb717</code> / PR #353).</td>
+          </tr>
+          <tr>
+            <td><strong>R13</strong> (serves <strong>N1</strong>)<br>Finding what is due reads only what it returns</td>
+            <td><strong>V13</strong></td>
+            <td>T1, T2, T3</td>
+            <td>Two complementary references: (1) permanent computed due-time view equivalence checker (<code>D10</code>) for static/integration regression; (2) Tier 2/3 <code>Hegel</code> <strong>specification-derived independent oracle</strong> computing expected due items, effective times, ordering, and alarm inputs directly from input facts (zero SQL-view or production helper imports).</td>
+            <td>At 20 and 10,000 pending items on both hosts, capped due lists and alarm inputs return non-empty results with non-growing row reads (Verifier measured 251 list / 11 alarm vs ~20,000 / 60,016 prior at <code>bec53e4da</code>); BOTH the engine due table AND the computed SQL view match the independent specification oracle across generated producer/attempt/source histories including legacy notice-window/workspace-drain seeks.</td>
+            <td>Remove each writer's engine call in turn, roll back a write, leave stale work, hand-edit the due table (comparison names exact extra/missing/wrong-time/misordered row), or inject a <strong>shared eligibility/ordering error into BOTH the due table and computed view</strong> (independent Hegel specification oracle fails red).</td>
+            <td><ex-badge tone="note">Proved (M0 at bec53e4da) · Independent Hegel oracle planned</ex-badge> Verifier measured row-read figures at accepted commit <code>bec53e4da</code>; <code>8f12f066a</code> (PR #363) is the merged, CI-covered head. Limit: rows corrupted outside code are caught by the comparison tool, not live reads.</td>
+          </tr>
+          <tr>
+            <td><strong>R14</strong> (serves <strong>N2</strong>)<br>Sign-in reads every change record central writes</td>
+            <td><strong>V14</strong></td>
+            <td>T1, T3</td>
+            <td>Central's emitted change-record corpus covering all 7 kinds (with <code>machineAllowanceChanged</code> replacing <code>allowanceChanged</code> per <code>D7</code>) and 3 origins (<code>signInProvisioning</code>, <code>automatic</code>, <code>person</code>).</td>
+            <td>Sign-in parses every central kind/origin in mixed pages with cursor continuation and rejects any unknown kind as malformed with zero partial list rendered.</td>
+            <td>Run the same page through the old narrow 3-kind reader (fails to parse) or drop unknown-kind rejection (passes invalid kind, failing negative case).</td>
+            <td><ex-badge tone="done">Proved (M0)</ex-badge> Accepted in <code>DEL-16</code> (<code>5965c24b9</code>) &amp; <code>d1967d866</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>R15</strong> (serves <strong>N2</strong>)<br>The device-approval page answers each of central's decisions</td>
+            <td><strong>V15</strong></td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td><code>DeviceLoginDecision</code> variant contract (<code>Approved</code>, <code>RequestConflict</code>, refusals, unknown-variant fail-closed) plus refresh-rotation, near-boundary replay, mid-rotation write-fault, &amp; skew/fault oracle (<code>D15</code>, <code>D16</code>, <code>A3</code>, PR #37/#40).</td>
+            <td>Owner approval grants refreshing machine token on both Cloudflare &amp; Tokio pairs; changed-label repeat returns <code>409 requestConflict</code> with zero write and visible conflict UI; unknown decision refused; refresh rotation survives D1/SQLite batch concurrency, mid-rotation write-fault rollback/reopen (coherent family state, one rotation, zero partial rows), <code>+5s</code>/<code>-60s</code> skew, near-boundary retries on both sides of the <code>300s</code> replay window (<code>+31s</code> &amp; <code>+295s</code> returning original rotated answer vs <code>+301s</code> cleanly rejected), and injected pre-classification DB read faults returning <code>500</code> on both hosts; Tier 4 <code>Bombadil</code> executes at least one <strong>successful device approval</strong> correlated directly with <code>Approved</code> + refreshing machine token granted (<code>RequestConflict</code> may never stand in for a successful approval, and is verified separately with zero store mutation).</td>
+            <td>Separate sensitivity controls: treat unknown variant as approved; write on conflict; <strong>no-op approval button reaching the generated approval case</strong> (UI silently ignores click with zero errors and zero stuck spinners); shorten replay window to <code>60s</code> or <code>30s</code>; return sticky <code>503</code> on pre-classification DB read fault; or split D1/SQLite rotation into non-atomic statements so a mid-rotation write fault leaves partial rows — each named <code>V15</code> / Hegel / Bombadil check fails red.</td>
+            <td><ex-badge tone="note">Partial (M0 + PR #37/#40 local; UI &amp; staging open)</ex-badge> <code>DEL-17</code> (<code>33e445dbb</code>) accepted; PR #40 (<code>4307bf64</code>) locally verified pending merge. Open: Tier 1 <code>@vitest/browser</code>, Tier 3 <code>Turmoil</code> + near-edge/mid-rotation campaign floors, Tier 4 <code>Bombadil</code> &amp; real staging Google/GitHub+2FA.</td>
+          </tr>
+          <tr>
+            <td><strong>R16</strong> (serves <strong>N2</strong>)<br>The Node sign-in host reaches central only through its private socket</td>
+            <td><strong>V15</strong></td>
+            <td>T1, T3, T4, T5</td>
+            <td>Node host transport policy (<code>central-unix-transport.ts</code>, <code>D14</code>): absolute Unix socket path only, zero network URL fallback.</td>
+            <td>Starting Node sign-in host with no central Unix socket refuses device approval as "central unavailable" and never shows approval; configured private socket routes all central calls locally.</td>
+            <td>Allow TCP/HTTP fallback URL when socket is absent or show success on transport error: Node-host negative case fails.</td>
+            <td><ex-badge tone="done">Proved (Local) · Staging open</ex-badge> Accepted in <code>DEL-17</code> (<code>33e445dbb</code>) and exercised in <code>self-hosted-pair.ts</code>. Full staging private-network sign-in stays tracked under <code>staging/DEL-04</code> &amp; <code>DEL-09</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>R17</strong> (serves <code>messages/N1</code>)<br>Central tracks receipt phase separately from deadline settlement</td>
+            <td><strong>V16</strong> (also checks <code>messages/R1</code>, <code>messages/R4</code>)</td>
+            <td>T2, T3</td>
+            <td>Independent separate-field message oracle tracking <code>stored_receipt_phase</code> (<code>Queued | Delivered | Seen | Refused</code>), <code>deadline_settled_at</code> (<code>Option&lt;Timestamp&gt;</code>), <code>outcome</code> (<code>DeliveryNotConfirmed | DeliveredSeenNotConfirmed</code>), and branch-specific <code>public_projection</code> (delivery unconfirmed for <code>Queued</code> at deadline — never claiming delivery or <code>NotSeen</code>; delivered-not-seen <code>NotSeen</code> per <code>initiative/D8</code> with zero waiting reason for <code>Delivered</code> at deadline), governed by <code>D17</code>, <code>D18</code>, <code>initiative/D8</code> (zero production imports).</td>
+            <td>Offer carries remaining duration (never wall-clock time-of-day); already-expired send (including cutoff == acceptance time) is never offered; at deadline, the two branches stay strictly separated: (a) <strong><code>Queued</code> at deadline</strong> keeps <code>stored_receipt_phase = Queued</code>, records <code>deadline_settled_at</code>, queues exactly one sender outcome (<code>DeliveryNotConfirmed</code>), and projects public wire status as delivery unconfirmed (NOT <code>NotSeen</code> / NOT claiming delivery); (b) <strong><code>Delivered</code> at deadline</strong> keeps <code>stored_receipt_phase = Delivered</code>, records <code>deadline_settled_at</code>, queues exactly one sender outcome (<code>DeliveredSeenNotConfirmed</code>), and projects public wire status as delivered, not seen (<code>NotSeen</code> per <code>initiative/D8</code>, zero waiting reason); on subsequent late <code>Seen</code>, central replies <code>Recorded</code>, updates <code>stored_receipt_phase</code> to <code>Seen</code>, preserves <code>deadline_settled_at</code>, and preserves the first outcome with zero second outcome (<code>D17</code>); <code>UnknownSession</code> settles <code>Refused</code>; duplicate receipt is idempotent.</td>
+            <td>Reducer writes a public projection (<code>NotSeen</code> or delivery-unconfirmed) into <code>stored_receipt_phase</code> at deadline, reports delivery or <code>NotSeen</code> for the <code>Queued</code> branch at deadline, queues a second outcome on late <code>Seen</code>, overwrites <code>deadline_settled_at</code>, offers an already-expired message, or leaks wall-clock timestamp on offer frame: <code>V16</code> fails red on both hosts.</td>
+            <td><ex-badge tone="note">Proved (M0) · Hegel uplift planned</ex-badge> Accepted in <code>DEL-18</code> (<code>c36c774de</code> / PR #339). Uplift: unify under Rust <code>hegeltest</code> with structural near-expiry/late-receipt compound rules and coverage floors.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-&lt;app&gt;</code> Journey Mapping</h2>
+    <p>Mapped directly to <code>switchboard-public/.agents/skills/verify-auth/SKILL.md</code> and <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>. Open surfaces are kept explicitly visible.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Passkey sign-in</strong></td>
+            <td><code>scripts/verify-auth/passkey-sign-in.ts --help</code>; readiness via <code>GET /api/auth/jwks</code> 200</td>
+            <td>Node+SQLite &amp; workerd+D1 + Playwright Chromium: passkey button, UV enforcement, refusal, session &amp; audit rows.</td>
+            <td>Stops owned harness &amp; browser context; post-close process snapshot.</td>
+            <td><ex-badge tone="done">Runnable</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Organizations</strong></td>
+            <td><code>scripts/verify-auth/organizations.ts --help</code>; readiness via JWKS 200</td>
+            <td>Node+SQLite &amp; workerd+D1: org choice, switching, People views, checked membership reads.</td>
+            <td>Owned temp root &amp; process teardown.</td>
+            <td><ex-badge tone="done">Runnable</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>CLI sign-in</strong></td>
+            <td><code>scripts/verify-auth/cli-sign-in.ts --help</code>; readiness via JWKS 200 &amp; native callback</td>
+            <td>Node+SQLite &amp; workerd+D1: bootstrap, Continue, trusted click &amp; keyboard activation with private temporary CLI caches.</td>
+            <td>Private cache &amp; process teardown.</td>
+            <td><ex-badge tone="done">Runnable</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Agents</strong></td>
+            <td><code>scripts/verify-auth/agents.ts --help</code>; readiness via JWKS 200</td>
+            <td>Node+SQLite &amp; workerd+D1 (no browser): agent registration, workspace binding, credential use.</td>
+            <td>Owned temp root &amp; process teardown.</td>
+            <td><ex-badge tone="done">Runnable</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Self-hosted pair, one command</strong></td>
+            <td><code>scripts/verify-auth/self-hosted-pair.ts --help</code> (<code>--config</code>, <code>--central-bin</code>, <code>--evidence-dir</code>)</td>
+            <td>Real Node sign-in host + Tokio central over private Unix socket (<code>R16</code>), LaunchAgent/Tailscale Serve &amp; pair health.</td>
+            <td>Exact recorded process/config teardown.</td>
+            <td><ex-badge tone="done">Runnable</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>B2 organization and revision fence</strong></td>
+            <td><code>pnpm verify:sign-in organization</code> / <code>revision-fence</code> with private <code>--target-file</code></td>
+            <td>Statement issuance, issuer-key retention, revision fence enforcement.</td>
+            <td>Read-only / owned fixture teardown.</td>
+            <td><ex-badge tone="done">Runnable</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Security checks</strong></td>
+            <td><code>scripts/verify-auth/security-checks.ts --help</code></td>
+            <td>Guard sensitivity red/restore checks across protected auth routes.</td>
+            <td>Restores mutated scratch and verifies green.</td>
+            <td><ex-badge tone="done">Runnable</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Machine login</strong></td>
+            <td><code>scripts/verify-auth/machine-login.ts --help</code>; readiness via JWKS 200</td>
+            <td>Device login approval, conflict handling, atomic D1 refresh rotation, clock skew (<code>+5s</code>/<code>-60s</code>), <code>300s</code> replay window, transient <code>500</code> vs sticky <code>503</code> fault handling, and revocation-refresh refusal on real <code>workerd+D1</code> &amp; <code>Node+SQLite</code>.</td>
+            <td>Stops owned workers/DB temp roots; retains private report &amp; process snapshot.</td>
+            <td><ex-badge tone="note">Closing via PR #40 (4307bf64, local PASS, pending merge)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Staging sign-in</strong></td>
+            <td><code>references/staging.md</code> (live BG staging entry)</td>
+            <td>Real deployed Google/GitHub + 2FA sign-in and device approval on Cloudflare &amp; Tokio staging pairs (<code>N2</code>, <code>V15</code>).</td>
+            <td>Leaves production untouched; cleans synthetic test session/enrollment only.</td>
+            <td><ex-badge tone="risk">Open until BG staging</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Machine revocation (B3)</strong></td>
+            <td><em>Needed:</em> cold-start B3 revocation journey (owned by Central B3)</td>
+            <td>Refusal of protected operations presenting an <strong>unexpired machine access token (up to <code>3600s</code>)</strong> immediately after Central revokes the machine (<code>R4</code>).</td>
+            <td>Stops owned local central/auth processes and deletes temp roots.</td>
+            <td><ex-badge tone="risk">Open (owned by Central B3)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>Central runtime</strong></td>
+            <td><code>references/central-runtime.md</code> (conformance harness)</td>
+            <td>Tokio conformance suites and local <code>workerd</code> examples covering engine lifecycles, alarm bounds, and storage readback.</td>
+            <td>Process-local temp SQLite/Miniflare teardown.</td>
+            <td><ex-badge tone="note">Baseline route (one-core coverage incomplete)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><code>verify-auth</code> · <strong>Device-approval UI Bombadil exploration</strong> <em>(needed)</em></td>
+            <td><em>Needed:</em> <code>scripts/verify-auth/ui-bombadil.ts --help</code>; readiness via JWKS 200 + UI HTTP 200</td>
+            <td>Cold-start Chromium Bombadil temporal-invariant run over sign-in &amp; device-approval screens under arbitrary clicks, reloads, conflicts, and unavailable central (<code>R15</code>).</td>
+            <td>Closes browser &amp; harness; writes trace/seed evidence outside Git.</td>
+            <td><ex-badge>Needed · Lasting</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Wire <code>@vitest/browser</code> (Playwright Chromium) component/DOM/a11y suite for auth &amp; device-approval UI (all <code>DeviceLoginDecision</code> variants, <code>RequestConflict</code> banner, central-unavailable error, disabled/loading, keyboard focus, ARIA)</td>
+            <td>Tier 1</td>
+            <td><code>R15</code>, <code>V15</code></td>
+            <td>Lasting</td>
+            <td>UI Lead / <code>switchboard-public</code></td>
+          </tr>
+          <tr>
+            <td>Upgrade Rust engine/lifecycle/due-table/pager property suites to <code>hegeltest</code> with specification-derived zero-prod-import reference oracles (checking BOTH SQL paths for <code>V12</code>/<code>V13</code> and separate stored-phase/settlement fields for <code>V16</code>), structural compound rules, run-level coverage floors, and automated red/restore sensitivity probes</td>
+            <td>Tier 2</td>
+            <td><code>R2</code>, <code>R8</code>, <code>R9</code>, <code>R12</code>, <code>R13</code>, <code>R17</code> · <code>V2</code>, <code>V8</code>, <code>V9</code>, <code>V12</code>, <code>V13</code>, <code>V16</code></td>
+            <td>Lasting</td>
+            <td>Central / M2 Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Merge Switchboard PR #40 (<code>4307bf64</code>) once GitHub Actions recovers, activating <code>@hegeldev/hegel</code> stateful refresh-rotation/skew/D1-fault PBT and <code>scripts/verify-auth/machine-login.ts</code> on <code>main</code></td>
+            <td>Tier 3 &amp; Tier 5</td>
+            <td><code>R15</code>, <code>V15</code>, <code>N2</code></td>
+            <td>Lasting</td>
+            <td>Sign-in Lead / <code>switchboard-public</code></td>
+          </tr>
+          <tr>
+            <td>Build <code>Turmoil</code> deterministic network/timer simulation coupling Router <code>30s</code> <code>SIGN_IN_WAIT</code> retries, Sign-in's <code>300s</code> refresh replay window, transient <code>500</code> vs sticky <code>503</code> handling, and Central typed close-code delivery across socket drops</td>
+            <td>Tier 3</td>
+            <td><code>R4</code>, <code>R15</code> · <code>V4</code>, <code>V15</code></td>
+            <td>Lasting</td>
+            <td>Central / Mac Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Install and wire Antithesis <code>Bombadil</code> temporal-invariant UI E2E PBT for Switchboard sign-in &amp; device-approval flows + cold-start <code>verify-auth</code> journey</td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>R15</code>, <code>V15</code></td>
+            <td>Lasting</td>
+            <td>UI Lead / <code>switchboard-public</code></td>
+          </tr>
+          <tr>
+            <td>Close <code>verify-auth</code> <code>Staging sign-in</code> (real Google/GitHub + 2FA on Cloudflare &amp; Tokio staging pairs) and <code>Machine revocation (B3)</code> (unexpired access token up to <code>3600s</code> refused after Central revocation)</td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>N2</code>, <code>R4</code>, <code>R15</code>, <code>R16</code> · <code>V4</code>, <code>V15</code></td>
+            <td>Lasting</td>
+            <td>Staging &amp; Central Leads / <code>switchboard-public</code> &amp; <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Unexpired machine access token refusal after Central revocation (<code>Machine revocation (B3)</code>, up to <code>3600s</code> window)</td>
+            <td>Central B3 enforcement and its cold-start <code>verify-auth</code> journey are not yet closed; keeping this row explicitly open prevents false revocation claims (PR #40 F2 discipline).</td>
+            <td>Central Lead (Central B3) + Sign-in Lead (<code>verify-auth</code>)</td>
+          </tr>
+          <tr>
+            <td>Real deployed staging Google/GitHub + 2FA device approval on both Cloudflare and Tokio pairs (<code>Staging sign-in</code>)</td>
+            <td>Local software fixtures do not prove real OAuth providers, physical authenticators, Turnstile fail-closed behavior, or hosted Cloudflare limits; awaits BG staging readiness (<code>staging/DEL-04</code>, <code>DEL-06</code>, <code>DEL-09</code>).</td>
+            <td>Staging Lead + Owner (interactive OAuth/2FA step)</td>
+          </tr>
+          <tr>
+            <td>Cross-component <code>Turmoil</code> simulation of <code>SIGN_IN_WAIT</code> (<code>30s</code>) vs refresh replay (<code>300s</code>) and revoked close under real transport cuts</td>
+            <td>PR #40 proves Sign-in's HTTP/D1 half on <code>workerd+D1</code> &amp; <code>Node+SQLite</code>, but <code>codex-router</code> has no <code>Turmoil</code> harness yet connecting the real Router refresh loop to Sign-in and Central.</td>
+            <td><code>codex-router</code> Uplift Track (shared with <code>link-calls</code>)</td>
+          </tr>
+          <tr>
+            <td>Browser UI component &amp; temporal-invariant UI testing (<code>@vitest/browser</code> and <code>Bombadil</code>)</td>
+            <td>Neither tool is installed or wired in <code>switchboard-public</code> yet; existing browser proof relies on scripted Playwright happy/negative paths only.</td>
+            <td>UI Lead (<code>switchboard-public</code>)</td>
+          </tr>
+          <tr>
+            <td>Specta export scope trim (<code>DEL-07</code> built wider than <code>D12</code>/<code>D31</code>) &amp; <code>DEL-08</code> workspace-list route disposition</td>
+            <td>Signed-relay person types remain in generated output until callers migrate in <code>people-without-relay/DEL-16</code>; owner ruling on keeping/retiring the <code>DEL-08</code> picker route under <code>D31</code> stays open.</td>
+            <td>Central Lead (<code>people-without-relay/DEL-16</code>) + Owner</td>
+          </tr>
+          <tr>
+            <td>Hosted Cloudflare billing &amp; production traffic load on due-table/alarm queries</td>
+            <td>Local Workerd row-read meters verify bounded query plans (<code>&lt;= 330</code> / constant due-table reads), but cannot directly observe hosted Cloudflare D1/DO billing or real multi-tenant contention.</td>
+            <td>Observed post-staging; not closed by local harnesses alone</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

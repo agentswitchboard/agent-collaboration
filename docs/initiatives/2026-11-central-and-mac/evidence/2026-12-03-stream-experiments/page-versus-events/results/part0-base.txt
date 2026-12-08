@@ -1,0 +1,406 @@
+# Part 0 base: 40 steps
+negative control: {"P vs P":0,"E vs E":0,"E vs E, every intermediate state":0}
+
+## final state versus P: differences per delivery (value / key-present-as-undefined)
+E=0/8 C(1)=0/8 C(2)=0/8 C(3)=0/8 C(4)=0/6 C(5)=0/6 C(6)=0/5 C(7)=0/5 C(8)=0/5 C(9)=0/5 C(10)=0/5 C(11)=0/5 C(12)=0/5 C(13)=0/5 C(14)=0/5 C(15)=0/5 C(16)=0/5 C(17)=0/5 C(18)=0/5 C(19)=0/5 C(20)=0/5 C(21)=0/5 C(22)=0/5 C(23)=0/5 C(24)=0/5 C(25)=0/5 C(26)=0/5 C(27)=0/5 C(28)=0/3 C(29)=0/3 C(30)=0/3 C(31)=0/3 C(32)=0/1 C(33)=0/1 C(34)=0/1 C(35)=0/1 C(36)=0/1 C(37)=0/1 C(38)=0/0 C(39)=0/0 P=0/0
+
+### value differences at the end, and the deliveries that show them (k = steps already in the page; 0 = E)
+
+### key-present-as-undefined differences at the end, and the deliveries that show them (k = steps already in the page; 0 = E)
+  k=0-5  .messages[msg_agree_a1].content[0:reasoning].native: page="«absent»" delivery="«undefined»"
+  k=0-3  .messages[msg_agree_a1].metadata: page="«absent»" delivery="«undefined»"
+  k=0-3  .messages[msg_agree_a1].snapshot: page="«absent»" delivery="«undefined»"
+  k=0-31  .messages[msg_agree_a2].content[0:call_agree_2].state.metadata: page="«absent»" delivery="«undefined»"
+  k=0-31  .messages[msg_agree_a2].content[0:call_agree_2].state.content: page="«absent»" delivery="«undefined»"
+  k=0-27  .messages[msg_agree_a2].metadata: page="«absent»" delivery="«undefined»"
+  k=0-27  .messages[msg_agree_a2].snapshot: page="«absent»" delivery="«undefined»"
+  k=0-37  .messages[msg_agree_0038].metadata: page="«absent»" delivery="«undefined»"
+
+## burst delivery [] rows differing from settled: 0
+
+## client refetches after open {
+ "E": [
+  "after step 2 (execution started): GET /api/session/ses_agree_0001",
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(1)": [
+  "after step 2 (execution started): GET /api/session/ses_agree_0001",
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(2)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(3)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(4)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(5)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(6)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(7)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(8)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(9)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(10)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(11)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(12)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(13)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(14)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(15)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(16)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(17)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(18)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(19)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(20)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(21)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(22)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(23)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(24)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(25)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(26)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(27)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(28)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(29)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(30)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(31)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(32)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(33)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(34)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(35)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(36)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(37)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(38)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ],
+ "C(39)": [
+  "after step 40 (execution succeeded): GET /api/session/ses_agree_0001"
+ ]
+}
+
+## reachability: 820 (k,j) pairs, 655 differ, 239 differ by value
+  .status
+      page="idle" events="running"
+      page cut k=0-1; seen at j=2-39 (2:execution started .. 39:shell ended); at end: false
+  .messages[msg_agree_a1].content[0:reasoning].text
+      page="" events="r0000001z "
+      page cut k=0-6; seen at j=7 (7:reasoning delta 1 .. 7:reasoning delta 1); at end: false
+  .messages[msg_agree_a1].content[0:reasoning].text
+      page="" events="r0000001z r0000002z"
+      page cut k=0-6; seen at j=8 (8:reasoning delta 2 .. 8:reasoning delta 2); at end: false
+  .messages[msg_agree_a1].content[0:reasoning].text
+      page="" events="r0000002z"
+      page cut k=7; seen at j=8 (8:reasoning delta 2 .. 8:reasoning delta 2); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000001z "
+      page cut k=0-10; seen at j=11 (11:text 1 delta 1 .. 11:text 1 delta 1); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000001z s0000002z "
+      page cut k=0-10; seen at j=12 (12:text 1 delta 2 .. 12:text 1 delta 2); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000002z "
+      page cut k=11; seen at j=12 (12:text 1 delta 2 .. 12:text 1 delta 2); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000001z s0000002z s0000003z"
+      page cut k=0-10; seen at j=13 (13:text 1 delta 3 .. 13:text 1 delta 3); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000002z s0000003z"
+      page cut k=11; seen at j=13 (13:text 1 delta 3 .. 13:text 1 delta 3); at end: false
+  .messages[msg_agree_a1].content[1:text].text
+      page="" events="s0000003z"
+      page cut k=12; seen at j=13 (13:text 1 delta 3 .. 13:text 1 delta 3); at end: false
+  .messages[msg_agree_a1].content[2:call_agree_1].state.input
+      page="" events="{\"filePath\":"
+      page cut k=0-15; seen at j=16 (16:tool 1 input delta 1 .. 16:tool 1 input delta 1); at end: false
+  .messages[msg_agree_a1].content[2:call_agree_1].state.input
+      page="" events="{\"filePath\":\"filler-a.txt\"}"
+      page cut k=0-15; seen at j=17 (17:tool 1 input delta 2 .. 17:tool 1 input delta 2); at end: false
+  .messages[msg_agree_a1].content[2:call_agree_1].state.input
+      page="" events="\"filler-a.txt\"}"
+      page cut k=16; seen at j=17 (17:tool 1 input delta 2 .. 17:tool 1 input delta 2); at end: false
+  .messages[msg_agree_a1].content[2:call_agree_1].state.metadata.progress
+      page="«absent»" events="g0000001z"
+      page cut k=0-19; seen at j=20 (20:tool 1 progress .. 20:tool 1 progress); at end: false
+  .messages[msg_agree_a1].content[3:text].text
+      page="" events="s0000004z "
+      page cut k=0-22; seen at j=23 (23:text 2 delta 1 .. 23:text 2 delta 1); at end: false
+  .messages[msg_agree_a1].content[3:text].text
+      page="" events="s0000004z s0000005z"
+      page cut k=0-22; seen at j=24 (24:text 2 delta 2 .. 24:text 2 delta 2); at end: false
+  .messages[msg_agree_a1].content[3:text].text
+      page="" events="s0000005z"
+      page cut k=23; seen at j=24 (24:text 2 delta 2 .. 24:text 2 delta 2); at end: false
+  .messages[msg_agree_a2].content[1:text].text
+      page="" events="s0000006z"
+      page cut k=0-33; seen at j=34 (34:text 3 delta 1 .. 34:text 3 delta 1); at end: false
+
+## omit one step (value differences in the final state)
+  - 1:user prompt enqueued: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_u1]: {"id":"msg_agree_u1","time":{"created":1800000003000},"text":"prompt p0000001z p0000002z","type":"user"} | "«absent»"
+  - 2:execution started: 0 diffs refetch GET /api/session/ses_agree_0001
+      
+  - 3:user prompt delivered: 2 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_u1].time.created: 1800000003000 | 1800000001000
+      .pending[msg_agree_u1]: "«absent»" | {"id":"msg_agree_u1","sessionID":"ses_agree_0001","time":{"created":1800000001000},"type":"user","payload":{"text":"prompt p0000001z p0000002z"},"delivery":"steer"}
+  - 4:step 1 started: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1]: {"id":"msg_agree_a1","time":{"created":1800000003500,"firstToken":1800000005000,"streamed":1800000026000,"completed":1800000027000},"type":"assistant","agent":"fixture","model":{"id":"fixture","providerID":"fixture"},"content":[{"type":"reasoning","text":"r0000001z r0000002z","time":{"created":1800000006000,"completed":1800000009000}},{"type":"text","text":"s0000001z s0000002z s0000003z"},{"type":"tool","id":"call_agree_1","name":"read","executed":true,"state":{"status":"completed","input":{"filePath":"filler-a.txt"},"content":[{"type":"text","text":"o0000001z o0000002z"}],"metadata":{"lines":2}},"time":{"created":1800000015000,"ran":1800000019000,"completed":1800000021000}},{"type":"text","text":"s0000004z s0000005z"}],"finish":"tool-calls","rawFinish":"tool_use","cost":0.0125,"tokens":{"input":100,"output":10,"reasoning":1,"cache":{"read":7,"write":3}}} | "«absent»"
+  - 5:step 1 first token: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].time.firstToken: 1800000005000 | "«absent»"
+  - 6:reasoning started: 18 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[0:reasoning].type: "reasoning" | "text"
+      .messages[msg_agree_a1].content[0:reasoning].text: "r0000001z r0000002z" | "s0000001z s0000002z s0000003z"
+      .messages[msg_agree_a1].content[0:reasoning].time: {"created":1800000006000,"completed":1800000009000} | "«absent»"
+      .messages[msg_agree_a1].content[1:text].type: "text" | "tool"
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "«absent»"
+      .messages[msg_agree_a1].content[1:text].id: "«absent»" | "call_agree_1"
+  - 7:reasoning delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 8:reasoning delta 2: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 9:reasoning ended: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[0:reasoning].time.completed: 1800000009000 | "«absent»"
+  - 10:text block 1 started: 15 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].type: "text" | "tool"
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "«absent»"
+      .messages[msg_agree_a1].content[1:text].id: "«absent»" | "call_agree_1"
+      .messages[msg_agree_a1].content[1:text].name: "«absent»" | "read"
+      .messages[msg_agree_a1].content[1:text].time: "«absent»" | {"created":1800000015000,"ran":1800000019000,"completed":1800000021000}
+      .messages[msg_agree_a1].content[1:text].state: "«absent»" | {"status":"completed","input":{"filePath":"filler-a.txt"},"metadata":{"lines":2},"content":[{"type":"text","text":"o0000001z o0000002z"}]}
+  - 11:text 1 delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 12:text 1 delta 2: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 13:text 1 delta 3: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 14:text block 1 ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 15:tool 1 input started: 8 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[2:call_agree_1].type: "tool" | "text"
+      .messages[msg_agree_a1].content[2:call_agree_1].id: "call_agree_1" | "«absent»"
+      .messages[msg_agree_a1].content[2:call_agree_1].name: "read" | "«absent»"
+      .messages[msg_agree_a1].content[2:call_agree_1].executed: true | "«absent»"
+      .messages[msg_agree_a1].content[2:call_agree_1].state: {"status":"completed","input":{"filePath":"filler-a.txt"},"content":[{"type":"text","text":"o0000001z o0000002z"}],"metadata":{"lines":2}} | "«absent»"
+      .messages[msg_agree_a1].content[2:call_agree_1].time: {"created":1800000015000,"ran":1800000019000,"completed":1800000021000} | "«absent»"
+  - 16:tool 1 input delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 17:tool 1 input delta 2: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 18:tool 1 input ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 19:tool 1 called: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001/message?limit=20&order=desc;GET /api/session/ses_agree_0001
+      
+  - 20:tool 1 progress: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 21:tool 1 success: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001/message?limit=20&order=desc;GET /api/session/ses_agree_0001
+      
+  - 22:text block 2 started: 2 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "s0000004z s0000005z"
+      .messages[msg_agree_a1].content[3:text]: {"type":"text","text":"s0000004z s0000005z"} | "«absent»"
+  - 23:text 2 delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 24:text 2 delta 2: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 25:text block 2 ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 26:step 1 streamed: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].time.streamed: 1800000026000 | "«absent»"
+  - 27:step 1 ended: 5 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].time.completed: 1800000027000 | 1800000028000
+      .messages[msg_agree_a1].finish: "tool-calls" | "«absent»"
+      .messages[msg_agree_a1].rawFinish: "tool_use" | "«absent»"
+      .messages[msg_agree_a1].cost: 0.0125 | "«absent»"
+      .messages[msg_agree_a1].tokens: {"input":100,"output":10,"reasoning":1,"cache":{"read":7,"write":3}} | "«absent»"
+  - 28:step 2 started: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a2]: {"id":"msg_agree_a2","time":{"created":1800000027500,"completed":1800000036000},"type":"assistant","agent":"fixture","model":{"id":"fixture","providerID":"fixture"},"content":[{"type":"tool","id":"call_agree_2","name":"read","executed":true,"state":{"status":"error","input":{"filePath":"filler-b.txt"},"error":{"type":"unknown","message":"synthetic failure f0000001z"}},"time":{"created":1800000029000,"ran":1800000031000,"completed":1800000032000}},{"type":"text","text":"s0000006z s0000007z"}],"finish":"stop","cost":0.025,"tokens":{"input":200,"output":20,"reasoning":2,"cache":{"read":14,"write":6}}} | "«absent»"
+  - 29:tool 2 input started: 8 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a2].content[0:call_agree_2].type: "tool" | "text"
+      .messages[msg_agree_a2].content[0:call_agree_2].id: "call_agree_2" | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].name: "read" | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].executed: true | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].state: {"status":"error","input":{"filePath":"filler-b.txt"},"error":{"type":"unknown","message":"synthetic failure f0000001z"}} | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].time: {"created":1800000029000,"ran":1800000031000,"completed":1800000032000} | "«absent»"
+  - 30:tool 2 input ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 31:tool 2 called: 2 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a2].content[0:call_agree_2].state.input.filePath: "filler-b.txt" | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].time.ran: 1800000031000 | "«absent»"
+  - 32:tool 2 failed: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001/message?limit=20&order=desc;GET /api/session/ses_agree_0001
+      
+  - 33:text block 3 started: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a2].content[1:text]: {"type":"text","text":"s0000006z s0000007z"} | "«absent»"
+  - 34:text 3 delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 35:text block 3 ended: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a2].content[1:text].text: "s0000006z s0000007z" | "s0000006z"
+  - 36:step 2 ended: 4 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a2].time.completed: 1800000036000 | "«absent»"
+      .messages[msg_agree_a2].finish: "stop" | "«absent»"
+      .messages[msg_agree_a2].cost: 0.025 | "«absent»"
+      .messages[msg_agree_a2].tokens: {"input":200,"output":20,"reasoning":2,"cache":{"read":14,"write":6}} | "«absent»"
+  - 37:synthetic notice: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_0037]: {"id":"msg_agree_0037","metadata":{"source":"agreement-experiment"},"time":{"created":1800000037000},"text":"notice n0000001z","description":"synthetic notice","type":"synthetic"} | "«absent»"
+  - 38:shell started: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_0038]: {"id":"msg_agree_0038","time":{"created":1800000038000,"completed":1800000039000},"type":"shell","shellID":"sh_agree_0001","command":"printf filler","status":"exited","exit":0,"output":{"output":"filler\n","cursor":7,"size":7,"truncated":false}} | "«absent»"
+  - 39:shell ended: 4 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_0038].time.completed: 1800000039000 | "«absent»"
+      .messages[msg_agree_0038].status: "exited" | "running"
+      .messages[msg_agree_0038].exit: 0 | "«undefined»"
+      .messages[msg_agree_0038].output: {"output":"filler\n","cursor":7,"size":7,"truncated":false} | "«absent»"
+  - 40:execution succeeded: 2 diffs refetch GET /api/session/ses_agree_0001
+      .messages[msg_agree_0040]: {"id":"msg_agree_0040","time":{"created":1800000040000},"type":"idle","outcome":"succeeded"} | "«absent»"
+      .status: "idle" | "running"
+  no effect: 2:execution started | 7:reasoning delta 1 | 8:reasoning delta 2 | 11:text 1 delta 1 | 12:text 1 delta 2 | 13:text 1 delta 3 | 14:text block 1 ended | 16:tool 1 input delta 1 | 17:tool 1 input delta 2 | 18:tool 1 input ended | 19:tool 1 called | 20:tool 1 progress | 21:tool 1 success | 23:text 2 delta 1 | 24:text 2 delta 2 | 25:text block 2 ended | 30:tool 2 input ended | 32:tool 2 failed | 34:text 3 delta 1
+
+## swap neighbours (value differences in the final state)
+  - 1:user prompt enqueued <-> 2:execution started: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 2:execution started <-> 3:user prompt delivered: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 3:user prompt delivered <-> 4:step 1 started: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages.«order»: ["msg_agree_u1","msg_agree_a1","msg_agree_a2","msg_agree_0037","msg_agree_0038","msg_agree_0040"] | ["msg_agree_a1","msg_agree_u1","msg_agree_a2","msg_agree_0037","msg_agree_0038","msg_agree_0040"]
+  - 4:step 1 started <-> 5:step 1 first token: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].time.firstToken: 1800000005000 | "«absent»"
+  - 5:step 1 first token <-> 6:reasoning started: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 6:reasoning started <-> 7:reasoning delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 7:reasoning delta 1 <-> 8:reasoning delta 2: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 8:reasoning delta 2 <-> 9:reasoning ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 9:reasoning ended <-> 10:text block 1 started: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 10:text block 1 started <-> 11:text 1 delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 11:text 1 delta 1 <-> 12:text 1 delta 2: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 12:text 1 delta 2 <-> 13:text 1 delta 3: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 13:text 1 delta 3 <-> 14:text block 1 ended: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "s0000001z s0000002z s0000003zs0000003z"
+  - 14:text block 1 ended <-> 15:tool 1 input started: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 15:tool 1 input started <-> 16:tool 1 input delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 16:tool 1 input delta 1 <-> 17:tool 1 input delta 2: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 17:tool 1 input delta 2 <-> 18:tool 1 input ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 18:tool 1 input ended <-> 19:tool 1 called: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 19:tool 1 called <-> 20:tool 1 progress: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 20:tool 1 progress <-> 21:tool 1 success: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 21:tool 1 success <-> 22:text block 2 started: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 22:text block 2 started <-> 23:text 2 delta 1: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[1:text].text: "s0000001z s0000002z s0000003z" | "s0000001z s0000002z s0000003zs0000004z "
+  - 23:text 2 delta 1 <-> 24:text 2 delta 2: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 24:text 2 delta 2 <-> 25:text block 2 ended: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a1].content[3:text].text: "s0000004z s0000005z" | "s0000004z s0000005zs0000005z"
+  - 25:text block 2 ended <-> 26:step 1 streamed: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 26:step 1 streamed <-> 27:step 1 ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 27:step 1 ended <-> 28:step 2 started: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 28:step 2 started <-> 29:tool 2 input started: 8 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a2].content[0:call_agree_2].type: "tool" | "text"
+      .messages[msg_agree_a2].content[0:call_agree_2].id: "call_agree_2" | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].name: "read" | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].executed: true | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].state: {"status":"error","input":{"filePath":"filler-b.txt"},"error":{"type":"unknown","message":"synthetic failure f0000001z"}} | "«absent»"
+      .messages[msg_agree_a2].content[0:call_agree_2].time: {"created":1800000029000,"ran":1800000031000,"completed":1800000032000} | "«absent»"
+  - 29:tool 2 input started <-> 30:tool 2 input ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 30:tool 2 input ended <-> 31:tool 2 called: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 31:tool 2 called <-> 32:tool 2 failed: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001/message?limit=20&order=desc;GET /api/session/ses_agree_0001
+      
+  - 32:tool 2 failed <-> 33:text block 3 started: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 33:text block 3 started <-> 34:text 3 delta 1: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 34:text 3 delta 1 <-> 35:text block 3 ended: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_a2].content[1:text].text: "s0000006z s0000007z" | "s0000006z s0000007zs0000006z"
+  - 35:text block 3 ended <-> 36:step 2 ended: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 36:step 2 ended <-> 37:synthetic notice: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  - 37:synthetic notice <-> 38:shell started: 1 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages.«order»: ["msg_agree_u1","msg_agree_a1","msg_agree_a2","msg_agree_0037","msg_agree_0038","msg_agree_0040"] | ["msg_agree_u1","msg_agree_a1","msg_agree_a2","msg_agree_0038","msg_agree_0037","msg_agree_0040"]
+  - 38:shell started <-> 39:shell ended: 4 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      .messages[msg_agree_0038].time.completed: 1800000039000 | "«absent»"
+      .messages[msg_agree_0038].status: "exited" | "running"
+      .messages[msg_agree_0038].exit: 0 | "«undefined»"
+      .messages[msg_agree_0038].output: {"output":"filler\n","cursor":7,"size":7,"truncated":false} | "«absent»"
+  - 39:shell ended <-> 40:execution succeeded: 0 diffs refetch GET /api/session/ses_agree_0001;GET /api/session/ses_agree_0001
+      
+  no effect: 30 of 39

@@ -1,0 +1,998 @@
+{
+  "cut": {
+    "tested": 10,
+    "exact": 10,
+    "replacement": 10,
+    "target": 0,
+    "actualHandshakeTarget": 0,
+    "drafts": 10,
+    "held": 10,
+    "once": 10,
+    "noFalseReady": 10,
+    "timing": {
+      "n": 10,
+      "min": 1037.547119140625,
+      "median": 1110.915771484375,
+      "p90": 1155.5283203125,
+      "worst": 4139.814453125
+    },
+    "budget": {
+      "n": 10,
+      "min": 689.7310644375,
+      "median": 768.4178520625001,
+      "p90": 941.1749404375,
+      "worst": 1048.6846542968751
+    },
+    "phases": {
+      "readyToDial": {
+        "n": 10,
+        "min": -1.0751953125,
+        "median": 1.02294921875,
+        "p90": 1.171142578125,
+        "worst": 2.864013671875
+      },
+      "readyToHandshake": {
+        "n": 10,
+        "min": 283.72119140625,
+        "median": 345.7830810546875,
+        "p90": 369.069091796875,
+        "worst": 3359.066162109375
+      },
+      "handshakeTiming": {
+        "n": 10,
+        "min": 282.22191699999996,
+        "median": 341.676583,
+        "p90": 367.555542,
+        "worst": 3357.394667
+      },
+      "handshakeToProof": {
+        "n": 10,
+        "min": 307.199951171875,
+        "median": 340.199951171875,
+        "p90": 357.10009765625,
+        "worst": 365.5
+      },
+      "proofToApplied": {
+        "n": 10,
+        "min": 321.300048828125,
+        "median": 338.5999755859375,
+        "p90": 370.199951171875,
+        "worst": 379.300048828125
+      },
+      "appliedToPane": {
+        "n": 10,
+        "min": 67.599853515625,
+        "median": 100.5999755859375,
+        "p90": 113.10009765625,
+        "worst": 113.10009765625
+      }
+    },
+    "blind": 10,
+    "paintLag": 3,
+    "orderedLabels": {
+      "current-looking → WAITING FOR SESSION → NO RESPONSE → CHECKING REPLACEMENT → NO RESPONSE → CHECKING REPLACEMENT → NO RESPONSE → CHECKING REPLACEMENT → CONNECTION LOST → RECOVERING VIEW → current-looking": 10
+    },
+    "labels": {
+      "WAITING FOR SESSION": {
+        "n": 10,
+        "min": 1119.599853515625,
+        "median": 1218.253173828125,
+        "p90": 1226.25634765625,
+        "worst": 1338.77197265625
+      },
+      "NO RESPONSE": {
+        "n": 10,
+        "min": 5064.236083984375,
+        "median": 5171.0638427734375,
+        "p90": 5269.18408203125,
+        "worst": 5272.707275390625
+      },
+      "CHECKING REPLACEMENT": {
+        "n": 10,
+        "min": 5465.65966796875,
+        "median": 5563.039306640625,
+        "p90": 5571.42822265625,
+        "worst": 5572.091552734375
+      },
+      "CONNECTION LOST": {
+        "n": 10,
+        "min": 31135.603759765625,
+        "median": 31218.925659179688,
+        "p90": 31226.490234375,
+        "worst": 31239.9130859375
+      },
+      "NEW RECORD": {
+        "n": 0
+      },
+      "RECOVERING VIEW": {
+        "n": 10,
+        "min": 45665.869140625,
+        "median": 45763.055908203125,
+        "p90": 45826.313720703125,
+        "worst": 48798.11376953125
+      }
+    },
+    "cases": [
+      {
+        "file": "cut-matrix-29",
+        "seed": 29,
+        "elapsed": 1155.5283203125,
+        "budget": 689.7310644375,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "cut-matrix-83",
+        "seed": 83,
+        "elapsed": 1098.341796875,
+        "budget": 797.371335921875,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "cut-matrix-181",
+        "seed": 181,
+        "elapsed": 1095.574462890625,
+        "budget": 1048.6846542968751,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 10,
+        "paintLag": 0
+      },
+      {
+        "file": "cut-matrix-11",
+        "seed": 11,
+        "elapsed": 1037.547119140625,
+        "budget": 772.33215528125,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "cut-matrix-47",
+        "seed": 47,
+        "elapsed": 1055.65283203125,
+        "budget": 749.04632909375,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 11,
+        "paintLag": 1
+      },
+      {
+        "file": "cut-matrix-103",
+        "seed": 103,
+        "elapsed": 1138.67529296875,
+        "budget": 782.626815421875,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "cut-matrix-137",
+        "seed": 137,
+        "elapsed": 4139.814453125,
+        "budget": 747.0700351406249,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "cut-matrix-197",
+        "seed": 197,
+        "elapsed": 1105.926513671875,
+        "budget": 720.7251093750001,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "cut-matrix-251",
+        "seed": 251,
+        "elapsed": 1123.281982421875,
+        "budget": 941.1749404375,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 10,
+        "paintLag": 1
+      },
+      {
+        "file": "cut-matrix-313",
+        "seed": 313,
+        "elapsed": 1115.905029296875,
+        "budget": 764.50354884375,
+        "exact": true,
+        "target": false,
+        "dials": 6,
+        "blind": 10,
+        "paintLag": 1
+      }
+    ]
+  },
+  "address": {
+    "tested": 10,
+    "exact": 10,
+    "replacement": 10,
+    "target": 2,
+    "actualHandshakeTarget": 1,
+    "drafts": 10,
+    "held": 10,
+    "once": 10,
+    "noFalseReady": 10,
+    "timing": {
+      "n": 10,
+      "min": 751.468017578125,
+      "median": 835.254150390625,
+      "p90": 3553.54638671875,
+      "worst": 6107.925048828125
+    },
+    "budget": {
+      "n": 10,
+      "min": 689.7310644375,
+      "median": 768.4178520625001,
+      "p90": 941.1749404375,
+      "worst": 1048.6846542968751
+    },
+    "phases": {
+      "readyToDial": {
+        "n": 10,
+        "min": 6.2861328125,
+        "median": 63.0994873046875,
+        "p90": 65.0771484375,
+        "worst": 69.2119140625
+      },
+      "readyToHandshake": {
+        "n": 10,
+        "min": 328.102783203125,
+        "median": 389.156982421875,
+        "p90": 413.98388671875,
+        "worst": 5630.446044921875
+      },
+      "handshakeTiming": {
+        "n": 10,
+        "min": 263.997333,
+        "median": 326.7632705,
+        "p90": 344.956458,
+        "worst": 5614.223667
+      },
+      "handshakeToProof": {
+        "n": 10,
+        "min": 325.2001953125,
+        "median": 355.1500244140625,
+        "p90": 2090.39990234375,
+        "worst": 3044.5
+      },
+      "proofToApplied": {
+        "n": 10,
+        "min": 11.300048828125,
+        "median": 11.7000732421875,
+        "p90": 11.900146484375,
+        "worst": 12
+      },
+      "appliedToPane": {
+        "n": 10,
+        "min": 61.39990234375,
+        "median": 98.0999755859375,
+        "p90": 108.599853515625,
+        "worst": 111.7001953125
+      }
+    },
+    "blind": 0,
+    "paintLag": 0,
+    "orderedLabels": {
+      "CONNECTION LOST → current-looking": 9,
+      "CONNECTION LOST → RECOVERING VIEW → current-looking": 1
+    },
+    "labels": {
+      "WAITING FOR SESSION": {
+        "n": 0
+      },
+      "NO RESPONSE": {
+        "n": 0
+      },
+      "CHECKING REPLACEMENT": {
+        "n": 0
+      },
+      "CONNECTION LOST": {
+        "n": 10,
+        "min": 105.415771484375,
+        "median": 106.7833251953125,
+        "p90": 122.26806640625,
+        "worst": 126.317138671875
+      },
+      "NEW RECORD": {
+        "n": 0
+      },
+      "RECOVERING VIEW": {
+        "n": 1,
+        "min": 732.748046875,
+        "median": 732.748046875,
+        "p90": 732.748046875,
+        "worst": 732.748046875
+      }
+    },
+    "cases": [
+      {
+        "file": "address-matrix-29",
+        "seed": 29,
+        "elapsed": 2534.630126953125,
+        "budget": 689.7310644375,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-83",
+        "seed": 83,
+        "elapsed": 818.481689453125,
+        "budget": 797.371335921875,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-181",
+        "seed": 181,
+        "elapsed": 843.408447265625,
+        "budget": 1048.6846542968751,
+        "exact": true,
+        "target": true,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-11",
+        "seed": 11,
+        "elapsed": 751.468017578125,
+        "budget": 772.33215528125,
+        "exact": true,
+        "target": true,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-47",
+        "seed": 47,
+        "elapsed": 3553.54638671875,
+        "budget": 749.04632909375,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-103",
+        "seed": 103,
+        "elapsed": 6107.925048828125,
+        "budget": 782.626815421875,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-137",
+        "seed": 137,
+        "elapsed": 798.023193359375,
+        "budget": 747.0700351406249,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-197",
+        "seed": 197,
+        "elapsed": 827.099853515625,
+        "budget": 720.7251093750001,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-251",
+        "seed": 251,
+        "elapsed": 1376.587646484375,
+        "budget": 941.1749404375,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      },
+      {
+        "file": "address-matrix-313",
+        "seed": 313,
+        "elapsed": 806.5791015625,
+        "budget": 764.50354884375,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 0,
+        "paintLag": 0
+      }
+    ]
+  },
+  "preserved": {
+    "tested": 10,
+    "exact": 10,
+    "replacement": 10,
+    "target": 6,
+    "actualHandshakeTarget": 2,
+    "drafts": 10,
+    "held": 10,
+    "once": 10,
+    "noFalseReady": 10,
+    "timing": {
+      "n": 10,
+      "min": 593.182861328125,
+      "median": 744.610595703125,
+      "p90": 2081.02197265625,
+      "worst": 2729.392578125
+    },
+    "budget": {
+      "n": 10,
+      "min": 689.7310644375,
+      "median": 768.4178520625001,
+      "p90": 941.1749404375,
+      "worst": 1048.6846542968751
+    },
+    "phases": {
+      "readyToDial": {
+        "n": 10,
+        "min": -1164.457275390625,
+        "median": -1047.60888671875,
+        "p90": -1028.166015625,
+        "worst": -1022.55810546875
+      },
+      "readyToHandshake": {
+        "n": 10,
+        "min": 153.542724609375,
+        "median": 286.9000244140625,
+        "p90": 314.241943359375,
+        "worst": 2259.00146484375
+      },
+      "handshakeTiming": {
+        "n": 10,
+        "min": 1294.410708,
+        "median": 1338.018,
+        "p90": 1355.675666,
+        "worst": 3292.235792
+      },
+      "handshakeToProof": {
+        "n": 10,
+        "min": 323.2998046875,
+        "median": 350.199951171875,
+        "p90": 375.7998046875,
+        "worst": 1685.099853515625
+      },
+      "proofToApplied": {
+        "n": 10,
+        "min": 11.199951171875,
+        "median": 12.050048828125,
+        "p90": 12.5,
+        "worst": 13.5
+      },
+      "appliedToPane": {
+        "n": 10,
+        "min": 72.5,
+        "median": 112.8499755859375,
+        "p90": 123.10009765625,
+        "worst": 150
+      }
+    },
+    "blind": 10,
+    "paintLag": 3,
+    "orderedLabels": {
+      "current-looking → WAITING FOR SESSION → NO RESPONSE → CHECKING REPLACEMENT → current-looking": 7,
+      "current-looking → WAITING FOR SESSION → NO RESPONSE → CHECKING REPLACEMENT → RECOVERING VIEW → current-looking": 3
+    },
+    "labels": {
+      "WAITING FOR SESSION": {
+        "n": 10,
+        "min": 1111.258056640625,
+        "median": 1215.03857421875,
+        "p90": 1235.764404296875,
+        "worst": 1261.182373046875
+      },
+      "NO RESPONSE": {
+        "n": 10,
+        "min": 5087.882568359375,
+        "median": 5211.1197509765625,
+        "p90": 5273.323486328125,
+        "worst": 5274.907470703125
+      },
+      "CHECKING REPLACEMENT": {
+        "n": 10,
+        "min": 5380.587158203125,
+        "median": 5570.4459228515625,
+        "p90": 5577.686279296875,
+        "worst": 5597.322265625
+      },
+      "CONNECTION LOST": {
+        "n": 0
+      },
+      "NEW RECORD": {
+        "n": 0
+      },
+      "RECOVERING VIEW": {
+        "n": 3,
+        "min": 7190.8681640625,
+        "median": 7217.747802734375,
+        "p90": 7222.193359375,
+        "worst": 7222.193359375
+      }
+    },
+    "cases": [
+      {
+        "file": "preserved-matrix-29",
+        "seed": 29,
+        "elapsed": 734.2685546875,
+        "budget": 689.7310644375,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "preserved-matrix-83",
+        "seed": 83,
+        "elapsed": 750.416259765625,
+        "budget": 797.371335921875,
+        "exact": true,
+        "target": true,
+        "dials": 2,
+        "blind": 10,
+        "paintLag": 1
+      },
+      {
+        "file": "preserved-matrix-181",
+        "seed": 181,
+        "elapsed": 593.182861328125,
+        "budget": 1048.6846542968751,
+        "exact": true,
+        "target": true,
+        "dials": 2,
+        "blind": 10,
+        "paintLag": 0
+      },
+      {
+        "file": "preserved-matrix-11",
+        "seed": 11,
+        "elapsed": 676.907470703125,
+        "budget": 772.33215528125,
+        "exact": true,
+        "target": true,
+        "dials": 2,
+        "blind": 10,
+        "paintLag": 1
+      },
+      {
+        "file": "preserved-matrix-47",
+        "seed": 47,
+        "elapsed": 738.804931640625,
+        "budget": 749.04632909375,
+        "exact": true,
+        "target": true,
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "preserved-matrix-103",
+        "seed": 103,
+        "elapsed": 750.949951171875,
+        "budget": 782.626815421875,
+        "exact": true,
+        "target": true,
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "preserved-matrix-137",
+        "seed": 137,
+        "elapsed": 2081.02197265625,
+        "budget": 747.0700351406249,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "preserved-matrix-197",
+        "seed": 197,
+        "elapsed": 776.498291015625,
+        "budget": 720.7251093750001,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "preserved-matrix-251",
+        "seed": 251,
+        "elapsed": 2729.392578125,
+        "budget": 941.1749404375,
+        "exact": true,
+        "target": false,
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "preserved-matrix-313",
+        "seed": 313,
+        "elapsed": 722.813720703125,
+        "budget": 764.50354884375,
+        "exact": true,
+        "target": true,
+        "dials": 2,
+        "blind": 10,
+        "paintLag": 1
+      }
+    ]
+  },
+  "new": {
+    "tested": 10,
+    "exact": 10,
+    "replacement": 10,
+    "target": 0,
+    "actualHandshakeTarget": 0,
+    "drafts": 10,
+    "held": 10,
+    "once": 10,
+    "noFalseReady": 10,
+    "timing": {
+      "n": 10,
+      "min": 1162.7529296875,
+      "median": 1272.87353515625,
+      "p90": 2974.628173828125,
+      "worst": 5566.049560546875
+    },
+    "budget": {
+      "n": 10,
+      "min": 689.7310644375,
+      "median": 768.4178520625001,
+      "p90": 941.1749404375,
+      "worst": 1048.6846542968751
+    },
+    "phases": {
+      "readyToDial": {
+        "n": 10,
+        "min": -1210.4794921875,
+        "median": -1063.0692138671875,
+        "p90": -1024.447265625,
+        "worst": -993.3740234375
+      },
+      "readyToHandshake": {
+        "n": 10,
+        "min": 227.92724609375,
+        "median": 278.2149658203125,
+        "p90": 312.838134765625,
+        "worst": 2070.420654296875
+      },
+      "handshakeTiming": {
+        "n": 10,
+        "min": 1295.972125,
+        "median": 1329.1019999999999,
+        "p90": 1360.879584,
+        "worst": 3280.37475
+      },
+      "handshakeToProof": {
+        "n": 10,
+        "min": 323.199951171875,
+        "median": 340.9500732421875,
+        "p90": 366,
+        "worst": 4757.300048828125
+      },
+      "proofToApplied": {
+        "n": 10,
+        "min": 469.199951171875,
+        "median": 496.10009765625,
+        "p90": 761,
+        "worst": 804.10009765625
+      },
+      "appliedToPane": {
+        "n": 10,
+        "min": 91.5,
+        "median": 102,
+        "p90": 117.099853515625,
+        "worst": 149.199951171875
+      }
+    },
+    "blind": 10,
+    "paintLag": 5,
+    "orderedLabels": {
+      "current-looking → WAITING FOR SESSION → NO RESPONSE → CHECKING REPLACEMENT → NEW RECORD → current-looking": 10
+    },
+    "labels": {
+      "WAITING FOR SESSION": {
+        "n": 10,
+        "min": 1144.991455078125,
+        "median": 1219.648193359375,
+        "p90": 1337.699951171875,
+        "worst": 1344.556640625
+      },
+      "NO RESPONSE": {
+        "n": 10,
+        "min": 5104.398681640625,
+        "median": 5179.47021484375,
+        "p90": 5297.4345703125,
+        "worst": 5300.529296875
+      },
+      "CHECKING REPLACEMENT": {
+        "n": 10,
+        "min": 5413.029541015625,
+        "median": 5544.31591796875,
+        "p90": 5603.444091796875,
+        "worst": 5604.4970703125
+      },
+      "CONNECTION LOST": {
+        "n": 0
+      },
+      "NEW RECORD": {
+        "n": 10,
+        "min": 7131.802001953125,
+        "median": 7211.70947265625,
+        "p90": 9046.78466796875,
+        "worst": 11634.85986328125
+      },
+      "RECOVERING VIEW": {
+        "n": 0
+      }
+    },
+    "cases": [
+      {
+        "file": "new-matrix-29",
+        "seed": 29,
+        "elapsed": 1162.7529296875,
+        "budget": 689.7310644375,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 13222,
+          "at": 1796459145716.6,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a2454e-f660-77d8-a215-c45d45bc9220",
+          "newRecord": "01a2454f-279f-73bc-99a4-23bb9e67638f",
+          "oldSeq": 20,
+          "remoteSeq": 20,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "new-matrix-83",
+        "seed": 83,
+        "elapsed": 1167.965576171875,
+        "budget": 797.371335921875,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 12963,
+          "at": 1796459161148.6,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a2454f-33a6-7603-8b14-ea5e8cafb7a0",
+          "newRecord": "01a2454f-63e9-72fd-851b-67e5829272b0",
+          "oldSeq": 19,
+          "remoteSeq": 19,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 10,
+        "paintLag": 1
+      },
+      {
+        "file": "new-matrix-181",
+        "seed": 181,
+        "elapsed": 2974.628173828125,
+        "budget": 1048.6846542968751,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 15966,
+          "at": 1796459179546.4,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a2454f-6fca-74d9-ad02-4968e06f5c2d",
+          "newRecord": "01a2454f-a498-74f3-93ca-f1173aa39694",
+          "oldSeq": 23,
+          "remoteSeq": 23,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 9,
+        "paintLag": 1
+      },
+      {
+        "file": "new-matrix-11",
+        "seed": 11,
+        "elapsed": 1271.224853515625,
+        "budget": 772.33215528125,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 13300,
+          "at": 1796459195310,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a2454f-b7cc-7332-943b-409967dcd6c3",
+          "newRecord": "01a2454f-e946-7413-8929-46e84952e305",
+          "oldSeq": 20,
+          "remoteSeq": 20,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 10,
+        "paintLag": 1
+      },
+      {
+        "file": "new-matrix-47",
+        "seed": 47,
+        "elapsed": 1220.72705078125,
+        "budget": 749.04632909375,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 13244,
+          "at": 1796459211099,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a2454f-f5b0-75f0-8a97-0d14d7d06711",
+          "newRecord": "01a24550-26eb-75a8-ab54-f9e4b16c67f1",
+          "oldSeq": 20,
+          "remoteSeq": 20,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 1
+      },
+      {
+        "file": "new-matrix-103",
+        "seed": 103,
+        "elapsed": 1401.949951171875,
+        "budget": 782.626815421875,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 12968,
+          "at": 1796459226578,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a24550-333b-75d6-a88c-ea4dd09971fe",
+          "newRecord": "01a24550-639d-7505-90c7-8e4e285dbcda",
+          "oldSeq": 19,
+          "remoteSeq": 19,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "new-matrix-137",
+        "seed": 137,
+        "elapsed": 5566.049560546875,
+        "budget": 747.0700351406249,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 17407,
+          "at": 1796459246731.6,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a24550-709a-7599-ab15-1e9d9e6f1d26",
+          "newRecord": "01a24550-a0ee-72ef-a175-f327b21a019e",
+          "oldSeq": 19,
+          "remoteSeq": 19,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "new-matrix-197",
+        "seed": 197,
+        "elapsed": 1274.522216796875,
+        "budget": 720.7251093750001,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 13339,
+          "at": 1796459262564.6,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a24550-be5a-71a6-92d8-fe6343cfb851",
+          "newRecord": "01a24550-efb8-7167-9f8d-1203d9fa9775",
+          "oldSeq": 20,
+          "remoteSeq": 20,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "new-matrix-251",
+        "seed": 251,
+        "elapsed": 1178.1123046875,
+        "budget": 941.1749404375,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 13293,
+          "at": 1796459278359.9,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a24550-fc3a-70dd-a3f4-76e0379b5987",
+          "newRecord": "01a24551-2d9f-7666-b5a6-7f68c66fd42c",
+          "oldSeq": 20,
+          "remoteSeq": 20,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 0
+      },
+      {
+        "file": "new-matrix-313",
+        "seed": 313,
+        "elapsed": 1533.357666015625,
+        "budget": 764.50354884375,
+        "exact": true,
+        "target": false,
+        "record": {
+          "t": 13219,
+          "at": 1796459295277.4,
+          "kind": "record-identity-reset",
+          "oldRecord": "01a24551-3e97-7309-83bf-b0eabfc65152",
+          "newRecord": "01a24551-6fa4-744d-9e50-f9cdd9b57ceb",
+          "oldSeq": 20,
+          "remoteSeq": 20,
+          "skippedOldCursor": true,
+          "generation": 2
+        },
+        "dials": 2,
+        "blind": 11,
+        "paintLag": 1
+      }
+    ]
+  }
+}

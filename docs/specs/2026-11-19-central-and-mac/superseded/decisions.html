@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Decisions: yours, the Lead's, and what is open</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Decisions: yours, the Lead's, and what is open</h1>
+    <p>Superseded on 20 November 2026. Kept for the record. <a href="../overview.html">Start from the overview.</a></p>
+    <p>Written 19 November 2026, revised after an independent Sol review. Kept apart: what you said, in your words; what the Lead decided on its own and you can overturn; and the six questions you answered on 19 November, two of which are still being discussed. In the first table your words are exactly as you typed them in the Lead's session on 19 November; the right-hand column is the Lead's reading.</p>
+
+    <h2 id="waiting">Waiting for you now</h2>
+    <ex-callout title="Nothing blocks the first goal" tone="note">
+      <p>Nothing is open. Everything you decided on 19 November is listed, one line each, on <a href="../review.html">the open decisions page</a>. This page is the fuller record, in your words.</p>
+    </ex-callout>
+
+    <h2 id="yours">What you decided on 19 November</h2>
+    <ex-markdown id="owner-table" label="Owner decisions"><script type="text/markdown">
+| Your words, exactly | The Lead's reading |
+| --- | --- |
+| "its delet efirst because we nto release and ukdpating until we are ready." | Old Mac storage is deleted before the new is built. Tools may go dark on main meanwhile |
+| "yes stoppignh mac side and central tool building is good we arent ready." | Mac-side and central-facing tool building is stopped |
+| "the mcp lead will only work on sesison contorl and delgates.  all the approval system is yours." | Approvals, central and Mac side, belong to this Lead |
+| "delegates wilol send approvals to parent." | A delegate's approval request goes to its parent session |
+| "the reason approval list is purely central is becaues approval can be in any client." | The list of approvals lives only in central |
+| "sign in machyine login owns signing." | The Sign-in Lead owns sign-in and machine login |
+| "lets keep all the boudntradies thight what you do and what others do so confkusiion happnes and we talk  in contracts." | Lanes meet only at written contracts |
+| "Do all the design docs get sol to review." | Every design set is reviewed by Sol |
+| "veriaaiotn by sol 6.2 high. review by him too impelentation by opus" | Seats: Opus builds; Sol 6.2 high verifies and reviews |
+| "Yes that a good proof then board but you can sequence the work. Starting session remotely too." | Proofs: a message between two Macs, then boards, and starting a session remotely |
+| "Your job is thinking and deciding and sequence then being a lead and delegating and acceptance when sol ensures things work does that make sense." | How the Lead works |
+| "so in yoru deisgn cetnrals colalboraiotnh system between 2 makcs, sesiosn creaiton, messagess, board system, workspace and proejct shdou work when your doen with your full sequence.  make sure program designa nd vericiaon are clear per delviarable and objective" | The objectives; remote session creation is required |
+| "by ownign you mean a way to link the ownership?  i ment in terms of database so we odnt hav emultiple scheukdls sendign stuf fot to the same shceukdle.  yes dropiotherwise i mslty fully agree" | Schedules: the keep and drop list is accepted. CORRECTED 23 November 2026: the Central Lead wrote here "one schedule per session is kept as a database uniqueness rule"; the owner's sentence says "the same schedule", and he confirmed on 23 November that he never said two schedules must not send to the same session |
+| "whenc sechdule files we can retry within a certail boudns 5 min?  then record an dmisls like wakes" | A schedule firing that cannot start is retried on 5-minute marks, then recorded as missed, like a wake |
+</script></ex-markdown>
+
+    <h3 id="earlier">Earlier rulings this plan is bound by</h3>
+    <ex-markdown id="earlier-table" label="Earlier owner decisions"><script type="text/markdown">
+| Ruling | Record line |
+| --- | --- |
+| The link is one deliverable and one pull request, both directions | 342 |
+| The rip-out and the crate split are one design deliverable, built as two stacked pull requests | 343 |
+| Remove the old tests with the old code; write behaviour tests with Hegel and Turmoil; release nothing from main until the retrofit lands | 355 |
+| No data migration: back up the project databases on each Mac only; central starts empty | 21, 109 |
+| One machine id, a UUIDv7, with one name everywhere; a session is addressed by machine and session | 378, 384, 385 |
+| A send that cannot be delivered within 15 minutes is cancelled and the sender told; posts get 15 minutes too | 358, 364, 376 |
+| Staging target: 5 requests a second, 99% under 1 second | 123 |
+| Production stays on 0.1.125 until one final switch | 298 |
+| Session tokens are wanted but parked, to be decided with you before the MCP work builds on them | 324 |
+</script></ex-markdown>
+
+    <h2 id="lead">What the Lead decided (you can overturn any)</h2>
+    <ex-markdown id="lead-table" label="Lead decisions"><script type="text/markdown">
+| Decision | Why | What it costs if wrong |
+| --- | --- | --- |
+| The link merges in two parts, the central half early and the Mac half after the Mac deletions, while staying one design with one acceptance (proof 1). This splits the single pull request you set on 17 Nov | Deleting the old Mac storage first puts the deletions between the two halves. Authority taken from "you can sequence the work" | If you want one pull request, the central half waits unmerged until the Mac half is done |
+| All five old builders were asked to checkpoint and hold, including the central and crate-split ones you did not name | So every next assignment comes from one design | A few hours of idle builders |
+| The Mac inbox is not reopened: the Router saves a delivered message, acknowledges it, and hands it to the agent exactly once | You said "it goes to b's inbox" on 15 Nov, and the frozen link note already designs it that way | A message can be marked delivered at central before the agent has seen it; the two events are shown separately in proof 1 |
+| "Review by him too" is read as Sol 6.2 high, not extra-high | Your 18 Nov note said extra-high for reviews; today you said "him too" | Reviews are less deep than you wanted; say so and they move to extra-high |
+| The three proofs run as: message first; then boards and remote session start side by side, whichever is ready first | Each needs its own tools built first (see the Plan page) | Proof 3 can slip well behind proof 2; see question 3 below |
+| The trail of this work is kept in a file, not on the board | The board's project list came back empty through the installed Router | Other agents cannot see it until it is moved to a thread |
+</script></ex-markdown>
+
+    <h2 id="answered">Your answers of 19 November</h2>
+    <p>You answered all six on this page (review 9b254abc). Each answer below is the option you selected, in the wording the Lead wrote for it.</p>
+    <ex-markdown id="answered-table" label="Answers"><script type="text/markdown">
+| Question | You selected | What it settles |
+| --- | --- | --- |
+| 1. Where provider questions live | A. Central, with approvals | The approvals set covers both approvals and questions |
+| 2. The order central is built in | A. Behaviour first | Remove the old central, then the link's central half, then the crate split redone |
+| 3. Remote session start | A. Un-park session tokens and design them with remote start | Tokens are designed with remote start and come to you as their own page |
+| 4. Contracts with the MCP Lead now | Yes, contracts only | The Lead may agree contracts 2, 3 and 4 with him, and tell him when the rip-out merges |
+| 5. Who holds a schedule run | A. Central holds the run | You added: "what in teh design needs to be changed or is uncesary machineary.  whats truely worth it to keep lets be itnentinal.  i think something we ened to talk abou thtis". Discussed the same morning; see the first table |
+| 6. How a message reaches the agent | A. A short notice | You added: "why centrail isnt this why we have inbox??". The Lead now reads this as: the agent loads the text from the Mac's inbox |
+</script></ex-markdown>
+    <ex-callout title="Question 6, as the Lead now reads it" tone="decision">
+      <p>A short notice, once a minute, and the agent reads the text from the Mac's inbox, not from central. The inbox keeps the text until it has been read. Proposed by the Lead and not yet confirmed by you: a read message stays 24 hours and is then removed from the Mac; older history is a central read.</p>
+    </ex-callout>
+    <h2 id="open">The six questions of the morning, and what you answered</h2>
+    <h3 id="q1">1. Where provider questions live</h3>
+    <p>Sessions can ask their approver two kinds of thing. An <strong>approval</strong> is "may I run this?", answered by picking one of the offered options (approve once, approve for the session, deny, and so on). A <strong>question</strong> is the session asking for input: one or more typed fields, each a choice or free text. You moved approvals to central. Nothing you have said covers questions, and today both live in the same Mac table that stage 4 deletes.</p>
+
+    <ex-mermaid id="question-paths" label="Where a question could live"><script type="text/plain">
+flowchart LR
+  agent[A session asks<br/>a question] --> a[A: central holds it,<br/>like an approval]
+  agent --> b[B: the Mac holds it,<br/>only local clients<br/>answer]
+  a --> anyclient[Any client can answer:<br/>the parent, the CLI,<br/>later the UI]
+  b --> localonly[Only something attached<br/>to that Mac can answer]
+  class a slot1
+  class b slot2
+</script></ex-mermaid>
+
+    <p><strong>You selected A:</strong> central, with approvals. One record and one rule for everything a session asks its approver.</p>
+
+    <h3 id="q2">2. The order central is built in</h3>
+    <p>Two branches change the same central engine code. The crate split (already designed and approved as stacked on the rip-out) moves the code into new crates. The link branch adds behaviour in the old location. One of them has to be redone on top of the other.</p>
+    <ex-mermaid id="order-options" label="Two build orders for central"><script type="text/plain">
+flowchart LR
+  subgraph A[A: behaviour first]
+    a1[Remove old central] --> a2[Central half of the link] --> a3[Crate split redone over it]
+  end
+  subgraph B[B: as you approved on 17 Nov]
+    b1[Remove old central] --> b2[Crate split, stacked] --> b3[Central half of the<br/>link carried onto<br/>the new crates]
+  end
+  class a1,a2,a3 slot1
+  class b1,b2,b3 slot2
+</script></ex-mermaid>
+    <p><strong>You selected A:</strong> behaviour first. Both steps are now merged: the old central was removed and the link's central half landed on 19 November. The crate split is redone over the result, after the first proof.</p>
+
+    <h3 id="q3">3. Starting a session on another Mac, and session tokens</h3>
+    <p>You asked for remote session start as the third proof. On 16 Nov you said a Router-owned session needs a secret minted by central, with no local stopgap, and you parked that feature to be decided before the MCP work builds on it. Remote start is the first thing that needs it: without a token, central can check which Mac asked, but only that Mac's Router vouches for which session asked.</p>
+    <p><strong>You selected A:</strong> un-park session tokens and design them with remote start. The requirements are on the <a href="../deliverables/09b-sessions/sessions.html">Sessions page</a>.</p>
+
+    <h3 id="q4">4. Talking to the MCP Lead before approvals are done</h3>
+    <p>You said to message him only once the approval system is ready for delegates. Three contracts need his agreement before that: the shape of a delegate's approval (before central's approvals are built), what session control needs from the Mac once the old delivery store is deleted (two of his tools, the question list and answer, go dark at that step), and remote session start.</p>
+    <p><strong>You selected:</strong> yes, contracts only.</p>
+
+    <h3 id="q5">5. Where a schedule run lives</h3>
+    <p>Your schedule design on the Mac is more than a timer. When a schedule fires it starts a <strong>run</strong>: it freezes the instruction text and settings, prepares a session, prompts it, watches until it finishes or times out, and for a fresh session writes a summary that the next run starts from. The run log records each of those steps. Central today has only the timer: it stores a text message for the target and nothing about a run. You said the automation design moves to central and that you need to know "what ran where". The steps that touch a provider session can only happen on a Mac, so the question is who holds the run's record while it executes.</p>
+    <ex-mermaid id="run-options" label="Three ways to split a schedule run"><script type="text/plain">
+flowchart TB
+  subgraph A[A: central holds the run,<br/>the Mac executes]
+    a1[Central: definition,<br/>instruction text,<br/>timer, run record] --> a2[Mac: prepares the<br/>session, prompts,<br/>watches]
+    a2 -- "reports each step<br/>at once" --> a1
+  end
+  subgraph B[B: the Mac holds the run,<br/>central keeps a copy]
+    b1[Central: definition,<br/>timer, copy of the log] --> b2[Mac: its own run table,<br/>as today]
+    b2 -- sends finished runs --> b1
+  end
+  subgraph C[C: central only sends text]
+    c1[Central: definition,<br/>timer, a log of firings] --> c2[Mac: delivers the text<br/>as a message]
+  end
+  class a1,b1,c1 slot1
+  class a2,b2,c2 slot2
+</script></ex-mermaid>
+    <p><strong>You selected A:</strong> central holds the run; the Mac executes and reports. The rest is on the <a href="../deliverables/08b-schedules/schedules.html">Schedules page</a>, including your later answers: three retries, and a run may open a closed session.</p>
+
+    <h3 id="q6">6. What an agent sees when a message arrives</h3>
+    <p>Today a session receiving a message gets one short line, a preview and a "load full message" link, and reads the full text with a tool. The Router's delivery routes to Codex, Claude Code and the other providers are built around that one line: they refuse anything with line breaks or over a size limit. The first draft of the link design had the Router hand over the full text of every message, several at once, and keep nothing afterwards. Sol's review found that cannot go through the existing routes, and that it makes one failure case worse: if the Router stops at the moment a provider accepts a hand-over, the session could get the full text twice.</p>
+    <ex-mermaid id="arrival-options" label="Two ways a message reaches a session"><script type="text/plain">
+flowchart LR
+  subgraph A[A: short notice,<br/>agent loads the text]
+    a1[Router hands over one<br/>line per minute: you<br/>have 3 new messages] --> a2[Agent reads them<br/>with the inbox tool]
+    a2 --> a3[Central returns<br/>the full text and<br/>marks them read]
+  end
+  subgraph B[B: full text handed over]
+    b1[Router hands over all<br/>the text, once a minute] --> b2[Agent has it<br/>immediately]
+  end
+  class a1,a2,a3 slot1
+  class b1,b2 slot2
+</script></ex-mermaid>
+    <p><strong>You selected A,</strong> with your correction: a short notice, and the agent reads the text from the Mac's inbox, not from central ("why centrail isnt this why we have inbox??"). The rest is on the <a href="../deliverables/05-06-messages-across-the-link/messages.html">Messages page</a>.</p>
+
+    <h2 id="coming">Coming to you later, each on its own page</h2>
+    <ul>
+      <li>The session table in central, with the finished session design.</li>
+      <li>The session-state design (states per provider, the Router's own closed state), from the MCP Lead.</li>
+      <li>The scope of the time-library change (your choice was jiff 1; schedules use a library that needs chrono today).</li>
+    </ul>
+  </ex-document>
+</body>
+</html>

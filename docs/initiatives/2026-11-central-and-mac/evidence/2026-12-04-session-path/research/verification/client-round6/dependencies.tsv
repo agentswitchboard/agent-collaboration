@@ -1,0 +1,41 @@
+id	class	path	start	end	seam
+D01	public	packages/client/src/promise/generated/client.ts	332	343	SDK injected fetch and request options
+D02	internal	packages/client/src/promise/generated/client.ts	392	479	HTTP completion, SSE decoding and iterator reads
+D03	internal	packages/client/src/promise/generated/client.ts	2866	2885	Final Response.text decode and parse checkpoint
+D04	internal	packages/client/src/solid/connection.ts	65	144	Queue cadence, event iteration, SSE generation and timer order
+D05	internal	packages/client/src/solid/data.ts	1880	1988	Newest replace, cursor state and older all-pages merge
+D06	internal	packages/client/src/solid/data.ts	1993	2059	Permission and form list replacement
+D07	internal	packages/client/src/solid/data.ts	1632	1669	Inbox overlap merge and materialized rows
+D08	internal	packages/client/src/solid/data.ts	535	577	Row and part targeting
+D09	internal	packages/client/src/solid/data.ts	1009	1187	Step, text, reasoning and tool reducer ordering
+D10	internal	packages/client/src/solid/data.ts	919	958	Remote enqueue/cancel/delivery and prompt outbox clearing
+D11	internal	packages/client/src/solid/data.ts	426	474	Per-session send chain and explicit settlement
+D12	internal	packages/client/src/solid/data.ts	1777	1825	Optimistic prompt identity and rejection rollback
+D13	public	packages/client/src/promise/generated/client.ts	940	951	Interrupt wire method and session-only target
+D14	internal	packages/tui/src/component/prompt/index.tsx	503	529	Escape arm, status and second-press dispatch
+D15	internal	packages/schema/src/identifier.ts	16	31	Client identifier timestamp and local counter
+D16	internal	packages/client/src/solid/data.ts	1257	1281	Client committed/staged revert and lexical suffix boundary
+D17	internal	packages/tui/src/routes/session/rows.ts	61	74	Staged revert and queued row display filter
+D18	internal	packages/client/src/solid/data.ts	307	315	Exact session/message not-found read selectors
+D19	internal	packages/client/src/solid/data.ts	406	415	Exact settled-form handling
+D20	internal	packages/client/src/solid/data.ts	2013	2019	Exact missing-permission handling
+D21	public	packages/tui/src/app.tsx	187	225	Launcher session selection, renderer/theme handoff surface and fetch wiring
+D22	internal	packages/tui/src/plugin/context.tsx	652	697	Local target resolution, preparation and activation
+D23	documented	packages/plugin/src/host.ts	17	62	Conventional or exported plugin TUI entrypoint
+D24	documented	packages/plugin/src/tui/context.ts	63	88	Typed event listener and owned message sync surface
+D25	documented	packages/plugin/src/tui/context.ts	463	502	Keymap, dispatch, toast and reactive route surface
+D26	documented	packages/plugin/src/tui/context.ts	509	559	Session tabs and renderer/plugin host shape
+D27	internal	packages/tui/src/feature-plugins/prompt/goal.tsx	12	46	Goal read as route hint and reconnect behavior
+D28	internal	packages/tui/src/context/session-tabs.tsx	238	272	Focused unread idle watermark and view acknowledgement
+D29	internal	packages/tui/src/routes/session/index.tsx	441	477	Viewport threshold and local older-window mounting
+D30	internal	packages/tui/src/routes/session/index.tsx	901	1053	End timer, PageUp displacement and first-message fold
+D31	internal	packages/tui/src/routes/session/history.ts	9	56	Pending displacement and success/error layout callback
+D32	internal	packages/tui/src/routes/session/index.tsx	1580	1609	Stock Jump-to-latest widget ID, mouse action and composer slot
+D33	internal	packages/tui/src/routes/session/index.tsx	549	625	Saved viewport anchor and geometry-sensitive restore
+D34	internal	packages/tui/src/routes/session/rows.ts	449	484	Transcript renderable IDs used by the pinned anchor hook
+D35	internal	packages/tui/src/component/prompt/draft-stash.ts	8	20	Draft lives in a per-tab in-memory map
+D36	internal	packages/tui/src/routes/session/index.tsx	628	635	Startup prompt can auto-submit
+D37	internal	packages/tui/src/routes/session/index.tsx	3045	3110	Cursor polling and retained shell output
+D38	internal	packages/tui/src/util/tool-display.ts	51	62	Running progress metadata is distinct from visible tool content
+D39	internal	packages/tui/src/routes/session/permission.tsx	136	165	Stock permission choices are an actionable UI surface
+D40	internal	packages/tui/src/context/client.tsx	22	47	Fixed TUI connection construction and synchronous event dispatch

@@ -1,0 +1,1270 @@
+{
+ "label": "Part 1 our shim",
+ "steps": [
+  "1 entry (user entry)",
+  "2 turn (turn busy)",
+  "3 entry (assistant entry, first text)",
+  "4 entry (assistant entry, text grows)",
+  "5 progress (progress)",
+  "6 entry (assistant entry, text grows again)",
+  "7 entry (assistant entry, completed)",
+  "8 entry (notice entry)",
+  "9 turn (turn idle)",
+  "10 entry (second user entry)",
+  "11 entry (second assistant entry, first seen already completed)"
+ ],
+ "control": {
+  "P vs P": 0,
+  "E vs E": 0,
+  "E vs E, every intermediate state": 0
+ },
+ "final": [
+  {
+   "delivery": "E",
+   "cutAfter": "(nothing in page)",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a1].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_n1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(1)",
+   "cutAfter": "1:user entry",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a1].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_n1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(2)",
+   "cutAfter": "2:turn busy",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a1].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_n1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(3)",
+   "cutAfter": "3:assistant entry, first text",
+   "differences": [
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_n1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(4)",
+   "cutAfter": "4:assistant entry, text grows",
+   "differences": [
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_n1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(5)",
+   "cutAfter": "5:progress",
+   "differences": [
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_n1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(6)",
+   "cutAfter": "6:assistant entry, text grows again",
+   "differences": [
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a1].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_n1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(7)",
+   "cutAfter": "7:assistant entry, completed",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_n1].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(8)",
+   "cutAfter": "8:notice entry",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(9)",
+   "cutAfter": "9:turn idle",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "C(10)",
+   "cutAfter": "10:second user entry",
+   "differences": [
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].metadata",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "key-present-as-undefined",
+     "path": ".messages[msg_p1_a2].snapshot",
+     "page": "«absent»",
+     "delivery": "«undefined»"
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].cost",
+     "page": "«absent»",
+     "delivery": 0
+    },
+    {
+     "kind": "value",
+     "path": ".messages[msg_p1_a2].tokens",
+     "page": "«absent»",
+     "delivery": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    }
+   ]
+  },
+  {
+   "delivery": "P",
+   "cutAfter": "11:second assistant entry, first seen already completed",
+   "differences": []
+  }
+ ],
+ "burst": [
+  {
+   "delivery": "E",
+   "differences": 9,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(1)",
+   "differences": 9,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(2)",
+   "differences": 9,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(3)",
+   "differences": 7,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(4)",
+   "differences": 7,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(5)",
+   "differences": 7,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(6)",
+   "differences": 7,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(7)",
+   "differences": 5,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(8)",
+   "differences": 4,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(9)",
+   "differences": 4,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "C(10)",
+   "differences": 4,
+   "sameAsSettled": true
+  },
+  {
+   "delivery": "P",
+   "differences": 0,
+   "sameAsSettled": true
+  }
+ ],
+ "refetches": {},
+ "pairsCompared": 66,
+ "pairsDiffering": 54,
+ "pairsDifferingByValue": 39,
+ "reachability": [
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_p1_a1].metadata",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-2",
+   "comparedAtJ": "3-11",
+   "firstSeenAtStep": "3:assistant entry, first text",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_p1_a1].snapshot",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-2",
+   "comparedAtJ": "3-11",
+   "firstSeenAtStep": "3:assistant entry, first text",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_p1_a1].cost",
+   "pageValue": "«absent»",
+   "eventsValue": 0,
+   "pageCutK": "0-6",
+   "comparedAtJ": "7-11",
+   "firstSeenAtStep": "7:assistant entry, completed",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_p1_a1].tokens",
+   "pageValue": "«absent»",
+   "eventsValue": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "pageCutK": "0-6",
+   "comparedAtJ": "7-11",
+   "firstSeenAtStep": "7:assistant entry, completed",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_p1_n1].metadata",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-7",
+   "comparedAtJ": "8-11",
+   "firstSeenAtStep": "8:notice entry",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_p1_a2].metadata",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-10",
+   "comparedAtJ": "11",
+   "firstSeenAtStep": "11:second assistant entry, first seen already completed",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "key-present-as-undefined",
+   "path": ".messages[msg_p1_a2].snapshot",
+   "pageValue": "«absent»",
+   "eventsValue": "«undefined»",
+   "pageCutK": "0-10",
+   "comparedAtJ": "11",
+   "firstSeenAtStep": "11:second assistant entry, first seen already completed",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_p1_a2].cost",
+   "pageValue": "«absent»",
+   "eventsValue": 0,
+   "pageCutK": "0-10",
+   "comparedAtJ": "11",
+   "firstSeenAtStep": "11:second assistant entry, first seen already completed",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  },
+  {
+   "kind": "value",
+   "path": ".messages[msg_p1_a2].tokens",
+   "pageValue": "«absent»",
+   "eventsValue": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   },
+   "pageCutK": "0-10",
+   "comparedAtJ": "11",
+   "firstSeenAtStep": "11:second assistant entry, first seen already completed",
+   "lastSeenAtStep": "11:second assistant entry, first seen already completed",
+   "stillAtEnd": true
+  }
+ ],
+ "omit": [
+  {
+   "omitted": "1:user entry",
+   "valueDifferences": [
+    ".messages[msg_p1_u1]: {\"id\":\"msg_p1_u1\",\"time\":{\"created\":1800000101000},\"text\":\"prompt p0000001z p0000002z\",\"type\":\"user\"} | \"«absent»\"",
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "2:turn busy",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "3:assistant entry, first text",
+   "valueDifferences": [
+    ".messages[msg_p1_a1]: {\"id\":\"msg_p1_a1\",\"type\":\"assistant\",\"time\":{\"created\":1800000102000,\"completed\":1800000102000},\"agent\":\"fixture\",\"model\":{\"id\":\"fixture\",\"providerID\":\"fixture\"},\"content\":[{\"type\":\"text\",\"text\":\"s0000001z s0000002z s0000003z s0000004z\"}],\"finish\":\"stop\"} | \"«absent»\"",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "4:assistant entry, text grows",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "5:progress",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "6:assistant entry, text grows again",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "7:assistant entry, completed",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].time.completed: 1800000102000 | 1800000105000",
+    ".messages[msg_p1_a1].content[0:text].text: \"s0000001z s0000002z s0000003z s0000004z\" | \"s0000001z s0000002z s0000003z\"",
+    ".messages[msg_p1_a1].finish: \"stop\" | \"«absent»\"",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "8:notice entry",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_n1]: {\"id\":\"msg_p1_n1\",\"time\":{\"created\":1800000103000},\"text\":\"notice n0000001z\",\"type\":\"synthetic\",\"description\":\"notice n0000001z\"} | \"«absent»\"",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "9:turn idle",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "10:second user entry",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_u2]: {\"id\":\"msg_p1_u2\",\"time\":{\"created\":1800000104000},\"text\":\"prompt p0000003z\",\"type\":\"user\"} | \"«absent»\"",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "omitted": "11:second assistant entry, first seen already completed",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2]: {\"id\":\"msg_p1_a2\",\"type\":\"assistant\",\"time\":{\"created\":1800000105000,\"completed\":1800000105000},\"agent\":\"fixture\",\"model\":{\"id\":\"fixture\",\"providerID\":\"fixture\"},\"content\":[{\"type\":\"text\",\"text\":\"s0000005z s0000006z\"}],\"finish\":\"stop\"} | \"«absent»\""
+   ],
+   "clientRefetched": []
+  }
+ ],
+ "swap": [
+  {
+   "swapped": "1:user entry <-> 2:turn busy",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "2:turn busy <-> 3:assistant entry, first text",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "3:assistant entry, first text <-> 4:assistant entry, text grows",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "4:assistant entry, text grows <-> 5:progress",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "5:progress <-> 6:assistant entry, text grows again",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "6:assistant entry, text grows again <-> 7:assistant entry, completed",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].content[0:text].text: \"s0000001z s0000002z s0000003z s0000004z\" | \"s0000001z s0000002z s0000003z\"",
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "7:assistant entry, completed <-> 8:notice entry",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "8:notice entry <-> 9:turn idle",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "9:turn idle <-> 10:second user entry",
+   "valueDifferences": [
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  },
+  {
+   "swapped": "10:second user entry <-> 11:second assistant entry, first seen already completed",
+   "valueDifferences": [
+    ".messages.«order»: [\"msg_p1_u1\",\"msg_p1_a1\",\"msg_p1_n1\",\"msg_p1_u2\",\"msg_p1_a2\"] | [\"msg_p1_u1\",\"msg_p1_a1\",\"msg_p1_n1\",\"msg_p1_a2\",\"msg_p1_u2\"]",
+    ".messages[msg_p1_a1].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a1].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}",
+    ".messages[msg_p1_a2].cost: \"«absent»\" | 0",
+    ".messages[msg_p1_a2].tokens: \"«absent»\" | {\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}"
+   ],
+   "clientRefetched": []
+  }
+ ],
+ "finalStateP": {
+  "messages": [
+   {
+    "id": "msg_p1_u1",
+    "time": {
+     "created": 1800000101000
+    },
+    "text": "prompt p0000001z p0000002z",
+    "type": "user"
+   },
+   {
+    "id": "msg_p1_a1",
+    "type": "assistant",
+    "time": {
+     "created": 1800000102000,
+     "completed": 1800000102000
+    },
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "s0000001z s0000002z s0000003z s0000004z"
+     }
+    ],
+    "finish": "stop"
+   },
+   {
+    "id": "msg_p1_n1",
+    "time": {
+     "created": 1800000103000
+    },
+    "text": "notice n0000001z",
+    "type": "synthetic",
+    "description": "notice n0000001z"
+   },
+   {
+    "id": "msg_p1_u2",
+    "time": {
+     "created": 1800000104000
+    },
+    "text": "prompt p0000003z",
+    "type": "user"
+   },
+   {
+    "id": "msg_p1_a2",
+    "type": "assistant",
+    "time": {
+     "created": 1800000105000,
+     "completed": 1800000105000
+    },
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "s0000005z s0000006z"
+     }
+    ],
+    "finish": "stop"
+   }
+  ],
+  "pending": [],
+  "permission": [],
+  "form": [],
+  "status": "idle",
+  "session": {
+   "agent": "«undefined»",
+   "model": "«undefined»",
+   "cost": 0,
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  }
+ },
+ "finalStateE": {
+  "messages": [
+   {
+    "id": "msg_p1_u1",
+    "type": "user",
+    "text": "prompt p0000001z p0000002z",
+    "time": {
+     "created": 1800000101000
+    }
+   },
+   {
+    "id": "msg_p1_a1",
+    "type": "assistant",
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "metadata": "«undefined»",
+    "content": [
+     {
+      "type": "text",
+      "text": "s0000001z s0000002z s0000003z s0000004z"
+     }
+    ],
+    "snapshot": "«undefined»",
+    "time": {
+     "created": 1800000102000,
+     "completed": 1800000102000
+    },
+    "finish": "stop",
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   {
+    "id": "msg_p1_n1",
+    "type": "synthetic",
+    "text": "notice n0000001z",
+    "description": "notice n0000001z",
+    "metadata": "«undefined»",
+    "time": {
+     "created": 1800000103000
+    }
+   },
+   {
+    "id": "msg_p1_u2",
+    "type": "user",
+    "text": "prompt p0000003z",
+    "time": {
+     "created": 1800000104000
+    }
+   },
+   {
+    "id": "msg_p1_a2",
+    "type": "assistant",
+    "agent": "fixture",
+    "model": {
+     "id": "fixture",
+     "providerID": "fixture"
+    },
+    "metadata": "«undefined»",
+    "content": [
+     {
+      "type": "text",
+      "text": "s0000005z s0000006z"
+     }
+    ],
+    "snapshot": "«undefined»",
+    "time": {
+     "created": 1800000105000,
+     "completed": 1800000105000
+    },
+    "finish": "stop",
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  ],
+  "pending": [],
+  "permission": [],
+  "form": [],
+  "status": "idle",
+  "session": {
+   "agent": "«undefined»",
+   "model": "«undefined»",
+   "cost": 0,
+   "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+     "read": 0,
+     "write": 0
+    }
+   }
+  }
+ }
+}

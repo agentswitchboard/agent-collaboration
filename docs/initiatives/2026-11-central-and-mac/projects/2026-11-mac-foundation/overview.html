@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The Mac's session store and events</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M0">M0 · Foundation &amp; Reviewed Map</a> (2/2 accepted) · <a href="../../milestones.html">All milestones</a></p>
+    <h1>The Mac's session store and events</h1>
+    <p>Finished. The session store and the session events are crates of their own, and a watcher is told where the kept history ends.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="mf-work" data-width="canvas" label="This project's deliverables, both accepted"><script type="text/plain">
+flowchart LR
+  mac_foundation_DEL_08["DEL-08 · The interface tells a watcher<br/>where the kept history ends<br/>accepted"]
+  mac_foundation_DEL_01["DEL-01 · The session store and the session<br/>events become crates of their own<br/>accepted"]
+  mac_foundation_DEL_08 --> mac_foundation_DEL_01
+  class mac_foundation_DEL_08,mac_foundation_DEL_01 slot6
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 1 December 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="done">accepted</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are · accepted · <a href="../2026-11-mac-side/del-08-observation-cut.html#DEL-08">Open deliverable</a></li>
+      <li>DEL-01 · The session store and the session events become crates of their own · accepted · <a href="../2026-11-mac-side/del-01-store-and-events.html#DEL-01">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="mac_foundation_DEL_08" title="DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-01 · The session store and the session events become crates of their own; The Mac cutover · DEL-11 · The read slice: inspect, load and watch a session through types-only crates.</p>
+      <p><strong>Work:</strong> 9 of 9 done.</p>
+      <ul>
+        <li>Done: Declare watch call order as a service state machine</li>
+        <li>Done: Snapshot end control record after the last kept record</li>
+        <li>Done: Control records outside the record and byte limits</li>
+        <li>Done: Return a gap for foreign or future stream positions</li>
+        <li>Done: Refuse stale epochs with a gap before records</li>
+        <li>Done: Service and the Router's interface deadlines use the injected clock</li>
+        <li>Done: Record event and notification shapes published for the hub path</li>
+        <li>Done: In repository callers handle the marker</li>
+        <li>Done: Hand real run shapes and daemon rules to terminal clients</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="../2026-11-mac-side/del-08-observation-cut.html#DEL-08"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="mac_foundation_DEL_01" title="DEL-01 · The session store and the session events become crates of their own" tone="done">
+      <p><strong>Where it stands:</strong> accepted.</p>
+      <p><strong>Waits on:</strong> DEL-08 · The interface tells a watcher where the kept history ends, and says what its records are (accepted).</p>
+      <p><strong>Holds up:</strong> One contract for every harness · DEL-06 · The controller and the request code leave the Host for a crate of their own, as they are; One contract for every harness · DEL-10 · An interface for the store, and the event hub stops reading it.</p>
+      <p><strong>Work:</strong> 9 of 9 done.</p>
+      <ul>
+        <li>Done: Land hub clock repairs and tests in a separate change</li>
+        <li>Done: Create two crates and move six files, tests, and migrations</li>
+        <li>Done: Test features on both crates wired for tests only</li>
+        <li>Done: Query preparation entry fixtures and migration path renamed</li>
+        <li>Done: Both crates in the closed comparison with four refused graphs</li>
+        <li>Done: Recorded module cycle relocated by hand and ratchet run normally</li>
+        <li>Done: Fixture database from the pinned build opens with history unchanged</li>
+        <li>Done: Stored source paths updated</li>
+        <li>Done: Run restart, load, attach, and Codex create on final build</li>
+      </ul>
+      <p><strong>Checks:</strong> 1 of 1 passed.</p>
+      <p><a href="../2026-11-mac-side/del-01-store-and-events.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

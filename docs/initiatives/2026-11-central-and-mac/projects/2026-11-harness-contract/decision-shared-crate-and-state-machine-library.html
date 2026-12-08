@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For you: may the shared harness crate use our state machine library?</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="overview.html">Back to the harness contract</a></p>
+<h1>For you: may the shared harness crate use our state machine library?</h1>
+<p>Written by the Lead, 27 November 2026. One decision. It is yours because it changes one row of your layer table, and I do not edit that table to make a change fit.</p>
+
+<ex-callout title="In short" tone="tldr">
+  <p>Three small records that every harness needs are today written by hand inside ACP's code. They are moving into the crate every harness shares, written as declared state machines. That crate may use only one crate of ours today. To write machines there it needs one more: our own state machine library. I recommended yes, and you answered yes on 27 November. The first of the work, the three records, merges on that answer.</p>
+</ex-callout>
+
+<h2 id="harness-crates">The crates around a harness, and the one new dependency</h2>
+<p>A line from one box to another means the first crate depends on the second: a line in its <code>Cargo.toml</code>, and a name in its allowed list in your layer table. Solid lines are what your layer table allows today. The dashed one is the dependency you allowed on 27 November.</p>
+<ex-mermaid id="crates-pic" data-width="canvas" label="Which crate depends on which, with the one dependency you allowed"><script type="text/plain">
+flowchart TB
+  host["The Host<br/>codex-router-host<br/>starts programs and wires them;<br/>the controller is still inside it"]
+  acp["ACP's harness code<br/>acp-client-runtime<br/>its wire, its lock, its writer"]
+  codex(["Codex's harness code<br/>to build"])
+  claude(["Claude SDK's harness code<br/>to build"])
+  shared["Shared by every harness<br/>switchboard-harness-shared-mechanics<br/>today: the reply carrier<br/>moving in: the three records"]
+  machines["The session's own machine<br/>provider-session-machines"]
+  contracts["The contract<br/>switchboard-harness-contracts<br/>the trait and its types"]
+  library["Our state machine library<br/>state-machine-core<br/>the form every machine is written in"]
+  host --> acp
+  host --> machines
+  acp --> shared
+  acp --> machines
+  codex --> shared
+  claude --> shared
+  shared --> contracts
+  machines --> contracts
+  machines --> library
+  shared -. "allowed 27 Nov" .-> library
+  class shared slot1
+  class library slot2
+  class codex,claude slot4
+</script></ex-mermaid>
+
+<h2 id="what-moves">What is moving, in plain words</h2>
+<p>Each of these is the Router's own book-keeping about one connection to an agent. None of it is a message to the agent, and Codex and Claude's SDK need exactly the same three. Together I call them the run ledger; the code's own comment already calls it "the same locked ledger".</p>
+<ex-markdown id="three-records" label="The three records"><script type="text/markdown">
+| Record | What it answers | Its states |
+| --- | --- | --- |
+| The offer | Is this piece of work still waiting for the writer, already in the writer's hands, or taken back? | offered, taken, revoked |
+| The close mark | Does this run still take new work, or has a close been sent? | open, closing |
+| Turn membership | Which turn of this run may own a request coming from the agent? | loading, idle, provisional, eligible, started by the agent |
+</script></ex-markdown>
+<p>Today they are three hand-written maps under ACP's lock. After the move they are three declared machines with a table each, in the form your rule of 19 November asks for, with generated tests. ACP keeps its lock and its writer and holds the ledger where it holds the maps today. No call changes its answer; the plan was reviewed against the code for exactly that.</p>
+
+<h2 id="the-choice">The choice</h2>
+<ex-section id="open-shared-crate" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="agent-shared-crate" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="settled-shared-crate" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D80">
+  <ex-choice>
+    <template data-record-body>
+      <table>
+      <thead><tr><th></th><th>A · yes, the shared crate may use the library</th><th>B · no, its row stays as it is</th></tr></thead>
+      <tbody>
+      <tr><td><strong>In one sentence</strong></td><td>One name, <code>state-machine-core</code>, is added to what <code>switchboard-harness-shared-mechanics</code> may use, in the two places the build check lists it</td><td>The shared crate keeps one allowed crate of ours, and the three records go somewhere you name</td></tr>
+      <tr><td><strong>What you gain</strong></td><td>The machines live with the code that drives them, which is what you said on 21 November. Codex and Claude's SDK get the records by using the crate they already must use</td><td>The shared crate stays as small in what it may reach as it is today</td></tr>
+      <tr><td><strong>What it costs</strong></td><td>The shared crate reaches one more crate. The library itself uses none of ours</td><td>The only crate that may hold declared machines today without a table change is <code>provider-session-machines</code>, a crate named for a kind of thing; putting them there is what you ruled against. Any other home is a new crate and a new row</td></tr>
+      <tr><td><strong>Can it be undone</strong></td><td>Yes, in an afternoon: the files move and the name is removed</td><td>Yes, the same way</td></tr>
+      </tbody></table>
+      <p><strong>I recommend A.</strong> The library is the form, not logic: it holds no state of its own and reaches nothing of ours. What would change my mind: if you want the shared crate to stay free of every crate of ours but the contract as a rule in itself, in which case tell me the home you want and I move the files.</p>
+      <p><strong>If this waits:</strong> the build goes on, on a branch whose first commit is this one change. Nothing merges. Behind it wait the last item of the one interface (DEL-07), and behind that Codex and Claude's SDK through the contract.</p>
+    </template>
+    <ex-option data-option="allow">
+      <template slot="summary">Yes: the shared crate may use the state machine library. Gain: the machines live with the code that drives them; Codex and Claude get them from the crate they already use. Cost: the shared crate reaches one more crate, which itself reaches none of ours.</template>
+    </ex-option>
+    <ex-option data-option="other-home">
+      <template slot="summary">No: the row stays, and the records live in a crate I name. Gain: the shared crate reaches nothing new. Cost: either the machines sit in a crate named for a kind of thing, or a new crate and a new row are needed.</template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<h2 id="evidence">Where this comes from</h2>
+<p id="D80-source">Decision D80. Your answer, 27 November, choosing "Yes: the shared crate may use the state machine library" on this page, with your words: "Yeah, because the state machine library is a common infra crate."</p>
+<ul>
+<li>Your words, 21 November: "we have a state machine crate which is the library. Where do the actual state machines live? They should live in the service or crate which actually is related to their logic."</li>
+<li>The program design of this project, accepted: "The local work is written once, as shared code in the contract's companion crate."</li>
+<li>The code, read by me at main <code>874324e01</code>: the three maps are in <code>acp-client-runtime/src/acp_transport.rs</code> and <code>callback_router.rs</code>; the row is in <code>workspace-architecture-check/tests/integration/workspace_boundaries.rs</code>, lines 77 to 81, and the second place is <code>harness_stage_policy.rs</code>, line 18.</li>
+<li><a href="plans/2026-11-27-piece-2c-1-the-run-ledger.md">The plan with its types</a>, and <a href="plans/2026-11-26-piece-2c-first-reading.md">my four readings of the code</a> behind it. An independent reviewer read the plan against the code three times: seven findings, then a second list, then "ready to build". Everything it found is in the plan. The build started on 27 November on a branch.</li>
+</ul>
+<p><strong>Two more crates are coming on this map and are not asked for here:</strong> one for the controller when it leaves the Host, and a small one for the task that runs a session's machine. Their allowed lists are not derived yet; I bring them when they are, on this same picture.</p>
+</ex-document>
+</body>
+</html>

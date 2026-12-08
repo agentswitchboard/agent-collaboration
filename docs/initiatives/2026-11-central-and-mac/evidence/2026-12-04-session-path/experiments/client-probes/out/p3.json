@@ -1,0 +1,718 @@
+[
+  {
+    "variant": "V1 hold 30 s then 200",
+    "posts": [
+      {
+        "t": 6,
+        "body": "{\"id\":\"msg_243671cf2001F0EfGXgdLDCStr\",\"text\":\"prompt one p0001\"}"
+      }
+    ],
+    "settled": [
+      "p1 ok @30104",
+      "p2 ok @30104"
+    ],
+    "snaps": [
+      {
+        "label": "after both submitted",
+        "t": 101,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=1000",
+        "t": 1004,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=2000",
+        "t": 2002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=3000",
+        "t": 3001,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=4000",
+        "t": 4001,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=5000",
+        "t": 5001,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=15000",
+        "t": 15002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=25000",
+        "t": 25003,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "end",
+        "t": 25205,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      }
+    ]
+  },
+  {
+    "variant": "V2 never answered (observed 60 s)",
+    "posts": [
+      {
+        "t": 7,
+        "body": "{\"id\":\"msg_243678164001nDB9MYCtmS3JKi\",\"text\":\"prompt one p0001\"}"
+      }
+    ],
+    "settled": [
+      "p1 ok @55205",
+      "p2 ok @55205"
+    ],
+    "snaps": [
+      {
+        "label": "after both submitted",
+        "t": 103,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=1000",
+        "t": 1003,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=2000",
+        "t": 2005,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=3000",
+        "t": 3002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=4000",
+        "t": 4001,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=5000",
+        "t": 5001,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=15000",
+        "t": 15007,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=25000",
+        "t": 25000,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=35000",
+        "t": 35001,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=45000",
+        "t": 45000,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=55000",
+        "t": 55002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "end",
+        "t": 55205,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      }
+    ]
+  },
+  {
+    "variant": "V3 echo (enqueued+delivered) at 1 s while POST held, then 400 at 5 s",
+    "posts": [
+      {
+        "t": 7,
+        "body": "{\"id\":\"msg_243685910001PdKXSMAd92cagx\",\"text\":\"prompt one p0001\"}"
+      },
+      {
+        "t": 5111,
+        "body": "{\"id\":\"msg_243685976001REQYJkFuSBGhN3\",\"text\":\"prompt two p0002\"}"
+      }
+    ],
+    "settled": [
+      "p1 error BadRequest @5104",
+      "p2 ok @5104"
+    ],
+    "snaps": [
+      {
+        "label": "after both submitted",
+        "t": 103,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=1000",
+        "t": 1001,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "after echo of prompt one",
+        "t": 1157,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt two p0002",
+          "prompt one p0001"
+        ],
+        "pending": [
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting"
+        ]
+      },
+      {
+        "label": "t=2000",
+        "t": 2002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt two p0002",
+          "prompt one p0001"
+        ],
+        "pending": [
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting"
+        ]
+      },
+      {
+        "label": "t=3000",
+        "t": 3002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt two p0002",
+          "prompt one p0001"
+        ],
+        "pending": [
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting"
+        ]
+      },
+      {
+        "label": "t=4000",
+        "t": 4002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt two p0002",
+          "prompt one p0001"
+        ],
+        "pending": [
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting"
+        ]
+      },
+      {
+        "label": "t=5000",
+        "t": 5001,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt two p0002",
+          "prompt one p0001"
+        ],
+        "pending": [
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting"
+        ]
+      },
+      {
+        "label": "end",
+        "t": 5202,
+        "promptPostsOnWire": 2,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt two p0002",
+          "prompt one p0001"
+        ],
+        "pending": [
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting"
+        ]
+      }
+    ]
+  },
+  {
+    "variant": "V4 first reply 400 at 2 s, no echo",
+    "posts": [
+      {
+        "t": 5,
+        "body": "{\"id\":\"msg_243686d67001X7GzRSMK8m5X54\",\"text\":\"prompt one p0001\"}"
+      },
+      {
+        "t": 2108,
+        "body": "{\"id\":\"msg_243686dcb0016IQqNXpm5eaJph\",\"text\":\"prompt two p0002\"}"
+      }
+    ],
+    "settled": [
+      "p1 error BadRequest @2103",
+      "p2 ok @2103"
+    ],
+    "snaps": [
+      {
+        "label": "after both submitted",
+        "t": 100,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=1000",
+        "t": 1002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=2000",
+        "t": 2002,
+        "promptPostsOnWire": 1,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt one p0001",
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting",
+          "starting"
+        ]
+      },
+      {
+        "label": "t=3000",
+        "t": 3000,
+        "promptPostsOnWire": 2,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting"
+        ]
+      },
+      {
+        "label": "end",
+        "t": 3203,
+        "promptPostsOnWire": 2,
+        "rows": [
+          "q u0001",
+          "msg_0002",
+          "prompt two p0002"
+        ],
+        "pending": [
+          "prompt two p0002"
+        ],
+        "status": [
+          "starting"
+        ]
+      }
+    ]
+  },
+  {
+    "p4": [
+      {
+        "t": 6,
+        "method": "POST",
+        "path": "/api/session/ses_probe0001/interrupt",
+        "query": "?resume=true",
+        "body": "",
+        "status": 200
+      },
+      {
+        "t": 6,
+        "method": "POST",
+        "path": "/api/session/ses_probe0001/interrupt",
+        "query": "",
+        "body": "",
+        "status": 200
+      }
+    ]
+  }
+]

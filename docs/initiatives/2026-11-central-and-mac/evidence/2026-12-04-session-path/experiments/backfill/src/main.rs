@@ -1,0 +1,22 @@
+//! Throwaway QUIC transport experiment: sender (server), receiver (client), userland UDP relay.
+//! All payloads are synthetic. Loopback only.
+mod bf;
+mod common;
+mod recv;
+mod relay;
+mod send;
+
+fn main() -> anyhow::Result<()> {
+    let (cmd, args) = common::Args::parse();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?;
+    rt.block_on(async move {
+        match cmd.as_str() {
+            "relay" => relay::run(args).await,
+            "send" => send::run(args).await,
+            "recv" => recv::run(args).await,
+            "bfsend" => bf::send(args).await,
+            "bfrecv" => bf::recv(args).await,
+            other => anyhow::bail!("unknown subcommand {other}"),
+        }
+    })
+}

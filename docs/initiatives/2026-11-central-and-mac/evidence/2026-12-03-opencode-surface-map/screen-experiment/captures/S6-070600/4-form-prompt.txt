@@ -1,0 +1,45 @@
+ ? Experiment S6                 +
+
+  ┃                                                                                                 Experiment S6
+  ┃  Run the example checks on src/example.ts
+  ┃
+
+     I need to run a command.
+
+     + 1 command
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                      ⬖ Getting started                ✕
+  ┃
+  ┃  Choose a target                                                                                    OpenCode includes free models so
+  ┃                                                                                                     you can start immediately.
+  ┃  Which folder should I check?
+  ┃                                                                                                     Connect from 75+ providers to
+  ┃  1. src                                                                                             use other models, including
+  ┃     Source folder                                                                                   Claude, GPT, Gemini etc
+  ┃  2. test
+  ┃     Test folder                                                                                     Connect provider        /connect
+  ┃
+  ┃  ↑↓ select  enter submit  esc dismiss
+  ┃                                                                                                 /…/tmp/agentswitchboard-tui-UU7A79/cwd
+

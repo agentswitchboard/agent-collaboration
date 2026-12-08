@@ -1,0 +1,57 @@
+{"t":23,"at":1796443221923.7,"kind":"launch","scenario":"one-phone-base","pid":1832}
+{"t":660,"at":1796443222560.6,"kind":"request","method":"GET","path":"/api/fs/list","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1696,"at":1796443223596.3,"kind":"tui-log","level":"info","message":"event stream connecting"}
+{"t":1719,"at":1796443223619.8,"kind":"tui-log","level":"info","message":"event stream connected"}
+{"t":1736,"at":1796443223636.9,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1737,"at":1796443223637.4,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1750,"at":1796443223650.3,"kind":"request","method":"GET","path":"/api/session/active","query":""}
+{"t":1750,"at":1796443223650.3,"kind":"request","method":"GET","path":"/api/location","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1750,"at":1796443223650.3,"kind":"request","method":"GET","path":"/api/vcs","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1750,"at":1796443223650.3,"kind":"request","method":"GET","path":"/api/project","query":""}
+{"t":1750,"at":1796443223650.3,"kind":"request","method":"GET","path":"/api/info","query":""}
+{"t":1750,"at":1796443223650.3,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1803,"at":1796443223703.7,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001","query":""}
+{"t":1803,"at":1796443223703.7,"kind":"request","method":"GET","path":"/api/session","query":"?limit=200&order=desc&parentID=ses_probeA0001"}
+{"t":1806,"at":1796443223707,"kind":"request","method":"GET","path":"/api/location","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1813,"at":1796443223713.8,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1848,"at":1796443223748.3,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/inbox","query":""}
+{"t":1848,"at":1796443223748.6,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/permission","query":""}
+{"t":1848,"at":1796443223748.6,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/form","query":""}
+{"t":1848,"at":1796443223748.6,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1848,"at":1796443223748.9,"kind":"request","method":"GET","path":"/api/config","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"POST","path":"/api/rpc/opencode.goal/get","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd","body":"{\"input\":{\"sessionID\":\"ses_probeA0001\"}}"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/agent","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/command","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/integration","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/mcp","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/mcp/resource","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/model","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/provider","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/reference","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/skill","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/shell","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1848,"at":1796443223749,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":1882,"at":1796443223782.6,"kind":"mark","name":"script-start"}
+{"t":1890,"at":1796443223790.2,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1890,"at":1796443223790.2,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1893,"at":1796443223794.1,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1978,"at":1796443223878.5,"kind":"keys-sent","keys":["PageUp"]}
+{"t":1978,"at":2426.659334,"kind":"pre-dispatch-input","codes":[27,91,53,126],"key":"PageUpOrWheel"}
+{"t":2015,"at":1796443223915.8,"kind":"keys-sent","keys":["PageUp"]}
+{"t":2015,"at":2463.625709,"kind":"pre-dispatch-input","codes":[27,91,53,126],"key":"PageUpOrWheel"}
+{"t":2016,"at":1796443223916.7,"kind":"viewport-wire","detail":{"kind":"older-enter","atMono":2464.382834,"sessionID":"ses_probeA0001","trial":1,"mode":"base"}}
+{"t":2381,"at":1796443224282,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-base-lead%2Ftmp%2Fagentswitchboard-tui-iCile1%2Fcwd"}
+{"t":2399,"at":1796443224299.5,"kind":"keys-sent","keys":["End"]}
+{"t":2399,"at":2847.4085,"kind":"pre-dispatch-input","codes":[27,91,52,126],"key":"End"}
+{"t":2399,"at":1796443224299.8,"kind":"viewport-wire","detail":{"kind":"intent","atMono":2847.491459,"sessionID":"ses_probeA0001","source":"raw-End","cancel":false,"trial":1}}
+{"t":2399,"at":1796443224299.8,"kind":"viewport-wire","detail":{"kind":"intent-result","atMono":2847.50925,"trial":1,"rejected":false,"afterBody":false}}
+{"t":2532,"at":1796443224432.8,"kind":"viewport-wire","detail":{"kind":"far-ready","atMono":2980.477625,"trial":1,"elapsed":516.1504170000003}}
+{"t":2553,"at":1796443224453.8,"kind":"viewport-wire","detail":{"kind":"older-body","atMono":3001.498375,"trial":1,"sessionID":"ses_probeA0001"}}
+{"t":2558,"at":1796443224458.3,"kind":"viewport-wire","detail":{"kind":"older-completed-task","atMono":3005.989084,"trial":1}}
+{"t":2678,"at":1796443224578.2,"kind":"capture","label":"r001-after"}
+{"t":2678,"at":1796443224578.5,"kind":"viewport-capture","trial":1,"label":"after","view":"parked","live":0,"widget":true,"rowsA":40,"rowsB":0}
+{"t":2678,"at":1796443224578.5,"kind":"viewport-case","trial":1,"gap":140,"actualGap":153.98608300000024,"bodyAge":537.1732080000002,"mode":"base","parked":true,"live":0,"outcome":"ok","rows":40,"requestsAfterPageEntry":["GET /api/form"],"sameView":true,"repairs":0,"marker":1}
+{"t":2678,"at":1796443224578.5,"kind":"viewport-confirmed","form":"one","profileName":"phone","modeName":"base","samples":[{"trial":1,"gap":140,"actualGap":153.98608300000024,"bodyAge":537.1732080000002,"mode":"base","parked":true,"live":0,"outcome":"ok","rows":40,"requestsAfterPageEntry":["GET /api/form"],"sameView":true,"repairs":0,"marker":1}],"liveEvents":1}
+{"t":2678,"at":1796443224578.6,"kind":"mark","name":"script-done","requests":28}
+{"t":2736,"at":1796443224636.5,"kind":"request","method":"GET","path":"/api/experimental/migration/v1","query":""}
+{"t":2934,"at":1796443224834.7,"kind":"tui-exit"}

@@ -1,0 +1,45 @@
+   probe restore-offer           +
+                                                                                                            ┃                            ┃
+  ┃                                                                                                 probe re┃  Failed to send prompt  x  ┃
+  ┃  question a0000001z                                                                                     ┃                            ┃
+  ┃                                                                                                         ┃  HELD OFFLINE              ┃
+                                                                                                            ┃                            ┃
+     ROUND9-CACHED-LIVE-TAIL
+
+     Fixture · Fixture model · 1.0s
+
+
+
+                                           Rejected draft                                     esc
+
+                                           FIRST-REFUSED-DRAFT
+
+                                                                                            ok
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                      ⬖ Getting started                ✕
+
+                                                                                                        OpenCode includes free models so
+                                                                                                        you can start immediately.
+  STALE VIEW | Read-only
+                                                                                                        Connect from 75+ providers to
+  REJECTED DRAFT | F6 View                                                                              use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃  SECOND-NEW-DRAFT
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/restore-offer-lead/tmp/agentswitchboard-tui-12VsN2/cwd    shift+tab agents  ctrl+p commands    /…/tmp/agentswitchboard-tui-12VsN2/cwd
+

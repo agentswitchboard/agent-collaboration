@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sessions on the Router: requirements</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Sessions project</a> · <a href="session-persistence-design.html">Step 1: the things and their owners</a> · <a href="session-history-explained.html">How history works today</a></p>
+<h1>Sessions on the Router: the requirements, in your words</h1>
+<p>Written by the Lead on 26 November 2026 from what you dictated this morning. You said: "I need requirements. What are we doing? Maybe you're not clear on my requirements." This page is my reading of them for you to correct. It should have come before the design page.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>What you want:</strong> one integrated experience with the Router as the data source you control, so a session can be streamed to your terminal client, to other machines and to any screen you build later.</li>
+<li><strong>The shape:</strong> written once, read many times. A continuous log stream, not readers that poll and re-read.</li>
+<li><strong>Your worry:</strong> not copying logs the agents already keep without knowing what they keep.</li>
+<li><strong>What you had already decided:</strong> a good deal, which I had not carried in. It is <a href="#already-decided">in its own section</a> now.</li>
+<li><strong>Answered by you on 26 November:</strong> the Router keeps its own log. Your comments and what they change are <a href="#your-answers">in the next section</a>.</li>
+</ul>
+</ex-callout>
+
+<h2 id="your-answers">Your answers after reading, and what they change</h2>
+<ex-card id="r1-chosen" title="The Router keeps its own log of the sessions it runs" tone="decision" tag="Owner selected · 26 Nov" pick>
+<p>You chose A on the question at the end of this page, and asked what is in that log and how it is stored. The answer so far is in <a href="#in-the-log">the next section</a>; a helper is reading T3 Code and Orca for the exact detail.</p>
+</ex-card>
+<ex-markdown id="your-answers-table" label="What you said, and what I take from it"><script type="text/markdown">
+| You said (typos fixed) | What it settles | What stays open |
+| --- | --- | --- |
+| The gateway is "to enable distributed agents so clients can be anywhere." | Any screen or client, on any machine, reaches a session through the gateway | |
+| "The agents within a computer can talk through Central and MCP; that's for direct agent communication, but not session logs." | Messages between agents go through Central. Session logs do not | Whether an agent may read another session's log through the Router's MCP tools on the same Mac (it can today), and how an agent would read a delegate's log on another Mac |
+| "If we have session shipping and backups it'll be through either the daemon or the Router, I was unsure. This is vague in my mind right now, perhaps that's OK." | Nothing yet, and that is fine. The log is append-only and numbered, which is the shape that can be shipped or backed up later without redesign | Who ships and to where |
+| "The daemon will show the PTY terminal if it wants to, or directly connect clients to my agent harness via the Router." | Two ways to look at a session: the agent's own terminal, shown raw; or the structured session through the Router's log. Orca has the same two | |
+| "History is the session history, in the session logs. So the point is we deliver what the client needs." | My narrower wording ("the conversation as a reader sees it") is withdrawn. The log carries what a client needs from the session | What a client needs, item by item: the next design step |
+| "We need to do it efficiently, latest back or whatever format we need." | Reading starts from the newest entry and pages backwards | The page format, from the research under way |
+| "We shouldn't be responsible for session integrity though? The harness is, and we should provide what the clients need." | The agent owns its conversation and keeps it whole. The Router owns only the truth about its own acts: what it asked, what it was told, what it does not know | See the note below |
+| On an agent's internal subagents: "we can show the subagent conversation if the TUI allows, but we can have the schema and boundaries defined and the rest not implemented for now." | An internal subagent is part of its parent's session, not a session of its own. The log's entry shape has a place to say which subagent produced an entry. Nothing is built to display it yet | |
+</script></ex-markdown>
+<ex-callout title="On integrity, so we mean the same thing" tone="question">
+<p>I read your comment as: the Router does not repair, complete or vouch for an agent's conversation. That fits. It does not remove what you said on 24 November, that a session's start "is a state machine that needs persistence and lifecycle": the Router still has to remember its own steps, so that after a crash it can say "I asked the agent to start and never heard back" and not pretend otherwise. If you meant less than that, say so and the step 2 draft gets smaller.</p>
+</ex-callout>
+<ex-callout title="Is 'Central never holds session logs' the right pattern?" tone="decision">
+<ul>
+<li><strong>My recommendation: yes, for now.</strong> It is also what you said above.</li>
+<li><strong>Why:</strong> Central costs per wake and holds small things that must be reachable when a Mac is asleep (messages, approvals, who exists). A session log is large, continuous and private to the machine that ran it.</li>
+<li><strong>What it costs:</strong> a client far away can read a session only while that Mac is on and reachable through the gateway. With the Mac off there is nothing to read.</li>
+<li><strong>What would change it:</strong> wanting to read sessions while the Mac is off. That is the "shipping and backups" you left open, and it can be added later because the log is append-only.</li>
+<li><strong>One precision:</strong> Central does hold message text, because messages go through it. It holds no session logs.</li>
+</ul>
+</ex-callout>
+<p><strong>"MCP talking to the Router for three MCP types":</strong> I read this as the three agent kinds (Claude, Codex, Cursor) each using the Router's one MCP interface. That is consistent with everything above. The one seam I see: messages cross machines through Central, logs cross machines only through the gateway. So "a Lead reads its delegate's log" works on one Mac today and has no path yet when the delegate is on another Mac. Tell me if "three MCP types" meant something else.</p>
+
+<h2 id="in-the-log">What is in the Router's log, and how it is stored</h2>
+<p>You asked: wholes or details, the whole session, and whether T3 Code and Orca do this. What I have checked so far in their source:</p>
+<ex-markdown id="in-the-log-others" label="What the two of them store"><script type="text/markdown">
+| | T3 Code | Orca |
+| --- | --- | --- |
+| **The whole session?** | Yes, as its own normalized records, not the agent's raw traffic | Yes, the same |
+| **One record is** | An event (`message.updated`, `turn-item.updated`, `run.updated` and others) plus read tables kept in step: one row per message and one row per turn item, each holding its current content | A journal row: an item with a revision number, a removal, a submission, a dispatch, a batch of lifecycle changes, or a queue change |
+| **An item that changes while it streams** | The message's row is updated; it carries a "streaming" flag | A new revision of the same item; streamed-text revisions may skip the disk flush until the turn settles |
+| **Indexed by** | Thread and order (messages by thread and time; turn items by thread and position, by run, by the agent's own turn id) | Session, epoch and sequence number |
+| **Bounds found** | A catch-up of at most 128 events or 1 MiB (helper's reading) | A lifecycle batch of at most 1.5 MB or 200 changes |
+</script></ex-markdown>
+
+<h3 id="research-in">The research is in: the history is not the log</h3>
+<p>A helper read both projects' current source; I checked the decisive lines myself. The main finding changes how I had drawn this.</p>
+<ex-callout title="What surprised me, and should shape our design" tone="decision">
+<p><strong>In both T3 Code and Orca the history is a table of items, one row per item at its latest state. The event log is only a short tail,</strong> kept for about a day, so that a reader who drops off can catch up. A reader whose position is older than the tail is given a fresh page, not an error. I had been drawing "one append-only log that is the history". Neither of them does that.</p>
+</ex-callout>
+<ex-mermaid id="two-parts-pic" label="The shape both of them use"><script type="text/plain">
+flowchart TB
+  ev["Events from the agent<br/>throttled to whole snapshots"]
+  items["Items table · THE HISTORY<br/>one row per message, tool call, plan<br/>latest state, in order, kept"]
+  feed["Change feed · THE STREAM<br/>what changed, numbered<br/>kept about a day"]
+  page["A page: newest first,<br/>then older on request"]
+  live["Live tail: follow the feed<br/>from the page&apos;s position"]
+  ev -- "one transaction" --> items
+  ev -- "one transaction" --> feed
+  items --> page
+  feed --> live
+  class ev slot6
+  class items slot3
+  class feed slot2
+  class page,live slot4
+</script></ex-mermaid>
+<ex-markdown id="research-table" label="What they store and how they read it back"><script type="text/markdown">
+| Question | T3 Code | Orca | Checked by me? |
+| --- | --- | --- | --- |
+| Every streamed chunk? | No. The whole text so far, saved at most about every 400 ms; one mode saves only the final text | No. The whole text so far, at most about every 400 ms | Helper's reading |
+| The agent's raw frames? | No | No; only a short head of frames it cannot understand | Helper's reading |
+| What is the history? | One row per item, updated in place | One row per item with a revision number, updated in place | Yes for Orca's and T3's tables |
+| How long is the event log kept? | About one day; older positions get a fresh snapshot | 24 hours or 4,096 changes; older positions get a "reset" page | Yes, both constants |
+| Are items ever pruned? | No | No | Helper's reading |
+| Reading | A bounded newest-first window (10 user turns, 75 items or 1 MiB), then backwards by cursor | Newest page, then "before" or "after" a cursor; 40 by default, 200 at most | Yes for Orca's limits |
+| Tool output | Stored whole; left out of lists; fetched one item at a time | The same | Helper's reading |
+| What a crash can lose | The streamed text since the last save | The same; it says so in a comment | Helper's reading |
+| Search over conversations | Not found | Not found | Helper's reading |
+</script></ex-markdown>
+<ex-markdown id="agents-write" label="What the agents themselves write, from public source and documents only"><script type="text/markdown">
+| Agent | File | Notes |
+| --- | --- | --- |
+| Codex | One append-only JSON-lines file per session, plus a catalogue table of threads | No streamed pieces are written. It has a reader that scans the file from the end |
+| Claude Code | One append-only JSON-lines file per session | No index file. Its line format has no official specification |
+| Cursor | A small database per chat | Known only from community write-ups; not confirmed |
+</script></ex-markdown>
+<p><strong>What I take from it for ours:</strong> two parts written together in one transaction. An <strong>items table</strong> is the history: one row per item at its latest state, in order, read newest first in pages, with large tool output fetched on request. A short <strong>change feed</strong> is the stream: numbered changes kept for a day or so, which is what a live reader and a remote gateway follow. Your "written once, read many, a continuous stream" is the feed; your "load session histories" is the items table. Streaming text is saved as whole snapshots a few times a second, never chunk by chunk. The full report is kept as <code>evidence/2026-11-26-what-is-stored-and-how-it-is-read.md</code>.</p>
+<p><strong>Still open after the research:</strong> how long we keep items (they never prune; you may want a rule); whether to search (neither does); and what a client needs from each kind of item.</p>
+
+<ex-markdown id="in-the-log-ours" label="The kinds of item and change ours would hold, as a starting point to correct"><script type="text/markdown">
+| Kind of entry | Holds | Whole or detail |
+| --- | --- | --- |
+| Turn started, turn ended | Which input started it, how it ended | Small |
+| Item: a message, a thought, a tool call, a plan | Its id, kind, who produced it (the agent, or one of its subagents), and its content | The whole item, at its latest version. Streaming is saved as newer versions of the same item, not as every chunk |
+| A request waiting on someone, and its answer | What was asked, who answered, what was chosen | Small |
+| What only the Router knows | Who sent an input, which operation it belonged to, a state or settings change | Small |
+| A gap | "Something here could not be read" | Small; never silent |
+</script></ex-markdown>
+
+<h2 id="system">The system as you described it</h2>
+<ex-board id="system-board" cols="3" data-width="canvas">
+  <ex-region id="sys-agents" title="Agents" tone="note" icon="terminal">
+    <p>Leads and their delegates. They reach the Router through its MCP tools.</p>
+  </ex-region>
+  <ex-region id="sys-router" title="The Router · the data source you control" tone="planned" icon="database">
+    <p>Runs every session through one controller. Holds the session store and the log stream.</p>
+  </ex-region>
+  <ex-region id="sys-harness" title="The harnesses" tone="note" icon="cpu">
+    <p>Claude Code, Codex, Cursor, Antigravity. Each keeps its own saved sessions.</p>
+  </ex-region>
+  <ex-region id="sys-daemon" title="The daemon" tone="note" icon="code">
+    <p>The Router's client, over a socket. Kept apart from the Router on purpose.</p>
+  </ex-region>
+  <ex-region id="sys-gateway" title="The gateway" tone="note" icon="globe">
+    <p>Speaks QUIC to the daemon. This is what makes other machines possible.</p>
+  </ex-region>
+  <ex-region id="sys-screens" title="Your screens" tone="note" icon="terminal">
+    <p>The Agent Studio terminal client, the TUI you are making, and whatever you set up later, on this Mac or another machine.</p>
+  </ex-region>
+  <ex-arrow from="sys-agents" to="sys-router" label="MCP"></ex-arrow>
+  <ex-arrow from="sys-router" to="sys-harness" label="one contract"></ex-arrow>
+  <ex-arrow from="sys-daemon" to="sys-router" label="socket"></ex-arrow>
+  <ex-arrow from="sys-gateway" to="sys-daemon" label="QUIC"></ex-arrow>
+  <ex-arrow from="sys-screens" to="sys-gateway" label="reads and sends"></ex-arrow>
+</ex-board>
+<p>Your words today: "The gateway uses QUIC to talk to the daemon, and the daemon talks to the Router, so the daemon is the Router's client. It's set up to be decoupled because that's a better design, and it will talk to the Router with a socket." This matches your ruling of 25 November (D51).</p>
+<p>The two words I could not make out are answered above: the gateway is for distributed agents, with clients anywhere.</p>
+
+<h2 id="needs">The requirements</h2>
+<ex-markdown id="needs-table" label="Each need, your words for it, and what it asks of the design"><script type="text/markdown">
+| | The need | Your words (typos fixed) | What it asks of the design |
+| --- | --- | --- | --- |
+| U1 | One integrated experience | "I'm using disparate UIs and randomly getting everything together to work. That's not what I want. I want to integrate the experience" | Every screen reads the same sessions from one place, in one shape |
+| U2 | You control the data source | "have control over the data source so we can stream sessions to other machines" | The Router, not each agent's private files, is what readers read |
+| U3 | Sessions stream to other machines | "The remote systems need to be enabled. That's the whole point of the gateway" | A reader far away gets the same stream as one on the Mac, with a position it can resume from |
+| U4 | The Router talks to everything | "the Router should be able to communicate with the client through MCP and with the harness… with my TUI and whatever systems and UI I set up later" | One contract for readers and callers, not one per screen |
+| U5 | Load a session; load its history | "I need to be able to load sessions, load session histories" | Two separate acts: start the agent on a session, and read a session's past |
+| U6 | An agent works with its delegates | "have one agent communicate with the delegates" | A delegate has a session of its own with its own log. Who it belongs to is recorded in Central, as you decided |
+| U7 | Know and search what is going on, fast | "I need to know and search what's going on quickly with the gateway systems" | An index made for looking things up, across sessions |
+| U8 | Written once, read many times | "not having to depend on all these polls and reads is like write-once, read-many times, right? It's a continuous log stream" | An append-only log with numbered entries; readers follow it |
+| U9 | Do not copy what the agents keep without knowing it | "I don't want to replicate the same logs, but I want to understand if we have their logs and sessions" | First know what each agent keeps (below). Then decide what, if anything, is stored twice |
+| U10 | Loading is efficient even when the harness is not | "The harness is not very efficient in loading sessions. Every harness may not be good at it… Do we have a good index?" | Reading the past must not depend on asking the agent to replay it |
+| U11 | Every agent kind | "every agent, so Claude Code, Codex, ACP (Cursor, Antigravity)" | One model of a session across all four |
+| U12 | The store is engineered, with you | "The provider operations and session records are up to us to properly engineer"; "database and table proliferation, which I wanted to be involved in designing" | The tables are designed with you, few and deliberate; the two inherited ones are replaced |
+| U13 | Flexibility, something in the middle | "T3 and Orca now use ACP and stuff like that too. But I want flexibility, so I'm doing something in the middle" | Neither "ignore the agents' files" nor "depend on them": see the options |
+</script></ex-markdown>
+<p>The three things I had listed here as my assumptions are now answered by you, in <a href="#your-answers">your answers after reading</a>.</p>
+
+<h2 id="already-decided">What you had already decided about sessions</h2>
+<ex-callout title="A correction before you read on" tone="risk">
+<p>I wrote the first version of this page, and the design page before it, without reading your earlier decisions about sessions. Several things I listed as open are yours already. They are below, with your words. I have corrected both pages to stand on them.</p>
+</ex-callout>
+<ex-markdown id="already-decided-table" label="Your decisions, with your words and what each settles here"><script type="text/markdown">
+| Topic | Your words (spelling fixed) | What it settles for this design |
+| --- | --- | --- |
+| **What a session is** | 19 Nov: "Let's assume when a session moves it forks for now so each one is unique." 22 Nov: one id, the session's row is keyed by its id in Central | A session is one agent conversation, made once through Central. A new conversation is a new session. T3 Code's "one thread, several agent conversations" is not your model |
+| **Its address** | 19 Nov: "OK, let's always do this, session ID and machine ID." | The machine plus the agent's own session id. So the agent's id in the key is your rule, not a defect. What today's table lacks is Central's id and any saved state |
+| **Central first** | 16 Nov: "No Central, no new session." 21 Nov: "We have tied everything to Central." | A session is registered with Central before it can do anything. Central knows it exists; that is in the sessions project already |
+| **The start** | 24 Nov: "If conversation is not started we don't always get a session id. It's harness specific. This is a state machine that needs persistence and lifecycle." And: "Yes, with Central." 25 Nov: no separate start table; Central's id and secret on the session's own row | The start is part of one saved state machine for the session. This is the screenshot question, already answered by you |
+| **Delegates** | 19 Nov: "We probably want the delegate system stored on Central." 21 Nov: "track in the delegates table with FK who they are." 23 Nov: "We limit delegates to one level." | Who a delegate belongs to is recorded in Central, one level deep. The Mac's log does not own that link |
+| **Sessions started outside the Router** | 22 Nov: "Yes, but they have no authority because they have no tokens… it's just for messaging for now." 23 Nov: "I allow sessions that are not part of the Router, just not for impersonation of me." | Your own terminal sessions can be adopted, for messaging only. Reading their history is a new question on top of that |
+| **Ids are kept** | 21 Nov: "Don't wipe session IDs. I think they will be very light in that table." | An ended session keeps its id and address |
+| **Lists and indexes** | Needs already in the sessions project: a list shows the last month by default; queries over sessions have good indexes | The same wish as today's "good index", already recorded for Central's side |
+| **No mystery failures** | 19 Nov: "I don't want mode hold, I just want the session to start again with fault tolerance. No mysterious failures." | A half-made or lost session is reported plainly and can be started again; nothing hangs silently |
+| **One workspace** | 23 Nov: "Only one workspace a session." | A session belongs to one workspace |
+</script></ex-markdown>
+<p>Where these come from: the sessions project's own pages and a reading of your decisions made on 24 November, which quotes them with dates. I found five of the quotations again in the pages themselves this morning; the others I am taking from that reading.</p>
+<p><strong>Still open from before today</strong>, and now part of this design: whether an agent's own internal subagent counts as a delegate (T3 Code says yes, as a child thread; Orca says no, it is rows in the parent's log); what happens to delegates when their parent ends; and what the Mac may do after a restart for each kind of lost start.</p>
+
+<h2 id="they-keep">What the agents already keep</h2>
+<p>You asked whether we have their logs and sessions, and whether it is direct access to their store "with JSON or whatever". This is what I know and how I know it. I have not opened any of these files; I am not allowed to read transcripts.</p>
+<ex-markdown id="they-keep-table" label="Each agent's own saved sessions"><script type="text/markdown">
+| Agent | What it keeps on disk | Can it give the past back a page at a time? | How I know |
+| --- | --- | --- | --- |
+| **Codex** | A catalogue database of threads, and one append-only JSON-lines file per session | **Yes.** Its own protocol can list turns and items in pages, and resume a session without sending the past | The Router's session inspection shows the file for each session; the repository's rules say the sessions list reads the catalogue and the files read-only; the paged calls are in our own contract for Codex (helper's reading) |
+| **Claude Code** | One JSON-lines file per session, in a folder per project | **No.** Through ACP it is all or nothing: replay everything, or resume with nothing | My own session's file is in that layout; the two ACP calls are in the protocol library I read |
+| **Cursor** | Its own session log | **No.** The same two ACP calls | Orca's documentation says Orca reads it; I have not checked its format |
+| **Antigravity** | Not checked | Not checked | Not built on our side. T3 Code has an adapter for it, which is a place to learn from |
+</script></ex-markdown>
+<p>So you were right: only Codex loads a session's past efficiently. For the others the only way through the agent is to replay the whole conversation.</p>
+
+<h2 id="options">How a session's history can be loaded: the options</h2>
+<p>You asked: "What are the options? How do we load the sessions, to decide whether to load the history or not? Do we have a good index? Do we go through the Router, or direct access to the data store they have?"</p>
+<ex-markdown id="options-table" label="Four ways to give a reader the past"><script type="text/markdown">
+| | 1 · Ask the agent (today) | 2 · Read the agent's files, with our own index | 3 · The Router's own log | 4 · In the middle |
+| --- | --- | --- | --- | --- |
+| **What it is** | The agent replays the conversation each time | The Router keeps only an index (which file, where each turn starts) and reads the agent's file when asked | The Router writes every event it sees to its own numbered log and readers read that | The Router's log for every session it runs; an index over the agent's files only for sessions it did not run |
+| **Text stored twice?** | No | No | Yes, for sessions the Router runs | Yes, for sessions the Router runs; no for the rest |
+| **Fast to load?** | No, except Codex | Yes, if the index is good | Yes | Yes |
+| **Needs the agent running to read?** | Yes | No | No | No |
+| **Streams to another machine?** | Only by replaying | Only by translating each agent's format at every read | Yes, one stream in one shape | Yes |
+| **Search across sessions?** | No | Only by reading every agent's format | Yes | Yes for what the Router ran; later for the rest |
+| **Holds what only the Router knows** (who sent it, approvals, what was asked and when) | No | No, it is not in their files | Yes | Yes |
+| **Works the same for every agent?** | No | No: one reader per agent, and nothing for an agent with no readable file | Yes | Yes |
+| **What breaks it** | A long session; an agent that will not start | An agent changing its private file format, which they do without notice | Disk and a keeping rule we have to own | The same as 3, plus one file reader per agent kind when we add it |
+| **Who has chosen it** | Us, today | Orca, for its history sidebar | T3 Code | Orca's chat (its own log, plus imports from the agent) |
+</script></ex-markdown>
+<p><strong>"Load the session" and "load the history" become two different things under 3 and 4.</strong> Reading a session's past never starts the agent; it reads the log. The agent is started only when you send to it, and then it is resumed without replaying anything. That is the answer to "how do we decide whether to load the history": the question goes away.</p>
+<ex-mermaid id="middle-pic" label="Option 4, in the middle"><script type="text/plain">
+flowchart TB
+  run["Sessions the Router runs<br/>every event passes through the controller"]
+  out["Sessions run in an agent&apos;s own terminal<br/>the Router sees nothing live"]
+  log["The Router&apos;s log<br/>written once, numbered,<br/>with what only the Router knows"]
+  idx["An index over the agent&apos;s own file<br/>no text copied"]
+  rd["Readers<br/>daemon, gateway, your screens, agents"]
+  run -- "save, then tell" --> log
+  out -. "later, one agent kind at a time" .-> idx
+  log -- "pages and a live tail" --> rd
+  idx -. "read on demand" .-> rd
+  class run,log,rd slot6
+  class out slot1
+  class idx slot5
+</script></ex-mermaid>
+<p>Green is the base. Red is the piece added later per agent kind. Blue is outside the Router today.</p>
+
+<h2 id="delegates">What T3 Code and Orca do when an agent starts another</h2>
+<p>You were right that both have this, and my earlier line about T3 Code ("people stay inside the app") was wrong. A helper read both projects' current source; I checked the decisive places.</p>
+<ex-compare id="delegates-compare" label="An agent-started session" data-width="canvas">
+  <section id="dl-t3" label="T3 Code" icon="code">
+    <section data-compare-row="what"><p><strong>What the child is</strong></p><p>A full thread of its own, with its own id.</p></section>
+    <section data-compare-row="link"><p><strong>What links it</strong></p><p>Three fields on the thread: its parent, how it relates to it, and the root of the family.</p></section>
+    <section data-compare-row="where"><p><strong>Where its history goes</strong></p><p>The same event log as every other thread. One writer path for parent and child.</p></section>
+    <section data-compare-row="parent"><p><strong>What the parent keeps</strong></p><p>A step in its own history saying a child was started, and its result.</p></section>
+    <section data-compare-row="outside"><p><strong>Agents from outside</strong></p><p>Claude Code, Codex or ChatGPT connect over MCP and can launch and message threads. A delegate can run on a linked machine.</p></section>
+  </section>
+  <section id="dl-orca" label="Orca" icon="terminal">
+    <section data-compare-row="what"><p><strong>What the child is</strong></p><p>Two kinds. An agent's own internal subagent is not a session. A worker that Orca dispatches is a separate session.</p></section>
+    <section data-compare-row="link"><p><strong>What links it</strong></p><p>Internal subagents: a tag on rows in the parent's journal. Workers: a separate coordination database, with a depth for nesting.</p></section>
+    <section data-compare-row="where"><p><strong>Where its history goes</strong></p><p>Internal subagents: inside the parent's journal. Workers: their own.</p></section>
+    <section data-compare-row="parent"><p><strong>What the parent keeps</strong></p><p>For internal subagents, everything, as child rows.</p></section>
+    <section data-compare-row="outside"><p><strong>Agents from outside</strong></p><p>Not found in what was read.</p></section>
+  </section>
+</ex-compare>
+<p><strong>What I take from it for your U6:</strong> you had already decided the main point: a delegate is a session of its own and Central records whose it is. What T3 Code adds is that the parent's own history carries a step saying a child was started and what it returned. What neither settles for us is the question you left open: whether an agent's internal subagent is a delegate. The full report is in the sessions project's evidence folder. One caution: T3 Code's design documents exist only in our older checkout; upstream removed them.</p>
+
+<h2 id="q">The one question</h2>
+<p>Options 3 and 4 give you everything in U1 to U8 and U10. Their price is the one thing you said you do not want without understanding it: the conversation text for Router-run sessions is on disk twice, once in the agent's file and once in the Router's log.</p>
+<ex-choice id="R1" title="May the Router keep its own copy of the conversation text for the sessions it runs?">
+<ex-option id="R1-yes" title="**A · Yes. The Router's log is what readers read** (recommended by the Lead)">
+<template slot="summary">
+- **Why two copies are not the same log twice:** the agent's file is the agent's working memory, in its private format, for the agent to continue from. The Router's log is the record of what happened, in one shape, for readers. T3 Code and Orca both keep them apart for that reason.
+- **Enables:** U1 to U8 and U10, the same for every agent. Option 4 on top of it covers sessions the Router did not run (the ones you adopt for messaging), without copying their text.
+- **Cost:** text on disk twice for Router-run sessions; a keeping rule to design; one more store to protect.
+- **Who pays:** the Mac's disk, and us for the keeping rule.
+- **What I am assuming:** the copy is small next to what the agents already write. I have not measured it. A one-hour probe on the debug Router would give real sizes and load times; say if you want it before you answer.
+</template>
+</ex-option>
+<ex-option id="R1-no" title="**B · No. Index the agents' files and store no text**">
+<template slot="summary">
+- **What it is:** the Router's log holds only what the Router alone knows, plus pointers into the agent's file for the words.
+- **Enables:** no text stored twice.
+- **Does not enable:** one shape for every agent; anything for an agent with no readable file; a stream to another machine without translating at every read. A reader breaks whenever an agent changes its file format.
+- **Cost:** a reader per agent kind in the path of every read, kept working for as long as the agents change.
+- **Who pays:** us, continuously; and every reader, when a format changes under it.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>If this waits:</strong> nothing in flight is blocked.</p>
+<p><strong>After this page:</strong> a draft of the next step is ready when you want it, <a href="session-persistence-step-2.html">a session's life on the Mac as one saved state machine</a>. It covers the session start and does not depend on your answer above.</p>
+</ex-document>
+</body>
+</html>

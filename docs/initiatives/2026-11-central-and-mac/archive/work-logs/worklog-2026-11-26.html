@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Work log, night of 25 to 26 November</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+    <p><strong>Historical snapshot.</strong> <a href="../../archive/index.html">Archive index</a> · <a href="../../work-log-directory.html">Current reader</a></p>
+<p><a href="../../overview.html">Project overview</a> · <a href="../../work-graph.html">The work, in order</a> · <a href="../../work-logs/worklog-2026-11-25.html">The night before</a> · <a href="../../work-logs/worklog-2026-11-24.html">Work logs</a></p>
+<h1>Work log, night of 25 to 26 November</h1>
+<p>Written by the Lead. It covers the trail from your leaving at about 22:15 Eastern on 25 November, through your return at 05:42 Eastern on 26 November, to 08:15 Eastern that morning. Refreshed at your request at 06:30 and brought up to date at 07:30 and 08:15 while you were at breakfast.</p>
+<p><strong>The outcome:</strong> six of the seven rows you left are done or where I said they would be, and seven pull requests are merged. Row 3, part two of the harness contract, is built and joined but not merged: its lifecycle half failed a sixth review at 07:07 and is being rebuilt a third time, so that one function decides every change of state. Nothing is released, production was not touched, and nothing was deployed to staging.</p>
+<p><strong>This morning:</strong> you said the restored-history question I had put here "seems really off". You were right. I withdrew it, read the Router's session history end to end with three helpers, and found that it is a part of the Codex TUI façade you asked for in September and retired on 21 November. It was never designed as a history system. You then said you do want history and dictated your requirements; they are written up for your review. A second Lead, scoped to this repository&apos;s review aids, is running at your word.</p>
+
+<ex-callout title="How to read this page" tone="decision">
+<p>Only the boxes under <a href="#decide">For you to decide</a> need an answer. Each has its own page, where you answer. Everything else is an account of work. Main is green at <code>e4708e909</code>, version 0.1.165.</p>
+</ex-callout>
+
+<h2 id="decide">For you to decide</h2>
+
+<h3 id="decide-answer">When the Router says "done", is it done?</h3>
+<p>Three times in one night the Router told a caller something had happened before it was in the state the answer implies. One made main fail and is repaired. Two are untouched.</p>
+<ex-mermaid id="answer-pic" label="The same shape, three times" data-width="canvas"><script type="text/plain">
+flowchart LR
+  a1["A turn completes<br/>the next prompt is told busy<br/>REPAIRED · 0.1.165"]
+  a2["A session is restored<br/>its history is published<br/>a moment later<br/>ON MAIN"]
+  a3["The Host is starting<br/>an interrupt waits<br/>until start-up ends<br/>ON MAIN"]
+  rule["One rule?<br/>an answer is sent only once<br/>the state it implies is true"]
+  a1 --> rule
+  a2 --> rule
+  a3 --> rule
+  class a1 slot6
+  class a2,a3 slot1
+  class rule slot5
+</script></ex-mermaid>
+<p><strong>I recommend one rule</strong>, with the two remaining instances fixed under it as small pieces. The options, what each gains and costs, and the code I opened myself are on its page: <a href="../../projects/2026-11-harness-contract/decision-what-a-success-answer-guarantees.html">when the Router says "done", is it done? (D60)</a>. Nothing is blocked if this waits.</p>
+
+<h3 id="decide-staging">Who agents sign in as on staging</h3>
+<p>Unchanged from the evening of 25 November and still the thing every staging check that needs a person waits on. I recommend that staging's owner be an account the agents hold. Not tested: the captcha, and whether the agents already have a Google or GitHub account. Its page: <a href="../../projects/2026-11-staging/decision-who-agents-sign-in-as.html">who agents sign in as on staging (D11)</a>.</p>
+
+<h3 id="decide-gap">Session history: where the saved copy lives</h3>
+<p>This replaces the question that stood here at 05:42 ("a restored session whose saved history has a hole"). That question is withdrawn and your answer to it is not recorded. It was the wrong question for three reasons, all mine:</p>
+<ul>
+<li>I wrote "saved history with a hole". Nothing is saved. The Router rebuilds the past from the agent's replay at every load, and the Router itself makes the hole by dropping an update it cannot decode.</li>
+<li>I left out the obvious option: keep the update as an "unknown" item, which the code already does for a kind it has never seen.</li>
+<li>I had not found where the history came from before asking you to decide about it.</li>
+</ul>
+<ex-mermaid id="history-pic" label="What the Router does with a session's past today, and what you asked for"><script type="text/plain">
+flowchart TB
+  a["The agent<br/>owns the saved conversation"]
+  r["Router, today<br/>collects the whole replay at each load,<br/>rebuilds it in one pass, holds it in memory"]
+  n["Nothing saved · nothing paged · nothing pruned<br/>past ids made up again at each load"]
+  w["You, this morning<br/>I do want history, but we did not<br/>design it as a streaming system"]
+  q["First decision<br/>where the saved copy lives:<br/>the Router, nowhere, or the reader"]
+  a -- "load: the whole conversation again" --> r
+  r --> n
+  n --> w
+  w --> q
+  class a slot6
+  class r,n slot2
+  class w slot4
+  class q slot5
+</script></ex-mermaid>
+<p>Green is sound, amber is what exists and is weak, purple is your words, red waits on you. The full account, with the states, the calls, the events, each agent, and how T3 Code and Orca do it, is on its own page, where you answer: <a href="../../projects/2026-11-sessions/session-history-explained.html">session history in the Router</a>. <strong>Answered this morning:</strong> "yes journal is good but I want to design the system". Your requirements are written up at <a href="../../projects/2026-11-sessions/session-persistence-requirements.html">the requirements, in your words</a>, with your earlier session decisions beside them. It asks you one question: may the Router keep its own copy of the conversation text?</p>
+
+<h3 id="decide-records">The session-start record: withdrawn, folded into the design</h3>
+<p>The box that stood here asked you to close an old record (D53, "who owns a session&apos;s start"). You said you did not understand it at all, and you were right: it had no picture and no context. You then said the session start is part of "all the session persistent stuff" we design. So it is not a separate question any more. It is explained with a picture, and folded in, on <a href="../../projects/2026-11-sessions/session-persistence-design.html#start">session persistence, step 1</a>.</p>
+<h3 id="decide-push">A guard so the design branch cannot be pushed</h3>
+<p>The design tree, with your quoted words and every plan, is a branch in the same git store as the public product repository. Until this morning nothing but discipline stopped it being pushed. I made a plain push of that branch fail. A push that names the branch would still go through.</p>
+<p><strong>Answered by you on 26 November at about 19:59 Eastern: B, no hook</strong> (review 87ce8ff1). You asked whether the branch holds secrets: a scan of its tracked documents for key and token patterns found none; it does hold your home path, the Mac's hostname and your quoted words, so it stays unpublished by care.</p>
+<ex-choice id="W5" title="Add a push hook that refuses any design branch?">
+<ex-option id="W5-yes" title="**A · Yes, add the hook** (recommended by the Lead)">
+<template slot="summary">
+- **What it is:** one small file in the shared git folder that refuses a push of any branch named `design/…`.
+- **Gain:** the remaining way to publish your words by accident is closed.
+- **Cost:** it applies in every worktree of this repository, including every helper&apos;s. It is easy to remove.
+</template>
+</ex-option>
+<ex-option id="W5-no" title="**B · No, leave it as it is**">
+<template slot="summary">
+- **Gain:** nothing shared changes.
+- **Cost:** one mistyped push by any agent publishes the design tree.
+</template>
+</ex-option>
+</ex-choice>
+<ex-markdown id="records-other" label="Two other old records I checked; neither needs you today"><script type="text/markdown">
+| Record | What I found | What I will do |
+| --- | --- | --- |
+| sessions/Q2 | Still a real question. No work waits on it | Leave it open |
+| mac-side/D40 | Its premise is stale: the Mac's inbox has had an expiry column since 23 November | Rewrite it when the messages project starts; nothing for you now |
+</script></ex-markdown>
+
+<h2 id="done-next">What's done / what's next</h2>
+<ex-mermaid id="progress-pic" label="The seven rows you left"><script type="text/plain">
+flowchart LR
+  r1["1 · Approvals from the<br/>command line<br/>MERGED · 446"]
+  r2["2 · Steer refused with<br/>no running turn (D48)<br/>MERGED · 447"]
+  r5["5 · Link piece 3<br/>MERGED · 448"]
+  r7["7 · For you<br/>TWO PAGES · TWO HERE"]
+  r3["3 · Harness contract,<br/>part two<br/>BUILT · IN REVIEW · 451"]
+  r4["4 · Controller out of<br/>the Host<br/>PLAN, to revise"]
+  r6["6 · Updates (D57, D58)<br/>PLAN, to revise"]
+  r3 --> r4
+  r3 --> r6
+  class r1,r2,r5 slot6
+  class r3 slot2
+  class r4,r6 slot1
+  class r7 slot5
+</script></ex-mermaid>
+<ex-mermaid id="added-pic" label="Added during the night, and where each came from"><script type="text/plain">
+flowchart LR
+  from2["Row 2&apos;s hosted runs"] --> x2["A prompt right after a<br/>turn completes<br/>MERGED · 453"]
+  from3["Row 3&apos;s reviews"] --> x5["An opening as a<br/>declared state machine<br/>BEING BUILT"]
+  from7["Reading for row 7"] --> x1["Sign-in admits the login,<br/>issues the permission<br/>MERGED · switchboard 28"]
+  fromci["One-off hosted failures"] --> x3["Test fixture repair<br/>MERGED · 449"]
+  fromci --> x4["Custody test waits<br/>MERGED · 450"]
+  class x1,x2,x3,x4 slot6
+  class x5 slot2
+  class from2,from3,from7,fromci slot4
+</script></ex-mermaid>
+<p>Green is merged, amber is being worked on, blue is not started, red waits on you, purple is where a piece came from.</p>
+<ex-markdown id="merged-list" label="Merged overnight; each had my own read, an independent review, a Verifier's observation and green hosted checks"><script type="text/markdown">
+| Pull request | What it does | Commit | Review rounds |
+| --- | --- | --- | --- |
+| 446 | Approvals listed, read and decided from the command line, 0.1.163 | `6f6e1684d` | merged before you left |
+| 448 | Link piece 3: sessions and approvals can call Central and learn exactly how the call ended. Nothing calls it yet | `6c5147fab` | 2: not ready, ready |
+| 447 | A steer with no running turn is refused on every route (D48), 0.1.164 | `1d0fd6d2d` | 4: not ready three times, ready |
+| 453 | A prompt sent the moment a turn completes is no longer told "busy", 0.1.165 | `e4708e909` | 3: not ready twice, ready |
+| 449 | A test fixture read a normal end of input as a request on the wire. Test only | `31875b31c` | 1: one finding, declined with its reason |
+| 450 | Three custody test helpers counted scheduler yields instead of waiting for their event. Test only | `f67d41847` | 1: ready |
+| switchboard 28 | An organization's owner holds the permission to decide approvals; sign-in admits the Router's command-line login | `96ec8f4a9` | 3: not ready twice, ready |
+</script></ex-markdown>
+
+<h3 id="next-part-two">Part two: where it is and what comes next</h3>
+<ex-mermaid id="part-two-pic" label="Part two's two halves through review" data-width="canvas"><script type="text/plain">
+flowchart LR
+  built["Both halves built,<br/>joined, 2,214 tests pass<br/>01:33"]
+  rq1["Requests half<br/>review 1: not ready<br/>4 findings"]
+  rq2["review 2: not ready<br/>2 findings in the fix"]
+  rq3["review 3 and 4:<br/>READY"]
+  lc1["Lifecycle half<br/>review 1: not ready<br/>6 findings"]
+  lc2["review 2: not ready<br/>2 left"]
+  lc3["review 3: not ready<br/>3 neighbours"]
+  lc4["review 4: not ready<br/>3 more neighbours"]
+  machine["An opening becomes a<br/>declared state machine<br/>BUILT · 2,258 tests pass"]
+  row["The row is the state<br/>BUILT · 2,269 tests pass"]
+  six["review 6: not ready<br/>callers still choose<br/>the next state"]
+  step["One step function decides<br/>07:10 · being built"]
+  built --> rq1 --> rq2 --> rq3
+  built --> lc1 --> lc2 --> lc3 --> lc4 --> machine --> row --> six --> step
+  class built,rq3,machine,row slot6
+  class rq1,rq2,lc1,lc2,lc3,lc4,six slot5
+  class step slot2
+</script></ex-mermaid>
+<p>The lifecycle half has now been reviewed six times. Each review found real defects; I changed its shape three times on the way, each time later than I should have.</p>
+<ex-trace id="part-two-trace" title="The lifecycle half, review by review" data-width="canvas">
+  <details icon="code" tone="done" tag="Builder's receipts">
+    <summary>Built and joined at 01:33: 2,214 tests pass</summary>
+    <p>The opening's life was a hand-written table with a classifier beside it. I had not put your words about state machines into the plan.</p>
+  </details>
+  <details icon="file" tone="risk" tag="Reviewer's reports">
+    <summary>Reviews 1 to 4: not ready each time, with neighbours of the last round's cases</summary>
+    <p>Refusals that advertised a move not valid from that state, and updates reaching the wrong load. Each round closed what was named and found more of the same kind.</p>
+  </details>
+  <details icon="code" tone="changed" tag="Lead decided · 05:08">
+    <summary>First change of shape: a declared state machine</summary>
+    <p>Built, 2,258 tests pass. But the machine's phase sat beside the real payload under separate locks: two owners of one truth.</p>
+  </details>
+  <details icon="code" tone="changed" tag="Lead decided">
+    <summary>Second change: the machine's row is the only place its state lives</summary>
+    <p>Built at <code>107aa7d49</code>, 2,269 tests pass. The requests half's Verifier re-ran its 16 cases there: all pass.</p>
+  </details>
+  <details open icon="file" tone="risk" tag="Reviewer's report · 07:07">
+    <summary>Sixth review: not ready. The machine checks an event but the calling code still chooses the next state</summary>
+    <ex-markdown><script type="text/markdown">
+> "The row now owns its phase, but the setter can still enqueue from an old phase, the live reader can retire without changing its row, and close re-admission changes the transport before committing the row. The generated test drives the real binding and an independent stable-state model. It cannot distinguish these incorrect executions."
+    </script></ex-markdown>
+    <p>Four blocking findings, all accepted. The report is kept as <code>evidence/2026-11-25-reading-and-checks/review-harness-part-two-code-lifecycle-107aa7d4.md</code>.</p>
+  </details>
+  <details icon="code" tone="planned" tag="Lead decided · 07:10 · being built">
+    <summary>Third change: one step function decides, and a caller cannot</summary>
+    <p>One function takes the row and an event and returns the next row and its effects. Callers can only build an event and run the effects after the commit. Every observation is an event. The proof enumerates every state-and-event pair and forces the in-between states with real barriers. The builder's map and its Verifier's challenge were both accepted before any code.</p>
+  </details>
+</ex-trace>
+<ex-markdown id="part-two-next" label="What is left before part two merges"><script type="text/markdown">
+1. The builder finishes the step function; the file split is done and read by me (a pure move).
+2. The full suite on that head; both Verifiers observe; the lifecycle reviewer reads it again.
+3. Main is merged in, with a version step and a release note, because part two changes two things a caller can see.
+4. The real-app run on the debug Router (new today, see below): the lifecycle on Claude and Cursor, and a refused permission. On this build no approval can be offered and decided, so that half is reported as not verifiable yet.
+5. Hosted checks, my acceptance read, merge.
+
+Rows 4 and 6 are revised after that. Their plans exist and their reviews said not ready.
+</script></ex-markdown>
+
+<h3 id="next-morning">Started this morning</h3>
+<ex-markdown id="morning-list" label="Three things that began after 05:42"><script type="text/markdown">
+| What | State | Next |
+| --- | --- | --- |
+| The D60 page ("when the Router says done, is it done?") | Rewritten twice from your comments: plain words, a picture for each case, and the answers to "is the root cause no state machines?" and "isn't this Tokio?" | Your answer on its page |
+| Session history and the session store | Read end to end; your requirements written up; your earlier session decisions carried in. A helper is reading a session's whole life on the Mac at main, for the next step | Your review of the requirements page and its one question |
+| A check that a plan carries your rulings (sunstack) | The pilot is done (below). At your word a second Lead, scoped to this repository, has taken it: Opus, its own worktree `codex-router.feat-review-skills`, started in this pane&apos;s drawer. Two independent design reviews said not ready and are with it | That Lead and you |
+| Real-app runs for last night&apos;s merges | Owed under your rule of 14 October and never planned. Run at 08:12: the steer refusal and the busy repair pass on the debug Router; the command-line approvals could not be run | The approvals run, once staging has a person link the agents can use (waits on the staging sign-in decision) |
+| Your state-machine direction as a typed ruling | It lived only in my notes, which is why the plan missed it. Typed today as D61 with your words | The rest of your standing rules, once you and the new Lead settle where the register lives |
+</script></ex-markdown>
+
+<h3 id="next-sunstack">The sunstack pilot: would a check have caught the missing state machines?</h3>
+<p>Yes, on this one case. The rule asks, for each of your rulings that applies to a plan: does the plan have a passage showing how the work applies it, or a reasoned exception? A link alone does not count.</p>
+<ex-mermaid id="sunstack-pic" label="One rule, two versions of the same plan"><script type="text/plain">
+flowchart TB
+  rul["Your rulings, quoted<br/>state machines · file size · new storage ·<br/>no wall-clock tests · verify on the real app"]
+  old["Part two&apos;s plan as handed over<br/>25 Nov 22:14"]
+  new["Part two&apos;s plan today<br/>with rulings 44 to 46"]
+  chk["sunstack lint<br/>one question per ruling"]
+  o1["State machines: FLAGGED<br/>0.14 to 0.18 · three runs of three"]
+  n1["State machines: passes<br/>0.76 to 0.80 · the bar is 0.70"]
+  rul --> chk
+  old --> chk
+  new --> chk
+  chk --> o1
+  chk --> n1
+  class rul slot4
+  class old,o1 slot5
+  class new,n1 slot6
+  class chk slot3
+</script></ex-mermaid>
+<ex-markdown id="sunstack-facts" label="What the pilot showed and what it did not"><script type="text/markdown">
+| | |
+| --- | --- |
+| **Opened by me** | The report of the first run: the old plan is warned on the state-machine ruling, today's plan passes it |
+| **Helper's report, not re-run by me** | Three identical runs agree. With rulings 44 to 46 cut out of today's plan it is flagged again (0.23), so the pass comes from those passages. A run takes about a second and costs under half a cent |
+| **The controls** | File size: passes on both. New storage: passes, but sits on the bar and flipped to "unsure" once. No wall-clock tests: "unsure" every time. Verify on the real app: **flagged on both plans**; neither asks for a run on a debug Router. I have not yet judged whether that is a real gap in part two's plan |
+| **Its limits** | Tuned and tested on the same case, with no held-out plans. A warning does not say where in the plan to look. The check only knows the rulings someone lists for it, with their "how to apply" text, and the verdict leans on that text |
+| **Where it lives** | `tmp/2026-11-26-sunstack-plan-check/` in the design tree: the rule, the rulings file, both plans, the raw reports. Nothing is committed and nothing in the product repository changed |
+</script></ex-markdown>
+<p><strong>This is now the new Lead&apos;s work, not mine.</strong> The strongest finding from its design reviews: the check only judges the rulings I choose to list, so it needs a standing register of your rulings.</p>
+<p><strong>What I think:</strong> use it as a nudge at every plan hand-off, never as a gate. "Flagged" means I add the passage or write the exception; "unsure" means I read that ruling against the plan myself. The real work is keeping the list of your rulings short, quoted and current; that is mine. Before trusting it further it needs a few more plans with known answers that it was not tuned on.</p>
+
+<h2 id="changed">What changed and why</h2>
+
+<h3 id="changed-busy">A prompt sent the moment a turn completes</h3>
+<p>This was not on the list. It surfaced as one hosted test failing on the steer change and again on main. It is a defect a user can meet: the terminal client or an agent that sends its next prompt as soon as it sees "turn completed" could be refused.</p>
+<ex-mermaid id="busy-pic" label="Before and after, on both routes" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant C as Caller
+  participant R as Router
+  participant O as The finished turn's operation
+  Note over C,O: Before
+  R-->>C: turn completed
+  C->>R: next prompt
+  Note over O: still holding its last write
+  R-->>C: busy
+  Note over C,O: After (0.1.165)
+  R-->>C: turn completed
+  C->>R: next prompt
+  Note over R: its only blocker is exactly the operation of the turn just ended, so it waits
+  O-->>R: released
+  R-->>C: accepted, turn starts
+</script></ex-mermaid>
+<ex-trace id="busy-trace" title="How it was found and what the repair is" data-width="canvas">
+  <details icon="test-tube" tone="risk" tag="Observed · hosted run">
+    <summary>Seen: one hosted test failed on the steer change, then again on main</summary>
+    <p>A rerun passed the first time. After the merge, main failed the same way. A caller sent the next prompt as soon as it saw "turn completed" and was told the session was busy.</p>
+  </details>
+  <details icon="test-tube" tone="note" tag="Observed · this Mac">
+    <summary>Not reproduced locally: 1 failure in about 4,800 runs</summary>
+    <p>So the hosted runners became the place to reproduce it. I had first guessed a cause (a stale status sending the prompt down the steer path); a Verifier refuted that from source within minutes.</p>
+  </details>
+  <details open icon="code" tone="done" tag="Observed · hosted run">
+    <summary>Named: an instrumented copy of the test failed on sample 1 and printed the cause</summary>
+    <p>The line below is from that hosted run. The refusal comes from the reservation step. The session is live and idle. The one thing in the way is the previous prompt's own operation, still holding its last write.</p>
+    <ex-code id="busy-line" title="The diagnostic line, shortened" lang="text"><script type="text/plain">
+D48_NATIVE_TURN_START_BUSY
+  producer        = operation_index_reservation
+  admission_class = Independent
+  live_holders    = [ previous ConversationPrompt, MayHaveDispatched,
+                      Held { host: Writing, last_lane_end: Written } ]
+  owner_after_failure = Live, Idle, no foreground, last ended turn = that prompt's turn
+    </script></ex-code>
+    <p>The whole line is kept in <code>evidence/2026-11-25-reading-and-checks/busy-after-turn-completes-hosted-diagnostic-line.txt</code>.</p>
+  </details>
+  <details icon="code" tone="changed" tag="Observed · builder's test">
+    <summary>A second route had it too: the prompt tool</summary>
+    <p>There it was admitted, waited, and was then refused at the sending step. It is the route most callers use, so the repair covers both.</p>
+  </details>
+  <details icon="code" tone="done" tag="Merged · 0.1.165">
+    <summary>Repaired: a request blocked only by the turn that just ended waits for it</summary>
+    <p>The session remembers, in memory only, the operation of the turn it last ended. A turn-starting request whose only blocker is exactly that operation waits inside the existing deadline. Everything else answers as before. Three review rounds; the third said ready.</p>
+  </details>
+  <details icon="test-tube" tone="done" tag="Observed · hosted run">
+    <summary>Proven on the hosted runners: sixty samples pass on top of the repair</summary>
+    <p>Before the repair the same sixty-sample copy failed on sample 1. Each wrong build fails a named assertion.</p>
+    <ex-callout title="Not yet run on the real app" tone="risk">
+      <p>This change, the steer refusal and the command-line approvals were merged without a run on the debug Router, against your rule of 14 October. Run at 08:12 on a build of main: the steer refusal passes on all three surfaces, and a prompt sent the moment a turn completes was admitted ten times out of ten on each route. The command-line approvals could not be run; they need a person link and a pending request on an isolated Central.</p>
+    </ex-callout>
+  </details>
+</ex-trace>
+
+<h3 id="changed-history">This morning: from a wrong question to your requirements for sessions</h3>
+<ex-trace id="history-trace" title="Session history, step by step" data-width="canvas">
+  <details icon="file" tone="risk" tag="My mistake">
+    <summary>05:42: I asked you to decide what a caller sees when "saved history has a hole"</summary>
+    <p>You picked an option and then said "something seems off about this too, really off". Nothing is saved; the Router makes the hole itself. The question is withdrawn and your pick is not recorded.</p>
+  </details>
+  <details open icon="code" tone="done" tag="Supplied source · main e4708e909">
+    <summary>What the code does: it rebuilds the past from the agent's replay at every load, and drops what it cannot decode</summary>
+    <ex-code id="replay-drop" title="crates/acp-client-runtime/src/owner_session_replay.rs" lang="rust" start="55"><script type="text/plain">
+        let Ok(notification) = serde_json::from_value::<SessionNotification>(params.clone()) else {
+            tracing::warn!("malformed ACP replay update");
+            continue;
+        };
+    </script>
+      <ex-note line="57" tone="risk">The update is skipped. Nothing tells a reader it was there.</ex-note>
+    </ex-code>
+    <ex-code id="replay-ids" title="The same file: a past turn gets a new id at every rebuild" lang="rust" start="68"><script type="text/plain">
+            let turn_id = uuid::Uuid::now_v7().to_string();
+            event_sink
+                .publish(
+                    &session_id,
+                    SessionEvent::TurnStarted {
+                        turn_id: turn_id.clone(),
+                        input_id: InputId::generate(),
+                    },
+                )
+    </script></ex-code>
+    <p>Reading source shows what the code says. Nothing was run or measured.</p>
+  </details>
+  <details icon="file" tone="done" tag="Your words · 24 September">
+    <summary>Where it came from: the Codex TUI façade you asked for in September and retired on 21 November</summary>
+    <ex-markdown><script type="text/markdown">
+> "Later Codex TUI façade: interact with a Router-owned session, app-server responses, live tool events, approvals, history"
+    </script></ex-markdown>
+    <p>I had first told you "nobody decided the Router should hold a conversation's past". That was wrong; a helper's inventory showed me the September design and I read it before correcting myself.</p>
+  </details>
+  <details icon="file" tone="note" tag="Helpers' readings · spot-checked">
+    <summary>How T3 Code and Orca do it: each saves its own log, writes before telling, and serves pages</summary>
+    <p>Three helpers read our code and both projects. Later you pointed out that both let an agent start other agents; a fourth reading confirmed it and showed my line about T3 Code ("people stay inside the app") was wrong. Detail: <a href="../../projects/2026-11-sessions/session-history-explained.html">session history in the Router</a>.</p>
+  </details>
+  <details icon="user" tone="decision" tag="Your words · this morning">
+    <summary>You: "I do want history"; "yes journal is good but I want to design the system"; then your requirements</summary>
+    <p>One integrated experience, the Router as the data source you control, sessions streamed to other machines through the gateway, written once and read many times, no blind copying of the agents' logs, the store engineered with you. Written up as thirteen needs: <a href="../../projects/2026-11-sessions/session-persistence-requirements.html">the requirements, in your words</a>.</p>
+  </details>
+  <details icon="file" tone="risk" tag="My mistake">
+    <summary>07:25: I found your earlier session decisions only after writing both pages</summary>
+    <p>What a session is, its address, "No Central, no new session", the start as a saved state machine with Central, delegates recorded in Central, sessions adopted from outside for messaging only: all decided by you between 16 and 25 November. I had listed some as open. Both pages are corrected and the requirements page now carries them with your words.</p>
+  </details>
+</ex-trace>
+
+<h3 id="changed-calls">Calls I made on my own</h3>
+<ex-card id="call-machine" title="Stopped fixing cases; an opening becomes a declared state machine" tone="decision" tag="Lead decided">
+<p><strong>Why:</strong> four review rounds on part two's lifecycle half each closed the cases named and found neighbours: refusals advertising a move that is not true from that state, and updates reaching the wrong load. The record of an opening's life was a hand-written table with a classifier beside it. <strong>Cost:</strong> hours more work, and part two did not merge by morning. <strong>Authority:</strong> your words of 25 November, about 18:00, that state machines belong in a lot of the harness, and your rule of 19 November. I should have put it in part two's plan at the start.</p>
+</ex-card>
+<ex-card id="call-row" title="The machine's row is the state; nothing sits beside it" tone="decision" tag="Lead decided">
+<p><strong>Why:</strong> the first build of the machine kept the phase in one place and the payload in fields beside it. Every remaining finding was those two disagreeing. <strong>Cost:</strong> a second rebuild of the same code, and more hours before part two merges. <strong>Authority:</strong> your principle that each truth has one owner, and the same words of 19 and 25 November.</p>
+</ex-card>
+<ex-card id="call-serial" title="Withdrew a rule I had accepted minutes earlier" tone="decision" tag="Lead decided">
+<p><strong>Why:</strong> a Verifier proposed that a second load of a session must wait until the first load's reply arrives, and I accepted it. The builder's table showed it would change two existing tests and stall every retry behind a load the agent never answers. I then read main: the second load is sent during the overlap today. <strong>Cost:</strong> the gap that rule would have closed stays (below, under what the work still leans on). <strong>Authority:</strong> part two must not change what a caller sees beyond what was ruled.</p>
+</ex-card>
+<ex-card id="call-both-routes" title="The busy repair covers the prompt tool as well as the native prompt" tone="decision" tag="Lead decided">
+<p><strong>Why:</strong> the builder observed the real prompt tool give a false refusal in the same window. It is the route most callers use. <strong>Cost:</strong> a second site and two more review rounds. <strong>Authority:</strong> my own call; no stored data or public shape changes, and it can be reverted.</p>
+</ex-card>
+<ex-card id="call-version" title="Part two will take a version step" tone="decision" tag="Lead decided">
+<p><strong>Why:</strong> I had described it as not user-facing. A reviewer showed two things a caller can see: the text a restore caller reads when an opening's receipt is lost changes from "the provider disconnected before confirming the restore, so reconnect and retry this session" to "the provider did not confirm whether it restored the session"; and a refused activation now gives a failed answer where the session used to be published as live. <strong>Authority:</strong> the repository's rule that a user-facing change advances the version.</p>
+</ex-card>
+<ex-card id="call-signin" title="Merged the sign-in change with a deployment hold" tone="decision" tag="Lead decided">
+<p><strong>Why:</strong> merging to that repository's main deploys nothing; its only workflow is the checks. <strong>Cost:</strong> the permission list's digest changed, so an organization created before it is refused new tokens. It must not be deployed where organizations already exist. <strong>Authority:</strong> your word of 25 November that I may merge; the new system starts empty.</p>
+</ex-card>
+<ex-card id="call-decline" title="Declined one review finding" tone="decision" tag="Lead decided">
+<p><strong>Why:</strong> on the test fixture repair (449) the reviewer showed that a lone first byte of an unfinished character, followed by end of input, is read as a clean end. The Router only writes JSON objects to that pipe, and a cut-off JSON object is still caught. Closing it meant changing the input reader every scripted test shares. <strong>Cost:</strong> a hand-made byte sequence can slip past that one test. <strong>Authority:</strong> my own call, recorded in the pull request.</p>
+</ex-card>
+
+<h3 id="changed-wrong">What I got wrong and corrected</h3>
+<ex-markdown id="wrong" label="Mistakes of the night"><script type="text/markdown">
+- **I did not carry your words about state machines into part two's plan.** That cost four review rounds on the lifecycle half before I changed the shape.
+- **I accepted review findings and wrote rulings without reading far enough, three times.** I told a pair the interrupt call answered "busy" on main (it answers "provider session unavailable"); I accepted a reviewer's idle case after reading half the admission path; and my first wording of two rulings would have had the agent's connection leave a request unanswered and put policy work back under a lock. Each time a helper showed me and I corrected it in the plan.
+- **I guessed a cause for the busy failure** (a stale status sending a prompt down the steer path). A Verifier refuted it from source in minutes. The instrumented run then named the real cause.
+- **I pushed a merge with conflict markers** to the diagnostic branch because I did not check the exit status. Only that never-merged branch was affected; fixed within minutes.
+- **I did not notice for an hour that a builder's session had unloaded** with three files uncommitted. The Router records a message to an unloaded session as delivered, and it starts no turn. I now inspect each helper's session at every check-in.
+- **The colours in the work graph meant nothing** for most boxes until you asked this morning. Every box now has one of four pinned colours.
+- **I asked you to decide about restored history before I understood it.** The question's own wording was false ("saved history"), it left out an option, and it contradicted a rule already in the cutover design that a gap is shown. Withdrawn; see [session history](#decide-gap).
+- **I then told you "nobody decided the Router should hold a conversation's past".** That was wrong. You asked for it on 24 September as part of the Codex TUI façade; the design of 26 September is in the specs folder. I had not looked there. A helper's inventory showed me, and I read the files before correcting it.
+- **Two details in my first answer about how history is kept were wrong.** I said the history sits behind an ordinary lock (it is an async one), and that a replay over 1 MiB is refused (the limit is per item, and there is no limit on the whole). The page has them right.
+- **I told you sunstack was not installed here.** It is.
+- **Nothing I merged overnight was run on the real app.** Your rule of 14 October asks for a run on the debug Router at every stage. The pilot check flagged it; I read the plan and it was right.
+- **Your direction on state machines was never a typed ruling.** I kept it in my notes. It is D61 now.
+- **I wrote two session design pages without reading your earlier session decisions,** and listed decided things as open. Corrected before you read them.
+- **The work log refresh at 06:30 skipped the component guide.** You asked whether the skill was broken; it was not. This version uses step-by-step traces with the evidence attached.
+- **I printed this pane&apos;s Agent Studio token into my own tool output** while checking the environment. Not repeated anywhere; say if you want it rotated.
+- **The first D60 page could not be understood.** You said so; it is rewritten in plain words with a picture for each case.
+</script></ex-markdown>
+
+<h3 id="changed-assume">What the work still leans on</h3>
+<ex-markdown id="assume" label="Assumptions and gaps nobody has settled"><script type="text/markdown">
+- **Why the busy failure surfaced more often after the steer change is not known.** The steer change touched none of the three places that can answer busy on that path. The gap is in the source on both sides of it.
+- **A late update from an earlier, unanswered load reaches the current load's replay.** On main today. The frames carry the session and nothing that says which load they belong to. Not fixed; it belongs with the D60 question.
+- **Central is assumed to accept the new permission.** Sign-in now issues it and its tests pass. Nothing has shown the real Central accept it; that needs staging.
+- **The agent's connection is assumed to handle a reply that crosses a cancel.** A cancel the Router has already seen wins. One that lands after the reply is committed crosses it on the wire, which the protocol allows.
+- **Six refusal variants exist in the contract and are not shown at runtime**, because no live policy or harness produces them yet.
+- **Part two built a contract for the replay as it is today** (an opening can report "replay incomplete, n updates skipped", with no change to what a caller sees). If history is redesigned, that piece is redone. It is small and I am leaving it in.
+- **How Claude through Anthropic's SDK, and Antigravity, would give a conversation's past back is not known.** Neither is built. A history design has to ask it per agent.
+- **Whether the sessions list still launches a Codex terminal onto the retired façade was not traced.** The two terminal programs we keep do not read the history themselves.
+- **The retired façade and ACP interface are still in the code.** D7 retired them on 21 November; their removal is not scheduled in any plan I have written.
+</script></ex-markdown>
+
+<h2 id="verified">What was verified, and what was missed</h2>
+<ex-markdown id="verify-table" label="Each claim beside what was actually observed"><script type="text/markdown">
+| Claim | Observed on | Result | What it does not show |
+| --- | --- | --- | --- |
+| A prompt right after a turn completes is admitted | The hosted runners, sixty samples on top of the repair; causal tests with the previous write held, on the native route, the typed direct prompt and the real prompt tool | Pass; before the repair it failed on sample 1 | Every schedule a real client can produce |
+| A named steer with no running turn is refused on every route | Both frontends, with the idle, other-turn, replaced-run and replaced-owner cases; ten wrong builds | Pass | A live Claude or Codex session on the debug Router |
+| Link calls end in exactly one of five ways | 750 tests in the link crates, 187 by the Verifier, four wrong builds | Pass | A caller: nothing uses the entry yet. A forced two-thread lock inversion was not run; the order is judged from structure |
+| The owner can decide approvals; sign-in admits the command-line login | Sign-in's own suites on Node and workerd, the served page driven through its own scripts, six seeded pages that navigate by themselves | Pass | A real Chromium (it did not start in the sandbox); the stock Router against a deployed sign-in; Central accepting the permission |
+| Part two's requests half | 16 focused cases by its Verifier on the joined head; four reviews | Ready | What a dead peer received; durable approval persistence |
+| Part two's lifecycle half | 2,269 tests pass at `107aa7d49`, the builder's run; a sixth source review of that head | Not ready: four blocking findings; being rebuilt so one step function decides | Everything the property test against the real table is meant to show; it does not exist yet |
+| The three changes merged overnight, on the real app | A signed build of main on the debug Router, 08:12; the staging debug Host was swapped out while idle and restored after | Steer refusal: pass on the command line, the MCP tool and the native route. Prompt right after a turn completes: ten of ten on each route, no busy. Command-line approvals: not run | The approvals run needs an authorized person link and a real pending request on an isolated Central, which do not exist. Ten clean follow-ups show no busy, not the cause |
+| How the Router keeps a session's history | My read of five files on main `e4708e909`; a helper's inventory of every reader and every table | Rebuilt at each load, held in memory, not saved, not paged, not pruned | Nothing was run; memory and time on a long real session are not measured |
+| How T3 Code and Orca keep history | Helpers' readings of their source in our local checkouts; I opened two places in each | Each saves its own journal and reads it back in pages | Neither was run; their retention was not found |
+| Main is green | The hosted run at `e4708e909` | Pass | |
+| The compiled command-line restart test | 100 local runs clean; 99 of 100 under load; one hosted failure | Explained, not repaired | The test treats "the socket file exists" as "the Host is ready" |
+</script></ex-markdown>
+<p>Every review report, each Verifier's challenge and each plan with its rulings is kept under <code>evidence/2026-11-25-reading-and-checks/</code> and the projects' <code>plans/</code> folders in this tree. The running trail is the Lead's file in the memory logs.</p>
+</ex-document>
+</body>
+</html>

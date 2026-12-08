@@ -1,0 +1,2311 @@
+{
+ "version": 1,
+ "sourceBase": "http://localhost:8766/2026-11-central-and-mac/respec/for-you/",
+ "title": "The whole project: milestones and deliveries",
+ "description": "Each group is a milestone you accept. Each node is a delivery inside it. An arrow is drawn only where the code forces an order.",
+ "note": "A proposal by the Lead, 24 November 2026, for you to correct. \"Current\" shows what is on main today; \"With proposals\" shows the whole plan.",
+ "groups": [
+  {
+   "id": "m1",
+   "label": "1 · The typed relay and its TypeScript are gone",
+   "kind": "phase"
+  },
+  {
+   "id": "m2",
+   "label": "2 · Sign-in looks and works like your design",
+   "kind": "phase"
+  },
+  {
+   "id": "m3",
+   "label": "3 · Two Macs exchange a message",
+   "kind": "phase"
+  },
+  {
+   "id": "m4",
+   "label": "4 · One kind of call on the link",
+   "kind": "phase"
+  },
+  {
+   "id": "m5",
+   "label": "5 · Lifecycles are state machines where it matters",
+   "kind": "phase"
+  },
+  {
+   "id": "m6",
+   "label": "6 · Crates have clear boundaries",
+   "kind": "phase"
+  },
+  {
+   "id": "m7",
+   "label": "7 · One approval between two Macs",
+   "kind": "phase"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "central-person",
+   "label": "Central accepts a person on a websocket",
+   "description": "Central admits a signed-in person on the same link a Mac uses and answers calls on it. It checks the person is still allowed before every call and closes the connection after five minutes at most.",
+   "group": "m1",
+   "issue": "",
+   "status": "current",
+   "sources": [
+    {
+     "label": "Delivery 5 page",
+     "href": "delivery-5-a-person-connects.html",
+     "text": "Central admits a person on the link; one call, \"list the workspaces\""
+    }
+   ]
+  },
+  {
+   "id": "engine-relay",
+   "label": "The four engine calls: relay deleted",
+   "description": "Health, the retired list, retry and discard had a typed relay and nothing in production called it. Deleted, about 3,500 lines.",
+   "group": "m1",
+   "issue": "",
+   "status": "current",
+   "sources": []
+  },
+  {
+   "id": "signin-route",
+   "label": "Sign-in passes a person's websocket through",
+   "description": "One route in sign-in. It checks who you are and that you are a live member of the organization, mints a 60-second token, and hands the connection to central. It knows no operation. This is \"it is an envelope\".",
+   "group": "m1",
+   "issue": "Built and reviewed for security; not merged, not deployed, switched off.",
+   "status": "proposed",
+   "sources": [
+    {
+     "label": "Delivery 5 page",
+     "href": "delivery-5-a-person-connects.html",
+     "text": "Sign-in checks the login, mints a 60-second token, passes the connection to central"
+    }
+   ]
+  },
+  {
+   "id": "cli-client",
+   "label": "A command-line client for a person",
+   "description": "One Rust command that connects as you, lists your workspaces over the websocket, and reconnects by itself when the five-minute connection closes. Later calls (create, look up) are added to it.",
+   "group": "m1",
+   "issue": "Built this morning; the Lead has not read it yet. It reads the login the Node owner tool saved, so two programs write one credential until a Rust login exists.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "browser-client",
+   "label": "A browser client on sign-in's pages",
+   "description": "Sign-in's pages talk to central over the same websocket instead of posting forms to the relay. Without this the relay cannot be deleted, because the pages are its callers.",
+   "group": "m1",
+   "issue": "Not started. It changes how sign-in's pages work, so it is tied to your sign-in design.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "calls-workspace",
+   "label": "Workspace calls on the websocket, relay deleted",
+   "description": "Create, look up and list a workspace, and read change records, each as one call on the person's connection with the same permission rule it has today. When the command line and the page both send the call, that operation's relay route, schema, fixtures, vectors and generated TypeScript are deleted in the same change.",
+   "group": "m1",
+   "issue": "\"Create\" is built on central's side this morning; unread by the Lead.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "calls-revoke",
+   "label": "Revoke a Mac on the websocket, relay deleted",
+   "description": "Ending a Mac's enrollment as a call. Today sign-in also disables its own record of that Mac after central answers; that second step needs a home.",
+   "group": "m1",
+   "issue": "Not started.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "calls-approvals",
+   "label": "Approval calls on the websocket, relay deleted",
+   "description": "List, read and answer an approval as calls. Their tests, including answer-against-stop races, move with them.",
+   "group": "m1",
+   "issue": "Not started.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "contract-file",
+   "label": "The generated contract between central and sign-in",
+   "description": "The file of generated TypeScript types that sign-in copies from central. Once people's operations are calls, only what sign-in itself tells central is left: a new organization, a changed role, a decision on a Mac's token.",
+   "group": "m1",
+   "issue": "Not started.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "nav-shell",
+   "label": "You land inside the navigation",
+   "description": "After sign-in you land on Me, inside the shell. Today the shell wraps only Me, People and the device page; the page you land on and the organization admin page are outside it.",
+   "group": "m2",
+   "issue": "Being built; you see screenshots beside your mockups before it ships.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "workspaces-page",
+   "label": "Workspaces page, proof page deleted",
+   "description": "A real Workspaces page in the shell, matching your workspaces mockups: a table with create. Change records move under the organization menu. The bare organization-admin page you used this morning is deleted.",
+   "group": "m2",
+   "issue": "Being built.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "machines-page",
+   "label": "Machines page",
+   "description": "Your Macs: which are enrolled, in which workspaces. From your approved mockups; never built.",
+   "group": "m2",
+   "issue": "Not started beyond the menu entry.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "org-id",
+   "label": "Organization ID shown, with copy",
+   "description": "The ID you need for enrolling is shown as text with a copy button. Today it exists only as a hidden attribute.",
+   "group": "m2",
+   "issue": "Being built.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "device-page",
+   "label": "The approve-a-Mac page",
+   "description": "The page you used twice this morning to approve a Mac, checked against your mockup.",
+   "group": "m2",
+   "issue": "Works; not compared with your mockup.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "mac-joins",
+   "label": "A Mac joins",
+   "description": "Enroll a Mac while its Router runs; it connects without a restart. Start and stop are one state machine.",
+   "group": "m3",
+   "issue": "",
+   "status": "current",
+   "sources": [
+    {
+     "label": "Delivery 1 page",
+     "href": "delivery-1-a-mac-joins.html",
+     "text": "You enroll a Mac while its Router is running and it connects, with no restart"
+    }
+   ]
+  },
+  {
+   "id": "agent-sends",
+   "label": "An agent sends",
+   "description": "A session calls send; the message waits in the outbox and leaves on the minute; status tells the sender the truth about what left this Mac.",
+   "group": "m3",
+   "issue": "",
+   "status": "current",
+   "sources": [
+    {
+     "label": "Delivery 2 page",
+     "href": "delivery-2-an-agent-sends.html",
+     "text": "An outbox row is one state machine"
+    }
+   ]
+  },
+  {
+   "id": "agent-receives",
+   "label": "The other agent receives",
+   "description": "The other Mac keeps the message, its session is told once, and the sender reads \"seen\".",
+   "group": "m3",
+   "issue": "",
+   "status": "current",
+   "sources": [
+    {
+     "label": "Delivery 3 page",
+     "href": "delivery-3-the-other-agent-receives.html",
+     "text": "Mac A sent, central accepted it, Mac B kept it, B's session was told once, and A read \"seen\""
+    }
+   ]
+  },
+  {
+   "id": "first-message",
+   "label": "First message, two Macs, staging",
+   "description": "One message from Sunclaw to this Mac through staging's central, 06:34 to 06:36 today.",
+   "group": "m3",
+   "issue": "Two parts were not shown.",
+   "status": "current",
+   "sources": []
+  },
+  {
+   "id": "one-call",
+   "label": "One kind of call on the link",
+   "description": "The link has two families of frames built apart. They become one call and one result, in both directions.",
+   "group": "m4",
+   "issue": "A proposal only. It changes the wire on both sides.",
+   "status": "proposed",
+   "sources": [
+    {
+     "label": "Delivery 7 page",
+     "href": "delivery-7-one-kind-of-call.html",
+     "text": "The proposal is one call and one result, in both directions, for everything"
+    }
+   ]
+  },
+  {
+   "id": "mac-calls-central",
+   "label": "The Mac can call central",
+   "description": "Today a Mac can send messages and receipts but cannot make a typed call to central.",
+   "group": "m4",
+   "issue": "Part of one kind of call.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "sessions-prove",
+   "label": "Sessions prove who they are",
+   "description": "Today a caller on a Mac reports its own session ID and the Router only checks that the session exists on that Mac. Central mints a secret per session and the Router holds it.",
+   "group": "m4",
+   "issue": "Not started. Named limit of the first message.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "msgpath-machines",
+   "label": "The message path's three hand-written lifecycles",
+   "description": "The outbox's recovery phase, the stored \"seen\" result, and the receipt frame retry, each onto your state machine library with no behaviour change.",
+   "group": "m5",
+   "issue": "One built and checked; one built, unread; one not started.",
+   "status": "proposed",
+   "sources": [
+    {
+     "label": "Every state machine",
+     "href": "every-state-machine.html",
+     "text": "40 lifecycles are on your library today"
+    }
+   ]
+  },
+  {
+   "id": "session-fix",
+   "label": "A turn is not over until it is recorded",
+   "description": "\"Turn completed\" was told to a client before the turn was recorded, so an immediate next turn was refused \"busy\". An explicit settling state fixes it.",
+   "group": "m5",
+   "issue": "Built as a draft; two reviews say it holds. It changes a public signal.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "turn-lost",
+   "label": "A turn lost with its owner",
+   "description": "If the part of the Router that owns a session dies mid-turn, a watching client is told nothing. The proposal: exactly one \"turn ended: lost\".",
+   "group": "m5",
+   "issue": "A reading and a proposal; nothing built. On main today.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "twelve-stored",
+   "label": "The twelve stored lifecycles with more than one writer",
+   "description": "Twelve stored statuses are written from more than one place by hand. A survey found about 41 hand-written lifecycles in all.",
+   "group": "m5",
+   "issue": "Not started.",
+   "status": "proposed",
+   "sources": [
+    {
+     "label": "Every state machine",
+     "href": "every-state-machine.html",
+     "text": "about 40 more that are still hand-written"
+    }
+   ]
+  },
+  {
+   "id": "host-no-logic",
+   "label": "The Host holds no logic",
+   "description": "Four state machines and the code that drives them live in the Host crate, which you said only starts and wires processes.",
+   "group": "m6",
+   "issue": "Not started.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "crates",
+   "label": "Each crate one job; the module scan removed",
+   "description": "Crate boundaries hold the design, so the module scan is no longer what holds it.",
+   "group": "m6",
+   "issue": "Not started.",
+   "status": "proposed",
+   "sources": []
+  },
+  {
+   "id": "approval",
+   "label": "One approval between two Macs",
+   "description": "The board's original goal alongside one message. Its core was designed on 22 November.",
+   "group": "m7",
+   "issue": "Not planned in this map yet. Listed so it is not lost.",
+   "status": "proposed",
+   "sources": []
+  }
+ ],
+ "edges": [
+  {
+   "id": "e0",
+   "source": "central-person",
+   "target": "cli-client",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "needs",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e1",
+   "source": "signin-route",
+   "target": "cli-client",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "needs",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e2",
+   "source": "signin-route",
+   "target": "browser-client",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "needs",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e3",
+   "source": "cli-client",
+   "target": "calls-workspace",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "a caller for",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e4",
+   "source": "browser-client",
+   "target": "calls-workspace",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "a caller for",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e5",
+   "source": "browser-client",
+   "target": "calls-revoke",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "a caller for",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e6",
+   "source": "browser-client",
+   "target": "calls-approvals",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "a caller for",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e7",
+   "source": "calls-workspace",
+   "target": "contract-file",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "then",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e8",
+   "source": "calls-revoke",
+   "target": "contract-file",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "then",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e9",
+   "source": "calls-approvals",
+   "target": "contract-file",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "then",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e10",
+   "source": "browser-client",
+   "target": "workspaces-page",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "shapes",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e11",
+   "source": "nav-shell",
+   "target": "workspaces-page",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "holds",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e12",
+   "source": "nav-shell",
+   "target": "machines-page",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "holds",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e13",
+   "source": "mac-joins",
+   "target": "agent-sends",
+   "expansion": "composition",
+   "status": "current",
+   "label": "then",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e14",
+   "source": "agent-sends",
+   "target": "agent-receives",
+   "expansion": "composition",
+   "status": "current",
+   "label": "then",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e15",
+   "source": "agent-receives",
+   "target": "first-message",
+   "expansion": "composition",
+   "status": "current",
+   "label": "then",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e16",
+   "source": "one-call",
+   "target": "mac-calls-central",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "gives",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  },
+  {
+   "id": "e17",
+   "source": "mac-calls-central",
+   "target": "sessions-prove",
+   "expansion": "composition",
+   "status": "proposed",
+   "label": "needed by",
+   "why": "",
+   "when": "",
+   "use": "",
+   "sources": []
+  }
+ ],
+ "tables": [
+  {
+   "id": "milestones",
+   "title": "The milestones: what you can do at the end, and what you do to accept",
+   "label": "Milestones",
+   "icon": "book-open",
+   "description": "You accept milestones, not deliveries. Order is the Lead's proposal except milestone 1, which you set.",
+   "placement": "overview",
+   "filter": "all",
+   "columns": [
+    "Milestone",
+    "At the end you can",
+    "What you do to accept it"
+   ],
+   "rows": [
+    {
+     "id": "m1",
+     "nodes": [
+      "signin-route",
+      "cli-client",
+      "browser-client",
+      "calls-workspace",
+      "calls-revoke",
+      "calls-approvals",
+      "contract-file"
+     ],
+     "cells": [
+      {
+       "text": "1 · The typed relay and its TypeScript are gone",
+       "nodes": [
+        "signin-route",
+        "cli-client",
+        "browser-client",
+        "calls-workspace",
+        "calls-revoke",
+        "calls-approvals",
+        "contract-file"
+       ],
+       "sources": []
+      },
+      {
+       "text": "do everything a person does (workspaces, approvals, revoking a Mac) over one websocket, from the command line and from sign-in's pages; the per-operation types, schemas, vectors and generated TypeScript no longer exist",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "run one command that creates and lists a workspace; do the same on the page; open the list of deleted files",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "m2",
+     "nodes": [
+      "nav-shell",
+      "workspaces-page",
+      "machines-page",
+      "org-id",
+      "device-page"
+     ],
+     "cells": [
+      {
+       "text": "2 · Sign-in looks and works like your design",
+       "nodes": [
+        "nav-shell",
+        "workspaces-page",
+        "machines-page",
+        "org-id",
+        "device-page"
+       ],
+       "sources": []
+      },
+      {
+       "text": "sign in and manage your organization on pages that match your mockups, with navigation everywhere",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "look at each page beside its mockup, then click through staging",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "m3",
+     "nodes": [
+      "mac-joins",
+      "agent-sends",
+      "agent-receives",
+      "first-message"
+     ],
+     "cells": [
+      {
+       "text": "3 · Two Macs exchange a message",
+       "nodes": [
+        "mac-joins",
+        "agent-sends",
+        "agent-receives",
+        "first-message"
+       ],
+       "sources": []
+      },
+      {
+       "text": "send a message from a session on one Mac to a session on the other through staging",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "crossed today; to finish: watch the one-line notice arrive in a Claude session, and the link come back after a restart",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "m4",
+     "nodes": [
+      "one-call",
+      "mac-calls-central",
+      "sessions-prove"
+     ],
+     "cells": [
+      {
+       "text": "4 · One kind of call on the link",
+       "nodes": [
+        "one-call",
+        "mac-calls-central",
+        "sessions-prove"
+       ],
+       "sources": []
+      },
+      {
+       "text": "nothing new on screen: the link has one call frame, the Mac can call central, a session proves who it is",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "read the before and after of the wire; see a forged session ID refused",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "m5",
+     "nodes": [
+      "msgpath-machines",
+      "session-fix",
+      "turn-lost",
+      "twelve-stored"
+     ],
+     "cells": [
+      {
+       "text": "5 · Lifecycles are state machines where it matters",
+       "nodes": [
+        "msgpath-machines",
+        "session-fix",
+        "turn-lost",
+        "twelve-stored"
+       ],
+       "sources": []
+      },
+      {
+       "text": "nothing new on screen: fewer places where two writers can disagree",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "read the list of machines generated from the code",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "m6",
+     "nodes": [
+      "host-no-logic",
+      "crates"
+     ],
+     "cells": [
+      {
+       "text": "6 · Crates have clear boundaries",
+       "nodes": [
+        "host-no-logic",
+        "crates"
+       ],
+       "sources": []
+      },
+      {
+       "text": "read one line per crate saying its one job",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "read that list; see the Host crate hold only start-up and wiring",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "m7",
+     "nodes": [
+      "approval"
+     ],
+     "cells": [
+      {
+       "text": "7 · One approval between two Macs",
+       "nodes": [
+        "approval"
+       ],
+       "sources": []
+      },
+      {
+       "text": "answer an approval raised on another Mac",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "not planned yet",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "steps",
+   "title": "What will be done in this delivery, and where each step stands",
+   "label": "What is done",
+   "icon": "book-open",
+   "description": "Every step of the selected delivery.",
+   "placement": "details",
+   "filter": "selection",
+   "columns": [
+    "Step",
+    "State"
+   ],
+   "rows": [
+    {
+     "id": "central-person-s0",
+     "nodes": [
+      "central-person"
+     ],
+     "cells": [
+      {
+       "text": "Admit a person with a short token minted by sign-in",
+       "nodes": [
+        "central-person"
+       ],
+       "sources": []
+      },
+      {
+       "text": "on main (415)",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "central-person-s1",
+     "nodes": [
+      "central-person"
+     ],
+     "cells": [
+      {
+       "text": "One call: list the organization's workspaces",
+       "nodes": [
+        "central-person"
+       ],
+       "sources": []
+      },
+      {
+       "text": "on main",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "central-person-s2",
+     "nodes": [
+      "central-person"
+     ],
+     "cells": [
+      {
+       "text": "Deployed to staging",
+       "nodes": [
+        "central-person"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yes, in this morning's deploy; switched off until the setting is set",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "engine-relay-s0",
+     "nodes": [
+      "engine-relay"
+     ],
+     "cells": [
+      {
+       "text": "Routes, intents, results, vectors and generated TypeScript removed",
+       "nodes": [
+        "engine-relay"
+       ],
+       "sources": []
+      },
+      {
+       "text": "on main (422)",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "signin-route-s0",
+     "nodes": [
+      "signin-route"
+     ],
+     "cells": [
+      {
+       "text": "The forward route",
+       "nodes": [
+        "signin-route"
+       ],
+       "sources": []
+      },
+      {
+       "text": "built, sign-in pull request 25",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "signin-route-s1",
+     "nodes": [
+      "signin-route"
+     ],
+     "cells": [
+      {
+       "text": "Independent security review",
+       "nodes": [
+        "signin-route"
+       ],
+       "sources": []
+      },
+      {
+       "text": "done: one low finding, fixed for this route",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "signin-route-s2",
+     "nodes": [
+      "signin-route"
+     ],
+     "cells": [
+      {
+       "text": "Merge",
+       "nodes": [
+        "signin-route"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not done",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "signin-route-s3",
+     "nodes": [
+      "signin-route"
+     ],
+     "cells": [
+      {
+       "text": "Turn it on: one setting on sign-in, one on central",
+       "nodes": [
+        "signin-route"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not done",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "signin-route-s4",
+     "nodes": [
+      "signin-route"
+     ],
+     "cells": [
+      {
+       "text": "A real token from sign-in in front of central on staging",
+       "nodes": [
+        "signin-route"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not done: the first true proof",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "cli-client-s0",
+     "nodes": [
+      "cli-client"
+     ],
+     "cells": [
+      {
+       "text": "New crate with the connection as one state machine",
+       "nodes": [
+        "cli-client"
+       ],
+       "sources": []
+      },
+      {
+       "text": "built, unread",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "cli-client-s1",
+     "nodes": [
+      "cli-client"
+     ],
+     "cells": [
+      {
+       "text": "Command: list workspaces",
+       "nodes": [
+        "cli-client"
+       ],
+       "sources": []
+      },
+      {
+       "text": "built, unread",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "cli-client-s2",
+     "nodes": [
+      "cli-client"
+     ],
+     "cells": [
+      {
+       "text": "Proof against staging",
+       "nodes": [
+        "cli-client"
+       ],
+       "sources": []
+      },
+      {
+       "text": "waits on sign-in's route being on",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "browser-client-s0",
+     "nodes": [
+      "browser-client"
+     ],
+     "cells": [
+      {
+       "text": "Decide where it lives in your sign-in design",
+       "nodes": [
+        "browser-client"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not done",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "browser-client-s1",
+     "nodes": [
+      "browser-client"
+     ],
+     "cells": [
+      {
+       "text": "Build it once, used by every page",
+       "nodes": [
+        "browser-client"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-workspace-s0",
+     "nodes": [
+      "calls-workspace"
+     ],
+     "cells": [
+      {
+       "text": "Create a workspace (permission and a second factor from the last 15 minutes)",
+       "nodes": [
+        "calls-workspace"
+       ],
+       "sources": []
+      },
+      {
+       "text": "server side built, unread",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-workspace-s1",
+     "nodes": [
+      "calls-workspace"
+     ],
+     "cells": [
+      {
+       "text": "Look up; read change records",
+       "nodes": [
+        "calls-workspace"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-workspace-s2",
+     "nodes": [
+      "calls-workspace"
+     ],
+     "cells": [
+      {
+       "text": "List",
+       "nodes": [
+        "calls-workspace"
+       ],
+       "sources": []
+      },
+      {
+       "text": "server side on main; sign-in's device page still uses the relay",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-workspace-s3",
+     "nodes": [
+      "calls-workspace"
+     ],
+     "cells": [
+      {
+       "text": "Delete each relay form at its cutover",
+       "nodes": [
+        "calls-workspace"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-revoke-s0",
+     "nodes": [
+      "calls-revoke"
+     ],
+     "cells": [
+      {
+       "text": "The call",
+       "nodes": [
+        "calls-revoke"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-revoke-s1",
+     "nodes": [
+      "calls-revoke"
+     ],
+     "cells": [
+      {
+       "text": "Delete its relay form",
+       "nodes": [
+        "calls-revoke"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-approvals-s0",
+     "nodes": [
+      "calls-approvals"
+     ],
+     "cells": [
+      {
+       "text": "Three calls",
+       "nodes": [
+        "calls-approvals"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-approvals-s1",
+     "nodes": [
+      "calls-approvals"
+     ],
+     "cells": [
+      {
+       "text": "Delete their relay forms",
+       "nodes": [
+        "calls-approvals"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "contract-file-s0",
+     "nodes": [
+      "contract-file"
+     ],
+     "cells": [
+      {
+       "text": "Delete it, or cut it to the three service-to-service calls",
+       "nodes": [
+        "contract-file"
+       ],
+       "sources": []
+      },
+      {
+       "text": "waits on your ruling",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "nav-shell-s0",
+     "nodes": [
+      "nav-shell"
+     ],
+     "cells": [
+      {
+       "text": "Land on Me; old account page only mid-flow",
+       "nodes": [
+        "nav-shell"
+       ],
+       "sources": []
+      },
+      {
+       "text": "being built",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "nav-shell-s1",
+     "nodes": [
+      "nav-shell"
+     ],
+     "cells": [
+      {
+       "text": "\"Continue to management CLI\" only when a CLI sign-in is waiting",
+       "nodes": [
+        "nav-shell"
+       ],
+       "sources": []
+      },
+      {
+       "text": "being built",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "workspaces-page-s0",
+     "nodes": [
+      "workspaces-page"
+     ],
+     "cells": [
+      {
+       "text": "Workspaces page per mockup",
+       "nodes": [
+        "workspaces-page"
+       ],
+       "sources": []
+      },
+      {
+       "text": "being built",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "workspaces-page-s1",
+     "nodes": [
+      "workspaces-page"
+     ],
+     "cells": [
+      {
+       "text": "Delete /organization-admin",
+       "nodes": [
+        "workspaces-page"
+       ],
+       "sources": []
+      },
+      {
+       "text": "with it",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "workspaces-page-s2",
+     "nodes": [
+      "workspaces-page"
+     ],
+     "cells": [
+      {
+       "text": "Why two \"workspace created\" records showed and one workspace was listed",
+       "nodes": [
+        "workspaces-page"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not read yet",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "machines-page-s0",
+     "nodes": [
+      "machines-page"
+     ],
+     "cells": [
+      {
+       "text": "Page per mockup",
+       "nodes": [
+        "machines-page"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "org-id-s0",
+     "nodes": [
+      "org-id"
+     ],
+     "cells": [
+      {
+       "text": "Show and copy",
+       "nodes": [
+        "org-id"
+       ],
+       "sources": []
+      },
+      {
+       "text": "being built",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "device-page-s0",
+     "nodes": [
+      "device-page"
+     ],
+     "cells": [
+      {
+       "text": "Compare with mockup; fix differences",
+       "nodes": [
+        "device-page"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "mac-joins-s0",
+     "nodes": [
+      "mac-joins"
+     ],
+     "cells": [
+      {
+       "text": "On main",
+       "nodes": [
+        "mac-joins"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yes",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "mac-joins-s1",
+     "nodes": [
+      "mac-joins"
+     ],
+     "cells": [
+      {
+       "text": "On staging",
+       "nodes": [
+        "mac-joins"
+       ],
+       "sources": []
+      },
+      {
+       "text": "done 06:19 today: connected three seconds after you approved",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "mac-joins-s2",
+     "nodes": [
+      "mac-joins"
+     ],
+     "cells": [
+      {
+       "text": "Comes back connected after a Router restart",
+       "nodes": [
+        "mac-joins"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not shown yet",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "agent-sends-s0",
+     "nodes": [
+      "agent-sends"
+     ],
+     "cells": [
+      {
+       "text": "On main",
+       "nodes": [
+        "agent-sends"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yes",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "agent-sends-s1",
+     "nodes": [
+      "agent-sends"
+     ],
+     "cells": [
+      {
+       "text": "On staging",
+       "nodes": [
+        "agent-sends"
+       ],
+       "sources": []
+      },
+      {
+       "text": "done today: \"In outbox\", then \"Accepted by central\" six seconds after the minute",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "agent-receives-s0",
+     "nodes": [
+      "agent-receives"
+     ],
+     "cells": [
+      {
+       "text": "On main",
+       "nodes": [
+        "agent-receives"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yes",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "agent-receives-s1",
+     "nodes": [
+      "agent-receives"
+     ],
+     "cells": [
+      {
+       "text": "On staging",
+       "nodes": [
+        "agent-receives"
+       ],
+       "sources": []
+      },
+      {
+       "text": "done today: readable on the other Mac 11 seconds after the minute; sender read \"seen\" after the acknowledgement",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "first-message-s0",
+     "nodes": [
+      "first-message"
+     ],
+     "cells": [
+      {
+       "text": "Send, accept, deliver, read, acknowledge, \"seen\"",
+       "nodes": [
+        "first-message"
+       ],
+       "sources": []
+      },
+      {
+       "text": "done on staging",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "first-message-s1",
+     "nodes": [
+      "first-message"
+     ],
+     "cells": [
+      {
+       "text": "The one-line notice into a Claude session the Router runs",
+       "nodes": [
+        "first-message"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not shown",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "first-message-s2",
+     "nodes": [
+      "first-message"
+     ],
+     "cells": [
+      {
+       "text": "Sunclaw's debug Router has no model accounts",
+       "nodes": [
+        "first-message"
+       ],
+       "sources": []
+      },
+      {
+       "text": "found this morning; needs you",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "one-call-s0",
+     "nodes": [
+      "one-call"
+     ],
+     "cells": [
+      {
+       "text": "Five stages",
+       "nodes": [
+        "one-call"
+       ],
+       "sources": []
+      },
+      {
+       "text": "none started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "mac-calls-central-s0",
+     "nodes": [
+      "mac-calls-central"
+     ],
+     "cells": [
+      {
+       "text": "Build",
+       "nodes": [
+        "mac-calls-central"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "sessions-prove-s0",
+     "nodes": [
+      "sessions-prove"
+     ],
+     "cells": [
+      {
+       "text": "Build",
+       "nodes": [
+        "sessions-prove"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "msgpath-machines-s0",
+     "nodes": [
+      "msgpath-machines"
+     ],
+     "cells": [
+      {
+       "text": "Outbox recovery (pull request 427)",
+       "nodes": [
+        "msgpath-machines"
+       ],
+       "sources": []
+      },
+      {
+       "text": "built; the checker says it holds",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "msgpath-machines-s1",
+     "nodes": [
+      "msgpath-machines"
+     ],
+     "cells": [
+      {
+       "text": "Seen result",
+       "nodes": [
+        "msgpath-machines"
+       ],
+       "sources": []
+      },
+      {
+       "text": "built, unread",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "msgpath-machines-s2",
+     "nodes": [
+      "msgpath-machines"
+     ],
+     "cells": [
+      {
+       "text": "Receipt frame retry",
+       "nodes": [
+        "msgpath-machines"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "session-fix-s0",
+     "nodes": [
+      "session-fix"
+     ],
+     "cells": [
+      {
+       "text": "Draft pull requests 329 and 424",
+       "nodes": [
+        "session-fix"
+       ],
+       "sources": []
+      },
+      {
+       "text": "built, not merged",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "turn-lost-s0",
+     "nodes": [
+      "turn-lost"
+     ],
+     "cells": [
+      {
+       "text": "Build",
+       "nodes": [
+        "turn-lost"
+       ],
+       "sources": []
+      },
+      {
+       "text": "waits on your ruling",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "twelve-stored-s0",
+     "nodes": [
+      "twelve-stored"
+     ],
+     "cells": [
+      {
+       "text": "Each onto the library, bytes proven unchanged",
+       "nodes": [
+        "twelve-stored"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "host-no-logic-s0",
+     "nodes": [
+      "host-no-logic"
+     ],
+     "cells": [
+      {
+       "text": "Move them to the crates that own them",
+       "nodes": [
+        "host-no-logic"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "crates-s0",
+     "nodes": [
+      "crates"
+     ],
+     "cells": [
+      {
+       "text": "Per crate: one job, stated",
+       "nodes": [
+        "crates"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not started",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "approval-s0",
+     "nodes": [
+      "approval"
+     ],
+     "cells": [
+      {
+       "text": "Plan it",
+       "nodes": [
+        "approval"
+       ],
+       "sources": []
+      },
+      {
+       "text": "not done",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "decisions",
+   "title": "Decisions inside this delivery",
+   "label": "Decisions",
+   "icon": "users",
+   "description": "Each decision, whose it is, and whether it is made.",
+   "placement": "details",
+   "filter": "selection",
+   "columns": [
+    "Decision",
+    "Whose",
+    "State"
+   ],
+   "rows": [
+    {
+     "id": "signin-route-d0",
+     "nodes": [
+      "signin-route"
+     ],
+     "cells": [
+      {
+       "text": "Merge sign-in's pull request before you have read it?",
+       "nodes": [
+        "signin-route"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "signin-route-d1",
+     "nodes": [
+      "signin-route"
+     ],
+     "cells": [
+      {
+       "text": "File the defect report to the login library in public?",
+       "nodes": [
+        "signin-route"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "cli-client-d0",
+     "nodes": [
+      "cli-client"
+     ],
+     "cells": [
+      {
+       "text": "A Rust login to replace the Node owner tool: now, or later?",
+       "nodes": [
+        "cli-client"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "browser-client-d0",
+     "nodes": [
+      "browser-client"
+     ],
+     "cells": [
+      {
+       "text": "Rebuild the pages to your mockups in this milestone, or only change how the existing pages talk?",
+       "nodes": [
+        "browser-client"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "calls-revoke-d0",
+     "nodes": [
+      "calls-revoke"
+     ],
+     "cells": [
+      {
+       "text": "After central ends an enrollment, how does sign-in's own client get disabled?",
+       "nodes": [
+        "calls-revoke"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "contract-file-d0",
+     "nodes": [
+      "contract-file"
+     ],
+     "cells": [
+      {
+       "text": "The three calls sign-in itself makes to central: keep as a small typed contract, or remove too?",
+       "nodes": [
+        "contract-file"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "mac-joins-d0",
+     "nodes": [
+      "mac-joins"
+     ],
+     "cells": [
+      {
+       "text": "The ten lines the status command prints",
+       "nodes": [
+        "mac-joins"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "mac-joins-d1",
+     "nodes": [
+      "mac-joins"
+     ],
+     "cells": [
+      {
+       "text": "M1: the name and shape of the outbox and inbox code",
+       "nodes": [
+        "mac-joins"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "agent-sends-d0",
+     "nodes": [
+      "agent-sends"
+     ],
+     "cells": [
+      {
+       "text": "The words the status tool shows a sender",
+       "nodes": [
+        "agent-sends"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "agent-receives-d0",
+     "nodes": [
+      "agent-receives"
+     ],
+     "cells": [
+      {
+       "text": "M2: does an acknowledged message leave the inbox?",
+       "nodes": [
+        "agent-receives"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "first-message-d0",
+     "nodes": [
+      "first-message"
+     ],
+     "cells": [
+      {
+       "text": "May a debug account be added on Sunclaw?",
+       "nodes": [
+        "first-message"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "first-message-d1",
+     "nodes": [
+      "first-message"
+     ],
+     "cells": [
+      {
+       "text": "M3: may central accept a token stamped a few seconds ahead?",
+       "nodes": [
+        "first-message"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "one-call-d0",
+     "nodes": [
+      "one-call"
+     ],
+     "cells": [
+      {
+       "text": "M4: all of it, only the typed calls, or leave the wire",
+       "nodes": [
+        "one-call"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "session-fix-d0",
+     "nodes": [
+      "session-fix"
+     ],
+     "cells": [
+      {
+       "text": "Read and accept the change to what \"turn completed\" means, and the new refusal",
+       "nodes": [
+        "session-fix"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "turn-lost-d0",
+     "nodes": [
+      "turn-lost"
+     ],
+     "cells": [
+      {
+       "text": "May the Router say \"lost\" while the agent program may still be working?",
+       "nodes": [
+        "turn-lost"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "twelve-stored-d0",
+     "nodes": [
+      "twelve-stored"
+     ],
+     "cells": [
+      {
+       "text": "M5: the twelve for their own sake, all 41, or only when touched",
+       "nodes": [
+        "twelve-stored"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    },
+    {
+     "id": "approval-d0",
+     "nodes": [
+      "approval"
+     ],
+     "cells": [
+      {
+       "text": "Where does this sit in the order?",
+       "nodes": [
+        "approval"
+       ],
+       "sources": []
+      },
+      {
+       "text": "yours",
+       "nodes": [],
+       "sources": []
+      },
+      {
+       "text": "open",
+       "nodes": [],
+       "sources": []
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+| series | n | median | p90 | p99 | max |
+|---|---|---|---|---|---|
+| item JSON bytes | 10206 | 800 | 4983 | 27318 | 233085 |
+| assistant text bytes | 3560 | 176 | 2114 | 5511 | 24907 |
+total JSON bytes for 10206 items: 27524538 (mean 2697); kinds: {"text:assistant":3560,"text:user":1049,"reasoning:assistant":1464,"tool":4133}
+first 378 items total bytes: 1271436  first 2000: 5793306

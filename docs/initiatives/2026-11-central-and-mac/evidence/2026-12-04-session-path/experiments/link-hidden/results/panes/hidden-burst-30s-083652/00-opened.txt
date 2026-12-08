@@ -1,0 +1,45 @@
+   Load hidden-burst-30s         +
+     sint eiusmod consectetur duis dolor nisi aliqua. Aliquip consectetur laboris qui est
+     pariatur voluptate aliqua ullamco est anim exercitation. Dolore esse quis eiusmod veniam       Load hidden-burst-30s
+     dolor aliquip minim ullamco est veniam nostrud. Aute et reprehenderit nisi cupidatat labore
+     enim ut mollit sed ut magna. Est qui et laborum elit adipiscing magna ad sed aliqua duis       Context
+     ad. Amet veniam duis nisi veniam in et esse nulla qui et magna. Aute sint minim occaecat       4,100 tokens
+     lorem reprehenderit eiusmod veniam non lorem esse elit. Pariatur sint sunt excepteur           2% used
+     pariatur enim culpa deserunt lorem do anim ea. Occaecat enim et sint exercitation commodo
+     laboris enim irure mollit sunt aliqua. Irure anim cillum cillum in qui voluptate commodo
+     officia elit tempor dolor. Irure anim cillum consequat cupidatat tempor ex velit ipsum
+     occaecat magna nostrud. Laboris reprehenderit amet laboris pariatur ea est sint cupidatat
+     ut magna lorem. Velit laboris id voluptate culpa et ipsum mollit do deserunt cupidatat
+     fugiat. Quis incididunt anim consectetur do irure id do et id sit cupidatat. Duis tempor
+     velit sit est voluptate veniam velit deserunt et pariatur sunt. Culpa cupidatat id qui
+     consectetur commodo in ea incididunt elit nisi veniam. Consequat ullamco ipsum
+     reprehenderit enim nulla ipsum elit nisi fugiat deserunt do. Pariatur aliqua ut quis esse
+     voluptate anim mollit sit non lorem tempor. Laborum voluptate irure ad tempor adipiscing
+     quis et mollit ullamco adipiscing esse. Lorem officia consequat aliqua aliquip quis
+     incididunt cupidatat veniam cillum eiusmod consequat. Aute aliquip dolore nulla id fugiat
+     cillum duis consectetur velit laboris pariatur. Tempor et sit labore enim sed irure
+     voluptate ea mollit cillum cillum. Id sit ut et culpa aliqua ipsum sed proident et esse
+     excepteur. Irure cillum irure deserunt sint adipiscing dolore consequat exercitation culpa
+     sit culpa. Fugiat consectetur nisi ex labore ullamco aliquip ad enim est eiusmod
+     consectetur. Deserunt nostrud dolore laborum consequat enim do lorem ipsum ut est ipsum.
+     Pariatur veniam nulla anim officia nisi lorem dolor aliquip sit deserunt non. Consequat et
+     et aliqua magna irure deserunt ut ut elit consectetur mollit. Anim ipsum culpa sunt culpa
+     qui id consectetur do ipsum sit deserunt. Ea aute laborum deserunt aute do nostrud occaecat
+     in dolor sint lorem. Voluptate excepteur consectetur ex nulla deserunt officia anim sit
+     adipiscing elit ipsum. Duis nulla commodo exercitation do exercitation culpa eiusmod sed
+     elit nisi ut. Duis enim elit duis cupidatat fugiat est sint ad ullamco officia magna. Quis
+     ipsum non do laboris reprehenderit deserunt ut i h0000299z
+                                                                                                      ⬖ Getting started                ✕
+     Fixture · Fixture model · 35.0s
+                                                                                                        OpenCode includes free models so
+  ┃                                                                                                     you can start immediately.
+  ┃  Run the live scenario u0000001z
+  ┃                                                                                                     Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/ru…/hidden-burst-30s-083652/tmp/agentswitchboard-tui-JO7dOO/cwd  4.1K (2%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-JO7dOO/cwd
+

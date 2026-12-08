@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sessions in central: specification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Back to the sessions set</a></p>
+<h1>Sessions in central: specification</h1>
+<p>What must be true, seen from outside central: by a Router, by an agent that sends or lists, and by you. It names the things the rules are about, then the rules, then what decides whether each rule holds. It says nothing about tables, crates or message shapes; those are <a href="program-design.html">the program design</a>. Each rule names the needs it serves in <a href="requirements.html">the requirements</a>. Fifth version, written by the central Lead on the night of 21 November 2026, after four review rounds, from an executable model of the protocol (<a href="program-design.html#model-limits">what it covers</a>).</p>
+
+<ex-callout title="Refined by settled rulings D57, D110, D111, and D113 (2026-12-04)" tone="changed">
+  <p><strong>Canonical updates superseding older reserve/bind, single-enrollment, and row-secret wording below:</strong> (1) Under <code>sessions/D57</code>, sessions launch first and register in one call with no <code>Reserved</code> or <code>Abandoned</code> state. (2) Under <code>initiative/D110</code>, encrypted Central auth material (<code>machine_identity</code> + universal <code>session_credentials</code>) lives exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (zero secrets in <code>provider-operations.sqlite</code> or <code>machine_local.sqlite</code>). (3) Under <code>initiative/D111</code> and Lane 3 Option A, portable <code>central_session_id</code> identity (workspace, creator, roles, wakes, schedules, threads, DMs) is separated from mutable current host attachment (<code>current_machine_id</code>, <code>current_enrollment_id</code>, <code>current_agent_session_id</code>, <code>attachment_generation</code>): enrollment end/VM swap fences the previous host attachment immediately without killing portable <code>central_session_id</code>, and Owner-authorized <code>AuthorizeSessionReattachmentRpc</code> + <code>ReattachSessionRpc</code> rotates <code>secret_hash</code>, bumps <code>attachment_generation</code>, and attaches the session to the new host/enrollment. (4) Under <code>initiative/D113</code>, M2 Goal #1 covers Claude, Cursor, and Antigravity ACP with Hop 1 per-session MCP proof and Central-authenticated start intake.</p>
+</ex-callout>
+
+<ex-callout title="In short" tone="tldr">
+  <p>Central is the only thing that brings a Router session into being (launching first and registering in one call under <code>D57</code>). Central mints portable <code>central_session_id</code> and a session secret (stored on the Mac exclusively in <code>credentials.sqlite</code> per <code>D110</code>), separating portable identity from mutable current host attachment (<code>current_machine_id</code>, <code>current_enrollment_id</code>, <code>current_agent_session_id</code>, <code>attachment_generation</code>) so Owner-authorized <code>AuthorizeSessionReattachmentRpc</code> + <code>ReattachSessionRpc</code> can rotate <code>secret_hash</code> and fence a prior host on VM swap or re-enrollment without killing the session (<code>D111</code>). A request counts as a session's only when it passes Hop 1 MCP proof and Hop 2 Central <code>secret_hash</code> verification against the Active session and current host attachment.</p>
+</ex-callout>
+
+<h2 id="context">Who meets it, and where</h2>
+<p>An agent never talks to central. It calls its own Router, and the Router talks to central over the Mac's one authenticated link.</p>
+<ex-mermaid id="context-picture" label="PROPOSED. Central as one box, and everything that touches sessions in it"><script type="text/plain">
+flowchart TB
+  agent[An agent session]
+  owner[You]
+  r1[Its Router,<br/>on its Mac]
+  central[Sessions in central]
+  r2[The Router on the Mac<br/>a message is for]
+  agent -- every call, with<br/>its session's secret --> r1
+  owner -- your own calls,<br/>and revoking --> r1
+  r1 -- create, bind, end;<br/>and each session request<br/>with that session's secret --> central
+  central -- the secret at creation,<br/>and that a session has ended --> r1
+  central -- deliver a message,<br/>or refuse it --> r2
+  class central slot1
+  class r1,r2 slot2
+  class agent,owner slot3
+</script></ex-mermaid>
+
+<h2 id="entities">The things the rules are about</h2>
+<p>Each has a number that does not change. "The same one" says what makes two of them the same thing, worded for the hardest case.</p>
+<ex-mermaid id="entity-map" label="PROPOSED. How the things relate. No tables here"><script type="text/plain">
+erDiagram
+  ACTOR ||--o| SESSION : "a bound session is an actor"
+  SESSION ||--o| ADDRESS : "has, once bound"
+  SESSION ||--|| SECRET : "has one working secret"
+  SESSION }o--o| ACTOR : "was created by, unless by the operator"
+  SESSION ||--o| DELEGATE : "may be a delegate"
+  DELEGATE }o--|| ACTOR : "works for its parent"
+  MACHINE ||--o{ SESSION : "runs, under one enrollment"
+</script></ex-mermaid>
+<p>Three relations are kept apart, as on the page of 19 November: who <em>created</em> a session (asked for the start), who a delegate <em>works for</em> (its parent), and where a session's <em>approval prompts go</em> (its approver). The first two are in this design. The third is carried in U15 and built later (<a href="requirements.html#N8">why</a>).</p>
+
+<h3 id="E1">E1 · Actor</h3>
+<ex-markdown id="E1-table" label="Actor"><script type="text/markdown">
+| | |
+| --- | --- |
+| What it is | Anything that can be the "who" on something in central: the author of a post, the holder of a role, the creator of a session |
+| The same one | One actor is one session or one person, for good. A session that ends is still the same actor. Two sessions are never the same actor, even when one is a fork of the other |
+| Relates to | Is either a session (E2) from the moment it is bound, or a person. A helper's report from main, 21 November: a third kind, a Router component, exists in the type and nothing in central creates one; it is left out |
+| Always true | Once it exists it stays and its id never changes (U12). A session that is only Reserved, or was Abandoned, is not an actor to anyone (R16) |
+| States | None |
+| Stands for | "actor", "who acted", "identity"; not a role on a project, which is held by an actor |
+| Basis | U3, U12; behaviour on main |
+</script></ex-markdown>
+
+<h3 id="E2">E2 · Router session</h3>
+<ex-markdown id="E2-table" label="Router session"><script type="text/markdown">
+| | |
+| --- | --- |
+| What it is | One agent conversation that a Router started with central's go-ahead |
+| The same one | One portable `central_session_id` (UUIDv7) registered with Central (`initiative/D111`). Opening it again after its Router restarts is the same session. Re-attaching across a VM swap or Mac re-enrollment via Owner-authorized `AuthorizeSessionReattachmentRpc` + `ReattachSessionRpc` moves its mutable current host attachment (`current_machine_id`, `current_enrollment_id`, `current_agent_session_id`, `attachment_generation`), rotates `secret_hash`, and fences the previous host while keeping the same `central_session_id`, wakes, schedules, and roles. An unattached fork is a new session |
+| Relates to | Is an actor (E1) once registered. Has one mutable current host attachment (`current_machine_id`, `current_enrollment_id`, `current_agent_session_id`, `attachment_generation`; E6, `initiative/D111`). Has one working secret (E3, stored locally strictly in `credentials.sqlite` per `initiative/D110`). Was created either by a session, or by the Router's operator (`Q4`, `initiative/D113`). May be a delegate (E5) |
+| Always true | Central knows it before it can be used (U7, U8). Its record stays (U12). It belongs to one organization and cannot be seen from another |
+| States | Reserved, then Active, then Ended. A reservation that is never completed becomes Abandoned. Ended and Abandoned are final. Ended always means: it had an address |
+| Stands for | "session", "Router session", "registered session"; not a thread a Mac's provider knows and central never heard of (U7) |
+| Basis | U4, U5, U6, U7, U8, U12 |
+</script></ex-markdown>
+<p>Three ids appear around a session and mean different things. <strong>Central's id</strong> is the key central mints (L5). <strong>The harness's id</strong> is the id the agent program itself (Codex, Claude, Cursor) gives the conversation. <strong>The Router's operation id</strong> is the Router's own id for one start, kept on every repeat, so asking twice is recognised as once.</p>
+<ex-mermaid id="session-states" label="PROPOSED. A session's states, and what moves it"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Reserved: central says yes<br/>and mints the secret
+  Reserved --> Reserved: the same create again:<br/>a fresh secret, same record
+  Reserved --> Active: the Router reports the harness's id,<br/>with the secret, in time
+  Reserved --> Abandoned: the time runs out, the Router gives up,<br/>or it or its machine is revoked
+  Active --> Ended: ended for good, revoked,<br/>or its machine is revoked
+  Abandoned --> [*]
+  Ended --> [*]
+</script></ex-mermaid>
+
+<h3 id="E3">E3 · Session secret</h3>
+<ex-markdown id="E3-table" label="Session secret"><script type="text/markdown">
+| | |
+| --- | --- |
+| What it is | A random secret central mints for one session, so a request can be tied to that session |
+| The same one | One working secret per session at a given `attachment_generation`. Under `D95`, `Register(CrashRecovery)` may rotate an `Unconfirmed` secret before first admission. Under `initiative/D111`, Owner-authorized `AuthorizeSessionReattachmentRpc` + `ReattachSessionRpc` rotates `secret_hash` and increments `attachment_generation`, immediately fencing the prior host's secret |
+| Relates to | Belongs to exactly one session (E2). Held by the session's current Router exclusively in dedicated `chmod 0600` `credentials.sqlite` (`initiative/D110`; zero secrets in `provider-operations.sqlite` or `machine_local.sqlite`) |
+| Always true | Central can check it and cannot reveal it. It never unlocks full access (U9). It stops working the moment its session is Ended or Abandoned |
+| States | Working while its session is Reserved or Active; dead after |
+| Stands for | "token", "auth token", "secret"; not the machine's own token, which sign-in issues and central checks when the link connects |
+| Basis | U4, U9, L2, L3 |
+</script></ex-markdown>
+
+<h3 id="E4">E4 · Session address</h3>
+<ex-markdown id="E4-table" label="Session address"><script type="text/markdown">
+| | |
+| --- | --- |
+| What it is | The pair that a message is sent to: the machine's id and the harness's id for the session. The machine's id is the one identity of that Mac's Router; which agent program runs the session is a fact about the session and not part of its address (<a href="../2026-11-mac-side/decision-session-name.html">what names a session</a>, open with you) |
+| The same one | The same pair. It names one session for ever |
+| Relates to | Belongs to at most one session; a session has none while Reserved and exactly one from Active on |
+| Always true | Never reused, even after its session has ended (U12). Unique across every session central has ever bound. If two agent programs on one Mac ever produce the same id, the second is refused (R2) |
+| States | None |
+| Stands for | "address", "machine id and session id"; not central's own key for the session, which is a UUIDv7 (L5) |
+| Basis | U1, U6, L1, L5 |
+</script></ex-markdown>
+
+<h3 id="E5">E5 · Delegate</h3>
+<ex-markdown id="E5-table" label="Delegate"><script type="text/markdown">
+| | |
+| --- | --- |
+| What it is | A session that works for another actor, its parent |
+| The same one | The delegate is its session. One session is a delegate at most once and stays one |
+| Relates to | Is one session (E2). Has exactly one parent, an actor (E1), that is a live session when the delegate is created. Whether the parent may be you, a person, is open and nothing waits on it (<a href="index.html#Q2">Q2</a>) |
+| Always true | A provider's own subagent, which lives inside its parent's conversation, is not a delegate and has no record (A6). A delegate's parent is not itself a delegate (A20) |
+| States | Follows its session |
+| Stands for | "delegate"; not a role on a project |
+| Basis | U13; your decision of 19 November |
+</script></ex-markdown>
+<aside class="design-item" data-design-item="assumption" data-authority="author">
+  <p><strong>A6.</strong> "A provider's own subagent is not a delegate and has no record" is mine, carried from the sessions page of 19 November. You have not said it.</p>
+  <p>Depends on it: <a href="#E5">E5</a>, <a href="#R10">R10</a>.</p>
+
+<p data-design-record="A6"></p>
+</aside>
+<aside class="design-item" data-design-item="assumption" data-authority="author">
+  <p><strong>A20.</strong> "One layer": a delegate cannot be a delegate's parent. Carried from the sessions page of 19 November, which called the parent "the one-layer delegate relation". You have not said it, and the Mac side's delegates design may say otherwise; if it does, this line goes.</p>
+  <p>Depends on it: <a href="#E5">E5</a>, <a href="#R10">R10</a>.</p>
+
+<p data-design-record="A20"></p>
+</aside>
+<aside class="design-item" data-design-item="assumption" data-authority="unknown">
+  <p><strong>A7.</strong> Where a session's permission prompts go first, its approver, is not defined here. The sessions page of 19 November made it a property of any session; my sketch to you on 21 November put it on delegates only. The Approvals design owns it. It is part of U15 and is built in the later deliverable, not dropped.</p>
+  <p>Depends on it: <a href="#R9">R9</a>, <a href="requirements.html#U15">U15</a>.</p>
+
+<p data-design-record="A7"></p>
+</aside>
+
+<h3 id="E6">E6 · Machine and its enrollment</h3>
+<ex-markdown id="E6-table" label="Machine and enrollment"><script type="text/markdown">
+| | |
+| --- | --- |
+| What it is | An enrolled Mac, as sign-in and central already define it: the machine's id, and the enrollment under which it is currently allowed to connect |
+| The same one | The same machine id is the same Mac. Enrolling that Mac again after a revoke gives a new enrollment of the same machine |
+| Relates to | Hosts attached sessions via mutable `current_machine_id` / `current_enrollment_id` / `attachment_generation` (`initiative/D111`) |
+| Always true | Revoking or replacing an enrollment immediately fences every host attachment bound to that old enrollment so the old host cannot act, without killing portable `central_session_id` identities (which survive Active and can re-attach via Owner-authorized `AuthorizeSessionReattachmentRpc` + `ReattachSessionRpc`; `R7`, `initiative/D111`) |
+| Stands for | "machine", "Mac", "enrollment"; this set does not redefine either |
+| Basis | Sign-in's and central's existing machine login; R5, R7 |
+</script></ex-markdown>
+
+<h2 id="rules">What must be true</h2>
+<p>Each rule can be shown true or false from outside. "Serves" names the needs; "Decided by" is the expected behaviour a check is judged against.</p>
+
+<h3>R1 · No Router session without central</h3>
+<p data-design-record="R1"></p>
+
+<p>This rule is about a Router that is enrolled with a central; one that never enrolled starts no session at all, as you decided on 21 November (<a href="index.html#Q3">Q3</a>). Such a Router asks its agent program for a conversation only after central has reserved the session, and offers a conversation only after central has answered its bind as Active to the Router as it is now running, and only while it has learned of no settlement. If central cannot be reached or does not answer, nothing is started and whoever asked is told that central is unavailable. Nothing is started locally to be registered later. A conversation that was not offered is closed; where the agent program refuses to close it or the Router cannot name it, the Router never serves it and keeps a note that it may exist. One thing this rule does not promise: a session can be settled at central in the instant between central answering the bind and the Router reading the answer, so a Router can offer a session that central has already ended. Central refuses that session at every admission, and the Router closes it when it next catches up (R15). <strong>Serves</strong> U7, U8, L3. <strong>Decided by:</strong> with central unreachable, a start on either Mac ends with the "central unavailable" answer, the agent program was never asked for a conversation, and none is offered; a conversation is never offered before a bind answer obtained by the running Router; a session ended at central just before its first offer is refused by central and closed after the next reconcile.</p>
+
+<h3>R2 · Reserve, then bind once</h3>
+<p data-design-record="R2"></p>
+
+<p>Central answers a create by reserving a session and returning its secret. The Router then reports the harness's id together with that secret, over the link of the enrollment that reserved it, before the reservation's time runs out; central then gives the session its address. The address is given exactly once. Reporting the same id again for the same reservation gets the same answer. Each of these is refused with its own reason and changes nothing, the secret being checked first so that nobody without it can probe which addresses are taken: the wrong secret; a different id for a session already bound; an id already bound to another session on that machine. A report over a link whose enrollment is not the reservation's needs no reason of its own: by then the reservation has settled, and it answers with that. The time guards only the first report, while the session is still Reserved: a first report at or after the time is refused as expired and the reservation is Abandoned (R13). A report that exactly repeats one central already accepted gets the same Active answer however much later it comes, because its first answer may have been lost. <strong>Serves</strong> U1, U4, U5. <strong>Decided by:</strong> the session's state and address as central reports them after each of those reports.</p>
+
+<h3>R3 · One start, at most one usable session</h3>
+<p data-design-record="R3"></p>
+
+<p>However a start is interrupted (central's reply lost or late, the Router restarted, the agent program failing or never answering), asking again for the same start ends with at most one session that can be used and, once central has admitted the create, exactly one record. Each repeat carries a number that only grows. While the session is only Reserved, a repeat with a higher number returns the same session with a fresh secret, and the earlier secret no longer works; a repeat with a number central has already seen changes nothing. Once it is Active, Ended or Abandoned, asking again reports that state and never a secret. The same operation id with different contents is refused as a conflict, in every state. A conversation is offered at most once, and only after central has confirmed the bind to the Router as it is now running. When the Router cannot tell whether the agent program started a conversation, it ends the reservation and reports the start as failed; it closes the conversation if it can ever name it, and otherwise keeps a note that one may exist and never offers it. Once a start has been reported as started, nothing in the starting steps can end it. <strong>Serves</strong> U5, U8. <strong>Decided by:</strong> after any interruption and any number of repeats: one record for an admitted start; at most one Active session; at most one conversation offered on the Mac; every conversation the agent program made is offered, closed, or noted as possibly existing; and a later repeat reports the same outcome.</p>
+
+<h3>R4 · An address names one session for ever</h3>
+<p data-design-record="R4"></p>
+
+<p>Two sessions never have the same address, including when one has ended. A session's record and address remain after it ends. <strong>Serves</strong> U1, U6, U12. <strong>Decided by:</strong> binding an address held by an ended session is refused; an ended session can still be looked up by its address and by its id; no operation central offers removes or changes a bound address.</p>
+
+<h3>R5 · A request is a session's only with that session's secret, and central checks</h3>
+<p data-design-record="R5"></p>
+
+<p>Central treats a request as coming from a session only when the request carries that session's current secret, the session is Active, and the request arrives over the link of the machine and enrollment the session was created under. This holds for every request made in a session's name, including a repeat of an earlier request and a question about an earlier request's outcome. Central checks in this order and refuses at the first failure, before the request has any effect, recording nothing under the named session: no secret present ("a secret is required"); no bound session at that address on this machine, which includes an address that belongs to a reservation or to another machine ("no such session", so that a reservation is never revealed); the session has ended, which includes a session created under an enrollment that has since been revoked or replaced ("session ended"); the secret is not the current one ("wrong secret"). The Router checks the same secret first, at the interface the agent called; central does not rely on that. Three kinds of caller are told apart and none can stand in for another: a session, by its secret; the machine, by its link, for binding and ending its own sessions, reconciling them, reporting what happened to a delivered message, and creating a session on behalf of the Router's operator; a person, by proof of sign-in. A session that asks for another session to be created is a session's request and carries its secret every time it is sent. Every request a machine makes reaches only that machine's own sessions; another machine's are as if they did not exist. <strong>Serves</strong> U4. <strong>Decided by:</strong> each refusal above with its reason and nothing recorded, each beside the same request made rightly and admitted; a machine's own request cannot act as a session; a machine's request naming another machine's session answers as for a session that does not exist and changes nothing.</p>
+<ex-mermaid id="request-path" label="PROPOSED. One ordinary request, and the two places its secret is checked"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent session
+  participant R as Its Router
+  participant C as Central
+  A->>R: a call, with the session's secret
+  R->>R: does this secret belong to that session?
+  alt no
+    R-->>A: refused at the interface
+  else yes
+    R->>C: the request, with the secret it was given
+    C->>C: is the session Active, on this enrollment,<br/>and is this its secret?
+    alt no
+      C-->>R: refused, with the reason
+    else yes
+      C-->>R: done
+    end
+    R-->>A: the answer
+  end
+</script></ex-mermaid>
+<aside class="design-item" data-design-item="decision" data-authority="author" data-reads="U4">
+  <p><strong>D10 · Central checks the session's secret on every request, not only the Router.</strong> Every request made in a session's name carries that session's secret. The Router checks it first, then Central checks it again: the session must be Active, belong to the Mac the request came from, and the secret must match. An earlier draft let only the Router check; the reviews found that weakened <a href="#R5">R5</a>.</p>
+  <div class="ex-table-scroll">
+    <table>
+      <thead><tr><th>What the second check stops</th><th>What it costs</th><th>What it can't stop</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>A Router bug that loses or mixes up which session a call came from: the call is refused instead of being recorded under the wrong session. And a stolen machine credential on its own can't act as a session that is already bound.</td>
+          <td>One hash per request, on a record Central already reads. The secret travels over the Mac's signed-in link on every request.</td>
+          <td>A Router that is itself taken over can read its own sessions' secrets and act as them. It still can't act as a session on another Mac, or create, bind, end or find another Mac's sessions.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <ex-callout title="Three gaps remain open after this check" tone="risk">
+    <p>These are known and stated so nobody assumes they are covered. The table below says what each one allows and who closes it.</p>
+  </ex-callout>
+  <div class="ex-table-scroll">
+    <table>
+      <thead><tr><th>Gap</th><th>What someone holding it can do</th><th>Who closes it</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>A Mac's machine credential alone</td>
+          <td>Create new sessions as "the Router's operator", because Central can't yet tell the operator from the Router (open question <a href="requirements.html#Q4">Q4</a>). With a session it made, it can act across the organization, list the organization's sessions and end any session on that Mac, as often as it likes, and make delegates under it. It also receives messages for that Mac's sessions and can report false outcomes for them. It can't take over a session that is already bound, but it can take over a reservation on that Mac that isn't bound yet by repeating the same start.</td>
+          <td>Answering Q4</td>
+        </tr>
+        <tr>
+          <td>Anything local to one Mac</td>
+          <td>Central checks none of it. Full access and the tools a Router offers are the Router's to guard.</td>
+          <td>The Router</td>
+        </tr>
+        <tr>
+          <td>Other programs running as the same macOS user</td>
+          <td>A session's shell can read whatever the Router stores as that user, including other sessions' secrets and the machine credential, unless the Router keeps them where only it can read them.</td>
+          <td>The Mac side's design (not assumed here)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>What an admitted session may see of the organization, its sessions and its messages is set by <a href="#R6">R6</a> and <a href="#R8">R8</a>.</p>
+  <p>Depends on it: <a href="#R5">R5</a>, <a href="program-design.html#seam">the seam</a>.</p>
+
+<p data-design-record="D10"></p>
+</aside>
+
+<h3>R6 · A message is accepted only for a live session</h3>
+<p data-design-record="R6"></p>
+
+<p>Central accepts a message addressed to a session only when that address belongs to an Active session whose enrollment is its machine's current one. For any other address it refuses before anything is stored and tells the sender why: no such session, or the session has ended. An id the agent program has given a conversation that is not yet bound is "no such session". Accepting a message and ending its session are ordered: a send that is checked before the end is accepted, one checked after is refused, and no third outcome exists. A message accepted before the end keeps the endings the message contract already gives it: the receiving Router refuses an offer for a session it has closed, or the time limit settles it. The same rule decides whether a new wake or schedule may target a session. This replaces the transient rule of the first proof, where central checks only the machine (L6). <strong>Serves</strong> U1, and your decision of 21 November on the first proof. <strong>Decided by:</strong> a send to an address never bound, to the harness's id of a Reserved session, to an Ended session, to an Active session on a replaced enrollment, and to an Active one: four refusals with their reasons and no message stored, and one acceptance; a send racing an end gives one of the two ordered outcomes each time.</p>
+
+<h3>R7 · Ending is final and takes effect at central at once</h3>
+<p data-design-record="R7"></p>
+
+<p>A session is settled when its Router reports it ended for good, when you revoke it, or when the enrollment it was created under is revoked or replaced. An Active session becomes Ended; a Reserved one becomes Abandoned. From central's time of that cause, central refuses the session's secret and refuses new messages for it, whether or not that Mac is online and has heard. Ended and Abandoned never change again, and neither does the cause. A settlement central has already stored or given stands, whatever is learned later. For a session not yet settled, the cause is whichever came first of the reservation's time and the stored time its enrollment ended; when the two are the same instant, the reservation's time counts. A reservation's time means nothing once the session is bound. What counts as "ended for good" on a Mac is an event after which its Router will never open the session again; the Mac side's design names those events. Closing an agent window, unloading a session, a disconnect, a Router restart, and an agent program that is unreachable for a while are not ends. <strong>Serves</strong> U4, U12. <strong>Decided by:</strong> after each of the three causes, a request with the old secret and a new message, both put to central directly, are refused; after a disconnect or a restart they are not; the record reads the same on every later look.</p>
+<aside class="design-item" data-design-item="decision" data-authority="author">
+  <p><strong>D12.</strong> "Central refuses a dead secret at once, even while that Mac is offline" and "closing or restarting does not end a session" are my calls, carried from the proposals on the sessions page of 19 November. You have not confirmed them. (This was A8 in the first draft.)</p>
+  <p>Depends on it: <a href="#R7">R7</a>.</p>
+
+<p data-design-record="D12"></p>
+</aside>
+<aside class="design-item" data-design-item="decision" data-authority="author">
+  <p><strong>D16.</strong> A reservation that is revoked or given up reads Abandoned, with its cause, and not Ended. Ended is kept for sessions that had an address, so "ended" always means "there was a session someone could have written to".</p>
+  <p>Depends on it: <a href="#R7">R7</a>, <a href="#E2">E2</a>.</p>
+
+<p data-design-record="D16"></p>
+</aside>
+
+<h3>R8 · A list shows the last month, and costs what it returns</h3>
+<p data-design-record="R8"></p>
+
+<p>A caller central admits for an organization may list that organization's sessions. A listed session shows its address, machine, agent program, kind, state as it reads when the page is made, when it was bound, and its parent if it is a delegate. By default the list holds the sessions bound in the last 30 days; "all" is asked for explicitly and paged the same way. Reserved and Abandoned records are never listed. A walk through the pages returns every session that was bound before its first page was made exactly once. A session bound while the walk is under way may appear in it or not, and never twice. Within a walk the order is newest bound first, and central's id decides between sessions bound at the same instant. Each query over sessions reads a number of stored rows close to the number it returns, however many sessions central holds; each has its own ceiling in <a href="program-design.html#budgets">the program design</a>. <strong>Serves</strong> U2, U10, U11. <strong>Decided by:</strong> on a store holding 10,000 actors, each query stays within its ceiling on each host; a session bound 31 days ago is absent from the default list and present in "all"; a walk returns each session bound before its first page exactly once, with many bound at one instant; a session reserved before the first page and bound during the walk at the same clock value appears at most once.</p>
+<aside class="design-item" data-design-item="decision" data-authority="author" data-reads="U10">
+  <p><strong>D13.</strong> "The last month" is the last 30 days, counted from when a session was bound. Your words give the month and not what it is counted from. I first chose "from last use"; the second review showed that lets the order change between pages, so a walk can skip a session. Bound time never changes, costs nothing to keep, and its cost is that a session you have worked in for more than a month is found under "all" and not by default. Who may list is mine too: any caller admitted for the organization. The directory on main filters by which workspaces a machine may use, which does not carry over to sessions; say if you want the list narrower.</p>
+  <p>Depends on it: <a href="#R8">R8</a>, <a href="program-design.html#tables">the tables</a>.</p>
+
+<p data-design-record="D13"></p>
+</aside>
+
+<h3>R9 · A call with no secret and no sign-in does nothing until it is approved</h3>
+<p data-design-record="R9"></p>
+
+<p>A call that reaches a Router's interface with no session's secret and no proof of your sign-in is not treated as yours and is not attributed to any session. Nothing it asks for happens, at the Router or at central, before an approval that central records has been answered. Connecting to an interface, or asking for an approval, permits nothing by itself. <strong>Not settled here:</strong> which calls can be approved at all, who may answer, how long an answer holds, and under whose name an approved call is recorded. Those belong to the Approvals design, and until it settles them every such call is refused. <strong>Serves</strong> U14. <strong>Decided by:</strong> at every interface, a call with neither proof has no effect and leaves nothing recorded under any session or under you. The approved path has no check yet, and that is a named gap in delivery (<a href="verification.html#gaps">the gaps</a>).</p>
+
+<h3>R10 · A delegate is recorded with its parent</h3>
+<p data-design-record="R10"></p>
+
+<p>When a session is created as a delegate, central records its parent at creation, and that does not change. A delegate has exactly one parent, which is a live session of the same organization at the moment of creation and is not itself a delegate. Until the session tree is decided with you, central accepts a delegate only when its parent is the session asking for it, and accepts no create at all from a delegate; both are mine and both narrow, so that nothing is built that a later decision would have to take away. A session that is not a delegate has no parent. Who created a session is recorded for every session and is a separate fact from its parent. <strong>Serves</strong> U13, U15. <strong>Decided by:</strong> a delegate's record names its parent and its creator; creating a delegate with no parent, an ended parent, a parent in another organization, or a delegate as parent is refused; asking later gives the same answers.</p>
+
+<h3>R11 · A session's secret never unlocks full access</h3>
+<p data-design-record="R11"></p>
+
+<p>No request made with a session's secret can turn on an agent program's full-access mode (Claude's bypass mode, Codex full access, Cursor's run-everything). That needs proof of your own sign-in. An approval alone does not give it either. <strong>Serves</strong> U9. <strong>Decided by:</strong> for each agent program the Router supports: with your sign-in, allowed; with only a session's secret, refused; with neither, refused.</p>
+
+<h3>R12 · Roles work as today, and ending a session loses nothing that points at it</h3>
+<p data-design-record="R12"></p>
+
+<p>A role on a project can be given to a session central has bound, and to a person, as today. Naming a session that central never bound, as a role holder or as a project's lead, is refused; being named no longer brings an actor into existence. Posts, roles, work-log entries and read marks that name a session's actor still resolve to that actor after the session ends. Someone who reads a role can see whether its holder is a live session. <strong>Serves</strong> U3, U12. <strong>Decided by:</strong> giving a role to a bound session succeeds and to an unknown address is refused, with no new actor; after a session ends, an old post still shows its author, a role still shows its holder as ended, and its work-log entries and read marks still resolve.</p>
+<aside class="design-item" data-design-item="decision" data-authority="author" data-reads="U3">
+  <p><strong>D17.</strong> A role is not removed because its holder's session ended. Main has no notion of an ended session, so this has no existing behaviour to keep; it is my call. Whoever tries to reach that holder is told the session has ended. A rule that hands the role on or clears it would be new product behaviour and is not proposed.</p>
+  <p>Depends on it: <a href="#R12">R12</a>.</p>
+
+<p data-design-record="D17"></p>
+</aside>
+
+<h3>R13 · A reservation that is not completed is abandoned</h3>
+<p data-design-record="R13"></p>
+
+<p>A Reserved session that its Router does not bind before its time is Abandoned from that time, whether or not any background work has run: its secret is dead and it never gets an address. Once central has told anyone so, every later answer says the same, with the same cause and the same time. Asking again for the same create does not move the time. One limit, stated plainly: if central restarts and its clock then shows an earlier time, a reservation that nobody has yet been told was abandoned can still be bound until the clock reaches its time again. <strong>Serves</strong> U8, U11. <strong>Decided by:</strong> binding one tick of central's clock before the time succeeds; at the time and after it, binding is refused as expired and the session reads Abandoned, with the background work held back.</p>
+<aside class="design-item" data-design-item="assumption" data-authority="author">
+  <p><strong>A9.</strong> The time a reservation may wait starts at ten minutes, as one named constant. Nobody has measured how long each agent program takes to start a conversation; the value is mine and is changed when that is measured.</p>
+  <p>Depends on it: <a href="#R13">R13</a>.</p>
+
+<p data-design-record="A9"></p>
+</aside>
+
+<h3>R14 · Nothing crosses organizations</h3>
+<p data-design-record="R14"></p>
+
+<p>A session is created, bound, found, listed, addressed and ended only inside its own organization. The organization of every such request is the one the Mac's link was admitted to; a request cannot name another. <strong>Serves</strong> the rule that organizations are silos, which the work log of 20 November records as yours; I have not found your typed words for it. <strong>Decided by:</strong> with two organizations: an address from the other is "no such session"; a list never shows one; a bind or an end that names the other's session is "no such session" and changes nothing there.</p>
+
+<h3>R15 · A Router catches up with central, and central does not wait for it</h3>
+<p data-design-record="R15"></p>
+
+<p>Central is the authority on whether a session is live: it refuses at every admission, whatever the session's Router believes. The Router's own picture is a copy that may be behind. It catches up by asking central about every session of its own that it has not seen settled, by id: whenever its link connects, whenever central hints that something changed, and at a regular interval for as long as it has any session not settled, so that a lost hint is made good without anyone noticing. When central has stopped changing a session and such a question has been answered, the Router's picture of that session equals central's. For a session central has settled, the Router stops serving it at once, with the cause "ended by central", and then closes its conversation; if the agent program refuses or the conversation cannot be named, it stays unserved and noted. A settlement, once learned, is never unlearned. A link refused or closed because its enrollment has ended tells the Router that every session of that enrollment is settled. That the Router's picture equals central's at the very moment an answer arrives is not promised and cannot be: a revoke can land between the answer being written and being read. <strong>Serves</strong> U4. <strong>Decided by:</strong> for a session revoked while its Mac is connected with the hint lost, while it is disconnected, and by revoking the machine: within one interval, or after its next answered question or refused dial, the Router no longer serves the session and has closed or noted its conversation; a settlement it has learned stays learned across restarts; and central refuses the session's secret throughout, whatever the Router shows.</p>
+
+<h3>R16 · A reservation is nobody</h3>
+<p data-design-record="R16"></p>
+
+<p>Until a session is bound, and for good if it is Abandoned, it cannot be listed, addressed, given a role, named as a creator or a parent, or shown as an actor. Only central and the Router that reserved it can refer to it, and only by central's id. <strong>Serves</strong> U7, U12. <strong>Decided by:</strong> for a Reserved and an Abandoned record: a look-up by central's id through every reading path an agent has answers "no such actor"; a role, a delegate's parent and a creator that name it are refused.</p>
+
+<h2 id="not-specified">Deliberately not specified here</h2>
+<ex-markdown id="not-specified-table" label="What this page leaves to others, or to later"><script type="text/markdown">
+| What | Where it goes |
+| --- | --- |
+| How a session presents its secret at each of a Router's interfaces, how the Router keeps it, and what an interface answers | The Mac side's design, built by the Mac Lead; the seam is in <a href="program-design.html#seam">the program design</a> |
+| What works without central: a Router that never enrolled, and a session central already created while central cannot be reached | Decided by you on 21 November: nothing, in both cases (<a href="index.html#Q3">Q3</a>). R1 as written is about a Router that is enrolled |
+| Whether a call on your own socket with no secret is you | Yours: <a href="index.html#Q4">Q4</a> |
+| Which calls an approval can cover, who answers, and for how long | The Approvals design; R9 refuses them all until then |
+| Descriptions and search | Later, on your word (<a href="requirements.html#N1">N1</a>) |
+| Starting a session on another Mac, end to end (U5) | A later named deliverable (<a href="index.html#later">later work</a>). The rules above give it a session central can create and address |
+| The approver, how a session was started, and what ends with it (U15) | The same later deliverable (<a href="requirements.html#N8">N8</a>) |
+| Sessions that exist on a Mac before the change-over | Open: <a href="index.html#Q6">Q6</a> |
+</script></ex-markdown>
+
+<h2 id="coverage">Needs to rules</h2>
+<p><strong>Every need, the rules that serve it, and what is still missing</strong></p>
+<table>
+  <thead><tr><th>Need</th><th>Rules</th><th>Still missing</th></tr></thead>
+  <tbody>
+    <tr id="cover-U1"><td>U1 send to an address</td><td>R2, R4, R6</td><td>Nothing</td></tr>
+    <tr id="cover-U2"><td>U2 find sessions</td><td>R8</td><td>Nothing</td></tr>
+    <tr id="cover-U3"><td>U3 roles</td><td>R12, R16</td><td>Nothing</td></tr>
+    <tr id="cover-U4"><td>U4 secret per session</td><td>R2, R5, R7, R15</td><td>Nothing; a Router that is itself taken over is a stated limit</td></tr>
+    <tr id="cover-U5"><td>U5 start on another Mac</td><td>R2, R3 give the session</td><td>The request that asks another Mac to start one: later deliverable</td></tr>
+    <tr id="cover-U6"><td>U6 a move is a fork</td><td>R4, and E2's "the same one"</td><td>Nothing</td></tr>
+    <tr id="cover-U7"><td>U7 Router sessions only</td><td>R1, R16</td><td>Q6, sessions from before</td></tr>
+    <tr id="cover-U8"><td>U8 no central, no new session</td><td>R1, R3, R13</td><td>Nothing: Q3 is decided</td></tr>
+    <tr id="cover-U9"><td>U9 full access</td><td>R11</td><td>Q4</td></tr>
+    <tr id="cover-U10"><td>U10 last month by default</td><td>R8</td><td>Nothing; D13 is mine to be overturned</td></tr>
+    <tr id="cover-U11"><td>U11 good indexes</td><td>R8, R13</td><td>Nothing</td></tr>
+    <tr id="cover-U12"><td>U12 ids not wiped</td><td>R4, R7, R12</td><td>Nothing</td></tr>
+    <tr id="cover-U13"><td>U13 delegates recorded</td><td>R10</td><td>Q2, nothing waits</td></tr>
+    <tr id="cover-U14"><td>U14 call without a secret</td><td>R9</td><td>The approved path: Approvals design; Q4</td></tr>
+    <tr id="cover-U15"><td>U15 the session tree</td><td>R10 gives creator, kind, machine and parent</td><td>Approver, how it was started, what ends with it: later deliverable</td></tr>
+  </tbody>
+</table>
+</ex-document>
+</body>
+</html>

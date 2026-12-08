@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac and central can call each other · Specification</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="index.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a></p>
+<h1>The Mac and central can call each other · Specification</h1>
+<p>Written by the Lead, 25 November 2026; revised three times the same day after three independent reviews. What must be true, seen from outside the link. It names no crate or file. It restates your rule of 22 November for this connection (R45 in the old numbering), which stays the authority, and adds this morning's rules.</p>
+
+<h2 id="entities">The things the rules are about</h2>
+<ex-mermaid id="spec-entities" label="What is short-lived and what outlives it"><script type="text/plain">
+flowchart TB
+  mac["Mac<br/>one Router install"] -->|"has one"| enr["Enrollment<br/>its standing with central"]
+  mac -->|"has one at a time"| run["Run<br/>one life of the part that owns the link<br/>and holds approvals"]
+  enr -->|"allows many, one at a time"| con["Connection<br/>one welcomed dial"]
+  run -->|"registers on each"| con
+  con -->|"carries"| call["Call<br/>one typed question and its answer"]
+  mac -->|"announces on each connection"| hand["Handled calls<br/>what the Mac will answer"]
+  con -.->|"ends without ending"| keep["Saved work<br/>messages in and out, approvals owed"]
+  class con,call slot2
+  class enr,run,keep slot1
+</script></ex-mermaid>
+<ex-markdown id="spec-entity-table" label="Each thing, and what makes two of them the same"><script type="text/markdown">
+| # | Thing | Two are the same when | States you can see | From |
+| --- | --- | --- | --- | --- |
+| <span id="E1">E1</span> | **Mac** | Same machine id. One Router install has one, for good | none | U1, U7 |
+| <span id="E2">E2</span> | **Enrollment** | Same enrollment id. Enrolling the same Mac again is a new enrollment | enrolled; ended by central (revoked, inactive); ended by sign-in (refresh refused for good, client disabled); ended by the Mac itself (it could not save a renewed credential) | U6, U7 |
+| <span id="E3">E3</span> | **Connection** | The same dial. Dialling again is a new connection | dialling; welcomed; open for incoming messages (the Mac has said what it handles); **connected** (this run is registered on it); closed | U3 |
+| <span id="E4">E4</span> | **Run** | Same run id. A run is one life of the part of the Router that owns the link and holds approvals. It is new when the Router starts, when that part is rebuilt inside the same process, and when the enrollment it runs under is replaced. It is the same across every reconnect | not registered; registered on this connection; retired by central (a newer run of this Mac registered) | U3; your check of 22 Nov: "the same run id registered again; then a new run id" |
+| <span id="E5">E5</span> | **Call** | Same direction and same number on the same connection. A call is never on two connections | accepted by the link; then exactly one ending (R5) | U2, U5 |
+| <span id="E6">E6</span> | **Handled calls** | Not compared; it is what the Mac says on one connection | announced | U2 |
+| <span id="E7">E7</span> | **Saved work** | Defined by its owner (a message by its id; an approval owed) | outside this project | U3 |
+| <span id="E8">E8</span> | **Refusal** | Not compared; it is the answer to one call. There are two kinds: the link's own (it is not connected, with its state), and central's (central's reason) | none | U5 |
+</script></ex-markdown>
+
+<h2 id="rules">What must be true</h2>
+<ex-markdown id="spec-rules" label="The rules"><script type="text/markdown">
+| # | Rule | Fails when | Serves |
+| --- | --- | --- | --- |
+| <span id="R1">R1</span> | A Router is **connected** only when central has welcomed it as that Mac and has acknowledged this run's registration on this connection. Until then the Mac writes only four things of the contract: what it handles, "register this run", a token renewal, and the heartbeat. (The websocket's own close is the carrier's traffic, not the contract's.) A typed call asked before then is refused at once by the link, with its state. A call from central before then is not answered; the connection is closed | Anything else is written before the acknowledgement; or an acknowledgement from an earlier connection or an earlier enrollment opens this one | U1, U3 |
+| <span id="R15">R15</span> | While a connection is welcomed and not yet connected, messages central sends are received and kept; nothing is written back about them until connected. Messages waiting to go out keep waiting. A refused or timed-out registration loses none of them and decides nothing locally | A message central sent before registration is dropped, or closes the connection; or a waiting message is failed because registration did | U3 |
+| <span id="R16">R16</span> | "Register this run" is sent by exactly one part of the Router. Every way that call can end has its own named consequence (the table below). The wait before the next try grows across failed registrations and starts over only on an acknowledged one. A retired run stops registering | Two parts register on one connection; a retired run tries for ever; or a failed registration looks like "connecting" with no reason | U5 |
+| <span id="R2">R2</span> | After a loss the Router dials again by itself and registers the same run. When the part that owns the link is rebuilt, the new one registers a new run and the old run's connection is closed | A person has to act after an ordinary loss; or a reconnect registers a different run; or a rebuilt owner keeps the old run | U3 |
+| <span id="R3">R3</span> | Central or sign-in ends an enrollment: central closes the link as revoked or inactive, or sign-in refuses a refresh for good or disables the client. Separately, the Mac retires its own copy when it cannot save a renewed credential in its time; central may still hold the enrollment, and the person enrolls the Mac again. In both cases dialling stops and the Router says which it was. A refusal at the dial, a refused renewal, a fault in the set-up, a refused registration and a link closed as expired are not endings | A passing fault ends the enrollment; or an ended enrollment keeps dialling; or the reason shown is not the real one | U1, U5 |
+| <span id="R4">R4</span> | The Mac's token is renewed on the open connection; the connection keeps working across the old deadline | A healthy connection drops at the deadline | U3 |
+| <span id="R5">R5</span> | A call the Mac makes ends as exactly one of: **answered**, with a reply that is valid for the request that was sent; **refused by central**, with central's reason; **refused by the link**, with the link's state and what would make the call valid; **not reached**, only when it was provably never written; or **answer lost**. It is never written twice | A call is written twice; "not reached" is reported for a call that may have arrived; or a refusal by the link gives no state | U2, U5 |
+| <span id="R6">R6</span> | When a connection ends, each unanswered call ends then: not reached if its frame was provably withdrawn unwritten, otherwise answer lost. No call is carried to a later connection. <em>This is your rule of 22 November as it stands.</em> | A call from an old connection is written on a new one; or a call that was never written is reported as answer lost | U3 |
+| <span id="R7">R7</span> | A call from central is handled once, even if central sends it again. A call the Mac did not announce, or addressed to another run, is refused with its reason. An answer is never written on a later connection | A handler runs twice for one call; or an answer appears on a connection the call did not come on | U2, U5 |
+| <span id="R8">R8</span> | On each connection the Mac announces which calls it handles, and central sends only those | Central sends a call the Mac never announced; or the Mac carries one out | U2 |
+| <span id="R9">R9</span> | Every call and its reply are a typed pair declared where both sides build against it. A reply that does not fit settles nothing: one with a number the Mac is not waiting on, one with the right number and the wrong name or target, and one that is not a valid answer to the request that was sent. The call, or the registration, stays open until a fitting reply or its time limit. <em>Your wording of 22 November.</em> The mismatch is recorded | A mismatched reply completes a call; or it ends a call that a fitting reply would still have answered | U2 |
+| <span id="R10">R10</span> | The contract names no transport. Carrying it over something other than a websocket changes no call and no rule above | A call's meaning depends on a websocket detail | U4 |
+| <span id="R11">R11</span> | A connection ending ends no run and no saved work | A dropped connection is shown as the Router stopping, or loses a saved message | U3 |
+| <span id="R12">R12</span> | The link's state is readable, with its reason: not enrolled; enrollment ended, and by whom; connecting; welcomed and registering; connected; registration refused, and why; run retired; a fault, and which. "Connected" is never shown before the run is registered | "Connected" is shown at the welcome; or a refused registration or a fault reads as "connecting" | U1, U5 |
+| <span id="R13">R13</span> | The enrollment's credential is stored only sealed. It never appears in plain text in a file, a log, an error, a status, an event or a result. It is sent only where the protocol requires it: to sign-in, and to central at the dial and at a renewal on the open connection | A credential appears anywhere else | U6 |
+| <span id="R14">R14</span> | A handler that is slow does not stop the heartbeat or the renewal | A long handler lets the connection lapse | U3 |
+| <span id="R17">R17</span> | The link takes its identity only from the enrollment and the Mac's own record. Nothing the Router wrote before the change-over changes who it connects as | With an old identity file present that names another machine, the link connects as that machine | U7 |
+</script></ex-markdown>
+
+<h3 id="registration-answers">How "register this run" can end, and what each means (R16)</h3>
+<ex-markdown id="spec-registration" label="One row per way the call can end"><script type="text/markdown">
+| The call ends as | It means | What follows | What you read in status |
+| --- | --- | --- | --- |
+| Registered | Central knows this run on this connection | Connected. Work opens; the wait starts over | connected |
+| Run not registered | This connection already carries another run | This connection is retired and the Router dials again | connecting |
+| Run retired | A newer run of this Mac has registered | **This run closes its connection and dials no more.** One Mac runs one Router. The enrollment is untouched | run retired: another run of this Router took over |
+| Enrollment ended (as an answer) | Central's approvals part reports the enrollment over | This run's authority ends and it stops registering. The enrollment record itself ends only by R3 | registration refused: central reports the enrollment ended |
+| Refused: authority lapsed | Central reports the authority revoked, inactive or expired, and then closes the connection with that reason | The Mac does not close first. The close decides: expired means refresh and dial again; revoked or inactive ends the enrollment by R3 | registration refused: authority lapsed, with central's cause |
+| Refused: central fault | Central could not serve it | Tried again on the same connection after a wait that grows | registration failed: central fault |
+| Refused: unknown call, wrong target, not permitted, session proof not accepted | This build and central disagree about the call | Tried again after a long wait; this needs a fix | fault: central refused registration, with the reason |
+| A reply that does not fit | Nothing | Nothing; the registration stays open (R9) | unchanged |
+| Written whole, and no fitting answer in time | Unknown | Tried again on the same connection, with a new number, after a wait that grows | registration timed out |
+| Provably not written, connection intact | Nothing left the Mac | Tried again on the same connection | registration failed: not written |
+| Possibly or partly written, or bytes left staged | The connection can no longer be trusted | **The connection is closed at once and nothing more is written on it.** The same run registers after a fresh dial | connecting |
+</script></ex-markdown>
+<p>A failed registration is tried again on the same connection only when its frame is known to be fully written or not written at all. Otherwise the connection is retired first. A connection that is broken in other ways is found by the heartbeat and replaced.</p>
+
+<h2 id="not">What this deliberately does not promise</h2>
+<ex-markdown id="spec-not" label="Left out on purpose"><script type="text/markdown">
+- **No retry of a call by the link.** After "answer lost" the caller decides; where repeating must be safe, the call itself carries what makes it so.
+- **No change to when a message is accepted for sending.** Today a message sent while the link is down is saved and waits. This project changes only when the link writes it: on a connected connection. Whether a new send should instead be refused while not connected is a question for the messages project.
+- **No valid moves invented for central's refusals.** The link passes central's reason on unchanged. What to do about it belongs to the caller who knows what the call means.
+- **No ordering between a call and messages** on the same connection.
+- **No second transport built.** R10 keeps the interface open.
+- **No meaning for any call.** This project carries calls; what "register a session" does is the sessions project.
+</script></ex-markdown>
+
+<h2 id="proof">What decides each rule</h2>
+<ex-markdown id="spec-proof" label="Proof obligations"><script type="text/markdown">
+| Rule | What must be seen | Judged against |
+| --- | --- | --- |
+| R1 | With registration held: the frames written are only the four kinds R1 names, and a call asked then is refused at once with the link's state. An acknowledgement from an earlier connection opens nothing | This page; what central received on that connection |
+| R15 | A message central sends before registration is kept through a refused and a timed-out registration, and is acknowledged only once connected. A waiting outgoing message is written once, after connected | This page; central's record of receipts; the Mac's saved messages |
+| R16 | Each row of the table above: what follows, the timing of the next try, and the status text. Central receives "register this run" once per try and never from two parts. A retired run registers no more | The table above; what central received |
+| R2 | After a cut the same run id is registered again. After the owner is rebuilt in the same process a different run id is registered and the old connection is closed | Your check of 22 November |
+| R3 | Each ending leaves dialling stopped with its real reason; each thing that is not an ending leaves the Mac enrolled | This page; the close reasons central declares |
+| R4 | A real call completes after the old deadline on the same connection | This page |
+| R5, R6 | A call forced onto each side of its time limit and of a close: written at most once; not reached only when provably withdrawn; otherwise answer lost; nothing on a later connection | This page; central's own record of what it received |
+| R9 | A wrong reply followed by the right one before the limit: the call is answered. A wrong reply and then the limit: answer lost. The same two cases for registration | The contract's own reply check for that call; your check of 22 November |
+| R7, R8, R14 | A call from central sent twice, sent unannounced, sent to another run, handled slowly, and cut after the handler acted: one effect, the right refusal, the link alive, no answer on a later connection | This page; the handler's own record; central's record |
+| R10 | The contract builds with no transport beneath it | The build's own dependency rules |
+| R11, R12 | After a cut: the run registers again, saved work is offered again, and status reads true at each point, with its reason | This page |
+| R13 | Everything the Router wrote to files, logs, errors, status, events and results during an enrollment and a refresh is searched for the secrets issued in that run. The intended sends (to sign-in at enrollment and at a refresh; to central at the dial and at a renewal) are named and excluded | The secrets the test's own sign-in and central issued |
+| R17 | Started beside old identity files that name another machine, the link is welcomed by central as the enrolled machine | Your words of 22 November; central's record of who connected |
+</script></ex-markdown>
+
+<h2 id="auth-5xx">Sign-in transient <code>429/5xx</code> backoff contract (<code>DEL-14</code>)</h2>
+<p>HTTP <code>429/500/502/503/504</code> do not themselves latch permanent <code>RenewalFacts.fault</code>. Dial and welcomed-socket paths follow distinct timers, and if Sign-in already committed a token rotation before response loss, predecessor retry recovers the exact same successor only inside Sign-in&rsquo;s <strong>300-second</strong> replay window (past 300 s, Sign-in returns <code>400 invalid_grant</code> and retires the enrollment).</p>
+<p data-design-record="R46"></p>
+
+<ex-mermaid id="sm-auth-5xx" data-width="canvas" label="DEL-14 — Separate Dial vs. Welcomed-Socket transient 429/5xx recovery and Sign-in 300s post-rotation replay window (R46)"><script type="text/plain">
+stateDiagram-v2
+  [*] --> ReadHeaders
+  ReadHeaders --> TransientUnavailable: HTTP 429 / 500 / 502 / 503 / 504 (BEFORE body read)\n-> self.fault stays None
+  ReadHeaders --> ReadBody64K: HTTP 200 / 400 / 501 / other
+
+  state TransientUnavailable {
+    [*] --> DialPath
+    [*] --> WelcomedPath
+    DialPath: Dial loop -> wait Retry-After or 30s fallback (>= 1s floor)
+    WelcomedPath: Welcomed socket -> RenewalUnavailable marks Refused\n(waits until existing lease deadline to re-acquire)
+  }
+
+  TransientUnavailable --> Recovered: Retry gets 200 (pre-rotation OR same successor within 300s replay window)
+  TransientUnavailable --> EnrollmentRetired: Post-commit retry arrives > 300s -> Sign-in returns 400 invalid_grant
+
+  ReadBody64K --> Recovered: 200 valid JSON grant
+  ReadBody64K --> OversizedFailure: > 64 KiB non-transient body -> distinct OversizedRefreshReply
+  ReadBody64K --> EnrollmentRetired: 400 invalid_grant / invalid_client
+  ReadBody64K --> PermanentFault: Malformed 200 / 501 / other unexpected status
+</script></ex-mermaid>
+</ex-document>
+</body>
+</html>

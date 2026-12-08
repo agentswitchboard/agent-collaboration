@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-01, the session store and the session events as crates</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html#delivery">Back to the deliverables</a></p>
+<h1 id="DEL-01">DEL-01 · The session store and the session events become crates of their own</h1>
+<p><strong>In one sentence:</strong> six files leave <code>collaboration-runtime</code> for two new crates named for their jobs, nothing a caller sees changes, and the build checks what each new crate may use.</p>
+<p>Fourth revision, 21 November 2026, by the Mac Lead. An independent reviewer sent the first three revisions back and found this one ready for planning. Nothing here has been built or run. What it says exists today is at main commit <code>c172f363b</code>, and I opened each file it rests on.</p>
+
+<section id="moves">
+<h2>What moves</h2>
+<p>Today the Host and <code>collaboration-service</code> both use <code>collaboration-runtime</code>, which holds the old interfaces, delivery, the store and the event hub together. After this deliverable:</p>
+<ex-mermaid id="move-pic" label="Shipping code after DEL-01. An arrow means 'uses'. Test-only uses are in the text below" data-width="canvas"><script type="text/plain">
+flowchart TB
+  host["codex-router-host"]
+  svc["collaboration-service"]
+  rt["collaboration-runtime<br/>old interfaces · delivery"]
+  ev["switchboard-session-events"]
+  st["switchboard-session-store"]
+  host --> rt
+  svc --> rt
+  host --> ev
+  rt --> ev
+  ev --> st
+  rt --> st
+  host --> st
+  svc --> st
+</script></ex-mermaid>
+<p>Three crates use the moved code in shipping builds: the Host, <code>collaboration-service</code> (the store only) and what stays of <code>collaboration-runtime</code>. Both keep their use of <code>collaboration-runtime</code> for the other things in it. Two more crates name the moved types only in their test support: <code>collaboration-mcp</code> and <code>agent-session-inventory</code>. They get the new crates as test-only dependencies and no new shipping dependency. The tests of <code>agent-collaboration</code> and of <code>collaboration-service</code> change their import paths.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">To</th><th scope="col">From <code>collaboration-runtime/src/</code></th><th scope="col">Lines, tests excluded (estimate)</th><th scope="col">Its job</th><th scope="col">Our crates it uses</th></tr></thead>
+<tbody>
+<tr><td rowspan="3"><code>switchboard-session-store</code></td><td><code>provider_operation_store.rs</code></td><td>834</td><td>Saves and reads provider request records; runs the migrations</td><td><code>collaboration-protocol</code>, <code>sqlite-storage-maintenance</code></td></tr>
+<tr><td><code>provider_session_record.rs</code></td><td>379</td><td>Saves and reads what is needed to reopen a provider session</td><td><code>collaboration-protocol</code>, <code>sqlite-storage-maintenance</code></td></tr>
+<tr><td><code>provider_uncertain_operations.rs</code></td><td>83</td><td>Reads requests whose outcome is unknown</td><td><code>collaboration-protocol</code></td></tr>
+<tr><td rowspan="3"><code>switchboard-session-events</code></td><td><code>provider_session_event_hub.rs</code></td><td>586</td><td>Orders a session's events and replays them to a caller that attaches. Reads the store when it lists sessions, attaches, or reports a state</td><td><code>collaboration-contracts</code>, <code>collaboration-protocol</code>, <code>message-board</code>, <code>session-event-model</code>, and the store</td></tr>
+<tr><td><code>provider_session_event_hub_inbox.rs</code></td><td>451</td><td>One bounded inbox of events per session</td><td><code>message-board</code>, <code>session-event-model</code></td></tr>
+<tr><td><code>provider_session_inventory_metadata.rs</code></td><td>83</td><td>Session labels and last activity, kept in memory</td><td><code>session-event-model</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>These two tables are not every session the Router knows. Codex's own session list is read from Codex's files by another crate, and stays there.</p>
+<p>The event hub already implements an interface declared elsewhere, <code>SessionEventHub</code> in <code>collaboration-contracts</code>; that stays. The store has no interface; its callers name the concrete type, as today. Writing one belongs to DEL-06, where its first real consumer is.</p>
+
+<h3 id="with">What has to move with the six files</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Thing</th><th scope="col">Where it is today</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr><td>The five migrations. All five touch only the two tables</td><td><code>collaboration-runtime/migrations</code></td><td>Move to the store crate with their contents unchanged. SQLx refuses an applied migration whose content differs, so a changed file is caught by the database check below. The file names are kept too; nothing checks a name, the reviewer of the move reads it in the diff</td></tr>
+<tr><td>The rebuild trigger for the migrations</td><td><code>collaboration-runtime/build.rs</code></td><td>Moves to the store crate</td></tr>
+<tr><td>The store's entry for preparing checked queries</td><td><code>verification/tooling/prepare-sqlx.ts</code> and five fixtures under <code>fixtures/sqlx-preparation/</code></td><td>Renamed to the store crate; the committed query descriptions are regenerated and compared</td></tr>
+<tr><td>The store's test-only hooks: injected faults and a pause at commit</td><td>Behind the runtime crate's <code>test-support</code> feature, which also turns on the same feature of <code>sqlite-storage-maintenance</code></td><td>A <code>test-support</code> feature on the store crate, forwarding the same way</td></tr>
+<tr><td>The hub's test-only hooks: hold one session's history; reach the store</td><td>Behind the same feature. Called from tests in the runtime crate and in the Host</td><td>A <code>test-support</code> feature on the events crate. The runtime crate and the Host turn it on for their tests only</td></tr>
+<tr><td>The runtime crate's own <code>test-support</code> feature</td><td>Still needed for what stays in it</td><td>Kept</td></tr>
+<tr><td>One test that reads a migration file by path</td><td><code>collaboration-service/tests/integration/provider_operation_store.rs</code>, line 668</td><td>Its path changes to the store crate</td></tr>
+<tr><td>What every crate here must have</td><td>The architecture check requires <code>autotests = false</code> and a <code>tests/README.md</code></td><td>Both new crates get them</td></tr>
+</tbody>
+</table>
+</div>
+<p>No shipping build turns on either test feature. No re-export is left in <code>collaboration-runtime</code>: every importer names the new crate. The test scheduling in <code>.config/nextest.toml</code> does not change: its runtime entries name the ACP route tests, which stay.</p>
+</section>
+
+<section id="stays">
+<h2>What does not move, and where it goes later</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Stays for now</th><th scope="col">Why</th><th scope="col">Moves in</th></tr></thead>
+<tbody>
+<tr><td>The ten state machines</td><td>You said on 21 November: "where do the actual state machines live they should live in the service or crate which actually is related to their logic." Each moves with the code that drives it, never into a crate of machines. My program design had a crate for them; that was wrong and is withdrawn (<a href="../2026-11-mac-foundation/index.html#D23">D23</a>, my call)</td><td>DEL-06</td></tr>
+<tr><td>The controller and request code in the Host</td><td>Needs the provider and store interfaces first</td><td>DEL-06</td></tr>
+<tr><td>The three old client interfaces</td><td>Callers use them until the one interface does everything they do</td><td>Removed in DEL-04</td></tr>
+<tr><td>The delivery code in <code>collaboration-runtime</code></td><td>It is the Mac's half of the message path, which the messages milestone owns</td><td>With that milestone</td></tr>
+<tr><td>The crate <code>collaboration-runtime</code> itself</td><td>It still holds the old interfaces</td><td>Gone with DEL-04</td></tr>
+<tr><td>The database file, its name and where the Host opens it</td><td>Chosen by the Host's start-up code, which is not touched</td><td>Not planned to change</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="boundaries">
+<h2>What the build checks after this, and what it does not</h2>
+<p>The repository's architecture test has a comparison that closes a crate's list: every crate of ours that the named crate uses directly, in shipping or build code, must be on its list, whether or not that other crate is registered anywhere (<code>check_closed_workspace_edges</code> in <code>workspace_boundaries.rs</code>, used today for a set of central crates). Each new crate is added to it. The older comparison in the same test only looks at crates registered in a written table, and <code>collaboration-mcp</code>, for one, is not registered; it is not what this deliverable relies on.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Crate</th><th scope="col">Its closed list</th><th scope="col">So the build refuses, for example</th></tr></thead>
+<tbody>
+<tr><td><code>switchboard-session-store</code></td><td><code>collaboration-protocol</code>, <code>sqlite-storage-maintenance</code></td><td>The store using <code>collaboration-runtime</code>, the Host, <code>collaboration-mcp</code> or the events crate</td></tr>
+<tr><td><code>switchboard-session-events</code></td><td><code>switchboard-session-store</code>, <code>collaboration-contracts</code>, <code>collaboration-protocol</code>, <code>message-board</code>, <code>session-event-model</code>, <code>router-clock</code></td><td>The events crate using <code>collaboration-runtime</code>, the Host or <code>collaboration-mcp</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>router-clock</code> is on the second list because of the clock repair below.</p>
+<p><strong>What the build does not check: who may query the two tables.</strong> Ordinary builds check queries against descriptions committed for the whole workspace, not against each crate's own schema, so a second crate could reuse a query that is already described. What is true, and all this page claims: today the only shipping SQL against the two tables is in the three store files, and after the move it is in the store crate. Keeping it there is held by review. Several tests write plain SQL against these tables to inject faults; they keep doing so. I am adding no check that reads source text.</p>
+<p><strong>A debt this deliverable carries, on purpose.</strong> The event hub holds the store and reads it when it lists sessions, when a caller attaches, and when it reports a session's state, to tell "saved but not loaded" from "no such session" (<code>provider_session_event_hub.rs</code>, lines 34, 425 to 477 and 522 to 534). An events crate should not know the store; "which sessions exist" belongs to the controller. Separating them changes who answers a caller, so it is not a move. It waits for DEL-06. Until then the events crate is allowed to use the store crate.</p>
+</section>
+
+<section id="first">
+<h2>Two repairs that come before the move</h2>
+<p>The repository's rule is that time comes from one injected clock and tests never wait on the real one. Two places in the code to be moved break it today. They are repaired first, where the code is now, in a change of its own with its own review, so the new crate does not start life with known breaches and the move itself changes no test.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Today</th><th scope="col">Repair</th><th scope="col">How we know nothing else changed</th></tr></thead>
+<tbody>
+<tr><td>The hub stamps a session's last activity from the system clock (<code>provider_session_event_hub.rs</code>, line 295)</td><td>The hub is given the Router's clock when it is built and stamps from that. The Host passes the same clock it already passes elsewhere</td><td>A test sets the injected clock to a known moment, publishes one event, and reads that moment back as the session's last activity. With the system clock still in use the value read back is today's date and the test fails</td></tr>
+<tr><td>One hub test uses a real 250 millisecond timeout to show that one slow session does not hold up another (<code>provider_session_event_hub_test.rs</code>, lines 295 to 318)</td><td>The test holds the first session's history with the existing test hook, publishes to the second, and waits for that publication with no timer of its own</td><td>If one session's lock did hold up another, the second publication never completes. The test is then ended as failed by the test runner's time limit, so this case is run under the runner profile that has one (the CI profile today; the default local profile has none for this test)</td></tr>
+</tbody>
+</table>
+</div>
+<p>One small thing changes in the move itself: log lines from the hub are tagged with the crate they come from, so two warnings change their tag from the runtime crate to the events crate. I found nothing that filters on the old tag. This is my call.</p>
+</section>
+
+<section id="work">
+<h2>The work</h2>
+<ol>
+<li><strong>First, in its own pull request:</strong> the two clock repairs, in <code>collaboration-runtime</code> where the code is now.</li>
+<li>Create the two crates with their manifests, test features, <code>autotests = false</code> and <code>tests/README.md</code>. Move the six files, their tests, the migrations and the rebuild trigger. Update every importer; leave no re-export.</li>
+<li>Wire the test features: the runtime crate, the Host, <code>collaboration-mcp</code> and <code>agent-session-inventory</code> use the new crates' test features for tests only.</li>
+<li>Rename the query-preparation entry and its five fixtures; regenerate and compare the committed descriptions. Change the one migration path read by the <code>collaboration-service</code> test.</li>
+<li>Add both crates to the closed comparison, with the four refused graphs.</li>
+<li>Move the recorded cycle in <code>architecture/module-cycle-baseline.json</code> by hand as described, and run the ratchet normally.</li>
+<li>Add the database made at <code>c172f363b</code> and the test that opens it.</li>
+<li>Update the node-tap catalog and the schema-audit inventories, which store source paths.</li>
+<li>Run the restart journey and the Codex create once on the final build.</li>
+</ol>
+<p>The move is one pull request after the repairs. If the hub's test wiring turns out harder than this page expects, the store crate can go first by itself; the only link between the two is that the hub uses the store, which already exists.</p>
+</section>
+
+<section id="open">
+<h2>What is left to the plan</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Item</th><th scope="col">Fixed here</th><th scope="col">Left to the plan</th></tr></thead>
+<tbody>
+<tr><td>The database made before the move</td><td>What it holds, that the build at <code>c172f363b</code> makes it and takes it through all five migrations, and what is compared. The moved code never produces its own baseline</td><td>Whether it is a small database file checked in, or a recorded way to rebuild it from that build</td></tr>
+<tr><td>How the hub receives the clock</td><td>That it is the Router's one injected clock, given when the hub is built</td><td>The exact parameter and the Host line that passes it</td></tr>
+<tr><td>The test-only dependencies of <code>collaboration-mcp</code> and <code>agent-session-inventory</code></td><td>That they gain no shipping dependency on the new crates</td><td>The exact manifest lines, and whether either still needs <code>collaboration-runtime</code> in shipping code for something else</td></tr>
+<tr><td>The event hub uses <code>message-board</code> for session identifiers</td><td>Nothing; it moves as it is</td><td>Recorded so DEL-06 can ask whether a session identifier belongs in the board's crate</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</ex-document>
+</body>
+</html>

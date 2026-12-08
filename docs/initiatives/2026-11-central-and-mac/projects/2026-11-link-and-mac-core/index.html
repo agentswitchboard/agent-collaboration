@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Link and Mac core: how a message leaves one Mac and reaches a session on another</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">Back to the project</a></p>
+<h1>Link and Mac core: how a message leaves one Mac and reaches a session on another</h1>
+<p>Your design of 15 to 19 November, typed. It was drafted by the central Lead on 19 November as requirements and a specification, never finished, preserved in the design archive on 20 November, and left out of this typed project until 22 November. Nothing here is new: the needs carry your words as recorded then, and the rules are the specification's 25 rules unchanged.</p>
+<ex-callout tone="risk" title="What went wrong, and what is being done">
+  <p>Until 22 November the word "outbox" appeared in none of this project's typed designs. The Mac Lead, working from the project, built a new connection without it, and the central Lead told you the Mac had no connection to central. The code for most of this design already exists on the link branches behind pull requests 300, 306 and 307. On your instruction the Mac Lead is porting the Mac's half onto main now. The central Lead owes this set its program design and its verification design, and a rule by rule inventory of those branches.</p>
+</ex-callout>
+<p>The five parts are yours: K1 one machine identity, K2 sending through the outbox, K3 receiving through the inbox, K4 the connection to central, K5 what the Mac stores. The full requirements and specification pages are in <a href="../../../../specs/owner-designs-2026-11-17/2026-11-19-link-and-mac-core/index.html">the 19 November set</a>.</p>
+
+<h2 id="needs">What you asked for</h2>
+<h3>U14 · K5 · Proven by tests that exercise the behaviour</h3>
+<p data-design-record="U14"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 355): "make sure you craft new tests that test behaviours with testing and Hegel and turmoil"</p>
+<p>The behaviour is proven by tests that exercise it, including property tests and simulated-network tests.</p>
+<h2 id="decisions">Decisions</h2>
+<ex-section id="yours" title="Decided by you" tone="decision"></ex-section><ex-section-item section="yours">
+<ex-card title="D1 · &quot;Delivered&quot; means kept by the recipient Router" tone="decision" tag="Owner · 2026-11-19" pick>
+<p>Owner record 297, as recorded on 19 November 2026: "it goes to b's inbox ... what happens with the agent after that is the Router's job".</p>
+<footer>Delivered means kept durably by the recipient Router, not yet seen by the agent (R15).</footer>
+
+<p data-design-record="D1"></p>
+</ex-card>
+<ex-card title="D2 · Three seconds either side of the minute mark" tone="decision" tag="Owner · 2026-11-19" pick>
+<p>Owner record 280, as recorded on 19 November 2026: "jitter i was thinking +-3s".</p>
+<footer>Outbox writes leave within 3 seconds either side of a minute mark (R6).</footer>
+
+<p data-design-record="D2"></p>
+</ex-card>
+<ex-card id="D3" title="D3 · The Mac&#x27;s one id lives in dedicated credentials.sqlite (refined by initiative/D110)" tone="decision" tag="Owner · 2026-11-22 · D110 2026-12-04" pick>
+<p>On 22 November 2026, to the Central Lead: "its database is what i prefer.  and the token agent recieves shodu be keyd for that id nto replciated evywhere for authority with device lgoinr right?"</p>
+<footer>Refined by <code>initiative/D110</code>: both <code>machine_identity</code> (<code>machine_id</code> + <code>enrollment_sealed</code>) and universal <code>session_credentials</code> live exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code>, not in queues-only <code>machine_local.sqlite</code> (R1).</footer>
+
+<p data-design-record="link-and-mac-core/D3"></p>
+</ex-card>
+<ex-card id="D4" title="D4 · The Mac&#x27;s message half is ported now" tone="decision" tag="Owner · 2026-11-22" pick>
+<p>On 22 November 2026, after the Central Lead told him the outbox, inbox, minute flush and machine identity existed only on an unmerged branch: "go fucking tell him to do it".</p>
+<footer>The Mac Lead ports the Mac's half of the message system onto main from this design and from the code already built on the link branches.</footer>
+
+<p data-design-record="link-and-mac-core/D4"></p>
+</ex-card>
+</ex-section-item>
+<ex-section id="mine" title="The Lead's readings" tone="note"></ex-section><ex-section-item section="mine">
+<ex-card title="D5 · An unknown or ambiguous session is refused, never guessed" tone="decision" tag="Lead decided">
+<p>A recipient Router refuses a message for a session it cannot find, or finds under more than one provider (R4).</p>
+<p><strong>Why:</strong> The refusal is in the owner's 18 November entry (record 384) in the previous Lead's wording; this is the Lead's reading of "the receiving Router resolves the endpoint". <strong>Cost:</strong> A message to a mistyped session ends as refused instead of waiting.</p>
+
+<p data-design-record="D5"></p>
+</ex-card>
+<ex-card title="D6 · The per-minute hand-over applies to direct messages; approvals are not held" tone="decision" tag="Lead decided">
+<p>R18 governs direct messages. An approval request, its ending, and anything a session must act on at once are not held for the minute (R7).</p>
+<p><strong>Why:</strong> Owner records 169 and 142, as recorded on 19 November: per-minute batches for messages, "approvals immediate". <strong>Cost:</strong> None.</p>
+
+<p data-design-record="D6"></p>
+</ex-card>
+</ex-section-item>
+
+<h2 id="assumptions">What this relies on and has not been checked</h2>
+<h3>A1 · A message for a session that is not running waits with no end</h3>
+<p data-design-record="A1"></p>
+
+<p>Today's Router holds such messages until the session loads; the owner has not set an end (R19). It decides how long the core database keeps a held message.</p>
+<h3>A2 · The link branches already implement most of the Mac's half</h3>
+<p data-design-record="A2"></p>
+
+<p>Read by the Central Lead on 22 November in the tree of the branch behind pull request 307: an outbox table whose comment says direct messages and thread posts wait for the next 1-minute flush, an inbox table, a machine identity table, and a link driver with a flush on the mark. Not yet checked rule by rule; an inventory against R1 to R25 is being written. The design's own front page says that branch's inbox saves a message and never hands it to the agent.</p>
+<h3>A3 · Closed in M2 Goal #1 by initiative/D113: Hop 1 MCP proof + Hop 2 Central secret_hash check</h3>
+<p data-design-record="A3"></p>
+
+<p><strong>Closed in M2 Goal #1 (<code>initiative/D113</code>, 4 December 2026):</strong> Session sender identity is proven via Hop 1 per-session MCP Bearer/stdio proof on the Mac and Hop 2 Central <code>secret_hash</code> verification before prod Central cutover and Homebrew <code>v0.1.180</code> (zero local-socket bypass).</p>
+
+<h3>A4 · Reading a message before any notice counts as seen</h3>
+<p data-design-record="A4"></p>
+
+<p>Your answer by phone on 24 November, through the Mac Lead, to the open note under DEL-03: "No, let's not be pedantic". The statement is the Mac Lead's reading of it, so it stays open until you confirm or correct it.</p>
+
+<h2 id="rules">Rules</h2>
+<h2 id="checks">How each rule is decided</h2>
+<h2 id="delivery">Deliverables</h2>
+<ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+</ex-document>
+</body>
+</html>

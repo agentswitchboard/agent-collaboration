@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The system in four pictures: topology, the client's path, the session, and who orders what</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="session-design-from-the-evidence.html">The session design: the plan</a> · <a href="decision-where-a-requests-receipt-is-kept.html">Decision: where a request's receipt is kept</a> · <a href="../2026-11-daemon-gateway-tui/quiche-explained.html">quiche explained</a></p>
+<h1>The system in four pictures</h1>
+<p>For the owner, from the M3 and M4 design Lead, 5 December 2026. This is my picture of the whole system, drawn so you can correct it. Every later design and decision drawing is meant to sit on these four, with the same parts and the same names. Nothing here is a decision.</p>
+
+<ex-callout title="How to read this page" tone="tldr">
+<p>Picture 1 is who connects to whom. Picture 2 is how OpenCode's client talks to the system. Picture 3 is what a session is made of. Picture 4 is who decides the order when several devices send to one session, and what stops a request acting twice. Under each is where I got it from, and what is not tested.</p>
+</ex-callout>
+
+<h2 id="topology">1 · Topology: who connects to whom</h2>
+<ex-mermaid id="d-topology" label="Central introduces; it is never on a session's path. One direct QUIC connection for each pair of device and machine"><script type="text/plain">
+flowchart TB
+  central["CENTRAL<br/>knows which devices and machines<br/>belong to a person, and introduces them<br/>NOT on a session's path"]
+  subgraph machines["MACHINES · a Mac or a Fly Linux VM"]
+    direction LR
+    m1["MACHINE 1<br/>daemon · Router · agents"]
+    m2["MACHINE 2<br/>daemon · Router · agents"]
+    m3["MACHINE 3<br/>daemon · Router · agents"]
+  end
+  subgraph devices["DEVICES · a Mac or an iPhone"]
+    direction LR
+    p["PHONE<br/>gateway · TUI"]
+    d["DESKTOP<br/>gateway · TUI"]
+  end
+  central -. "introduces" .- machines
+  central -. "introduces" .- devices
+  p == "QUIC" === m1
+  p == "QUIC" === m2
+  d == "QUIC" === m1
+  d == "QUIC" === m3
+  class central slot4
+  class m1,m2,m3 slot2
+  class p,d slot1
+</script></ex-mermaid>
+<ex-markdown id="t-topology" label="The rules of this picture"><script type="text/markdown">
+| Rule | Where it comes from |
+|---|---|
+| A daemon accepts many gateways (many devices on one machine) | Your words, 5 December: "daemon also can connect to multiple gateways" |
+| A gateway connects to many machines, one connection each | Your picture of this morning and the plan page |
+| Central introduces devices and machines and is not on a session's path | The initiative's frame; your picture of this morning |
+| Your three cases: one person on two machines from a phone and a desktop; one person on three machines from a phone; one person on one machine from two desktops | Your message of this morning. All three are this same picture with different lines drawn |
+</script></ex-markdown>
+<p>I hold your picture of this morning (Central with a place per person, the machines, direct encrypted QUIC to desktop and phone, a relay as fallback) from my own summary of it, not from the image. The relay fallback is not drawn here because I have read nothing that designs it.</p>
+
+<h2 id="client">2 · How the client talks to the system</h2>
+<ex-mermaid id="d-client" label="One device and one machine. Left to right is the path a prompt takes; the answers come back the same way"><script type="text/plain">
+flowchart TB
+  subgraph device["ON THE DEVICE"]
+    direction TB
+    oc["OPENCODE'S TUI<br/>unchanged, pinned"]
+    pl["OUR PLUGIN<br/>labels: waiting, stale, unknown"]
+    sh["SHIM<br/>speaks OpenCode's own local protocol<br/>answers every read from the device store"]
+    st["DEVICE STORE<br/>a copy of what this device has seen<br/>the Router can always replace it"]
+    gw["GATEWAY<br/>one connection per machine"]
+    oc --- pl --- sh --- st --- gw
+  end
+  subgraph link["THE LINK · one direct QUIC connection"]
+    direction TB
+    up["UP: requests, and what is in view"]
+    down["DOWN: lasting changes in order,<br/>live text, history pages"]
+  end
+  subgraph machine["ON THE MACHINE"]
+    direction TB
+    dm["DAEMON<br/>per device: what it has in view,<br/>where it has read to, its budget"]
+    rt["ROUTER · the only writer of a session<br/>committed path: save, number, then send<br/>hot path: live text, no number<br/>side rows: the text so far, every X"]
+    ag["AGENT<br/>Claude, Cursor, Antigravity, over ACP"]
+    dm --- rt --- ag
+  end
+  gw --- up --- dm
+  dm --- down --- gw
+  class oc slot1
+  class pl,sh,st,gw slot6
+  class up,down slot2
+  class dm,rt slot2
+  class ag slot4
+</script></ex-mermaid>
+<ex-markdown id="t-client" label="Each part, what it does, and how far it has been tested"><script type="text/markdown">
+| Part | What it does | Tested how |
+|---|---|---|
+| OpenCode's TUI | The screen. Not changed by us | It is the real pinned client in the tests |
+| Our plugin | Shows "waiting", "stale", "unknown" where the client has no word for it | In the real client |
+| Shim | Makes our system look like an OpenCode server to the client; answers page reads from the device store so a slow page never freezes live text | In the real client: live text paused 10 to 19 ms where it had paused 3 s |
+| Device store | The device's copy: ranges it has, holes it knows about, places | In the real client |
+| Gateway | Holds the connection to each machine; reports what is in view | On a simulated link only |
+| The link | Carries requests up and changes down, most important first | On a simulated link only; quiche runs of 5 December |
+| Daemon | The machine's end of the link; remembers per device what it is looking at | On a test fixture only |
+| Router | Saves a session's lasting facts in order and sends them; passes live text straight through | On test stores only; not the real Router |
+| Agent | Does the work | Recorded turns only |
+</script></ex-markdown>
+
+<h2 id="session">3 · What a session is made of</h2>
+<ex-mermaid id="d-session" label="A session's structure. The Router makes every id and fixes every place"><script type="text/plain">
+flowchart TB
+  s["SESSION<br/>one log file, one writer (the Router)<br/>every lasting fact is an event: 1, 2, 3 …"]
+  t["TURN<br/>one prompt and everything the agent did for it"]
+  i["ITEM<br/>opened, then finished or interrupted<br/>its place is fixed when the Router first sees it"]
+  tp["TEXT PART<br/>live pieces while open (no number)<br/>the whole text saved when it ends"]
+  tc["TOOL CALL<br/>pending, running, then<br/>completed, failed or declined"]
+  qp["QUESTION OR PERMISSION<br/>the request, and the one answer that counted"]
+  q["A QUEUED PROMPT<br/>accepted, but has no place in<br/>the transcript until it is delivered"]
+  s --> t --> i
+  i --> tp
+  i --> tc
+  i --> qp
+  s -.-> q
+  class s slot6
+  class t,i slot2
+  class tp,tc,qp slot1
+  class q slot5
+</script></ex-mermaid>
+<p>This follows your model of the store from this morning: the committed path for lasting changes, the hot path for live text, and the text so far saved every X in side rows that are removed when the item finishes. The structure is from the plan page; the item and tool-call states are the ones the pinned client can draw.</p>
+
+<h2 id="order">4 · Who decides the order, and what stops a request acting twice</h2>
+<ex-mermaid id="d-order" label="Two devices send to the same session at nearly the same moment. The Router is the one place that decides the order"><script type="text/plain">
+sequenceDiagram
+  participant P as Phone
+  participant D as Desktop
+  participant R as Router (the sequencer)
+  participant L as Session log
+  Note over P,D: both have seen the session up to event 40
+  P->>R: request K1: a prompt · "I had seen 40"
+  D->>R: request K2: interrupt turn 7 · "I had seen 40"
+  R->>L: 41 · K1 received
+  R->>L: 42 · K2 received, checked against the session NOW
+  Note over R: the order is the order of arrival at the Router
+  R-->>P: 41, 42 …
+  R-->>D: 41, 42 …
+  P->>R: request K1 again (the link dropped, the phone is unsure)
+  R-->>P: K1 is already here: event 41, and this is what happened
+  Note over R: same id, no second effect
+</script></ex-mermaid>
+<ex-markdown id="t-order" label="The three ideas this picture uses, in plain words, and the test behind each"><script type="text/markdown">
+| Idea | What it means here | What happened without it |
+|---|---|---|
+| **One clock** | Order is the session's event number, given by the Router. Devices do not order anything | OpenCode's client orders rows by ids it makes from the device's own clock. With two clocks a revert cut the wrong rows (`vendors/opencode/packages/client/src/solid/data.ts:1265-1281`) |
+| **A request says what it had seen** | A prompt, interrupt or answer carries what it was aimed at. The Router checks that against the session as it is now and refuses a stale one | A stale request damaged 5 of 20 rows of a replaced record until the check was added (test of this morning) |
+| **The same request acts once** | The device gives each request an id; the Router remembers it and answers a repeat from memory | A blind resend made the agent act twice; asking by id never did (test of this morning) |
+</script></ex-markdown>
+<p>These are the same ideas as Lamport clocks and their relatives. That family has two branches. Where no single place can decide the order, every writer keeps its own counter and they are merged afterwards. Where one place can, everything goes through it and its log number is the clock. This design is the second branch. It would need the first only if two places could both write a session without the Router, for example a device that writes while offline and merges later. Today a device that is offline holds a draft and writes nothing.</p>
+<p>Where the Router's memory of a request lives is the open decision on the <a href="decision-where-a-requests-receipt-is-kept.html">receipt page</a>.</p>
+</ex-document>
+</body>
+</html>

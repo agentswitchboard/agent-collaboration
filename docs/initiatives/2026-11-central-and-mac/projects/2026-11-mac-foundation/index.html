@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The Mac&#39;s session store, its events and the watch boundary</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a></p>
+    <h1>The Mac&#39;s session store, its events and the watch boundary</h1>
+<ex-callout id="design-documents" title="Design documents" tone="note">
+  <ul>
+    <li>No requirements page was written; this project is finished.</li>
+    <li>No specification page was written; this project is finished.</li>
+    <li>No program design page was written; this project is finished.</li>
+    <li>No verification design page was written; this project is finished.</li>
+  </ul>
+  <p>What this project has is on this page.</p>
+</ex-callout>
+    <p>The session store and the session events are crates of their own, and a watcher is told where the kept history ends.</p>
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+    <h2 id="from-mac-side">From mac-side</h2>
+    <section id="why">
+<h2>Why the first deliverable is this small</h2>
+<p>The earlier DEL-01 was the whole split in one deliverable: controller, providers, events, store, the Host reduced to commands and <code>collaboration-runtime</code> gone. Three reviews failed it. The source shows why it could not be one step.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What the source shows</th><th scope="col">What it means</th></tr></thead>
+<tbody>
+<tr><td>The controller code in the Host calls the ACP client crate and the store directly. The provider interface and the store interface do not exist yet</td><td>Moving the controller out "with behaviour unchanged" cannot also make the build refuse the controller using provider code. That needs the interfaces written first: <a href="../2026-11-mac-side/index.html#DEL-06">DEL-06</a></td></tr>
+<tr><td>About half of <code>collaboration-runtime</code> is the three old client interfaces</td><td>The crate cannot disappear until the old interfaces are removed: <a href="../2026-11-mac-cutover/index.html#DEL-04">DEL-04</a></td></tr>
+<tr><td>The store (three files) uses nothing else in the crate. The event hub (three files) uses only the store</td><td>They can move today, with no behaviour change and no new interface. That is this deliverable</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>What you get from it:</strong> the code that saves provider sessions and provider requests has a crate named for that job, and so does the code that orders a session's events. It is one step towards a workspace with no crate called "runtime"; it does not finish that.</p>
+<p><strong>The rule this deliverable delivers (R38).</strong> The three files that hold the SQL for <code>provider_operations</code> and <code>provider_session_records</code> are the crate <code>switchboard-session-store</code>, and the three files of the session event hub are the crate <code>switchboard-session-events</code>. In shipping code, each uses directly only the crates of ours listed for it below. A database made before the move opens after it with its history unchanged and its saved values the same, and every answer a caller gets is the same as before.</p>
+<p data-design-record="R38"></p>
+
+</section>
+    <section id="proof">
+<h2>How we will know the move holds (V5)</h2>
+<p data-design-record="V5"></p>
+
+<p>Nothing below has been run. Each row names a wrong build and why the check fails it.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What must be true</th><th scope="col">Proven by</th><th scope="col">The wrong build that fails it</th><th scope="col">What it does not show</th></tr></thead>
+<tbody>
+<tr><td>No test is lost in the move</td><td>The names of the test cases per crate and per feature, taken from the test runner before and after, compared name by name, with the ignored ones compared too</td><td>A test file left out of the new crate's module list, so it compiles to nothing and "all tests pass"</td><td>That the cases assert enough; that is unchanged from today</td></tr>
+<tr><td>Behaviour is unchanged</td><td>Those cases pass with their assertions and scheduling untouched; only import paths and feature names change</td><td>A move that alters a function a test exercises</td><td>Behaviour no existing test exercises</td></tr>
+<tr><td>A database made before the move opens after it, with nothing changed</td><td>A database made by the build at <code>c172f363b</code>, taken through all five migrations by that build, holding one request record and two saved sessions with values that are not the defaults: one session with its reopen settings filled in, one with them empty. A new test opens a copy with the store crate. It expects no migration applied, every field of the migration history equal before and after, and each record read back equal, field by field, to values written down in the test</td><td>A migration dropped or its content changed: the open is refused. A reader that returns the right session with its settings defaulted: the comparison fails</td><td>An upgrade from a database that stopped at an earlier migration; the migration code that does that is the same code as today</td></tr>
+<tr><td>Each new crate uses only what is on its closed list</td><td>The closed comparison, with both lists. Before it is trusted it is shown refusing four made-up dependency graphs fed to it directly, the way the test's existing cases are: each new crate once with an edge to a crate that is registered and once to one that is not. The real workspace is the passing case</td><td>The events crate borrowing a helper from <code>collaboration-mcp</code></td><td>Who may query the tables (see above). Test-only dependencies, which the comparison leaves out on purpose</td></tr>
+<tr><td>The module tangle does not grow</td><td>The existing module-cycle ratchet, run normally, not blessed. The one recorded cycle between the store file and the session-record file is moved by hand in the baseline to the store crate, keeping the two edges inside the cycle and dropping the two recorded edges that now come from another crate. Before it is trusted it is shown failing when a third module of the store crate is made to depend on the cycle</td><td>A move that draws a third file into the cycle</td><td>Nothing between crates; Cargo refuses a cycle between crates by itself</td></tr>
+<tr><td>The checked queries still match the schema</td><td>The existing query-preparation check, pointed at the store crate, reports no difference from the committed descriptions</td><td>A query changed in the move, or the preparation entry left pointing at the old crate</td><td>Exclusive ownership of the tables</td></tr>
+<tr><td>A session saved before a restart is found after it</td><td>The existing saved-mode restart driver (<code>verification/observations/mcp-control/journeys/saved-mode-restart.ts</code>), on the debug Router, one Claude session on Haiku, with Load chosen as its restore. <strong>What the driver already checks:</strong> the database is the one file <code>provider-operations.sqlite</code> in the Router's root, the same file before and after the restart (same device and file number), opened by a new Host run; the session inspects as saved before any restore; and the saved setup read from that file equals what was saved. <strong>What has to be added to it for this deliverable:</strong> the session is in the session list after the restart and before the load; and after Load and attach, a marked exchange made before the restart arrives once as history, followed by a differently marked new exchange arriving live. Resume is not used; resume by design returns no history</td><td>A build that opens a different database file, even one it uses consistently before and after the restart: the same-file check fails. A build whose hub cannot see saved sessions: the session is missing from the list</td><td>Codex's events, which do not pass through this hub today</td></tr>
+<tr><td>A Codex request is still recorded</td><td>On the same debug Router, one Codex session on Luna is created through the interface, and its create is read back from the request records by its operation id</td><td>A build in which the Codex recorder writes to a store other than the one the Host opened</td><td>Anything else about Codex sessions</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Not counted as proof:</strong> the checks in the repository that read source text. One of them runs inside the same test as the dependency graph and before it; only the graph comparison is counted here.</p>
+</section>
+    <section id="rule">
+<h2>What the interface promises after this</h2>
+<p><strong>The rule this deliverable delivers (R40).</strong> For a session whose events pass through the event hub, each <code>events_observe</code> call sends, in order: the records the hub has kept that are after the caller's position, oldest first; then exactly one <code>snapshotEnd</code> record carrying the position to continue from; then live events. The marker is sent only when every kept record taken at attach has been sent, each as itself or as its "too large" replacement, and never after a gap in the same call. A caller that continues the same session from a position the Router gave it, and sends back the Host run identity it was given with that position, receives each later kept record once and in order, or is refused: the call returns one gap record and nothing else. That refusal is the answer to a position from another Host run, from an earlier stream of the session, or ahead of anything issued. The order of records in a call is held by a declared state machine. The shape of every record on this path is published.</p>
+<p data-design-record="R40"></p>
+
+<p>What it does not promise: every intermediate update of an item, or anything the hub no longer keeps or never had. If Phase 2 needs more than the kept picture, that is a new requirement on what the hub keeps, with a storage decision of yours behind it, and it is not in this deliverable.</p>
+
+<ex-mermaid id="cut-pic" label="One call. Control records are shown in bold boxes" data-width="canvas"><script type="text/plain">
+flowchart TB
+  ask["Call arrives with a position and run identity, or none"]
+  attach["Attach: take the kept records, the newest number issued, and start listening, at one instant"]
+  valid{"Run identity, stream and position<br/>all belong here?"}
+  gap0["resyncRequired<br/>end the call, no record sent"]
+  hist["Send kept records after the position<br/>oldest first"]
+  limit{"Record or byte limit reached<br/>with kept records left?"}
+  stopH["End the call<br/>no marker"]
+  mark["snapshotEnd<br/>with the position"]
+  live["Send live events"]
+  gap["resyncRequired<br/>end the call"]
+  endL["End the call<br/>at a limit or the deadline"]
+  ask --> attach --> valid
+  valid -- "no" --> gap0
+  valid -- "yes, or none given" --> hist --> limit
+  limit -- "yes" --> stopH
+  limit -- "no" --> mark --> live
+  hist -- "a restart record is among the kept records" --> gap
+  live -- "reader fell behind, or stream restarted" --> gap
+  live --> endL
+</script></ex-mermaid>
+
+<h3 id="marker">The marker and the limits</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Question</th><th scope="col">Rule</th><th scope="col">Why</th></tr></thead>
+<tbody>
+<tr><td>Do <code>snapshotEnd</code> and <code>resyncRequired</code> count against the caller's record and byte limits?</td><td>No. They are control records: always sent, never counted. Ordinary records count as today</td><td>The code already does this for the gap sent to a caller with an old epoch. Today a gap found later in a call can be dropped by a small byte limit while the call still ends "resync required"; that is a fault and this closes it</td></tr>
+<tr><td>The last kept record exactly uses up the limit</td><td>The marker is still sent, then the call ends</td><td>Otherwise the one fact the caller needs is lost at the moment it becomes true</td></tr>
+<tr><td>A limit is reached with kept records still to send</td><td>The call ends with no marker. The caller continues from the position of the last record it received</td><td>The absence of the marker is the statement that the kept history is not finished</td></tr>
+<tr><td>The next kept record does not fit the caller's byte limit at all</td><td>As today: the call ends with no progress, and the caller must ask with a larger limit. No marker</td><td>Unchanged behaviour, stated so that a caller does not loop</td></tr>
+<tr><td>Nothing is kept after the caller's position</td><td>The marker is the first record. Its position is the caller's position; for a caller with none, it is the start of the current stream</td><td>A caller must not wait for ever for an empty history to end</td></tr>
+<tr><td>A kept record was too large to send</td><td>As today it is replaced by an "event too large" record that keeps its sequence. The marker is still sent after the last kept record</td><td>The Router has sent everything it has and has said which one it could not. Whether a transcript with a missing item may be shown is the caller's rule; Phase 2's rule is to treat it as a gap</td></tr>
+<tr><td>The stream restarts or the reader falls behind after the marker</td><td>A gap ends the call. The marker already sent stays true of the kept records taken at attach</td><td>The marker says "you have the snapshot"; it does not promise nothing breaks afterwards. The caller's attachment ends at the gap</td></tr>
+<tr><td>The deadline</td><td>It bounds the wait to attach and the wait for live events, as today. Sending kept records is not interrupted by it</td><td>Kept records are in memory and sending them does not wait on anything</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="positions">Positions after a Host restart</h3>
+<p>The fault is that a position is only two numbers, and every new hub starts them again. Making the numbers start somewhere else does not fix it: two Host runs can still arrive at the same pair. What tells one run from another already exists: every result of this tool carries the Host's run identity, a value made new each time the Host starts.</p>
+<p><strong>The fix.</strong> A caller that continues sends back that run identity together with the position. The request gains one optional field, <code>serviceEpoch</code>, holding the value the caller read from <code>generation.serviceEpoch</code> in the result its position came from. It may be sent only together with <code>epoch</code> and <code>afterSequence</code>; sent without them it is an invalid request, as <code>afterSequence</code> without <code>epoch</code> is today. The Router compares it with its own before it sends anything. Nothing is stored.</p>
+<p><strong>Refused, or broken later: two different things.</strong> A continuation the Router will not accept (another run, an old epoch, a position ahead of anything issued) is refused the way an old epoch is refused today: the call returns exactly one record, the bare <code>{"kind":"resyncRequired"}</code>, its end reason is "resync required", and its notification carries no position. No kept record, no live record and no marker is sent. A stream that restarts, or a reader that falls behind, after a call was accepted is different: the gap record then follows whatever was already sent, and ends the call.</p>
+<p><strong>What this costs.</strong> One more field in the request, and the guarantee holds only for a caller that sends it. A caller that continues without it gets today's behaviour: correct within one Host run, unprotected across a restart. The shared follower in the repository is changed to send it, and Phase 2's daemon must. I considered making the field required whenever a position is given; that would refuse every existing caller that continues, inside and outside the repository, so I did not. This is my call.</p>
+<p><strong>A position ahead of anything issued</strong> is also answered with a gap. Today it is accepted, and a later live record with a lower number would be sent as if it followed. The check uses the newest number the hub had issued at the instant of attach, taken together with the kept records and the listener, so that nothing published in between can slip past it.</p>
+<p><strong>Scope.</strong> A position belongs to the session it was given for. Sending one session's position for another session is the caller's error and is not detected.</p>
+</section>
+    <h2>How we will know it holds (V7)</h2>
+<p data-design-record="V7"></p>
+
+<p>Nothing below has been run. No test waits on real time. Where a test needs a live event to arrive at a precise point, it uses a stand-in hub that hands back a fixed set of kept records with a live record already waiting, because the real hub's test hook cannot hold one and release the other.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What must be true</th><th scope="col">Proven by</th><th scope="col">The wrong build that fails it</th></tr></thead>
+<tbody>
+<tr><td>The marker comes after the last kept record and before the first live one</td><td>Kept records with a live record already waiting at attach, through the real interface with the call still open: the notifications are every kept record in order, one marker whose position is the last kept record's, then the live record; the result is the same list</td><td>A marker before the last kept record; a live record before the marker; no marker</td></tr>
+<tr><td>The limits and the marker</td><td>Five cases: the last kept record exactly fills the record limit, and separately the byte limit (marker sent); a limit reached with kept records left (no marker); a first record too big for the caller's byte limit (no progress, no marker); a limit of one record with nothing kept and one live record waiting (marker and that record)</td><td>A marker lost at an exact fit; a marker sent early; a marker counted against the limit, so the one-at-a-time follower spins</td></tr>
+<tr><td>Continuing across calls</td><td>A history longer than one call's limit, read by calls that continue from the position given: each kept record once, in order, one marker in the call that finishes. Then the same with one item updated twice between two calls: the later update arrives, the earlier does not, and no gap is claimed</td><td>A record repeated or skipped at a call boundary; a design that claims every update is delivered</td></tr>
+<tr><td>Nothing kept</td><td>A new session with nothing kept: the first record is the marker, at the start of the stream. A session with kept records and a caller already at the newest: the first record is the marker, at the caller's position</td><td>A marker only when something was sent; the same zero position in both cases</td></tr>
+<tr><td>A gap is always said, and nothing follows it</td><td>Two refusals, each returning the one bare gap record and nothing else: a position with an old epoch, and a position ahead of the newest number issued at attach, with a record published at the same moment. Three gaps after an accepted call, each following the records already sent and ending the call with no marker after it: the stream restarted during the call; the reader made to fall behind, with a small buffer; a restart record among the kept records. And a byte limit of one, under which the gap record still arrives</td><td>A gap dropped by a small limit; a marker after a gap; a future position accepted</td></tr>
+<tr><td>A position from another Host run is refused before anything is sent</td><td>A position and run identity are taken from one hub. A second hub, with a different run identity, is given the same session, the same epoch number, and records numbered both below and above the old position. Three calls continue from the old position. With the old run identity: exactly one bare gap record, the end reason "resync required", a notification with no position, and nothing else. With the current run identity, on a fixture where the position is valid: exactly the kept records after it and the marker. With no run identity: today's behaviour, recorded as the limit of the guarantee. The shared follower is driven through its real entry: after a first call on a new, empty session that returns only the marker, its next request carries the run identity, the epoch and <code>afterSequence</code> 0, and it then receives the first record normally, or the one gap record if the Host has restarted</td><td>A build that only refuses positions ahead of the newest record; a build that refuses every call that carries a run identity</td></tr>
+<tr><td>A kept record too large to send</td><td>The last kept record is larger than the hub path's hard ceiling, with a caller limit large enough for its replacement. Sent: the numbered "event too large" record, then the marker at that number; the next call continues after it. This trace, and a second one (a history read over several calls, then one more call with its own marker, with every record seen both as a notification and in a result), are handed to the terminal client's agent with the mapping each must produce: a gap and no end-of-snapshot for the first, one end-of-snapshot for the second</td><td>A replacement that loses its number; a marker withheld or misplaced after it. Whether the daemon obeys the mapping is proven on Phase 2's side with these traces</td></tr>
+<tr><td>The machine does what its table says</td><td>Two checks. The library's generated test, which shows every pair of state and arrival goes to a declared next state or is refused. And, because that test does not look at what is sent, a second table written separately from the machine: for every row above, the exact records sent in order and the end reason, compared with what the machine produces</td><td>A machine and its declaration changed together; a marker missing at an exact fit; a second marker; an output after Ended</td></tr>
+<tr><td>The code around the machine sends only what it allows</td><td>The real path from machine to notification and result is driven through a test entry that feeds it labelled arrivals, because a real hub cannot produce a wrong order. Four wrong sequences: a live record waiting before the kept records run out (it is sent after the marker); the kept records reported finished twice (one marker); a kept record after the marker (not sent); anything after an end (not sent). Two right ones beside them, so a build that sends nothing cannot pass: an exact fit with its marker, and a gap after records</td><td>Code that sends a record the machine did not allow, or drops one it did</td></tr>
+<tr><td>Notifications are a true prefix</td><td>A reader that keeps up gets notifications equal to the result. A reader that stops reading, with the injected clock moved past the interface's sending deadline, gets a shorter list that is the start of the result, and the result is whole</td><td>A notification out of order; a result missing a record that was notified</td></tr>
+<tr><td>The published shapes are exact and true</td><td>Real serialised examples of every record kind and every event kind, with their nested variants, both gap forms and an absent item identifier, pass the published shape. A record of an unlisted kind, one missing a required field and one with a wrong nested variant fail. The list of record kinds the published shape admits is compared, in both directions, with the list this page defines, so a shape with one invented kind fails as surely as one with a kind missing. The marker's exact JSON is checked in the result and in a notification, including the three position cases. An actual Codex result and notification still pass the tool's unchanged shape. Types generated from the shapes decode the real examples, with large positions exact</td><td>A shape that says "anything"; one with an invented branch; one that rejects what Codex sends</td></tr>
+<tr><td>The deadlines use the injected clock</td><td>With the clock held: a call waiting to attach, a call waiting for live events and a call whose notifications are not being read all stay open. Moved past the deadline at each of those points, each ends as documented</td><td>A deadline still on Tokio's clock, in the service or in the interface</td></tr>
+<tr><td>A Codex session is unchanged</td><td>An actual Codex watch through the public tool: no marker, no position, the same records as before</td><td>A marker invented for a path that has none</td></tr>
+<tr><td>It works against a real agent program</td><td>On the debug Router, Claude on Haiku, after one finished exchange and a Host that has it loaded: a watcher attaches and waits for the marker; then one new prompt is sent. Recorded: distinct history and live items, the assistant's item updated and completed under one identifier, and the marker's position the same in the notification and the result. The recording goes to the terminal client's agent</td><td>A build right under stand-ins and wrong with a real provider's sizes and timing. It does not cover oversize, late delivery or restart; the rows above do</td></tr>
+</tbody>
+</table>
+</div>
+    <h3>D16 · collaboration-runtime is taken apart</h3>
+<p data-design-record="D16"></p>
+
+    <p>Owner, 21 November 2026: "reuntiem cannot be agod crate". <a href="http://127.0.0.1:64900/2026-11-19-central-and-mac/deliverables/11-mac-lane/router-side-plan.html#runtime">The plan: collaboration-runtime by job</a>.</p>
+    <ex-section-item record="D23">
+      <template data-record-body>
+        <p id="D23-source">The Mac Lead's call, 21 November 2026, correcting the program design. It named a crate, <code>switchboard-harness-rules</code>, to hold all ten machines. You had said the same day: "where do the actual state machines live they should live in the service or crate which actually is related to their logic." That crate is withdrawn. A machine moves only together with the code that drives it. The cost: the deciding code and the code that carries out its effects may share a crate, so "the deciding code does no input or output" is no longer refused by the build on its own; DEL-06 has to say how it is held. <a href="../2026-11-mac-side/del-01-store-and-events.html#stays">DEL-01, what does not move</a>.</p>
+      </template>
+    </ex-section-item>
+    <h3>D24 · The Router interfaces with Phase 2 at the interface, as a priority</h3>
+<p data-design-record="D24"></p>
+
+    <p>Yours, 21 November 2026: "we need to interface with phase 2." I read that as: whatever we choose inside the Router, it must give Phase 2 the interface it is building against, at the interface, and that comes first. You confirmed that reading the same evening. It is not a choice of where the provider interface sits; that decision is still to come to you. <a href="../2026-11-mac-side/del-08-observation-cut.html">DEL-08</a> is the Router's part.</p>
+    <h3>D25 · The daemon needs only types; types are cleanly separated, in crates of their own, and fit payload-or-stream calls with a state machine for the transitions</h3>
+<p data-design-record="D25"></p>
+
+    <p>Yours, 21 November 2026, in three messages that evening. First: "for the daemon you only need types, and all types should be separate crates." Then, to say what you meant: "good segregated types that would work with an actual TUI, with RPC for payloads and streaming as per the design docs." And: "a good state machine is also important for all transitions." What follows from it here: the watch call's order is a declared state machine (<a href="../2026-11-mac-side/del-08-observation-cut.html#machine">DEL-08</a>), and the interface's types move into crates with no logic, split into payload types and stream types (DEL-09).</p>
+    <h3>N2 · Every caller on the Mac uses one interface</h3>
+<p data-design-record="N2"></p>
+
+<p>You said of the daemon: "it mgiht use the mcp endpiotns too via the socket like cli." An agent, the command-line tool and the daemon reach sessions, coordination and the workspace through the same interface and get the same answer to the same request. <strong>Why:</strong> one place to check, one behaviour to learn, and nothing a caller can only do by going around. Required.</p>
+    <h3>N5 · Each crate has one job and a boundary that cannot be crossed by accident</h3>
+<p data-design-record="N5"></p>
+
+<p>You said: "seperate crates and clear baordanreis pelase." A reader can say what each crate is for from its name, and a change that makes one reach into another against the design fails the build. <strong>Why:</strong> review did not keep logic out of the Host; only the build can. Required.</p>
+    <ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+  </ex-document>
+</body>
+</html>

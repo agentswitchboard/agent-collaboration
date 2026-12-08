@@ -1,0 +1,1380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Every OpenCode command, route and event, and what we do with it</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Daemon, Gateway, and TUI</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="../2026-11-session-stream/index.html">Session stream</a></p>
+<h1>Every OpenCode command, route and event, and what we do with it</h1>
+<p>Written on 3 December 2026 by the M3/M4 Lead, for you to cross-check row by row. It is a map and a set of proposed verdicts, not a specification: nothing here is decided until you say so, and no rule on another page changes because of it.</p>
+
+<ex-callout title="What this is" tone="tldr">
+<p>The OpenCode screen can do 378 things, call 173 routes and react to 79 kinds of event. Every one has a row below with a proposed verdict, whether we want it or not. 49 routes get an answer from us; 118 are not offered; 6 are yours to choose.</p>
+</ex-callout>
+
+<ex-callout title="What it was read from" tone="note">
+<p>OpenCode at <code>521ceac</code> (the pinned submodule). The TUI app as run on 3 December from the working tree, whose shim matches draft <code>2c09749</code>. Router <code>main</code> at <code>7259892</code>. Three read-only helpers built the inventories; I opened a sample of their anchors and ran the TUI myself. The inventories, the run's trace and the verdict files are in <a href="../../evidence/2026-12-03-opencode-surface-map/README.md">the evidence folder</a>. What was not checked is listed <a href="#not-checked">at the end</a>.</p>
+</ex-callout>
+
+<h2 id="picture">The whole surface in one picture</h2>
+<ex-mermaid id="surface-picture" label="Everything the screen can do passes through the shim, and each thing gets one of five verdicts"><script type="text/plain">
+flowchart TB
+  person["A person at the screen<br/>378 actions<br/>284 stay on the screen · 94 call the server"]
+  routes["173 routes OpenCode defines<br/>the screen calls 96 of them"]
+  events["79 event kinds the screen reacts to"]
+  shim["Our shim<br/>the only part that knows OpenCode"]
+  person --> routes
+  routes --> shim
+  shim --> events
+  shim --> answer["We answer 49 routes<br/>23 from the Router<br/>10 to the Router<br/>16 shim alone"]
+  shim --> no["Not offered<br/>118 routes"]
+  shim --> ask["Yours to choose<br/>6 routes"]
+  class person slot6
+  class routes,events slot1
+  class shim slot4
+  class answer slot2
+  class no slot5
+  class ask slot7
+</script></ex-mermaid>
+
+<ex-mermaid id="verdict-chart" label="Routes by verdict"><script type="text/plain">
+xychart-beta
+  title "173 routes by proposed verdict"
+  x-axis ["From Router", "To Router", "Shim alone", "Not offered", "Yours"]
+  y-axis "Routes" 0 --> 130
+  bar [23, 10, 16, 118, 6]
+</script></ex-mermaid>
+
+
+<h2 id="verdicts">The five verdicts</h2>
+<ex-markdown id="verdict-legend" label="What each verdict means"><script type="text/markdown">
+| Verdict | What it means | What it costs |
+|---|---|---|
+| From the Router | The shim answers with data the Router holds. | A Rust type exported with Specta, carried unchanged through daemon and gateway. |
+| To the Router | The shim turns the call into a Router command and reports the Router's real outcome. | A Rust request and outcome type; an outcome is never invented when a reply is lost. |
+| Shim alone | The shim answers truthfully by itself: our profile, the session's folder, an empty list that really is empty. | Nothing from the Router beyond what attach already gave. |
+| Not offered | An OpenCode feature we do not carry. The shim refuses it with OpenCode's own "not found", and its command is hidden where we can. | Nothing. |
+| Yours to choose | A product choice. I give a proposal in the row; it is not built until you pick. | Depends on the choice. |
+</script></ex-markdown>
+
+
+<h2 id="stages">When each part turns on</h2>
+<ex-mermaid id="stages-picture" label="Four steps, each adding to what the screen can do"><script type="text/plain">
+flowchart TB
+  s1["M3 Stage 1 · recorded turns<br/>open a session, read the transcript with full tool rows,<br/>thinking, plans, usage, turn boundaries"]
+  s2["M3 Stage 2 · live watch<br/>text and thinking arrive as they are written, 'running' shows,<br/>pending approvals and questions appear"]
+  m4["M4 · driving a session<br/>prompt, interrupt, answer approvals and questions,<br/>model and effort, commands and skills, start a session"]
+  later["After M4<br/>Codex and Claude's SDK behind the same item,<br/>child sessions, session picker, diff viewer"]
+  s1 --> s2 --> m4 --> later
+  class s1 slot3
+  class s2 slot2
+  class m4 slot4
+  class later slot5
+</script></ex-mermaid>
+
+<ex-markdown id="stage-counts" label="How many routes and events turn on at each step"><script type="text/markdown">
+| Step | Routes we answer for the first time | Events we send for the first time |
+|---|---|---|
+| M3 Stage 1 | 26 | 20 |
+| M3 Stage 2 | 7 | 9 |
+| M4 | 15 | 6 |
+| After M4 | 1 | 1 |
+</script></ex-markdown>
+
+
+<h2 id="journeys">The six journeys, from the screen inward</h2>
+<p>Each picture starts at what the screen does and ends at what the Router must supply.</p>
+
+<h3 id="journey-open">Opening a session (seen in the run)</h3>
+<ex-mermaid id="journey-open-seq" label="What the screen asked for when it opened one session on 3 December"><script type="text/plain">
+sequenceDiagram
+  participant T as OpenCode screen
+  participant S as Shim
+  participant G as Gateway
+  S->>G: inspect the session, then watch it
+  G-->>S: history up to the cut
+  T->>S: GET /fs/list (find the folder)
+  Note over T,S: about 1 second passes here, cause not found
+  T->>S: GET /event
+  S-->>T: server.connected
+  T->>S: GET /session/active, /location, /vcs, /project, /info
+  T->>S: GET the session, its messages, inbox, permissions, forms
+  S-->>T: the transcript as whole messages
+  T->>S: GET agents, models, providers, commands, skills, and 7 more lists
+  Note over T,S: 31 calls across 28 routes before the first keepalive
+</script></ex-mermaid>
+
+<p>The screen builds a session from the message page, not from events. So the page the shim serves must already hold every tool and thinking part.</p>
+
+<h3 id="journey-turn">One assistant turn with a tool</h3>
+<ex-mermaid id="journey-turn-seq" label="Watch records on the left become OpenCode events on the right, in this order"><script type="text/plain">
+sequenceDiagram
+  participant R as Router watch
+  participant S as Shim
+  participant T as OpenCode screen
+  R->>S: turn started
+  S->>T: session.execution.started
+  R->>S: item: assistant message, group G
+  S->>T: session.step.started (creates message G)
+  S->>T: session.text.started, then text.delta or text.ended
+  R->>S: item: tool call, group G, running
+  S->>T: session.tool.input.started (name picks the view)
+  S->>T: session.tool.called (input fields)
+  R->>S: same item, completed with output
+  S->>T: session.tool.success (content, files, exit code)
+  R->>S: usage reading, then turn ended
+  S->>T: session.step.ended (tokens)
+  S->>T: session.execution.succeeded
+</script></ex-mermaid>
+
+<ex-markdown id="turn-rules" label="Rules the screen enforces, each checked in its reducer"><script type="text/markdown">
+| What the screen does | Where | What it means for the shim |
+|---|---|---|
+| A reply event for a message the screen does not have is dropped. | `data.ts:544-553` | step.started for the group must go first, always. |
+| A tool row exists only after input.started; success is ignored unless the row is running. | `data.ts:1102-1112`, `:1138` | A finished tool read from history still needs three events: input.started, called, success. |
+| text.ended replaces the last text part. The store ignores the block number, but the row layer draws live text by it. | `data.ts:1092-1100`; `tui/src/routes/session/rows.ts:278-299`; seen in the experiment | The shim numbers each message's text and thinking blocks in order. A wrong number draws nothing until the next redraw. |
+| A completed tool must carry at least one content line. | `session-message.ts:152` | "No output reported" when the agent gave none. |
+| "Running" is set only by execution.started or the active-sessions read. | `data.ts:745-760`, `:1193` | Today the shim sends session.status, which does nothing. |
+| The interrupted label needs the error text to be exactly "Step interrupted". | `tui/routes/session/index.tsx:2036` | The shim uses that exact text for a cancelled turn. |
+</script></ex-markdown>
+
+
+<h3 id="journey-reconnect">The connection drops and comes back</h3>
+<ex-mermaid id="journey-reconnect-seq" label="The screen replays nothing: it throws its cache away and asks for pages again"><script type="text/plain">
+sequenceDiagram
+  participant T as OpenCode screen
+  participant S as Shim
+  participant G as Gateway
+  Note over T: stream to the shim ends
+  T->>T: mark every cached read stale
+  T->>S: GET /event again
+  S-->>T: server.connected
+  T->>S: GET the session, messages, inbox, permissions, forms
+  S-->>T: whole messages from the items the shim holds
+  Note over S,G: separately, the shim's own watch may have dropped
+  S->>G: watch, resume after my last position
+  G-->>S: continue, or "start again"
+  S-->>T: on "start again": a toast, then a fresh page set
+</script></ex-mermaid>
+
+<p>Two different drops exist. The screen-to-shim stream is in one process and rarely breaks. The shim-to-gateway watch is the one that crosses machines; the screen never sees its position numbers.</p>
+
+<h3 id="journey-prompt">Sending a prompt (M4)</h3>
+<ex-mermaid id="journey-prompt-seq" label="The screen makes the message id first and waits for the same id to come back"><script type="text/plain">
+sequenceDiagram
+  participant T as OpenCode screen
+  participant S as Shim
+  participant R as Router
+  T->>T: make id msg_…, show the row as pending
+  T->>S: POST /session/id/model (before every prompt)
+  S->>R: set model and effort
+  R-->>S: applied, partial, stale or refused
+  T->>S: POST /session/id/prompt with that id
+  S->>R: prompt, carrying the screen's id
+  R-->>S: accepted, running, refused or unknown
+  R->>S: item: user message for that input
+  S->>T: session.inbox.enqueued with the same id
+  S->>T: session.inbox.delivered
+  S->>T: session.execution.started
+</script></ex-mermaid>
+
+<p>Seen in the run: with the model switch refused, the prompt is never sent. The composer sends the model switch before every prompt with no comparison (<code>tui/src/component/prompt/index.tsx:1286-1296</code>), so the shim must accept it even when nothing changed. The agent switch is sent only when the pick differs from the session's. The screen's own comment says admission must be safe to repeat with the same id (<code>data.ts:1777-1781</code>).</p>
+
+<h3 id="journey-approval">An approval (shown in Stage 2, answered in M4)</h3>
+<ex-mermaid id="journey-approval-seq" label="The prompt appears from an event or from the list read at attach, and leaves when anyone settles it"><script type="text/plain">
+sequenceDiagram
+  participant R as Router
+  participant S as Shim
+  participant T as OpenCode screen
+  R->>S: pending approval this viewer may answer
+  S->>T: permission.asked (action, resources, the tool it is about)
+  T->>S: POST …/permission/id/reply (once, always or reject)
+  S->>R: decide, with the choice the Router offered
+  R-->>S: settled, or already settled by someone else
+  R->>S: approval settled
+  S->>T: permission.replied (the prompt leaves)
+</script></ex-mermaid>
+
+
+<h3 id="journey-interrupt">Interrupting (M4)</h3>
+<ex-mermaid id="journey-interrupt-seq" label="Escape twice sends only a session id; the shim adds the turn it is showing"><script type="text/plain">
+sequenceDiagram
+  participant T as OpenCode screen
+  participant S as Shim
+  participant R as Router
+  T->>S: POST /session/id/interrupt
+  S->>R: interrupt turn N (the turn the shim last showed as running)
+  R-->>S: confirmed, stale turn, refused or unknown
+  R->>S: turn N ended, cancelled
+  S->>T: session.step.failed with "Step interrupted"
+  S->>T: session.execution.interrupted
+</script></ex-mermaid>
+
+
+<h2 id="routes">All 173 routes</h2>
+<p>"The screen calls it" comes from reading every caller in the TUI source. 96 routes are called by the screen, 73 are never called, and 4 only on optional paths. 39 are called without anyone pressing a key, so they must answer or the screen shows an error.</p>
+<details open><summary>The session and its transcript · 15 routes</summary>
+<ex-markdown id="routes-0" label="The session and its transcript"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /event` | At startup | From the Router | M3 Stage 1 | One OpenCode event stream per TUI. The shim writes server.connected first, then events it builds from watch records. | watch (read slice) |
+| `GET /session/:sessionID/message` | When a session opens | From the Router | M3 Stage 1 | Pages of whole messages built from the items the shim holds; must carry tool and thinking parts, because a fetch replaces the transcript. | watch records: every item with its id, place and group |
+| `GET /session/:sessionID/message/:messageID` | On an event | From the Router | M3 Stage 1 | One message by id from the same held items. Missing today (404). | same items |
+| `GET /session/:sessionID` | When a session opens | From the Router | M3 Stage 1 | Title, model, agent, cost and token totals of the attached session. | inspect: title, harness, model; usage readings |
+| `GET /session` | When a session opens | From the Router | M3 Stage 1 | S1: the attached session, and its children when the Router has them. A list across sessions is a later choice (see session picker). | inspect; later a session listing |
+| `GET /session/active` | On an event | From the Router | M3 Stage 2 | Which sessions are running right now. Today always empty, so the screen never shows 'running'. | session state from inspect and from turn started / ended |
+| `GET /session/:sessionID/inbox` | When a session opens | From the Router | M4 | Prompts accepted but not yet delivered to the agent. Empty until prompts are sent from the TUI. | pending inputs of the session |
+| `GET /session/:sessionID/permission` | When a session opens | From the Router | M3 Stage 2 | Approvals this viewer may answer, at the moment of attach. | pending approvals at the cut (approval system) |
+| `GET /session/:sessionID/permission/:requestID` | Never | From the Router | M3 Stage 2 | One pending approval by id. The TUI does not call it today. | same |
+| `GET /permission/request` | Never | From the Router | M3 Stage 2 | The same pending approvals, across sessions. S1: empty. | same |
+| `GET /session/:sessionID/form` | When a session opens | From the Router | M3 Stage 2 | Questions this viewer may answer, at attach. | pending questions at the cut |
+| `GET /session/:sessionID/form/:formID` | Never | From the Router | M3 Stage 2 | One pending question by id. | same |
+| `GET /form` | When a session opens | From the Router | M3 Stage 2 | Questions not tied to a session. We have none; empty. | — |
+| `POST /session/:sessionID/view` | On an event | Shim alone | M3 Stage 1 | 'I looked at this session.' Accept and ignore. | — |
+| `PUT /session/:sessionID/environment` | When a session opens | Shim alone | M3 Stage 1 | Sent when a session opens, to pass the terminal's environment. Accept and ignore; refused today. | — |
+</script></ex-markdown>
+</details>
+<details open><summary>Driving a session · 14 routes</summary>
+<ex-markdown id="routes-1" label="Driving a session"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `POST /session/:sessionID/prompt` | On a user action | To the Router | M4 | Send the text as a prompt, with delivery 'steer' or 'queue'. The screen makes the message id first and expects it echoed in session.inbox.enqueued. | prompt with delivery auto / queue / steer exists; taking a caller-made input id at the door the daemon uses does not |
+| `POST /session/:sessionID/interrupt` | On a user action | To the Router | M4 | Interrupt the turn the screen is showing, named exactly. | cancel exists per session and per operation; cancel of a named turn exists only inside the Router |
+| `POST /session/:sessionID/permission/:requestID/reply` | On a user action | To the Router | M4 | Answer an approval: once / always / reject mapped onto the choices that were offered, never invented. | Central's 'decide as session' call with the offered option id. Approvals are refused on today's Router build. |
+| `POST /session/:sessionID/form/:formID/reply` | On a user action | To the Router | M4 | Answer a question with the offered option ids or typed fields. | the same Central call, with a question answer |
+| `DELETE /session/:sessionID/form/:formID` | On a user action | To the Router | M4 | Decline a question. | question answer (declined), if the Router offers it |
+| `POST /session/:sessionID/model` | On a user action | To the Router | M4 | Change model. The screen sends this before a prompt whenever the picker differs from the session, so a refusal blocks the prompt (seen in the run). | settings set, with the result applied / partial / stale / refused |
+| `POST /session/:sessionID/agent` | On a user action | Yours to choose | M4 | OpenCode 'agent' is a named mode. The Router already lists a harness's modes and can set one (Antigravity: default, accept-edits, auto, plan). Proposed: one agent per mode. Yours to confirm. | the mode list from inspect; settings set with Mode |
+| `POST /session/:sessionID/command` | On a user action | To the Router | M4 | Run a harness command (the agent's own slash commands). | command catalog and run-command, per harness |
+| `POST /experimental/session/:sessionID/skill` | Never | Not offered | — | Activate a skill by id. The screen never calls it: a chosen skill travels inside the prompt or command instead. | — |
+| `POST /session` | On a user action | To the Router | M4 | Start a session from the TUI. Needs harness, workspace and settings chosen first. | create, with a caller-made attempt id |
+| `PATCH /session/:sessionID/inbox/:inboxID` | On a user action | Yours to choose | M4 | Move a waiting prompt between 'queue' and 'steer'. The Router can add, list and cancel queued prompts but cannot change one. Proposed: not offered. | a change-delivery command, which does not exist |
+| `DELETE /session/:sessionID/inbox/:inboxID` | On a user action | To the Router | M4 | Withdraw a prompt still waiting in the queue. The Router can cancel a queued entry; one already sent is refused with 'cancel the turn instead'. | queue cancel, by the input's id |
+| `PATCH /session/:sessionID` | On a user action | Yours to choose | M4 | Rename the session. The Router can rename a Codex session only. Refused today. | a title a client may set, for every harness |
+| `POST /session/:sessionID/compact` | On a user action | To the Router | M4 | Ask the agent to compact its context. The Router already has a compact command; each harness does it its own way (Antigravity is sent '/compact'). | compact, on the Router's session command port |
+</script></ex-markdown>
+</details>
+<details><summary>What the composer needs · 9 routes</summary>
+<ex-markdown id="routes-2" label="What the composer needs"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /agent` | When a session opens | From the Router | M3 Stage 1 | S1: one agent named after the session's harness. M4: the harness's modes. | harness kind; later its modes |
+| `GET /agent/:agentID` | Never | From the Router | M3 Stage 1 | One agent by id. | same |
+| `GET /model` | When a session opens | From the Router | M3 Stage 1 | S1: the session's own model. M4: the models and effort choices the harness offers, effort as the model's 'variants'. | model in use; later the model catalog with effort per model |
+| `GET /model/default` | Optional path only | From the Router | M4 | The harness default model. | model catalog |
+| `GET /provider` | When a session opens | From the Router | M3 Stage 1 | One provider per harness (Claude, Cursor, Antigravity, Codex). | harness kind |
+| `GET /provider/:providerID` | Never | From the Router | M3 Stage 1 | One provider by id. | same |
+| `GET /command` | When a session opens | From the Router | M4 | The agent's own commands. Empty until the Router lists them. | command catalog per session |
+| `GET /skill` | When a session opens | From the Router | M4 | Skills in scope for the session. Empty until the Router lists them. | skill catalog per session |
+| `GET /reference` | When a session opens | Shim alone | M3 Stage 1 | OpenCode reference documents for '@' mentions. The screen asks at session open; answer with an empty list. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Where the session runs · 16 routes</summary>
+<ex-markdown id="routes-3" label="Where the session runs"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /location` | At startup | From the Router | M3 Stage 1 | The session's working folder, as the Router reports it, even when the TUI runs elsewhere. | workspace of the session |
+| `POST /location/reload` | On a user action | Not offered | — | Reload OpenCode configuration. | — |
+| `GET /project` | On an event | From the Router | M3 Stage 1 | One project: the session's workspace. | workspace name and path |
+| `PATCH /project/:projectID` | Never | Not offered | — | Rename an OpenCode project. | — |
+| `GET /fs/list` | At startup | Shim alone | M3 Stage 1 | Startup probe for the folder. Answer with the session's folder only. | workspace path |
+| `GET /fs/find` | On a user action | Yours to choose | M4 | File search for '@' mentions. The files are on the session's machine, so this needs a file service there. | a file listing on the session's machine |
+| `GET /fs/read/*` | Never | Yours to choose | M4 | Read a file for previews and attachments. Same question. | a file read on the session's machine |
+| `POST /experimental/fs/write` | Never | Not offered | — | Write a file from the client. | — |
+| `POST /experimental/fs/watch` | Never | Not offered | — | Watch files for changes. | — |
+| `DELETE /experimental/fs/watch` | Never | Not offered | — | Same. | — |
+| `GET /vcs` | On an event | Shim alone | M3 Stage 1 | Branch name in the footer. Empty until the Router reports one. | optional: branch of the workspace |
+| `GET /vcs/base` | On a user action | Not offered | After M4 | Diff viewer. | — |
+| `GET /vcs/status` | On a user action | Not offered | After M4 | Diff viewer. | — |
+| `GET /vcs/branch` | On a user action | Not offered | After M4 | Diff viewer. | — |
+| `GET /vcs/diff` | On a user action | Not offered | After M4 | Diff viewer. | — |
+| `POST /vcs/init` | Never | Not offered | — | Create a git repository. | — |
+</script></ex-markdown>
+</details>
+<details><summary>The app itself · 11 routes</summary>
+<ex-markdown id="routes-4" label="The app itself"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /info` | At startup | Shim alone | M3 Stage 1 | Version and capabilities of 'the server', which is our shim. persistentPty stays false. | — |
+| `GET /config` | When a session opens | Shim alone | M3 Stage 1 | Our managed profile. | — |
+| `GET /plugin` | At startup | Shim alone | M3 Stage 1 | Our bundled plugins. | — |
+| `POST /rpc/:rpcID/:method` | When a session opens | Shim alone | M4 | Calls from our own plugins. The shim keeps the list of allowed calls and maps each to a Router operation. | whatever each plugin call maps to |
+| `GET /experimental/migration/v1` | Polled | Shim alone | M3 Stage 1 | 'Nothing to migrate.' | — |
+| `GET /experimental/usage/limits` | When a session opens | Yours to choose | After M4 | Plan and rate-limit readings for 'View usage'. The Router has its own quota service; whether this screen shows it is yours. | quota readings |
+| `GET /integration` | When a session opens | Shim alone | M3 Stage 1 | Empty: no provider is connected from this screen. Also hide the 'Getting started / Connect provider' panel. | — |
+| `GET /permission/saved` | Never | Shim alone | M3 Stage 1 | Rules saved by 'always'. Empty: saved rules belong to the approval system. | — |
+| `GET /mcp` | When a session opens | Shim alone | M3 Stage 1 | MCP servers of the session. Empty until the Router reports them; connect and disconnect are not offered. | optional: MCP servers of the session |
+| `GET /mcp/resource` | When a session opens | Shim alone | M3 Stage 1 | Empty. | — |
+| `GET /shell` | When a session opens | Shim alone | M3 Stage 1 | Background shells OpenCode itself runs. Empty. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Session features we do not carry · 22 routes · not offered</summary>
+<ex-markdown id="routes-rest-0" label="Session features we do not carry"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `DELETE /session/:sessionID` | On a user action | Not offered | — | Delete a session. Closing the TUI only detaches; deleting a Router session from here is not offered. | — |
+| `POST /session/:sessionID/fork` | On a user action | Not offered | — | Copy a session from a chosen message. The Router has no fork. | — |
+| `POST /session/:sessionID/revert/stage` | On a user action | Not offered | — | Undo back to a message and restore files. The Router has no revert. | — |
+| `DELETE /session/:sessionID/revert` | On a user action | Not offered | — | Redo after an undo. | — |
+| `POST /session/:sessionID/revert/commit` | On a user action | Not offered | — | Make an undo permanent. | — |
+| `POST /session/:sessionID/move` | On a user action | Not offered | — | Move a session to another folder or worktree. | — |
+| `POST /session/:sessionID/shell` | On a user action | Not offered | — | Run a shell command typed with '!' on the session's machine, outside the agent. A separate trust question; not offered. | — |
+| `POST /session/:sessionID/synthetic` | On a user action | Not offered | — | Insert a system note into the conversation from the client. | — |
+| `POST /session/:sessionID/generate` | On a user action | Not offered | — | '/btw' side question answered by OpenCode's own model call. | — |
+| `POST /session/:sessionID/background` | On a user action | Not offered | — | Push a blocking tool call to the background (OpenCode runner feature). | — |
+| `POST /experimental/session/:sessionID/wait` | On a user action | Not offered | — | Block until the session goes idle. Not called by the screen's own flows. | — |
+| `GET /session/:sessionID/context` | Never | Not offered | — | OpenCode's assembled model context. | — |
+| `GET /session/:sessionID/diff` | On a user action | Not offered | After M4 | Files changed by the session, for the diff viewer. Could be built from file-change items later. | file changes per session |
+| `GET /experimental/session/:sessionID/log` | On a user action | Not offered | After M4 | OpenCode's own 'read the saved events after N' call. Only the devtools dump calls it. Our log is read through watch instead. | — |
+| `GET /experimental/session/:sessionID/export` | On a user action | Shim alone | After M4 | Copy or export the transcript. Can be built in the shim from the items it holds. | none beyond the items |
+| `POST /experimental/session/import` | Never | Not offered | — | Import an OpenCode session file. | — |
+| `GET /experimental/session/stats` | On a user action | Not offered | — | OpenCode usage statistics page. | — |
+| `POST /session/:sessionID/permission` | Never | Not offered | — | A client creating an approval request. Approvals come from the agent. | — |
+| `POST /session/:sessionID/form` | Never | Not offered | — | A client creating a question. | — |
+| `GET /experimental/session/:sessionID/instructions/entries` | Never | Not offered | — | OpenCode per-session instruction entries. | — |
+| `PUT /experimental/session/:sessionID/instructions/entries/:key` | Never | Not offered | — | Same. | — |
+| `DELETE /experimental/session/:sessionID/instructions/entries/:key` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Terminals · 18 routes · not offered</summary>
+<ex-markdown id="routes-rest-1" label="Terminals"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /pty` | Never | Not offered | — | Terminals inside the TUI. | — |
+| `POST /pty` | Never | Not offered | — | Same. | — |
+| `GET /pty/:ptyID` | Never | Not offered | — | Same. | — |
+| `PUT /pty/:ptyID` | Never | Not offered | — | Same. | — |
+| `DELETE /pty/:ptyID` | Never | Not offered | — | Same. | — |
+| `POST /pty/:ptyID/connect-token` | Never | Not offered | — | Same. | — |
+| `GET /pty/:ptyID/connect` | Never | Not offered | — | Same (WebSocket). | — |
+| `GET /experimental/session/:sessionID/terminal/read` | Never | Not offered | — | Persistent terminals; the shim reports the capability as off. | — |
+| `GET /experimental/session/:sessionID/terminal` | When a session opens | Not offered | — | Same. | — |
+| `POST /experimental/session/:sessionID/terminal` | On a user action | Not offered | — | Same. | — |
+| `POST /experimental/persistent-pty/shutdown` | Optional path only | Not offered | — | Same. | — |
+| `POST /experimental/persistent-pty/handoff` | Optional path only | Not offered | — | Same. | — |
+| `GET /experimental/persistent-pty/:ptyID` | Never | Not offered | — | Same. | — |
+| `PUT /experimental/persistent-pty/:ptyID` | Never | Not offered | — | Same. | — |
+| `GET /experimental/persistent-pty/:ptyID/snapshot` | On a user action | Not offered | — | Same. | — |
+| `DELETE /experimental/persistent-pty/:ptyID` | Never | Not offered | — | Same. | — |
+| `POST /experimental/persistent-pty/:ptyID/connect-token` | On a user action | Not offered | — | Same. | — |
+| `GET /experimental/persistent-pty/:ptyID/connect` | On a user action | Not offered | — | Same (WebSocket). | — |
+</script></ex-markdown>
+</details>
+<details><summary>Provider sign-in · 16 routes · not offered</summary>
+<ex-markdown id="routes-rest-2" label="Provider sign-in"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /integration/:integrationID` | Never | Not offered | — | Provider sign-in lives with the Router. | — |
+| `POST /experimental/integration/wellknown` | Never | Not offered | — | Same. | — |
+| `POST /integration/:integrationID/connect/key` | On a user action | Not offered | — | Same. | — |
+| `POST /integration/:integrationID/connect/external` | On a user action | Not offered | — | Same. | — |
+| `POST /integration/:integrationID/connect/oauth` | On a user action | Not offered | — | Same. | — |
+| `GET /integration/:integrationID/connect/oauth/:attemptID` | On a user action | Not offered | — | Same. | — |
+| `POST /integration/:integrationID/connect/oauth/:attemptID/complete` | On a user action | Not offered | — | Same. | — |
+| `DELETE /integration/:integrationID/connect/oauth/:attemptID` | On a user action | Not offered | — | Same. | — |
+| `POST /integration/:integrationID/connect/command` | On a user action | Not offered | — | Same. | — |
+| `GET /integration/:integrationID/connect/command/:attemptID` | On a user action | Not offered | — | Same. | — |
+| `DELETE /integration/:integrationID/connect/command/:attemptID` | On a user action | Not offered | — | Same. | — |
+| `GET /credential` | Never | Not offered | — | Same. | — |
+| `POST /credential` | Never | Not offered | — | Same. | — |
+| `PATCH /credential/:credentialID` | On a user action | Not offered | — | Same. | — |
+| `POST /credential/:credentialID/activate` | On a user action | Not offered | — | Same. | — |
+| `DELETE /credential/:credentialID` | On a user action | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>OpenCode artifacts · 7 routes · not offered</summary>
+<ex-markdown id="routes-rest-3" label="OpenCode artifacts"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /experimental/artifacts/providers` | Never | Not offered | — | OpenCode artifacts. | — |
+| `GET /experimental/artifacts` | Never | Not offered | — | Same. | — |
+| `POST /experimental/artifacts` | Never | Not offered | — | Same. | — |
+| `GET /experimental/artifacts/:artifactID` | Never | Not offered | — | Same. | — |
+| `PATCH /experimental/artifacts/:artifactID` | Never | Not offered | — | Same. | — |
+| `DELETE /experimental/artifacts/:artifactID` | Never | Not offered | — | Same. | — |
+| `GET /experimental/artifacts/:artifactID/view/*` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>MCP server management · 6 routes · not offered</summary>
+<ex-markdown id="routes-rest-4" label="MCP server management"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `PUT /experimental/mcp/:server` | Never | Not offered | — | The harness owns its MCP servers. | — |
+| `DELETE /experimental/mcp/:server` | Never | Not offered | — | Same. | — |
+| `POST /experimental/mcp/:server/connect` | On a user action | Not offered | — | Same. | — |
+| `POST /experimental/mcp/:server/disconnect` | On a user action | Not offered | — | Same. | — |
+| `POST /experimental/client-mcp/token` | Never | Not offered | — | Client-side MCP bridge. | — |
+| `GET /experimental/client-mcp` | Optional path only | Not offered | — | Same (WebSocket). | — |
+</script></ex-markdown>
+</details>
+<details><summary>OpenCode automations · 6 routes · not offered</summary>
+<ex-markdown id="routes-rest-5" label="OpenCode automations"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `POST /experimental/automation` | Never | Not offered | — | OpenCode automations. The Router has its own schedules. | — |
+| `GET /experimental/automation` | Never | Not offered | — | Same. | — |
+| `GET /experimental/automation/:automationID` | Never | Not offered | — | Same. | — |
+| `POST /experimental/automation/:automationID/pause` | Never | Not offered | — | Same. | — |
+| `POST /experimental/automation/:automationID/resume` | Never | Not offered | — | Same. | — |
+| `DELETE /experimental/automation/:automationID` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>OpenCode model calls · 6 routes · not offered</summary>
+<ex-markdown id="routes-rest-6" label="OpenCode model calls"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `POST /experimental/generate/text` | Never | Not offered | — | OpenCode's own model calls. | — |
+| `POST /experimental/generate` | Never | Not offered | — | Same. | — |
+| `POST /experimental/generate/image` | Never | Not offered | — | Same. | — |
+| `POST /experimental/generate/video` | Never | Not offered | — | Same. | — |
+| `GET /experimental/generate/video/:id` | Never | Not offered | — | Same. | — |
+| `POST /experimental/generate/decisions` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Worktrees · 4 routes · not offered</summary>
+<ex-markdown id="routes-rest-7" label="Worktrees"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /worktree` | On a user action | Not offered | — | Worktree management belongs to Agent Studio, not this screen. | — |
+| `POST /worktree` | On a user action | Not offered | — | Same. | — |
+| `DELETE /worktree` | On a user action | Not offered | — | Same. | — |
+| `POST /worktree/refresh` | On a user action | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>OpenCode shells · 4 routes · not offered</summary>
+<ex-markdown id="routes-rest-8" label="OpenCode shells"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `POST /shell` | Never | Not offered | — | Same. | — |
+| `GET /shell/:id` | On a user action | Not offered | — | Same. | — |
+| `GET /shell/:id/output` | Polled | Not offered | — | Live output polling for an OpenCode shell. Our tool rows carry their own output, so no shell id is set and the screen never polls. | — |
+| `DELETE /shell/:id` | On a user action | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Plugin packages · 3 routes · not offered</summary>
+<ex-markdown id="routes-rest-9" label="Plugin packages"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /plugin/gui` | Never | Not offered | — | Web plugin assets. | — |
+| `POST /plugin/check` | On a user action | Not offered | — | Plugin package updates. | — |
+| `POST /plugin/update` | On a user action | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>OpenCode server debugging · 3 routes · not offered</summary>
+<ex-markdown id="routes-rest-10" label="OpenCode server debugging"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `POST /debug/heap-dump` | Never | Not offered | — | Debugging OpenCode's server. | — |
+| `GET /debug/location` | Never | Not offered | — | Same. | — |
+| `DELETE /debug/location` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Pairing · 2 routes · not offered</summary>
+<ex-markdown id="routes-rest-11" label="Pairing"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `POST /pair` | On a user action | Not offered | — | Pair a phone or browser with an OpenCode server. | — |
+| `GET /auth/connect/:code` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>OpenCode configuration · 2 routes · not offered</summary>
+<ex-markdown id="routes-rest-12" label="OpenCode configuration"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /config/shell` | Never | Not offered | — | Shells available for '!' mode. | — |
+| `PATCH /experimental/config` | Never | Not offered | — | Edit OpenCode configuration from the client. Our profile is managed. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Saved approval rules · 2 routes · not offered</summary>
+<ex-markdown id="routes-rest-13" label="Saved approval rules"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `PATCH /permission/saved/:id` | Never | Not offered | — | Same. | — |
+| `DELETE /permission/saved/:id` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Web search setting · 2 routes · not offered</summary>
+<ex-markdown id="routes-rest-14" label="Web search setting"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /websearch/provider` | Never | Not offered | — | OpenCode's own web search setting. Missing in the shim today (404), which is the right answer. | — |
+| `POST /websearch` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Voice · 2 routes · not offered</summary>
+<ex-markdown id="routes-rest-15" label="Voice"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /experimental/voice/models` | Never | Not offered | — | Voice input. | — |
+| `POST /experimental/voice/session` | Never | Not offered | — | Same. | — |
+</script></ex-markdown>
+</details>
+<details><summary>Stored bytes · 2 routes · not offered</summary>
+<ex-markdown id="routes-rest-16" label="Stored bytes"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /experimental/blob/:id` | Never | Not offered | After M4 | Large attachment bytes by id. Needed only if items point at stored files. | none yet |
+| `GET /experimental/media/:hash` | When a session opens | Not offered | After M4 | Image bytes for previews and restored attachments. | none yet |
+</script></ex-markdown>
+</details>
+<details><summary>OpenCode jobs · 1 routes · not offered</summary>
+<ex-markdown id="routes-rest-17" label="OpenCode jobs"><script type="text/markdown">
+| Route | The screen calls it | Verdict | When | What we do | Needs from the Router |
+|---|---|---|---|---|---|
+| `GET /experimental/job` | Never | Not offered | — | OpenCode background jobs. | — |
+</script></ex-markdown>
+</details>
+
+
+<h2 id="events">All 79 event kinds</h2>
+<p>The screen's reducer has 73 cases (<code>data.ts:743-1476</code>), handles two credential events outside them, and the app handles four <code>tui.*</code> events. The shim emits ten event kinds today: nine of the 36 proposed here, and <code>session.status</code>, which is not one of the 79 and which the screen ignores (<code>open-code-stream.ts:71</code>). This proposes 36.</p>
+<details><summary>Connection · 1 events</summary>
+<ex-markdown id="events-0" label="Connection"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `server.connected` | Live only | Must be first on every stream, or the screen drops the stream. Triggers the startup reads. | Send | M3 Stage 1 | The shim itself, when the stream opens. Emitted today. |
+</script></ex-markdown>
+</details>
+<details open><summary>Reply · 6 events</summary>
+<ex-markdown id="events-1" label="Reply"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.step.started` | Saved | Creates the assistant message. Every other reply event is dropped unless this came first. | Send | M3 Stage 1 | The first item of an assistant group: group id becomes the message id; agent and model from the session. Emitted today with fixture values. |
+| `session.step.first-token` | Saved | Sets a timing field. | Never send | — | Not reported by the Router. Timing only. |
+| `session.step.streamed` | Saved | Sets a timing field. | Never send | — | Same. |
+| `session.step.ended` | Saved | Closes the message; sets finish, cost and tokens (drives the context-used figure). | Send | M3 Stage 1 | The group's end: the turn ended or the next group began. Tokens from the usage reading. Emitted today with zeros. |
+| `session.step.failed` | Saved | Shows 'Error: …' on the message, or ' · interrupted' when the message text is exactly 'Step interrupted'. | Send | M3 Stage 1 | A turn that ended failed or interrupted while this group was open. |
+| `session.retry.scheduled` | Saved | Shows 'Retrying in N s'. | Never send | After M4 | Only if a harness reports retries; none does in the item today. |
+</script></ex-markdown>
+</details>
+<details open><summary>Reply text · 3 events</summary>
+<ex-markdown id="events-2" label="Reply text"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.text.started` | Saved | Adds an empty text part. | Send | M3 Stage 1 | An assistant Message item seen for the first time. Emitted today. |
+| `session.text.delta` | Live only | Appends to the last text part. | Send | M3 Stage 2 | Live only: the new tail of the text since the last record. The Router sends the whole text so far; the shim subtracts. |
+| `session.text.ended` | Saved | Replaces the last text part's text. | Send | M3 Stage 1 | The Message item's latest text. Emitted today on every update. |
+</script></ex-markdown>
+</details>
+<details><summary>Thinking · 3 events</summary>
+<ex-markdown id="events-3" label="Thinking"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.reasoning.started` | Saved | Adds an empty thinking part. | Send | M3 Stage 1 | A Thinking item seen for the first time. |
+| `session.reasoning.delta` | Live only | Appends to the open thinking part. | Send | M3 Stage 2 | Live tail, as for text. |
+| `session.reasoning.ended` | Saved | Sets the full text and closes the part. | Send | M3 Stage 1 | The Thinking item when the next item of the group arrives or the group ends. |
+</script></ex-markdown>
+</details>
+<details open><summary>Tool · 7 events</summary>
+<ex-markdown id="events-4" label="Tool"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.tool.input.started` | Saved | Creates the tool row with its name. The name picks the view (shell, patch, read, …). | Send | M3 Stage 1 | A ToolCall item seen for the first time; name chosen from its action. |
+| `session.tool.input.delta` | Live only | Appends raw input text while streaming. | Never send | — | OpenCode itself never sends it; we have no partial input. |
+| `session.tool.input.ended` | Saved | Sets the raw input text. | Never send | — | Optional; 'called' carries the input. |
+| `session.tool.called` | Saved | Marks the tool running, with its input fields. | Send | M3 Stage 1 | The same item, once its action is known. Sent straight after input.started for a recorded item. |
+| `session.tool.progress` | Live only | Replaces the tool's metadata while running. The stock views show no output while running. | Yours to choose | M3 Stage 2 | 'Output so far' has no place on the stock screen. Either drop it, or put it in metadata for a view of ours. Yours. |
+| `session.tool.success` | Saved | Completes the row with content (at least one line) and metadata. Ignored unless the row is running. | Send | M3 Stage 1 | State Completed: output as content ('no output reported' when absent), files and exit code as metadata. |
+| `session.tool.failed` | Saved | Marks the row failed with an error. | Send | M3 Stage 1 | State Failed or Declined, with the message. |
+</script></ex-markdown>
+</details>
+<details open><summary>Turn · 4 events</summary>
+<ex-markdown id="events-5" label="Turn"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.execution.started` | Saved | Sets the session to 'running'. The only event that does. | Send | M3 Stage 2 | Turn started. Today the shim sends session.status, which the screen ignores. |
+| `session.execution.succeeded` | Saved | Sets idle and adds the turn boundary marker. | Send | M3 Stage 1 | Turn ended, completed. |
+| `session.execution.failed` | Saved | Idle, boundary marker with the error. | Send | M3 Stage 1 | Turn ended, failed or lost. |
+| `session.execution.interrupted` | Saved | Idle, boundary marker 'interrupted'. | Send | M3 Stage 1 | Turn ended, cancelled. |
+</script></ex-markdown>
+</details>
+<details><summary>Prompts · 4 events</summary>
+<ex-markdown id="events-6" label="Prompts"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.inbox.enqueued` | Saved | Shows a user message row at once, as pending. | Send | M3 Stage 1 | A User Message item. With a prompt sent from this TUI (M4), must carry the id the screen made. Emitted today. |
+| `session.inbox.delivered` | Saved | Moves the row to the end and makes it permanent. | Send | M3 Stage 1 | The same item, once the agent has it. Emitted today straight after enqueued. |
+| `session.inbox.delivery.changed` | Saved | Switches a waiting prompt between steer and queue. | Yours to choose | M4 | The Router cannot change a queued prompt. Proposed: never send. |
+| `session.inbox.cancelled` | Saved | Removes a waiting prompt. | Send | M4 | A queued prompt was cancelled or was never sent. |
+</script></ex-markdown>
+</details>
+<details><summary>Rows · 7 events</summary>
+<ex-markdown id="events-7" label="Rows"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.synthetic` | Saved | Adds a notice line (hidden when its description is empty). | Send | M3 Stage 1 | Session Notice, SettingChange and Other items; assistant Other items. Emitted today for notices. |
+| `session.instructions.updated` | Saved | Adds a 'system' row. | Never send | — | OpenCode's own instruction files. |
+| `session.agent.selected` | Saved | Adds an 'agent switched' row and changes the footer. | Yours to choose | M4 | A mode change, if agents are our modes. |
+| `session.model.selected` | Saved | Adds a 'model switched' row; then fetches that one message by id. | Send | M4 | A model change as a typed fact. Today the item only has it as text. |
+| `session.moved` | Saved | Adds a 'location switched' row. | Never send | — | Sessions do not move. |
+| `session.shell.started` | Saved | Adds a user-shell row ('!' mode). | Never send | — | Not offered. |
+| `session.shell.ended` | Saved | Completes it. | Never send | — | Not offered. |
+</script></ex-markdown>
+</details>
+<details><summary>Compaction · 4 events</summary>
+<ex-markdown id="events-8" label="Compaction"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.compaction.started` | Saved | Shows a 'Compaction' divider with a spinner. | Yours to choose | After M4 | The typed item has no compaction body. Claude reports compaction as a tool row today; Cursor and Antigravity report nothing. Either add a body to the item or show it as a notice. |
+| `session.compaction.delta` | Live only | Streams the summary. | Yours to choose | After M4 | Same. |
+| `session.compaction.ended` | Saved | Shows the summary. | Yours to choose | After M4 | Same. |
+| `session.compaction.failed` | Saved | Shows the failure. | Yours to choose | After M4 | Same. |
+</script></ex-markdown>
+</details>
+<details><summary>Approvals · 5 events</summary>
+<ex-markdown id="events-9" label="Approvals"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `permission.asked` | Live only | Shows the approval prompt. | Send | M3 Stage 2 | A pending approval this viewer may answer. |
+| `permission.replied` | Live only | Removes the prompt. | Send | M3 Stage 2 | The approval was settled, by anyone. |
+| `form.created` | Live only | Shows a question (needs the event's location field). | Send | M3 Stage 2 | A pending question. |
+| `form.replied` | Live only | Removes it. | Send | M3 Stage 2 | Settled. |
+| `form.cancelled` | Live only | Removes it. | Send | M3 Stage 2 | Withdrawn. |
+</script></ex-markdown>
+</details>
+<details><summary>Session · 12 events</summary>
+<ex-markdown id="events-10" label="Session"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `session.created` | Saved | Adds a session to the list. Marks its messages as already loaded. | Send | After M4 | A child session appearing. Needs child sessions from the Router. |
+| `session.deleted` | Saved | Drops the session. | Never send | — | Not offered. |
+| `session.usage.updated` | Live only | Sets the session's cost and token totals. | Send | M3 Stage 1 | A session-scope usage reading. |
+| `session.renamed` | Saved | Refetches and sets the title. | Send | M3 Stage 2 | The Router's title changed. |
+| `session.permissions` | Saved | Sets the session's permission rules. | Never send | — | OpenCode's rule list. |
+| `session.metadata.updated` | Saved | Replaces free metadata. | Never send | — | Unused. |
+| `session.archived` | Saved | Marks archived. | Never send | — | Not offered. |
+| `session.unarchived` | Saved | Clears it. | Never send | — | Not offered. |
+| `session.viewed` | Saved | Refetches session info. | Never send | — | Read markers are not shared. |
+| `session.revert.staged` | Saved | Shows the undo banner. | Never send | — | Not offered. |
+| `session.revert.cleared` | Saved | Clears it. | Never send | — | Not offered. |
+| `session.revert.committed` | Saved | Drops rows after a message, comparing ids as text. | Never send | — | Not offered. This is the one place the screen orders by message id. |
+</script></ex-markdown>
+</details>
+<details><summary>Catalogs · 13 events</summary>
+<ex-markdown id="events-11" label="Catalogs"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `model.updated` | Live only | Refetches the model list. | Send | M4 | The harness's model or effort choices changed. |
+| `agent.updated` | Live only | Refetches the agent list. | Send | M4 | The harness's modes changed. |
+| `command.updated` | Live only | Refetches commands. | Send | M4 | The harness's commands changed. |
+| `skill.updated` | Live only | Refetches skills. | Send | M4 | The skills in scope changed. |
+| `provider.updated` | Live only | Refetches providers. | Never send | — | One fixed provider per harness. |
+| `reference.updated` | Live only | Refetches references. | Never send | — | Not offered. |
+| `integration.updated` | Live only | Refetches integrations, models, providers, limits. | Never send | — | Not offered. |
+| `config.updated` | Live only | Refetches config. | Never send | — | Our profile is fixed for a launch. |
+| `websearch.updated` | Live only | Refetches web search providers. | Never send | — | Not offered. |
+| `mcp.status.changed` | Live only | Refetches MCP servers. | Never send | After M4 | Only if the Router reports the session's MCP servers. |
+| `mcp.resources.changed` | Live only | Refetches MCP resources. | Never send | — | Not offered. |
+| `credential.updated` | Live only | Refetches integrations. | Never send | — | Not offered. |
+| `credential.switched` | Live only | Same. | Never send | — | Not offered. |
+</script></ex-markdown>
+</details>
+<details><summary>Workspace · 6 events</summary>
+<ex-markdown id="events-12" label="Workspace"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `project.updated` | Live only | Replaces project info. | Never send | — | One fixed project per session. |
+| `worktree.resolved` | Saved | Re-homes sessions to a project. | Never send | — | Not offered. |
+| `vcs.branch.updated` | Live only | Refetches the branch. | Never send | After M4 | Only if the Router reports the branch. |
+| `shell.created` | Live only | Tracks a running OpenCode shell. | Never send | — | Not offered. |
+| `shell.exited` | Live only | Stops tracking it. | Never send | — | Not offered. |
+| `shell.deleted` | Live only | Same. | Never send | — | Not offered. |
+</script></ex-markdown>
+</details>
+<details><summary>Screen · 4 events</summary>
+<ex-markdown id="events-13" label="Screen"><script type="text/markdown">
+| Event | In OpenCode it is | What the screen does with it | Verdict | When | What the shim builds it from |
+|---|---|---|---|---|---|
+| `tui.toast.show` | Live only | Shows a toast. | Send | M3 Stage 1 | The shim's own warnings: connection lost, watch ended. Emitted today. |
+| `tui.command.execute` | Live only | Runs any registered command as if the user chose it. | Never send | — | Not needed. |
+| `tui.prompt.append` | Live only | Types text into the composer. | Never send | — | Not needed. |
+| `tui.session.select` | Live only | Switches the open session. | Never send | — | Not needed. |
+</script></ex-markdown>
+</details>
+
+
+<h2 id="commands">Every command on the running screen</h2>
+<p>These 48 rows are what a person meets: the 42 palette entries and 41 slash names captured from the run, plus what the composer does. 17 work as they are, 12 work once the Router side exists, 13 should be hidden, and 6 are yours.</p>
+<ex-markdown id="screen-commands" label="Every command on the running screen"><script type="text/markdown">
+| Command | How you reach it | What it does underneath | Verdict | When | What we do |
+|---|---|---|---|---|---|
+| Send a prompt | Enter in the composer | Model switch if the picker changed, then session.prompt with an id the screen made | Needs the Router | M4 | Works once prompt and settings reach the Router. Today the model switch is refused, so nothing is sent. |
+| Queue prompt | ctrl+x enter | session.prompt with delivery 'queue' | Needs the Router | M4 | The Router has queue add, list and cancel. Changing a queued prompt to steer is not possible. |
+| Interrupt | Esc twice | session.interrupt | Needs the Router | M4 | Must name the turn on screen. |
+| Answer an approval | Enter on once / always / reject | permission.reply | Needs the Router | M4 | Shown from Stage 2; answerable in M4. 'Always' only when the Router offers it. |
+| Answer a question | Enter, 1-9 | session.form.reply / cancel | Needs the Router | M4 | Same. |
+| Mention a file, agent or skill | @ in the composer | file.find, agent list, skill list | Yours to choose | M4 | Agents and skills from the Router's lists. Files need a file listing on the session's machine. |
+| Shell mode | ! in the composer | session.shell | Hide | — | Runs a command outside the agent. Not offered. |
+| Switch session | ctrl+x l · /sessions /resume /continue | session.list | Yours to choose | After M4 | Stage 1 lists only the attached session. A picker across sessions and machines is a product choice. |
+| Open session or project | ctrl+o · /open /project /projects | session.list, project list, worktrees | Yours to choose | After M4 | Same choice as the picker. |
+| New session | ctrl+x n · /new | session.create on first prompt | Needs the Router | M4 | Needs harness, folder and settings chosen first. |
+| Clear session | /clear | Same as New session | Needs the Router | M4 | Same. |
+| Switch model | ctrl+x m · /models | Local pick; session.switchModel on the next prompt | Needs the Router | M4 | Stage 1 shows the session's one model. |
+| Switch model variant | ctrl+t · /variants /effort /thinking | Local pick; sent with the model switch | Needs the Router | M4 | Effort choices of the chosen model, shown as its variants. |
+| Switch agent | ctrl+x a · shift+tab · /agents | Local pick; session.switchAgent on the next prompt | Yours to choose | M4 | Proposed: OpenCode 'agents' show the harness's modes (Antigravity: default, accept-edits, auto, plan). |
+| Skills | /skills | skill list, then a mention in the prompt | Needs the Router | M4 | Needs the Router's skill list. |
+| Rename session | ctrl+r · /rename | session.update | Yours to choose | M4 | Only if a client may set the Router's title. |
+| Compact session | ctrl+x c · /compact | Model switch, then session.compact | Needs the Router | M4 | The Router has a compact command; each harness does it its own way. |
+| Undo previous message | ctrl+x u · /undo | inbox cancel, interrupt, revert | Hide | — | The Router has no revert. |
+| Fork session | /fork | session.fork | Hide | — | The Router has no fork. |
+| Ask a side question | /btw | session.generate | Hide | — | OpenCode's own model call. |
+| Manage workspaces | /worktrees | worktree and session.move | Hide | — | Belongs to Agent Studio. |
+| Change working directory | /cd | session.move | Hide | — | Same. |
+| Open diff viewer | /diff | vcs and session.diff | Hide | After M4 | Could come back from file-change items. |
+| Copy session transcript | palette | experimental.session.export | Keep | After M4 | The shim can build the export from the items it holds. |
+| Export session transcript | ctrl+x x · /export | Same | Keep | After M4 | Same. |
+| Copy last assistant message | ctrl+x y · /copy | Screen only | Keep | M3 Stage 1 | Works. |
+| Copy session ID | palette | Screen only | Keep | M3 Stage 1 | Works; should copy the Router's session id, not the screen's alias. |
+| Jump to message | ctrl+x g · /timeline | Screen only; may page older history | Keep | M3 Stage 1 | Works. |
+| Toggle subagent picker | down arrow | session.list by parent | Needs the Router | After M4 | Needs child sessions from the Router. |
+| View usage | /usage | experimental.usage.limits | Yours to choose | After M4 | Whether this screen shows the Router's quota readings. |
+| Usage statistics | /stats | experimental.session.stats | Hide | — | OpenCode's own statistics page. |
+| MCP servers | /mcps | mcp list, connect, disconnect | Hide | After M4 | The harness owns its servers; a read-only list is possible later. |
+| Connect an integration | /connect | integration and credential calls | Hide | — | Provider sign-in lives with the Router. Also remove the 'Getting started' panel. |
+| Pair device | /pair /web | server.pair | Hide | — | OpenCode's phone and browser pairing. |
+| Plugins | /plugins | plugin list | Keep | M3 Stage 1 | Lists our bundled plugins; update and check are hidden. |
+| Reload configuration | /reload | location.reload | Hide | — | Our profile is fixed for a launch. |
+| Open settings | /settings | Screen only | Keep | M3 Stage 1 | Works; writes to our own profile. |
+| Open editor | ctrl+x e · /editor | Screen only | Keep | M3 Stage 1 | Works. |
+| View status | ctrl+x s · /status | Screen only | Keep | M3 Stage 1 | Works; shows what the shim reports. |
+| View debug info | /debug | Screen only | Keep | M3 Stage 1 | Works. |
+| Switch theme | /themes | Screen only | Keep | M3 Stage 1 | Works. |
+| Verbosity | palette | Screen only | Keep | M3 Stage 1 | Works. |
+| Hide sidebar | ctrl+x b | Screen only | Keep | M3 Stage 1 | Works. |
+| Close tab · Reopen closed tab | ctrl+x w · ctrl+shift+t | Screen only | Keep | M3 Stage 1 | Works; useful once more than one session is open. |
+| Toggle console | palette | Screen only | Keep | M3 Stage 1 | Works. |
+| Help | /help | Screen only | Keep | M3 Stage 1 | Works; the text describes OpenCode. |
+| Open docs | palette | Opens OpenCode's website | Hide | — | Points at the wrong product. |
+| Exit the app | ctrl+c · ctrl+d · /exit /q /quit | Screen only | Keep | M3 Stage 1 | Works; the exit line 'Continue opencode -s …' names the wrong product. |
+</script></ex-markdown>
+
+<h3 id="hiding">How a command can be removed without changing OpenCode</h3>
+<ex-mermaid id="hiding-levers" label="Four levers, cheapest first; one of them has not been run"><script type="text/plain">
+flowchart TB
+  a["Our profile's plugin list<br/>'-opencode.btw', '-opencode.stats', '-opencode.diffs'<br/>removes /btw, /stats, /diff"]
+  b["What the shim answers<br/>no revert on the session: Redo is hidden<br/>persistentPty false: terminal commands are hidden<br/>one connected integration: 'Getting started' is hidden"]
+  c["Our own plugin, added by swapping one 35-line module at build<br/>registers the same command id at higher priority, doing nothing<br/>read from the keymap source, not run yet"]
+  d["No lever found<br/>shell mode '!', the Fork entry inside the message dialog,<br/>the 'Open docs' address"]
+  a --> b --> c --> d
+  class a,b slot3
+  class c slot2
+  class d slot5
+</script></ex-mermaid>
+
+<p>There is no setting that hides a command, and setting a key to "none" only removes the key. The plugin list is read at <code>tui/src/plugin/context.tsx:316-324</code>, the card's condition at <code>feature-plugins/sidebar/footer.tsx:18-23</code>; I opened both. The full table, one row per command, is in <a href="../../evidence/2026-12-03-opencode-surface-map/hiding-commands-branding-startup-NOTES.md">the investigation notes</a>. The exit line and the logo can change only by swapping two small modules (42 and 9 lines).</p>
+
+<h2 id="actions">All 378 actions in the source</h2>
+<p>The verdict here is derived, not written by hand: an action that never leaves the screen is kept; one that calls the server takes the verdicts of the routes it calls. 284 of 378 never leave the screen. A further 66 actions belong to <code>opencode mini</code>, a second front end we do not ship, and are left out.</p>
+<details><summary>Palette commands · 57</summary>
+<ex-markdown id="actions-palette" label="Palette commands"><script type="text/markdown">
+| Id in the source | Title | Key or slash | Calls | Derived verdict |
+|---|---|---|---|---|
+| `session.list` | Switch session | &lt;leader&gt;l | — | Keep · screen only |
+| `session.new` | New session | &lt;leader&gt;n | — | Keep · screen only |
+| `open.menu` | Open session or project | ctrl+o | — | Keep · screen only |
+| `session.tab.close` | Close tab | &lt;leader&gt;w | — | Keep · screen only |
+| `session.tab.reopen` | Reopen closed tab | ctrl+shift+t | — | Keep · screen only |
+| `model.list` | Switch model | &lt;leader&gt;m | — | Keep · screen only |
+| `agent.list` | Switch agent | &lt;leader&gt;a | — | Keep · screen only |
+| `usage.show` | View usage | /usage | — | Keep · screen only |
+| `mcp.list` | MCP servers | /mcps | — | Keep · screen only |
+| `variant.cycle` | Variant cycle | ctrl+t | — | Keep · screen only |
+| `variant.list` | Switch model variant | /variants (aliases /thinking, /effort) | — | Keep · screen only |
+| `provider.connect` | Connect an integration | /connect | — | Keep · screen only |
+| `opencode.highlights` | Show release highlights | /highlights | — | Keep · screen only |
+| `opencode.settings` | Open settings | /settings | — | Keep · screen only |
+| `opencode.status` | View status | &lt;leader&gt;s | — | Keep · screen only |
+| `opencode.update` | Update OpenCode | /update | — | Keep · screen only |
+| `server.pair` | Pair device | /pair (alias /web) | — | Keep · screen only |
+| `service.restart` | Restart service | /restart | — | Keep · screen only |
+| `location.reload` | Reload configuration | /reload | location.reload | Hide · every call is not offered |
+| `opencode.debug` | View debug info | /debug | — | Keep · screen only |
+| `theme.switch` | Switch theme | /themes | — | Keep · screen only |
+| `help.show` | Help | /help | — | Keep · screen only |
+| `docs.open` | Open docs |  | — | Keep · screen only |
+| `app.exit` | Exit the app | ctrl+c,ctrl+d,&lt;leader&gt;q | — | Keep · screen only |
+| `app.console` | Toggle console |  | — | Keep · screen only |
+| `session.rename` | Rename session | ctrl+r | session.update | Yours to choose · needs your choice on session.update |
+| `session.timeline` | Jump to message | &lt;leader&gt;g | — | Keep · screen only |
+| `session.fork` | Fork session | /fork | session.fork, media.read | Hide · every call is not offered |
+| `session.compact` | Compact session | &lt;leader&gt;c | session.switchModel, session.compact | Works from M4 |
+| `session.undo` | Undo previous message | &lt;leader&gt;u | session.inbox.cancel, session.interrupt, experimental.session.wait, session.revert.stage, media.read | Works from M4 · without experimental.session.wait, media.read, session.revert.stage |
+| `session.redo` | Redo | &lt;leader&gt;r | session.revert.clear | Hide · every call is not offered |
+| `session.verbosity.cycle` | Verbosity: &lt;level&gt; |  | — | Keep · screen only |
+| `messages.copy` | Copy last assistant message | &lt;leader&gt;y | — | Keep · screen only |
+| `session.copy.id` | Copy session ID |  | — | Keep · screen only |
+| `session.copy` | Copy session transcript |  | experimental.session.export | Works from After M4 |
+| `session.export` | Export session transcript | &lt;leader&gt;x | experimental.session.export | Works from After M4 |
+| `session.child.first` | Toggle subagent picker | down | — | Keep · screen only |
+| `session.queued_prompts` | View queued prompts | &lt;leader&gt;q | — | Keep · screen only |
+| `session.sidebar.toggle` | Hide/Show sidebar | &lt;leader&gt;b | — | Keep · screen only |
+| `terminal.toggle` | Show/Hide terminal pane | &lt;leader&gt;t | experimental.persistentPty.list, experimental.persistentPty.create | Hide · every call is not offered |
+| `terminal.select` | Select terminal | &lt;leader&gt;down | experimental.persistentPty.list | Hide · every call is not offered |
+| `terminal.close` | Close terminal pane | &lt;leader&gt;up | — | Keep · screen only |
+| `session.terminal` | New terminal | /terminal | experimental.persistentPty.create, experimental.persistentPty.list | Hide · every call is not offered |
+| `prompt.images.view` | View image attachments | &lt;leader&gt;i | — | Keep · screen only |
+| `prompt.editor_context.clear` | Remove editor context |  | — | Keep · screen only |
+| `prompt.editor` | Open editor | &lt;leader&gt;e | — | Keep · screen only |
+| `prompt.skills` | Skills | /skills | — | Keep · screen only |
+| `session.move` | Manage workspaces | /worktrees | location.get, worktree.create, session.get | Works from M3 Stage 1 · without worktree.create |
+| `prompt.stash` | Stash prompt |  | — | Keep · screen only |
+| `prompt.stash.pop` | Stash pop |  | — | Keep · screen only |
+| `prompt.stash.list` | Stash list |  | — | Keep · screen only |
+| `session.aside` | Ask a side question | none (keybind id session.aside defaults to none) | session.generate | Hide · every call is not offered |
+| `stats.open` | Usage statistics | /stats | experimental.session.stats | Hide · every call is not offered |
+| `plugins.list` | Plugins | none | plugin.list | Works from M3 Stage 1 |
+| `diff.open` | Open diff viewer | none | vcs.base, vcs.diff, session.diff, file.read | Yours to choose · needs your choice on file.read; without session.diff, vcs.base, vcs.diff |
+| `app.storybook` | Open storybook |  | — | Keep · screen only |
+| `app.storybook.&lt;storyId&gt;` | Storybook: &lt;story title&gt; |  | — | Keep · screen only |
+</script></ex-markdown>
+</details>
+<details><summary>Slash-only commands · 2</summary>
+<ex-markdown id="actions-slash" label="Slash-only commands"><script type="text/markdown">
+| Id in the source | Title | Key or slash | Calls | Derived verdict |
+|---|---|---|---|---|
+| `session.clear` | Clear session | /clear | — | Keep · screen only |
+| `session.cd` | Change working directory | /cd &lt;dir&gt; (takes arguments) | location.get, session.move | Works from M3 Stage 1 · without session.move |
+</script></ex-markdown>
+</details>
+<details><summary>Key bindings · 163</summary>
+<ex-markdown id="actions-keybind" label="Key bindings"><script type="text/markdown">
+| Id in the source | Title | Key or slash | Calls | Derived verdict |
+|---|---|---|---|---|
+| `command.palette.show` | Show command palette | ctrl+p | — | Keep · screen only |
+| `session.quick_switch.1..9` | Switch to session in quick slot N | &lt;leader&gt;1..&lt;leader&gt;9 | — | Keep · screen only |
+| `session.tab.next` | Next tab | ctrl+tab,alt+down | — | Keep · screen only |
+| `session.tab.previous` | Previous tab | ctrl+shift+tab,alt+up | — | Keep · screen only |
+| `session.tab.next_unread` | Next unread tab | alt+shift+down | — | Keep · screen only |
+| `session.tab.previous_unread` | Previous unread tab | alt+shift+up | — | Keep · screen only |
+| `session.tab.select.1..10` | Switch to tab N | &lt;leader&gt;1..&lt;leader&gt;0, ctrl+1..ctrl+0 | — | Keep · screen only |
+| `model.cycle_recent` | Model cycle | f2 | — | Keep · screen only |
+| `model.cycle_recent_reverse` | Model cycle reverse | shift+f2 | — | Keep · screen only |
+| `model.cycle_favorite` | Favorite cycle |  | — | Keep · screen only |
+| `model.cycle_favorite_reverse` | Favorite cycle reverse |  | — | Keep · screen only |
+| `agent.cycle` | Agent cycle | shift+tab | — | Keep · screen only |
+| `agent.cycle.reverse` | Agent cycle reverse |  | — | Keep · screen only |
+| `theme.switch_mode` | Switch to light/dark mode |  | — | Keep · screen only |
+| `theme.mode.lock` | Lock/Unlock theme mode |  | — | Keep · screen only |
+| `app.debug` | Toggle debug panel |  | — | Keep · screen only |
+| `terminal.suspend` | Suspend terminal | ctrl+z | — | Keep · screen only |
+| `terminal.title.toggle` | Enable/Disable terminal title |  | — | Keep · screen only |
+| `app.toggle.animations` | Enable/Disable animations |  | — | Keep · screen only |
+| `app.toggle.file_context` | Enable/Disable file context |  | — | Keep · screen only |
+| `app.toggle.diffwrap` | Enable/Disable diff wrapping |  | — | Keep · screen only |
+| `app.toggle.paste_summary` | Enable/Disable paste summary |  | — | Keep · screen only |
+| `selection.copy` | Copy selection | ctrl+c / escape (while a selection exists), right-click, mouse-up | — | Keep · screen only |
+| `session.page.up` | Page up | pageup,ctrl+alt+b,kppageup | — | Keep · screen only |
+| `session.page.down` | Page down | pagedown,ctrl+alt+f,kppagedown | — | Keep · screen only |
+| `session.line.up` | Line up | ctrl+alt+y | — | Keep · screen only |
+| `session.line.down` | Line down | ctrl+alt+e | — | Keep · screen only |
+| `session.half.page.up` | Half page up | ctrl+alt+u | — | Keep · screen only |
+| `session.half.page.down` | Half page down | ctrl+alt+d | — | Keep · screen only |
+| `session.first` | First message | ctrl+g,home,alt+home,kphome | message.list | Works from M3 Stage 1 |
+| `session.last` | Last message | ctrl+alt+g,end,kpend | — | Keep · screen only |
+| `session.toggle.thinking` | Collapse/Expand thinking |  | — | Keep · screen only |
+| `session.toggle.scrollbar` | Toggle session scrollbar |  | — | Keep · screen only |
+| `session.toggle.exploration_grouping` | Group related tool calls / Show individually |  | — | Keep · screen only |
+| `session.messages_last_user` | Jump to last user message | alt+end | — | Keep · screen only |
+| `session.message.next` | Next message |  | message.list | Works from M3 Stage 1 |
+| `session.message.previous` | Previous message |  | message.list | Works from M3 Stage 1 |
+| `session.message.user.next` | Next user message |  | message.list | Works from M3 Stage 1 |
+| `session.message.user.previous` | Previous user message |  | message.list | Works from M3 Stage 1 |
+| `session.background` | Background blocking tools | ctrl+b | session.background | Hide · every call is not offered |
+| `session.parent` | Go to parent session | up | — | Keep · screen only |
+| `session.sidebar.close_overlay` | Close sidebar | escape,ctrl+c | — | Keep · screen only |
+| `composer.tab.switch` | Previous/Next tab; Close composer | left,right,escape,ctrl+c | — | Keep · screen only |
+| `composer.shell.up` | Previous shell | up | — | Keep · screen only |
+| `composer.shell.down` | Next shell | down | — | Keep · screen only |
+| `composer.shell.select` | View shell output | return | — | Keep · screen only |
+| `composer.shell.kill` | Kill shell command | ctrl+d | shell.remove | Hide · every call is not offered |
+| `composer.subagent.up` | Previous subagent | up | — | Keep · screen only |
+| `composer.subagent.down` | Next subagent | down | — | Keep · screen only |
+| `composer.subagent.select` | Navigate to subagent | return | — | Keep · screen only |
+| `composer.subagent.toggle-activity` | Toggle active subagents | ctrl+a | — | Keep · screen only |
+| `composer.subagent.interrupt` | Interrupt subagent | ctrl+d | session.interrupt | Works from M4 |
+| `composer.terminal.up` | Previous terminal | up,k | — | Keep · screen only |
+| `composer.terminal.down` | Next terminal | down,j | — | Keep · screen only |
+| `composer.terminal.select` | Select terminal | return | experimental.persistentPty.create | Hide · every call is not offered |
+| `pane.focus.left` | Focus session pane | &lt;leader&gt;left | — | Keep · screen only |
+| `pane.focus.right` | Focus right pane | &lt;leader&gt;right | — | Keep · screen only |
+| `prompt.clear` | Clear prompt | ctrl+c | — | Keep · screen only |
+| `session.interrupt` | Interrupt session | escape | session.interrupt | Works from M4 |
+| `prompt.autocomplete.prev` | Previous autocomplete item | up,ctrl+p | — | Keep · screen only |
+| `prompt.autocomplete.next` | Next autocomplete item | down,ctrl+n | — | Keep · screen only |
+| `prompt.autocomplete.hide` | Hide autocomplete | escape | — | Keep · screen only |
+| `prompt.autocomplete.select` | Select autocomplete item | return | — | Keep · screen only |
+| `prompt.autocomplete.complete` | Complete autocomplete item | tab | — | Keep · screen only |
+| `prompt.autocomplete.destructive` | Confirm autocomplete action | ctrl+d | — | Keep · screen only |
+| `app.scrap` | Open scrap screen |  | — | Keep · screen only |
+| `session.tab.history.back` | Go back in session tab history |  | — | Keep · screen only |
+| `session.tab.history.forward` | Go forward in session tab history | ctrl+i | — | Keep · screen only |
+| `session.child.next` | Go to next child session | right | — | Keep · screen only |
+| `session.child.previous` | Go to previous child session | left | — | Keep · screen only |
+| `model.dialog.usage` | Open usage limits from model dialog | ctrl+u | — | Keep · screen only |
+| `session.share` | Deprecated: session sharing was removed |  | — | Keep · screen only |
+| `session.unshare` | Deprecated: session sharing was removed |  | — | Keep · screen only |
+| `diff.toggle` | Deprecated: file tree is mouse-controlled |  | — | Keep · screen only |
+| `diff.expand` | Deprecated: file tree is mouse-controlled |  | — | Keep · screen only |
+| `diff.expand_all` | Deprecated: file tree is mouse-controlled |  | — | Keep · screen only |
+| `diff.collapse` | Deprecated: file tree is mouse-controlled |  | — | Keep · screen only |
+| `diff.switch_focus` | Deprecated: keyboard navigation always controls the diff |  | — | Keep · screen only |
+| `which-key.toggle` | Toggle which-key panel | ctrl+alt+k | — | Keep · screen only |
+| `which-key.layout.toggle` | Switch which-key layout | ctrl+alt+shift+k | — | Keep · screen only |
+| `which-key.pending.toggle` | Toggle which-key pending preview | ctrl+alt+shift+p | — | Keep · screen only |
+| `which-key.group.previous` | Previous which-key group | ctrl+alt+left,ctrl+alt+[ | — | Keep · screen only |
+| `which-key.group.next` | Next which-key group | ctrl+alt+right,ctrl+alt+] | — | Keep · screen only |
+| `which-key.scroll.up` | Scroll which-key up | ctrl+alt+up,ctrl+alt+p | — | Keep · screen only |
+| `which-key.scroll.down` | Scroll which-key down | ctrl+alt+down,ctrl+alt+n | — | Keep · screen only |
+| `which-key.page.up` | Page which-key up | ctrl+alt+pageup | — | Keep · screen only |
+| `which-key.page.down` | Page which-key down | ctrl+alt+pagedown | — | Keep · screen only |
+| `which-key.home` | Jump to first which-key binding | ctrl+alt+home | — | Keep · screen only |
+| `which-key.end` | Jump to last which-key binding | ctrl+alt+end | — | Keep · screen only |
+| `stats.back` | back | escape | — | Keep · screen only |
+| `diff.close` | Close diff viewer | escape,q | — | Keep · screen only |
+| `diff.down` | Move diff viewer down | j,down | — | Keep · screen only |
+| `diff.up` | Move diff viewer up | k,up | — | Keep · screen only |
+| `diff.page.down` | Page diff viewer down | pagedown,ctrl+f | — | Keep · screen only |
+| `diff.page.up` | Page diff viewer up | pageup,ctrl+b | — | Keep · screen only |
+| `diff.half_page.down` | Scroll down half a page | ctrl+d | — | Keep · screen only |
+| `diff.half_page.up` | Scroll up half a page | ctrl+u | — | Keep · screen only |
+| `diff.first` | Go to the start of the diff | gg,home | — | Keep · screen only |
+| `diff.last` | Go to the end of the diff | shift+g,end | — | Keep · screen only |
+| `diff.next_hunk` | Jump to next diff hunk | ] | — | Keep · screen only |
+| `diff.previous_hunk` | Jump to previous diff hunk | [ | — | Keep · screen only |
+| `diff.next_file` | Jump to next diff file | n,alt+down | — | Keep · screen only |
+| `diff.previous_file` | Jump to previous diff file | p,alt+up | — | Keep · screen only |
+| `diff.mark_reviewed` | Toggle selected diff file reviewed | m | — | Keep · screen only |
+| `diff.toggle_file_tree` | Toggle diff viewer file tree | b | — | Keep · screen only |
+| `diff.single_patch` | Toggle single patch view | s | — | Keep · screen only |
+| `diff.switch_source` | Switch diff viewer source | d | — | Keep · screen only |
+| `diff.toggle_view` | Toggle diff viewer split or unified view | v | — | Keep · screen only |
+| `diff.toggle_fullscreen` | Toggle diff viewer full screen | f | — | Keep · screen only |
+| `diff.help` | Show more diff viewer shortcuts | ?,shift+?,shift+/ | — | Keep · screen only |
+| `app.exit (diff viewer override)` | Close diff viewer | ctrl+c,ctrl+d,&lt;leader&gt;q | — | Keep · screen only |
+| `dialog:close` | Close dialog | escape | — | Keep · screen only |
+| `dialog:close-ctrl-c` | Close dialog | ctrl+c | — | Keep · screen only |
+| `dialog.select.prev` | Previous item | up,ctrl+p | — | Keep · screen only |
+| `dialog.select.next` | Next item | down,ctrl+n | — | Keep · screen only |
+| `dialog.select.page_up` | Page up | pageup | — | Keep · screen only |
+| `dialog.select.page_down` | Page down | pagedown | — | Keep · screen only |
+| `dialog.select.home` | First item | home | — | Keep · screen only |
+| `dialog.select.end` | Last item | end | — | Keep · screen only |
+| `dialog.select.submit` | Select item | return | — | Keep · screen only |
+| `dialog-select:back` | Back | escape | — | Keep · screen only |
+| `dialog-select:section-prev` | Previous section | alt+up | — | Keep · screen only |
+| `dialog-select:section-next` | Next section | alt+down | — | Keep · screen only |
+| `dialog.prompt.submit` | Submit dialog prompt | return | — | Keep · screen only |
+| `dialog-prompt:action` | Dialog prompt extra action |  | — | Keep · screen only |
+| `dialog-prompt:back` | Back | escape | — | Keep · screen only |
+| `dialog-confirm:confirm-or-cancel` | Confirm dialog selection | return (left,right,tab,shift+tab toggle) | — | Keep · screen only |
+| `dialog-confirm:escape-cancel` | Cancel | escape | — | Keep · screen only |
+| `dialog-alert:confirm` | Confirm alert | return | — | Keep · screen only |
+| `dialog.export.copy` | copy | c | — | Keep · screen only |
+| `dialog-export-options:save` | Save to file | return | — | Keep · screen only |
+| `dialog-export-result:close` | Close export result | return | — | Keep · screen only |
+| `dialog-export-result:copy-path` | Copy export path | c | — | Keep · screen only |
+| `model.dialog.provider` | Connect an integration / View all integrations | ctrl+a | — | Keep · screen only |
+| `model.dialog.favorite` | Favorite / unfavorite | ctrl+f | — | Keep · screen only |
+| `dialog-session-list:toggle-scope` | Show all project sessions / current directory sessions | ctrl+a | session.list | Works from M3 Stage 1 |
+| `session.pin.toggle` | pin/unpin | ctrl+f | — | Keep · screen only |
+| `session.delete` | delete | ctrl+d | session.remove | Hide · every call is not offered |
+| `session.rename (session list action)` | rename | ctrl+r | session.update | Yours to choose · needs your choice on session.update |
+| `dialog-open:show-worktrees` | Show project worktrees | right | worktree.list, worktree.refresh | Hide · every call is not offered |
+| `dialog-open:back` | Return to projects | left,escape | — | Keep · screen only |
+| `dialog-open:new-worktree` | New worktree | ctrl+n | worktree.create | Hide · every call is not offered |
+| `dialog.move_session.move` | move | ctrl+m | session.move | Hide · every call is not offered |
+| `dialog.move_session.new` | new | ctrl+a | worktree.create | Hide · every call is not offered |
+| `dialog.move_session.delete` | delete | ctrl+d | worktree.remove, vcs.status | Hide · every call is not offered |
+| `dialog.move_session.refresh` | refresh | ctrl+r | worktree.refresh | Hide · every call is not offered |
+| `dialog.worktree.generate` | generate name | tab | — | Keep · screen only |
+| `stash.delete` | delete | ctrl+d | — | Keep · screen only |
+| `dialog-shell-output:copy-command` | Copy command | c | — | Keep · screen only |
+| `dialog-shell-output:copy-output` | Copy output | o | — | Keep · screen only |
+| `dialog-shell-output:scroll` | Scroll/follow shell output | up,down,pageup,pagedown,home,end | shell.get, shell.output | Hide · every call is not offered |
+| `dialog-image-preview:navigate` | Previous/next image | left,right | — | Keep · screen only |
+| `dialog.mcp.toggle` | connect / disconnect / retry / sign in | space | experimental.mcp.connect, experimental.mcp.disconnect | Hide · every call is not offered |
+| `dialog-error-details:copy` | Copy details | c | — | Keep · screen only |
+| `dialog-error-details:investigate` | Investigate error | i | — | Keep · screen only |
+| `dialog-error-details:back` | Back | escape | — | Keep · screen only |
+| `dialog.integration.rename` | rename | ctrl+r | credential.update | Hide · every call is not offered |
+| `dialog.integration.delete` | delete / remove account | ctrl+d | credential.remove | Hide · every call is not offered |
+| `dialog-integration:oauth-open` | Open authorization URL | return (new designs) / o | integration.oauth.status, integration.oauth.cancel | Hide · every call is not offered |
+| `dialog-integration:oauth-copy` | Copy authorization details | c | — | Keep · screen only |
+| `dialog.integration.copy` | copy link | tab | — | Keep · screen only |
+| `dialog-debug:copy` | Copy debug info | c (new designs) / return | — | Keep · screen only |
+| `dialog-highlights:close-scroll` | Close highlights / scroll | return; up,k; down,j; pageup; pagedown; home; end | — | Keep · screen only |
+</script></ex-markdown>
+</details>
+<details><summary>Actions inside dialogs · 74</summary>
+<ex-markdown id="actions-dialog" label="Actions inside dialogs"><script type="text/markdown">
+| Id in the source | Title | Key or slash | Calls | Derived verdict |
+|---|---|---|---|---|
+| `queued_prompt.steer` | steer (select) | return | session.inbox.update | Yours to choose · needs your choice on session.inbox.update |
+| `queued_prompt.delete` | delete | ctrl+d | session.inbox.cancel | Works from M4 |
+| `queued_prompt.undo` | undo | ctrl+u | session.inbox.cancel, media.read | Works from M4 · without media.read |
+| `message.jump` | Jump to |  | — | Keep · screen only |
+| `session.revert` | Revert |  | session.revert.stage, media.read | Hide · every call is not offered |
+| `message.copy` | Copy |  | — | Keep · screen only |
+| `dialog-message:fork` | Fork |  | session.fork, media.read | Hide · every call is not offered |
+| `dialog-fork:select` | Full session / &lt;user message&gt; |  | session.fork, media.read | Hide · every call is not offered |
+| `dialog-timeline:select` | &lt;user message&gt; |  | — | Keep · screen only |
+| `dialog-execute:keys` | Scroll / Copy code / Copy output | up,down,pageup,pagedown,home,end,c,o,esc | — | Keep · screen only |
+| `btw.answer.copy` | Copy answer |  | — | Keep · screen only |
+| `btw.answer.scroll` | scroll (j/k up/down pgup/pgdn home/end) |  | — | Keep · screen only |
+| `goal.dialog.pause` | Pause goal | p | session.command | Works from M4 |
+| `goal.dialog.resume` | Resume goal | r | session.command | Works from M4 |
+| `goal.dialog.clear` | Clear goal | x | session.command | Works from M4 |
+| `plugins.toggle` | enable / disable (toggle plugin) | return | — | Keep · screen only |
+| `dialog.plugins.update` | update | ctrl+u | plugin.update, plugin.list | Works from M3 Stage 1 · without plugin.update |
+| `dialog.plugins.check` | check for updates | ctrl+r | plugin.check | Hide · every call is not offered |
+| `dialog.plugins.error` | view error | space | — | Keep · screen only |
+| `plugins.dialog.toggle_internal` | Toggle internal plugins | ctrl+a | — | Keep · screen only |
+| `plugins.dialog.error_back` | back (plugin error details) |  | — | Keep · screen only |
+| `diff.source.select` | Diff source picker option |  | vcs.diff, session.diff, vcs.base | Hide · every call is not offered |
+| `diff.source.base` | Base (choose base branch) |  | vcs.base, vcs.branch.list | Hide · every call is not offered |
+| `diff.file_menu.toggle` | Mark complete / Mark incomplete | return | — | Keep · screen only |
+| `dialog:backdrop-click` | Dismiss dialog by clicking backdrop |  | — | Keep · screen only |
+| `dialog:header-close-label` | esc (close label) |  | — | Keep · screen only |
+| `dialog:footer-action-click` | Footer action button |  | — | Keep · screen only |
+| `dialog:button-click` | Dialog button |  | — | Keep · screen only |
+| `dialog:right-click-copy` | Copy selection (right click / copy-on-select) |  | — | Keep · screen only |
+| `dialog-select:filter-type` | Type to filter |  | — | Keep · screen only |
+| `dialog-select:row-click` | Click option |  | — | Keep · screen only |
+| `dialog-select:action` | Dialog action (generic) |  | — | Keep · screen only |
+| `dialog-help:close` | Close help | return,escape | — | Keep · screen only |
+| `dialog-export-options:change-row` | Change export option | left,right,space | — | Keep · screen only |
+| `dialog-export-options:legacy` | Export session (legacy form) | tab,shift+tab,return | — | Keep · screen only |
+| `location.copy` | Copy path |  | — | Keep · screen only |
+| `location.open` | Open folder |  | — | Keep · screen only |
+| `working-directory:session.move` | Workspaces |  | — | Keep · screen only |
+| `dialog-agent:select` | Select agent |  | — | Keep · screen only |
+| `dialog-variant:select` | Select variant |  | — | Keep · screen only |
+| `dialog-model:select` | Select model |  | — | Keep · screen only |
+| `dialog-model:filter` | Search models |  | — | Keep · screen only |
+| `dialog-model-free:select` | Free models |  | — | Keep · screen only |
+| `dialog-session-list:open-session` | Sessions: select |  | — | Keep · screen only |
+| `dialog-session-list:search` | Search sessions |  | session.list | Works from M3 Stage 1 |
+| `dialog-session-rename:confirm` | Rename session | return | session.update | Yours to choose · needs your choice on session.update |
+| `dialog-open:select` | Open session or project |  | — | Keep · screen only |
+| `prompt-move:open` | Manage workspaces |  | location.get, session.get | Works from M3 Stage 1 |
+| `dialog-workspaces:select` | Worktrees: select |  | worktree.create, location.get | Works from M3 Stage 1 · without worktree.create |
+| `dialog-worktree-name:confirm` | Name worktree | return | — | Keep · screen only |
+| `dialog-workspace-file-changes:choose` | Delete worktree? (file changes) | d (confirm), escape | — | Keep · screen only |
+| `dialog-stash:select` | Stash: pop entry |  | — | Keep · screen only |
+| `dialog-skill:select` | Skills: select |  | skill.list | Works from M4 |
+| `dialog-mcp:select` | MCP servers: select |  | — | Keep · screen only |
+| `dialog-integration:select` | Connect an integration: select |  | — | Keep · screen only |
+| `dialog-integration:add-account` | Add account |  | — | Keep · screen only |
+| `dialog-integration:activate-account` | Connected account: select |  | credential.activate | Hide · every call is not offered |
+| `dialog-integration:choose-method` | Connect &lt;integration&gt;: method |  | — | Keep · screen only |
+| `dialog-integration:form-fields` | Connect method form |  | — | Keep · screen only |
+| `dialog-integration:api-key` | API key | return | integration.connect.key, integration.list, model.list, provider.list | Works from M3 Stage 1 · without integration.connect.key |
+| `dialog-integration:external` | External connect |  | integration.connect.external, integration.list, model.list, provider.list | Works from M3 Stage 1 · without integration.connect.external |
+| `dialog-integration:command` | Command connect |  | integration.command.connect, integration.command.status, integration.command.cancel | Hide · every call is not offered |
+| `dialog-integration:oauth-start` | OAuth connect |  | integration.oauth.connect | Hide · every call is not offered |
+| `dialog-integration:oauth-paste-redirect` | Redirect URL | return | integration.oauth.complete | Hide · every call is not offered |
+| `dialog-integration:oauth-code` | Authorization code | return | integration.oauth.complete, integration.oauth.cancel | Hide · every call is not offered |
+| `dialog-go-upsell:choose` | Go upsell option | return; left/up/shift+tab; right/down/tab | — | Keep · screen only |
+| `dialog-go-upsell:connect` | Connect OpenCode (Go) | return (new designs) / o; c | integration.oauth.connect, integration.oauth.status, integration.oauth.cancel, integration.list, model.list, provider.list | Works from M3 Stage 1 · without integration.oauth.cancel, integration.oauth.connect, integration.oauth.status |
+| `dialog-config:change` | Settings: change value | return,left,right | — | Keep · screen only |
+| `dialog-experiments:toggle` | Experiments: toggle | return,left,right | — | Keep · screen only |
+| `dialog-theme-list:preview` | Themes: preview |  | — | Keep · screen only |
+| `dialog-theme-list:select` | Themes: select |  | — | Keep · screen only |
+| `dialog-pair:load` | Pair device |  | server.info, server.pair | Works from M3 Stage 1 · without server.pair |
+| `dialog-update:action` | Skip / Update / Restart | return; left/shift+tab; right/tab | — | Keep · screen only |
+| `dialog-usage:select-model` | Usage: model detail |  | experimental.usage.limits | Yours to choose · needs your choice on experimental.usage.limits |
+</script></ex-markdown>
+</details>
+<details><summary>Composer · 14</summary>
+<ex-markdown id="actions-composer" label="Composer"><script type="text/markdown">
+| Id in the source | Title | Key or slash | Calls | Derived verdict |
+|---|---|---|---|---|
+| `session.empty_submit.promote` | Blank Enter promotes queued prompt | return | session.switchAgent, session.switchModel, session.inbox.update | Works from M4 · needs your choice on session.inbox.update, session.switchAgent |
+| `prompt.submit` | Submit prompt | return (input.submit; prompt.submit has no default) | session.create, session.environment, session.get, session.switchAgent, session.switchModel, session.revert.commit, session.synthetic, session.prompt, session.command, session.shell | Works from M4 · needs your choice on session.switchAgent; without session.revert.commit, session.shell, session.synthetic |
+| `prompt.queue` | Queue prompt | &lt;leader&gt;return | session.create, session.switchAgent, session.switchModel, session.prompt, session.command | Works from M4 · needs your choice on session.switchAgent |
+| `prompt.paste` | Paste | ctrl+v | — | Keep · screen only |
+| `prompt.shell_mode.enter` | Shell mode | ! | — | Keep · screen only |
+| `prompt.shell_mode.exit` | Exit shell mode | escape, ctrl+c, backspace | — | Keep · screen only |
+| `prompt.history.previous` | Previous prompt history | up | — | Keep · screen only |
+| `prompt.history.next` | Next prompt history | down | — | Keep · screen only |
+| `prompt.location.click` | Prompt footer location label |  | location.get, worktree.create | Works from M3 Stage 1 · without worktree.create |
+| `composer.slash_autocomplete` | / slash command autocomplete | / | — | Keep · screen only |
+| `composer.mention_autocomplete` | @ mention autocomplete | @ | file.find | Yours to choose · needs your choice on file.find |
+| `goal.status.open` | ◎ goal (prompt footer status) |  | — | Keep · screen only |
+| `prompt.footer.live` | N subagents / N shells (prompt footer) |  | — | Keep · screen only |
+| `local-attachment:paste-paths` | Paste file path(s) as attachment |  | — | Keep · screen only |
+</script></ex-markdown>
+</details>
+<details><summary>Approval and question prompts · 11</summary>
+<ex-markdown id="actions-prompt-reply" label="Approval and question prompts"><script type="text/markdown">
+| Id in the source | Title | Key or slash | Calls | Derived verdict |
+|---|---|---|---|---|
+| `session.location_missing.move` | Choose directory | return | worktree.create, session.move | Hide · every call is not offered |
+| `permission.reply.once` | Allow once | return (on selected option); left/h right/l move | permission.reply | Works from M4 |
+| `permission.reply.always` | Always allow | return | permission.reply | Works from M4 |
+| `permission.reply.reject` | Reject | escape / app.exit (ctrl+c,ctrl+d) / return on Reject | permission.reply | Works from M4 |
+| `permission.prompt.fullscreen` | Toggle permission fullscreen | ctrl+f | — | Keep · screen only |
+| `form.reply` | Submit answer(s) | return / 1-9 / space | session.form.reply | Works from M4 |
+| `form.cancel` | Dismiss form | escape / app.exit (ctrl+c,ctrl+d) | session.form.cancel | Works from M4 |
+| `form.external` | Open link / Confirm completion / Copy link | return, c | — | Keep · screen only |
+| `form.paste` | Paste from clipboard (form) | ctrl+v | — | Keep · screen only |
+| `form.clear` | Clear answer edit | ctrl+c | session.form.cancel | Works from M4 |
+| `home.global_form` | Global form prompt on home |  | session.form.reply, session.form.cancel | Works from M4 |
+</script></ex-markdown>
+</details>
+<details><summary>Sidebar · 6</summary>
+<ex-markdown id="actions-sidebar" label="Sidebar"><script type="text/markdown">
+| Id in the source | Title | Key or slash | Calls | Derived verdict |
+|---|---|---|---|---|
+| `sidebar.onboarding.dismiss` | ✕ (Getting started) |  | — | Keep · screen only |
+| `sidebar.onboarding.connect` | Connect provider |  | — | Keep · screen only |
+| `sidebar.footer.location` | Working directory (sidebar footer) |  | — | Keep · screen only |
+| `sidebar.mcp.toggle` | MCP (sidebar section header) |  | — | Keep · screen only |
+| `sidebar.mcp.server` | MCP server row |  | — | Keep · screen only |
+| `sidebar.todo.toggle` | Todo (sidebar section header) |  | — | Keep · screen only |
+</script></ex-markdown>
+</details>
+<details><summary>Other (mouse, startup flags, panes) · 51</summary>
+<ex-markdown id="actions-other" label="Other (mouse, startup flags, panes)"><script type="text/markdown">
+| Id in the source | Title | Key or slash | Calls | Derived verdict |
+|---|---|---|---|---|
+| `link.click` | Open clicked link |  | — | Keep · screen only |
+| `session.queued_dock.open` | N queued (dock) |  | — | Keep · screen only |
+| `session.pending_steer.menu` | Pending steer actions |  | session.inbox.update, session.inbox.cancel | Works from M4 · needs your choice on session.inbox.update |
+| `session.revert_banner.redo` | Revert banner click |  | session.revert.clear | Hide · every call is not offered |
+| `session.jump_to_latest` | Jump to latest |  | — | Keep · screen only |
+| `session.subagent.open` | Open subagent session |  | — | Keep · screen only |
+| `session.tool.details` | Open execute tool details |  | — | Keep · screen only |
+| `session.tool.expand` | Expand/collapse tool row |  | — | Keep · screen only |
+| `session.image.preview` | Open image preview |  | — | Keep · screen only |
+| `prompt.drafts` | Per-session draft restore |  | — | Keep · screen only |
+| `startup.continue` | --continue |  | session.list, session.fork | Works from M3 Stage 1 · without session.fork |
+| `startup.session_fork` | --session with --fork |  | session.fork | Hide · every call is not offered |
+| `home.footer.mcp` | MCP status (home footer) |  | — | Keep · screen only |
+| `home.footer.plugins` | Failed plugins (home footer) |  | — | Keep · screen only |
+| `home.update_notification` | /update or /exit update notice |  | — | Keep · screen only |
+| `home.prompt.autosubmit` | --prompt auto-submit |  | session.create, session.prompt | Works from M4 |
+| `plugins.failed_toast.open` | Open plugins (toast action) |  | plugin.list | Works from M3 Stage 1 |
+| `notifications.session_toast.open` | Open (toast action for another session) |  | — | Keep · screen only |
+| `diff.source_header.click` | Diff source header (click) |  | — | Keep · screen only |
+| `diff.file_tree.row` | File tree row (click) |  | — | Keep · screen only |
+| `diff.file_menu.open` | File context menu (right-click) |  | — | Keep · screen only |
+| `diff.help_shortcut.click` | ? help (click) |  | — | Keep · screen only |
+| `diff.footer.focus_or_close` | focus prompt / close (click) |  | — | Keep · screen only |
+| `diff.image.enlarge` | Click to enlarge |  | file.read | Yours to choose · needs your choice on file.read |
+| `toast:activate` | Toast click / action |  | — | Keep · screen only |
+| `link:open` | Open link |  | — | Keep · screen only |
+| `working-directory:open-menu` | Working directory menu |  | — | Keep · screen only |
+| `pane-resize:drag` | Resize pane |  | — | Keep · screen only |
+| `usage-alert:switch-model` | Switch model (usage toast) |  | — | Keep · screen only |
+| `usage-alert:view-usage` | View usage (usage toast) |  | — | Keep · screen only |
+| `session-tabs:select-tab` | Click tab |  | — | Keep · screen only |
+| `session-tabs:middle-click-close` | Middle-click close tab |  | — | Keep · screen only |
+| `session-tabs:close-button` | Close tab (✕) |  | — | Keep · screen only |
+| `session-tabs:add` | New session tab (+) |  | — | Keep · screen only |
+| `session-tabs:context-menu` | Tab context menu | escape,ctrl+c (close) | — | Keep · screen only |
+| `session-tabs:menu-new` | New session (tab menu) |  | — | Keep · screen only |
+| `session-tabs:menu-rename` | Rename (tab menu) |  | session.update | Yours to choose · needs your choice on session.update |
+| `session-tabs:menu-copy-id` | Copy session ID (tab menu) |  | — | Keep · screen only |
+| `session-tabs:menu-close` | Close (tab menu) |  | — | Keep · screen only |
+| `session-tabs:menu-reopen` | Recently closed tabs (tab menu) |  | — | Keep · screen only |
+| `session-tabs:rail-search` | Search sessions (⌕) |  | — | Keep · screen only |
+| `session-tabs:new-tab-close` | Close new-session tab (×) |  | — | Keep · screen only |
+| `terminal-pane:input` | Embedded terminal input |  | experimental.persistentPty.snapshot, persistentPty.connect (websocket) | Hide · every call is not offered |
+| `devtools:panel-toggle` | Devtools panels (Server/UI/Theme/Tools) |  | server.info | Works from M3 Stage 1 |
+| `devtools:toggle-debug-overlay` | Toggle debug overlay |  | — | Keep · screen only |
+| `devtools:theme-mode` | Switch theme mode |  | — | Keep · screen only |
+| `devtools:dump` | Dump debug state |  | experimental.session.log | Hide · every call is not offered |
+| `devtools:toggle-timing` | Toggle timing / turn tokens |  | — | Keep · screen only |
+| `devtools:experiments` | Experiments |  | — | Keep · screen only |
+| `error-component:actions` | Copy report / Restart / Quit | c; r; q; ctrl+c; return; left/right/tab | — | Keep · screen only |
+| `plugin-route-missing:home` | Go home |  | — | Keep · screen only |
+</script></ex-markdown>
+</details>
+
+
+<h2 id="router">What the Router has for each of these, on main today</h2>
+<p>Read from Router <code>main</code> at <code>7259892</code>, not from the design branch, whose code is older. A helper built the tables; I opened the anchors marked ✓ myself.</p>
+
+<ex-mermaid id="router-today" label="Where a tool call's detail is lost today, and the types that are waiting for it"><script type="text/plain">
+flowchart TB
+  agents["Claude · Cursor · Antigravity<br/>send name, input, output<br/>and diffs over ACP"]
+  acp["The Router's ACP client<br/>keeps id, kind, status, title"]
+  old["Old item in every event<br/>one text field"]
+  hub["Session hub<br/>numbers events per session<br/>keeps the latest per item"]
+  newitem["Typed item on main<br/>action, state, output, diffs,<br/>plan, usage<br/>no code fills it yet"]
+  agents --> acp --> old --> hub
+  acp -. "not built" .-> newitem
+  class agents slot1
+  class acp,old,hub slot2
+  class newitem slot4
+</script></ex-mermaid>
+
+<ex-callout title="The typed item is types only" tone="risk">
+<p>The item this whole map relies on exists on main (<code>crates/switchboard-session-payloads/src/session_item.rs</code>, <code>tool_call.rs</code> ✓), and so do the watch-position types. No production crate depends on either (✓: only their own <code>Cargo.toml</code> files name them). Every session event still carries the old one-text item. So Stage 1's "full tool rows" waits on the work that makes the ACP client fill the item.</p>
+</ex-callout>
+
+<h3 id="router-commands">Each thing the screen can ask, against what the Router can do</h3>
+<ex-markdown id="router-ops" label="The screen's commands and the Router's operations on main"><script type="text/markdown">
+| The screen sends | The Router has | The gap |
+|---|---|---|
+| Prompt, delivered now (steer) | Prompt with delivery auto, queue or steer (`collaboration-protocol/src/message_content.rs:75` ✓). Steer names the running turn and answers injected, started a new turn, prompt required or failed (`collaboration-contracts/src/session_command_port.rs:38-53`). | The screen makes the message id before sending. The Router accepts a caller-made input id only on internal paths; its MCP prompt has no such field (`switchboard-harness-contracts/src/input_identity.rs` ✓, `conversation_session_operations.rs:280`). |
+| Prompt, after this turn (queue) | Queue add, list, outcome and cancel (`session_command_port.rs:205-238` ✓). A queued entry starts its own turn when the running one ends. | None for add and cancel. |
+| Move a waiting prompt between queue and steer | Nothing. No operation changes a queued entry. | A new command, or not offered. |
+| Interrupt | Cancel by session, and cancel by operation id. Cancel of one named turn exists only inside the session owner (`provider-session-machines/src/session_owner.rs:119-133`). | A front door that takes the turn. The TUI specification requires a stale interrupt never to hit another turn. |
+| Answer an approval | Refused on this build: every approval is answered "unavailable" (`codex-router-host/src/host_request_policy.rs:48-65` ✓). Approvals go through Central: list for a session, read one, decide with an offered option id. Answers: saved, already decided, too late, person required, invalid, not visible, conflict (`approval-request-protocol/src/parent_session_calls.rs:15-145`). | OpenCode's once, always and reject must be matched to the options that were offered. Who calls Central for a TUI session is not established. |
+| Answer a question | The same Central call, with a question answer. Today questions are answered "cancelled". | Same. |
+| Switch model, effort, mode | Settings set for Mode, Model, Effort and Fast, and a catalog of modes and options from inspect (`provider_settings_contract.rs:7-28`, `provider_session_inspect.rs:44-68`). The result says what is in effect. | The screen sends a model switch before every prompt when its picker differs; a refusal must not strand the prompt. |
+| Compact | A compact command on the session port (`session_command_port.rs:205-238` ✓). | None. |
+| Start a session | Create with harness, folder, model, mode, effort; answers created, created without settings, or pending. | The screen's "new session" has no harness or folder picker. |
+| Run a command, pick a skill | A skill view per session on one internal door; the agent's command list arrives as a text notice. | No typed command or skill list a client can read. |
+| Rename | Codex sessions only. | Other harnesses. |
+| Fork, undo, shell mode, move | Nothing. | Not offered. |
+| Watch | The old observe call: numbered events, bounded pages, epoch. The new watch-start types exist and are unused. | Serving the read slice, which waits on sessions and approvals in Central. |
+</script></ex-markdown>
+
+<h3 id="agents">The four agents</h3>
+<ex-mermaid id="agents-picture" label="Three agents share one ACP path today; Codex is outside it"><script type="text/plain">
+flowchart TB
+  claude["Claude<br/>ACP adapter around its SDK"]
+  cursor["Cursor<br/>ACP"]
+  agy["Antigravity<br/>ACP, executable agy"]
+  codex["Codex<br/>its own app-server control"]
+  acp["One ACP client, one projection<br/>plus a small behavior file per agent"]
+  events["Session events<br/>numbered, typed turn start and end, settings, state"]
+  raw["Raw frames passed through<br/>no numbering"]
+  claude --> acp
+  cursor --> acp
+  agy --> acp
+  acp --> events
+  codex --> raw
+  class claude,cursor,agy slot1
+  class acp,events slot2
+  class codex,raw slot5
+</script></ex-mermaid>
+<ex-markdown id="agents-matrix" label="What reaches a session event today, by agent"><script type="text/markdown">
+| Fact the screen draws | Claude | Cursor | Antigravity | Codex | Slot in the typed item |
+|---|---|---|---|---|---|
+| Assistant text | Whole text so far on each update | Same | Same | Raw frames | Message |
+| Thinking | Text | Same | Same | Raw frames | Thinking |
+| Tool name, input, output, diff | Dropped | Dropped | Dropped | Raw frames | Tool call: action, state, output, exit code, files |
+| Plan entries | Rendered into text; priority lost | Text, plus its own to-do list | Text | Raw frames | Plan entries with state and priority |
+| Usage | JSON written into text: used, size, cost | Same | Same | Raw frames | Usage reading |
+| Approval, question | Refused on this build | Same | Same | Refused | None; they come from Central |
+| Model, mode, effort | Typed settings event; catalog from inspect | Same | Same; model and thinking level are plain options with no metadata | Its own inspect | Setting change, as text |
+| Turn start and end | Typed, with a Router-made turn id and the input id | Same | Same; a turn ends with the last of its overlapping prompts | Raw frames | The item's turn |
+| Sub-agent link | Not found | Not found | Not found | Its own thread list | Sub-agent with the child session |
+| Compaction | A tool row of kind "contextCompaction", from Claude's own hint | Not found | None; "/compact" is sent as a prompt | Raw frames | None |
+</script></ex-markdown>
+<p>Antigravity-specific, from its behavior file (<code>crates/acp-provider-adapters/src/antigravity_behavior.rs</code> ✓): it steers with a second prompt during the turn and rejects the Router's steering call; its modes are default, accept-edits, auto and plan; which of its commands are skills is not established, so a selected skill is refused; it uses the Mac's own Antigravity sign-in. Per owner ruling <code>initiative/D113</code> (4 December 2026), Antigravity ACP is included alongside Claude and Cursor in M2 Goal #1 session registration and M2 Goal #2 Cross-Mac <code>CreateSession</code> over Central <code>CallMac</code> (updating the earlier <code>fleet-identity-protocol/src/remote_start.rs:25-35</code> list that named Codex, Claude, and Cursor only).</p>
+
+<h2 id="types">Types: Rust first, through Specta</h2>
+<p>You decided the types come from Rust through Specta. The Router already does this for Central's contracts; the session crates do not yet.</p>
+<ex-mermaid id="types-chain" label="One Rust definition becomes the TypeScript the shim compiles against"><script type="text/plain">
+flowchart TB
+  rust["Rust types on main<br/>item, watch positions, commands and their outcomes"]
+  feat["A wire-export feature on each session crate<br/>derive specta::Type beside serde"]
+  test["An export test<br/>writes contracts/*.ts and fails when the file is stale"]
+  ts["Generated TypeScript<br/>tagged unions follow serde's kind tag"]
+  client["Gateway client package in the TUI repo"]
+  shim["Shim<br/>maps these types onto OpenCode's pinned types"]
+  oc["OpenCode's own types at 521ceac"]
+  rust --> feat --> test --> ts --> client --> shim
+  oc --> shim
+  class rust,feat,test slot2
+  class ts,client slot3
+  class shim slot4
+  class oc slot1
+</script></ex-mermaid>
+<ex-markdown id="types-facts" label="What exists and what is missing"><script type="text/markdown">
+| Fact | Where |
+|---|---|
+| Specta is pinned: specta 2.0.0-rc.28, specta-serde 0.0.15, specta-typescript 0.0.15 | `Cargo.toml:243-245` ✓ |
+| Eleven crates can derive Specta types behind an optional feature. Four of them run the exporter in a test and compare the TypeScript: the approval protocol, the Central link protocol, Central's sign-in wire and fleet identity. The other seven, the shared ids among them, only derive | each crate's `Cargo.toml`; a search for `specta_typescript::Typescript` in each crate |
+| The pattern: derive `specta::Type` under the feature, and an integration test that writes `contracts/*.ts` and compares it with the committed file | `approval-request-protocol/tests/integration/typescript_export.rs:8-71` |
+| 64-bit integers cannot be exported; fields are given as a bounded number or a string | `fleet-identity-protocol/src/identity_values.rs:87-99` |
+| The session item and watch types already write their 64-bit values as decimal text | `switchboard-session-payloads/src/decimal_count.rs`, `switchboard-session-calls/src/position_number.rs` |
+| No session crate has wire-export: item, watch calls, events, harness contracts, command port | their `Cargo.toml` files ✓ for the first two |
+| The TUI repo today generates its client from JSON Schema, not from Specta | `packages/agentstudio-gateway-client/generate-contract.ts` |
+</script></ex-markdown>
+<p>Not established: how run-time checks of incoming data are produced. Specta writes types, not validators, and the TUI repo's own decision is Effect for validation. That needs a small experiment on real Rust-encoded payloads before it is designed.</p>
+
+<h2 id="order">Order, numbers and clocks</h2>
+<ex-mermaid id="order-picture" label="One counter per session orders everything inside it; links between sessions are named, not timed"><script type="text/plain">
+flowchart TB
+  subgraph a["Session A · one writer"]
+    direction TB
+    a1["event 41 · tool call starts a sub-agent"]
+    a2["event 42"]
+    a1 --> a2
+  end
+  subgraph b["Session B, the sub-agent · one writer"]
+    direction TB
+    b1["event 1"]
+    b2["event 2"]
+    b1 --> b2
+  end
+  a1 -. "the tool call names session B" .-> b1
+  screen["The screen<br/>applies events in the order they arrive<br/>never sorts by number"]
+  a2 --> screen
+  b2 --> screen
+  class a1,a2,b1,b2 slot2
+  class screen slot6
+</script></ex-mermaid>
+<ex-markdown id="order-facts" label="What orders what today"><script type="text/markdown">
+| Question | Answer | Where |
+|---|---|---|
+| Who numbers a session's events? | One hub per session: a history number that starts at 0 and a counter that starts at 1 and resets when history is reset. | `switchboard-session-events/src/provider_session_event_hub.rs:34-61` |
+| Does an event carry a wall-clock time? | No. The typed item has "first seen at" in milliseconds, in the crate nothing uses yet. | `switchboard-session-payloads/src/session_item.rs` ✓ |
+| Does the screen order by number? | No. It logs the number and applies events as they arrive. | `client/src/solid/connection.ts:127-133` ✓ |
+| Does the screen order by id anywhere? | Once: undo drops every row whose id sorts after a message. We do not offer undo. | `client/src/solid/data.ts:1265-1281` ✓ |
+| How does OpenCode itself number? | A plain counter per session log, with a "caught up" marker. | `schema/src/event.ts:17-34`, `event-log.ts:8-15` ✓ |
+| Is there a Lamport or hybrid clock in the Router? | No. A search of every crate found none. | search of `crates/` on main |
+</script></ex-markdown>
+<p><strong>On Lamport timestamps.</strong> A Lamport clock orders events from several writers that share no counter. Inside a session there is one writer, so the counter we have is already that order; a Lamport clock there would be the same number. Between sessions, what the screen needs is the link itself (this tool call started that session; this message came from that one), and the typed item already has a slot for the child session. I recommend no logical clock in the event number. If a merged timeline across sessions or machines becomes a need, a clock field can be added to events then without changing the numbering. Not checked: how Central orders messages between machines.</p>
+
+
+<h2 id="yours">Rows that are yours to choose</h2>
+<ex-markdown id="ask-routes" label="Routes with a product choice"><script type="text/markdown">
+| Route | When it would matter | The choice and my proposal |
+|---|---|---|
+| `POST /session/:sessionID/agent` | M4 | OpenCode 'agent' is a named mode. The Router already lists a harness's modes and can set one (Antigravity: default, accept-edits, auto, plan). Proposed: one agent per mode. Yours to confirm. |
+| `PATCH /session/:sessionID/inbox/:inboxID` | M4 | Move a waiting prompt between 'queue' and 'steer'. The Router can add, list and cancel queued prompts but cannot change one. Proposed: not offered. |
+| `PATCH /session/:sessionID` | M4 | Rename the session. The Router can rename a Codex session only. Refused today. |
+| `GET /fs/find` | M4 | File search for '@' mentions. The files are on the session's machine, so this needs a file service there. |
+| `GET /fs/read/*` | M4 | Read a file for previews and attachments. Same question. |
+| `GET /experimental/usage/limits` | After M4 | Plan and rate-limit readings for 'View usage'. The Router has its own quota service; whether this screen shows it is yours. |
+</script></ex-markdown>
+
+<ex-markdown id="ask-events" label="Events with a product choice"><script type="text/markdown">
+| Event | When it would matter | The choice |
+|---|---|---|
+| `session.tool.progress` | M3 Stage 2 | 'Output so far' has no place on the stock screen. Either drop it, or put it in metadata for a view of ours. Yours. |
+| `session.inbox.delivery.changed` | M4 | The Router cannot change a queued prompt. Proposed: never send. |
+| `session.agent.selected` | M4 | A mode change, if agents are our modes. |
+| `session.compaction.started` | After M4 | The typed item has no compaction body. Claude reports compaction as a tool row today; Cursor and Antigravity report nothing. Either add a body to the item or show it as a notice. |
+| `session.compaction.delta` | After M4 | Same. |
+| `session.compaction.ended` | After M4 | Same. |
+| `session.compaction.failed` | After M4 | Same. |
+</script></ex-markdown>
+
+
+<h2 id="not-checked">Not checked</h2>
+<ul>
+<li>Tools, thinking, an approval, a question, an interrupt, a reconnect and a sent prompt were driven on the real screen by a scripted shim with made-up content (<a href="../../evidence/2026-12-03-opencode-surface-map/screen-experiment/NOTES.md">experiment notes</a>). Not exercised: queued delivery, images, and the question-tool, skill, execute and web-search views. No real agent, gateway or Router was in that run.</li>
+<li>The keys each tool view needs are now observed and listed in the experiment notes. Read, grep, glob, fetch and sub-agent rows never draw their output; a shell row shows an exit code only if it is in the output text.</li>
+<li>When the reducer throws, the rest of that 10 ms batch of events is lost, the stream does not reconnect, and nothing is shown. Read from source; the screen experiment tests it.</li>
+<li>The one-second pause at startup is very likely the screen waiting up to 1,000 ms for the terminal to report light or dark (<code>tui/src/app.tsx:316</code>). The app can hand the answer in and skip the wait (<code>app.tsx:202</code>, <code>:232</code>). Not timed.</li>
+<li>Hiding a core command by registering the same id from our own plugin is read from source and has not been run.</li>
+<li>"Never called" covers OpenCode's own code. A third-party plugin gets the whole client and could call any route; we bundle none.</li>
+<li>Call sites inside <code>opencode mini</code> were listed from search results, not opened.</li>
+</ul>
+</ex-document>
+</body>
+</html>

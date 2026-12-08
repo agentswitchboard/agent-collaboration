@@ -1,0 +1,809 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Decisions that span projects</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="index.html">Back to the initiative</a> · <a href="decisions-2026-11-30-m2-unblock.html"><strong>Open 30 Nov M2 &amp; Prod Decisions (D95–D102)</strong></a></p>
+    <h1>Decisions that span projects</h1>
+    <p>Decisions shared across projects. For decisions about one project, open its <a href="index.html#projects-table">project overview</a>.</p>
+    <ex-section id="open-now" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent-now" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <p><a href="projects/2026-11-harness-contract/decision-what-a-success-answer-guarantees.html#the-choice">Harness Contract open decision (D60)</a></p>
+    <details id="shared">
+      <summary>Decision history</summary>
+      <ex-section id="settled-now" title="You decided" holds="settled"></ex-section>
+<span id="D38"></span>
+          <details><summary>Source notes · 25 Nov</summary>
+      <div id="D38-source">
+        <ex-callout title="Decided by you, 25 November 2026" tone="decision">
+        <p>Your review d92f329b of <a href="history/recut-2026-11-25.html#C1">the plan page</a>, about 07:15 Eastern, selected "A · Eight projects in three stages, as drawn". Spoken the same morning: "you&#39;ve broken it down into stages really well".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> the eight are listed on the plan page. Later the same morning you settled how order is held: one number per project in the initiative, and one kind of dependency, between deliverables. The folders move when the Demistify library&#39;s migration is ready; the mapping is written.</p>
+      </div>
+      </details>
+<span id="D39"></span>
+          <details><summary>Source notes · 25 Nov</summary>
+      <div id="D39-source">
+        <ex-callout title="Decided by you, 25 November 2026" tone="decision">
+        <p>Your review d92f329b of <a href="history/recut-2026-11-25.html#C2">the plan page</a> selected "A · Each project&#39;s first deliverable is to run the joined checks on what it already has", with the comment: "before we agree on design we shoudl start this so design amek sense  with what we ahve an dthe deivleiryable plan" (before we agree on design we should start this, so the design makes sense with what we have and the deliverable plan).</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> three checkers ran every planned check against main at 97b37e636 the same morning: 145 cases, 33 passed on real parts joined together, 1 failed, the rest part only or waiting for a piece that is not built.</p>
+      </div>
+      </details>
+    </details>
+
+    <ex-section-item record="initiative/D28">
+      <span id="D28"></span>
+      <details><summary>Source notes · 23 Nov (historical pre-membership rule, superseded for M2b by D116)</summary>
+      <div id="D28-source">
+        <p><strong>Historical pre-membership approval access, superseded for M2b by <a href="#D116">D116</a>.</strong> Before workspace membership existed, Central allowed the organization's owner to list, read, and answer approvals without joining (built on <code>main</code> in pull request 389). <code>D116</code> requires active workspace membership in M2b, including an audited join for an Org Owner who has not joined. <a href="#D121"><code>D121</code></a> applies that boundary to <code>D118</code> session joins.</p>
+        <p><strong>Original rationale (23 Nov, Central Lead):</strong> Workspace isolation (D17) says a non-member answers nothing, and joining a workspace was not yet built; without this rule nobody could answer any approval.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D1">
+      <span id="D1"></span>
+      <details><summary>Source notes · 21 Nov</summary>
+      <div id="D1-source">
+        <p>Owner, 21 November 2026: "yes fix it it shoudl not accept a message for a sesion that doesnt exist we can fix this with our enw dceisng". Neither central nor a Router accepts a message addressed to a session that does not exist. A Router holds a message only for a session that exists and is not running. Why it came up: Router 0.1.125 holds a message for an id it has never seen, and that hid about 18 hours of undelivered messages between two Leads.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D8">
+      <span id="D8"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D8-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026, on the page <a href="history/where-main-differs.html#d8">where main differs</a> (review c885bb50), you selected: "A · Only what you ruled on 20 and 21 November". Your rulings of those two days: seen is the Router's completed write; central's message gets one more step with a receipt on the minute; "delivered, not seen" kept apart at the deadline; news after the sender was told changes the record only; the expiry column on the inbox row; no sender cancel.</p>
+        </ex-callout>
+        <p><strong>The rule:</strong> Central's four additions are removed: the two-minute margin for receipts, 'past the mark' as a stored state, the not-seen receipt's waiting reasons, and 'session closed' as a refusal reason. The sender is still told 'delivered, not seen' at the deadline.</p>
+        <p><strong>Where it stands:</strong> The Central Lead removes his four additions from central, and sends the Mac Lead the wire change first so the Mac side is ported once.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D12">
+      <span id="D12"></span>
+      <details><summary>Source notes · 22 and 23 Nov</summary>
+      <div id="D12-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026, correcting a row that quoted only your 19 November "Routers' sessions only": "this was way more nauced that this i allow sessions that are nto part of route.r  jsut nto for impersaotion of me liek for approval" (I allow sessions that are not part of the Router, just not for impersonation of me, like for approval). On 22 November, asked whether to adopt terminal sessions: "yes, but htey ahve no authority cuz they ahv eno tokens" and "no approval is needed, it's just for messaging for now".</p>
+        </ex-callout>
+        <p><strong>The rule:</strong> Central may know a session the Router did not start, for messaging only. Such a session holds no authority anywhere: it cannot answer an approval or act as the owner. Central records which sessions are proven and which are adopted for messaging.</p>
+        <p><strong>Where it stands:</strong> On main, an older resolver makes the same record for any session name, proven or not, and nothing marks 'messaging only'. Answering an approval as a session already requires that session's secret.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D21">
+      <span id="D21"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D21-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026: "only one workspace a sesiosn"; "a session or agent or bt can commucnaite or belong"; "an external bot can only commucnaite"; and "make srue you checked my old notes i talked abou thtis adnausekum". Your earlier designs say it in full: agent identity requirements, 24 October (member and collaborator, workspace pairs); Fleet access, 2 to 7 November (a session belongs to the workspace of the project it was started for).</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Not built: central records no project or workspace for a session and checks only the machine's allowance. One page: sessions and workspaces.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D26">
+      <span id="D26"></span>
+      <details><summary>Source notes · 26 Oct</summary>
+      <div id="D26-source">
+        <ex-callout title="Decided by you, 26 October 2026" tone="decision">
+        <p>On 24 October 2026: "bot can be a member, but me admin shoudl pick. a bot shoudl only be member in one workspace. rest collaborator." On 26 October 2026 you picked "The admin, per workspace" and added "maybe this is a good use for managers".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> In your identity design (U5, U7, OD3 closed), kept in sign-in's repository. On 23 November I showed it as open and then as my own decision; the Sign-in Lead caught both. Nothing is built on it yet.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D29">
+      <span id="D29"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D29-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026, asked whether the first message should wait for the session secret: "yes for v0 we can add secreate adn sesion auth alte raslong as we dont fuck up a deisng to hav ekproof right?" And a moment later: "just put in the hooks and systems in pace.  when creating session it shoud call central to get token.  but we can ahve s tukb"</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> The path below is the v0 path. Proof is the step right after it. v0 is for staging; production stays on 0.1.125 until proof is in.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D30">
+      <span id="D30"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D30-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026, of the thirteen typed calls from sign-in to central: "whty teh fuck edo we ene dto ahve tykeps for this? its a fuckign envolope.  whty teh fkuck dkoes sign ahav eto  any thign aothe rthan amkeign skure its autheticated?"</p>
+        </ex-callout>
+        <p>You added: "why cannot a browser authenticate and have a websocket connect to central?"; "how do we fix this asap?"; "rip out the types"; "we do not need every request having typescript types when we should be using websocket".</p>
+        <p><strong>Where it stands (22:04):</strong> Being fixed now, beside the Mac's path. A person will reach central over the same connection a Mac uses. Central is adding "a person" to who its link accepts; sign-in is adding one pass-through. The old relay is ripped out family by family: the engine operations first (started), then approvals, then workspaces and machine approval together with the pages and the command line, then the generated contract file itself. No TypeScript is generated per request any more.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D31">
+      <span id="D31"></span>
+      <details><summary>Source notes · 24 Nov</summary>
+      <div id="D31-source">
+        <ex-callout title="Decided by you, 24 November 2026" tone="decision">
+        <p>On 24 November 2026, when asked whether the generated types should remain for what sign-in tells central: "no fuckgin calls other than that shoud ahve gone thorugh autheicaiton system." and "the calsl form central and auth system are internal privalte link alls" and, to both directions, "eys to both".</p>
+        </ex-callout>
+        <p>Earlier the same morning, on where Specta is used: "for any call scentral has to make to authenticaiton system we use specta with zod o nly this only form central to auttaicaiton for any reqeusts or infordamtion it needs taht sit".</p>
+        <p><strong>Corrected on 24 November:</strong> the record used to end "and those calls are the only place generated types (Specta with Zod) are used". That clause was an agent's inference from the relay discussion, not your words; it was removed after your answer on the browser page's call types (sign-in D17).</p>
+        <p><strong>What it replaces:</strong> D20 (reaching the engine screens through sign-in). It narrows central path D8 to the internal calls only (central path D12). Approvals R10 and its deliverable, a person's signed way to answer through sign-in, are against it and are being re-planned as calls on the person's websocket.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D44">
+      <span id="D44"></span>
+      <details><summary>Source notes · 2026-11-25</summary>
+      <div id="D44-source">
+        <p>Said to the Mac Lead on 25 November while reading the link project. What main already does, and the two questions it leaves, are on <a href="history/project-link-calls.html#link-layers">the review page</a>.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D79">
+      <span id="D79"></span>
+      <details><summary>Source notes · 2026-11-27</summary>
+      <div id="D79-source">
+        <p>Decision D79. Your words to the Mac Lead on the morning of 27 November 2026, shortly before 09:10 Eastern. The Mac Lead had read in central's code that a Mac is tied to a list of workspaces when its sign-in is approved and that nothing ties a session to a workspace yet, and suggested that starting a session asks for nothing new: its workspace is the one named on the start if the user gives one, otherwise the workspace of the session that started it, otherwise the Mac's default. You said: "i think this works, with teh default setting." Asked by you whether the default belongs in the Router or in central, you answered it yourself: "the router is the client it shoudl ask cetnral its nto the cetnrals job to knwo defaults.  taht cna be in the client and requried by the client" (the Router is the client, it should ask central; it is not central's job to know defaults; that can be in the client and required by the client). And a few minutes later: "starting a sesion eiteh rquires a workapce or uses the default workspace it shodu be espcit on teh client in the scema.  we need to be able to lsit the workpsaces for a machien righ twhy wokuld we not be?" (starting a session either requires a workspace or uses the default workspace; it should be explicit on the client, in the schema. We need to be able to list the workspaces for a machine, right; why would we not be?). Nothing of it is built, and it has no deliverable in the plan yet. One thing it leaves to settle against your Fleet access design (U6): that design says a session is started for a project and its workspace is that project's; these words name the workspace.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D15">
+      <span id="D15"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D15-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>"im nto sure why it would not go ukp the chain?" and "we limit dlegates to one level but why do we need teh aprpoval to kwno abou taht limit?" (I'm not sure why it would not go up the chain; we limit delegates to one level, but why does the approval need to know about that limit?) Earlier, 22 November: "A delegate's approval is answered by parent. The lead, if lead cannot answer or has to raise, it goes to owner/user."</p>
+        </ex-callout>
+        <p><strong>The rule:</strong> A request goes to the asking session's parent. A session that passes it on sends it to its own parent, and to you only when it has none. Approvals do not know how deep delegates may go.</p>
+        <p><strong>Where it stands:</strong> Built: pull request 393, on main since 23 November, sends a pass-on to the passer's own parent and to people only at the top.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D13">
+      <span id="D13"></span>
+      <details><summary>Source notes · 13 Nov, restated 23 Nov</summary>
+      <div id="D13-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>Your approved rule R21 of 13 November: "Approvals at any client ... Local clients can decide; remote ones can once session auth exists." On 14 November: "yeah b or the cli client right? if there is one directly attached". On 23 November, shown this as a choice again: "I specifically designed this in requirements, how the hell do I decide this again and why, especially without data".</p>
+        </ex-callout>
+        <p><strong>The rule:</strong> A client attached to a session can answer that session's approvals, through central's approval system, as the signed-in person. The Central Lead's approvals decision D21 (an attached client is only a view) is overturned.</p>
+        <p><strong>Where it stands:</strong> It is built with your signed way to list and answer, which is not started.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D16">
+      <span id="D16"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D16-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026, asked "Which answers need a fresh second factor (within 15 minutes)?" on your answers page (review 07eb71e4), you selected "None beyond being signed in".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Built: pull request 389 on main has no factor step for approvals; sign-in's CLI needs no step-up for them.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D17">
+      <span id="D17"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D17-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026 you selected "The owner, and any member the owner grants it to" and wrote "this doesn hav eto be fkully build but any workspace member (human)"; on the Central Lead's proposal to grant it to every organization member meanwhile: "no worksapce memeber need isonation aboslutely requried. if you do nto belogn to workspace you cannot answer anytinhign".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Owner-only answering is on main (389). Members cannot answer until a session's workspace is recorded at central and people can join a workspace; see the sessions and workspaces page.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D18">
+      <span id="D18"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D18-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026: "i talk about delegates it doestn need to be solved righ away its not approval's job to terminat5e anythign tho". Asked what happens when the next parent has ended, you selected "Leave it with the ended parent; it times out at the hour".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Built that way: pull request 393 on main has no step-over. The delegates question is on the backlog to be designed as one model.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D19">
+      <span id="D19"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D19-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026 (review 07eb71e4) you selected "Yes, a second notice is fine (being built; recommended by the Mac Lead)".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Central's half is on main (393). The Mac's half is not built.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D9">
+      <span id="D9"></span>
+      <details><summary>Source notes · 15 Nov; the Lead's 23 Nov reading withdrawn</summary>
+      <div id="D9-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026 (review 39c1cd13) you selected "A · Never: always keep the cadence" and wrote: "overflow is just queuing an other batch? why the batch system is not clear?" Earlier, 15 November: "for next alarm why would we allow past, also why would we not just keep the cadence?"</p>
+        </ex-callout>
+        <p><strong>The rule:</strong> Your design of 15 November is the rule. Central is driven by events; each runs the due batch at most every 30 seconds, at most 250 items of one kind; the alarm is only the fallback when no event comes. Items left over beyond the cap are the next batch, 30 seconds after the last one started. A time already past becomes the next five-minute mark; that is all "keep the cadence" means.</p>
+        <p><strong>Where it stands:</strong> Main already runs this, exactly (crates/central-engine-model/src/next_alarm.rs). On 23 November the Central Lead wrongly presented the 30-second batch as a difference from your rules and recorded "leftovers wait for the next five-minute mark"; you asked "what is off, check the code and designs". That reading is withdrawn and pull request 387 is being put back to your design. Detail on <a href="history/for-you-2026-11-23.html#batch-system">your answers page</a>.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D10">
+      <span id="D10"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D10-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026: "ok heres the confsuin, a schdukle that defiels a thrad is owned by a thread exclusively. any other thread shoud be able to havemany schedules". (Spelling as typed, because the typed record quotes you exactly: "a schedule that defines a thread is owned by a thread exclusively; any other thread should be able to have many schedules".) This replaces the Central Lead's wrong "one schedule per session", a misreading of your 19 November sentence. Your U6 of 15 November, "a schedule owns its thread exclusively", stands.</p>
+        </ex-callout>
+        <p><strong>The rule:</strong> A schedule says when it is created whether it runs in its own thread or sends to an existing session. Its own thread belongs to that schedule alone; any other session can have any number of schedules.</p>
+        <p><strong>Where it stands:</strong> Confirmed by you on 23 November: "yes we want the owned threads to be owned and separate, they are workers." No other schedule may run in or send to an owned thread; people and agents can still message it; disabling does not release it; a schedule that needs its context forks it. Your term for this kind: a <strong>scheduled worker</strong>, which anyone can create. The name of the other kind is not settled yet. Central's schedule today stores only a target: not built.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D11">
+      <span id="D11"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D11-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026 (review 39c1cd13) you selected "A · Fire at once (the earlier behaviour)" and wrote: "schema on crestion shoud lnot allwo creation of a wke int eh past in teh first palce. so this is 2 decisons that shokudl be clear" (that is: the schema on creation should not allow creating a wake in the past in the first place; so this is two decisions that should be clear).</p>
+        </ex-callout>
+        <p><strong>The rule:</strong> Two rules. Creating a wake for a time that has already passed is refused. A wake that was accepted and whose time then passes fires at once.</p>
+        <p><strong>Where it stands:</strong> Main refuses a time at or before now at creation (crates/fleet-wakes/src/timing.rs), which matches the first rule. What main does with an accepted wake that becomes overdue is not yet verified by a Lead.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D3">
+      <span id="D3"></span>
+      <details><summary>Source notes · 21 Nov</summary>
+      <div id="D3-source">
+        <p>Owner, 21 November 2026: "make 60 an incode common constant". The age at which finished rows are deleted is 60 days, defined once in code as a shared constant.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D20">
+      <span id="D20"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D20-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026 you selected "Yes, after the approval routes" and wrote: "what does approvals ahve to do with this tho? why are they blocked with aprpovsals?".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Central's contract for the four routes is on main (pull request 394). Sign-in's half is designed and builds after its approval CLI. Holder: the owner only, a Lead call.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D22">
+      <span id="D22"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D22-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026: "i dont udntand why its 30s way and what it gives us"; "why cant it not jsut do it when done?"; "then you gonan make it even mroe convolauted if you keep this remove this 30s ucnessary thign check first ramificaiotns then remove".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Ramifications checked and on your answers page. The two choices from that check are made (D24, D25) and the build has started.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D24">
+      <span id="D24"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D24-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On your answers page (review e636ca75) you selected: "After a fixed number of batches (start at 4, so 1,000 items of one kind); the rest runs at the next five-minute mark".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Being built. "The rest at the next mark" is the alarm's fallback: your 15 November design is event-driven, so an event that arrives first takes what is due.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D25">
+      <span id="D25"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D25-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On your answers page (review e636ca75) you selected: "It replies before any batch; all due work runs after the reply", and wrote: "what does flood mean what does it mean?  why cant reqeuts be respnded to?"</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> Being built. I had decided the other option (answer after the first batch) an hour earlier; your selection replaces it. It changes one thing in your 15 November design: there an event ran the due batch before its own reply.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D14">
+      <span id="D14"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D14-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026, after both Leads reported differences that your later decisions had already changed: "shodu lyou not go backwarsd itn eh futuer?" (should you not go backwards in the future?), and to the Central Lead: "you remember this too, make sure you don't repeat mistake".</p>
+        </ex-callout>
+        <p><strong>The rule:</strong> For any subject a Lead starts from the owner's most recent decision, then each earlier statement it changed, and only then compares the code with the newest one. No choice is put to the owner without his full earlier decision beside it, dated; a decided thing is shown as decided.</p>
+        <p><strong>Where it stands:</strong> It applies to every inventory, review brief and acceptance. Your words live in the design sets, the decision pages, the typed project, and in commit messages and code comments; all are read.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D2">
+      <span id="D2"></span>
+      <details><summary>Source notes · 21 Nov</summary>
+      <div id="D2-source">
+        <p>Owner, 21 November 2026: "lets make srue it amke snese tha tassumpison and deicions lvie in design.ts so i can release it and so ybot you leads can keep track better". Every Lead records its decisions and assumptions in typed files under this project, with ids that rules, builds and checks point to. The HTML pages stay the explanation.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D4">
+      <span id="D4"></span>
+      <details><summary>Source notes · 21 Nov</summary>
+      <div id="D4-source">
+        <p>Owner, 21 November 2026, about a file in central's engine crate: "i was expcit i ahte signle word naems tha t dotn exlain things thesr a kbunch ehre". No single-word name for anything important. A file, module, type, function or field is named for what it does, why it exists and where it belongs. The same day, on words that name nothing, he had ruled out "runtime" for anything new.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D5">
+      <span id="D5"></span>
+      <details><summary>Source notes · 21 Nov</summary>
+      <div id="D5-source">
+        <p>Owner, 21 November 2026: "you and mac lead ahv efull aukthori to merge vefiedy itesm." and later "you can merge thians afer valdiat on your own accord make srue you accpe tbased on my ts rquirmetns". The central Lead and the Mac Lead merge their own verified work without asking him. An acceptance is made against the rules and planned checks in this project's typed files and is recorded there, with the build and the evidence. <strong>The central Lead's reading of "verified", not his words:</strong> the Lead's own acceptance, an independent observation, an independent review where the change is substantial, and green checks.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D7">
+      <span id="D7"></span>
+      <details><summary>Source notes · 21 Nov</summary>
+      <div id="D7-source">
+        <ex-callout title="Decided by you" tone="decision">
+        <p>On 21 November 2026, on hearing that a design had gone through narrow re-check rounds: "omg ar eyo udoign epantic stuff?" and "why  woudl you nto get a full report of everything wrong form reviwer?" Then, to both Leads: "tell the reviews to lookf ro substance pendatnci wording".</p>
+        </ex-callout>
+        <p><strong>How the central Lead applies it, not his words:</strong> one review per unit, asked for everything wrong with the reviewer's own replacement wording; one correction pass; at most one confirmation, which the Verifier's observation of the corrected commit also serves as. Every review brief says a finding is something that would make a builder build the wrong thing, a rule that cannot hold, or a check that passes with the thing removed. A design that cannot be built soon is kept short and is not polished.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D23">
+      <span id="D23"></span>
+      <details><summary>Source notes · 23 Nov</summary>
+      <div id="D23-source">
+        <ex-callout title="Decided by you, 23 November 2026" tone="decision">
+        <p>On 23 November 2026: "both you leads hsoud do deciosn and show me your work adn make srue i knwo whats kgoign on good deisng".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> One decision that was waiting on you was made by the Central Lead the same hour (D28), with its reason and cost; you answered the two engine choices yourself (D24, D25).</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D32">
+      <span id="D32"></span>
+      <details><summary>Source notes · 24 Nov</summary>
+      <div id="D32-source">
+        <ex-callout title="Accepted by you, 24 November 2026" tone="decision">
+        <p>On the evening of 24 November 2026, after reading <a href="history/big-rocks.html#rock-4">rock 4 of the big rocks</a>: "Rest of the big rocks are good".</p>
+        </ex-callout>
+        <p><strong>Why:</strong> each of the day's four findings sat where two parts meet and was hidden by a test that used a stand-in for the other part. First message rule R1, "every piece is the real one", already says this.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D33">
+      <span id="D33"></span>
+      <details><summary>Source notes · 24 Nov</summary>
+      <div id="D33-source">
+        <ex-callout title="Decided by you, 24 November 2026" tone="decision">
+        <p>In chat with the Mac Lead, 24 November 2026: "You can always deploy staging lets just do it".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> it widens staging D1, which gave the central Lead the same for standing staging up.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D34">
+      <span id="D34"></span>
+      <details><summary>Source notes · 24 Nov</summary>
+      <div id="D34-source">
+        <ex-callout title="Decided by you, 24 November 2026" tone="decision">
+        <p>In chat with the Mac Lead, 24 November 2026, approving a default and a time for one-way doors: "You need to explain why it's one way door too in each item. To validate your choice".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> the Mac Lead's <a href="history/one-way-doors.html">one-way doors</a> page follows it.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D35">
+      <span id="D35"></span>
+      <details><summary>Source notes · 24 Nov</summary>
+      <div id="D35-source">
+        <ex-callout title="Decided by you, 24 November 2026" tone="decision">
+        <p>In chat with the Mac Lead, 24 November 2026: "Use Boards", "They need to have a board the implementer and verifier" and "Make sure they come to you for decisions not for updates. You give them spec and design ts projections".</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> a projection is the deliverable's brief, printed from the typed files with <code>demistify brief</code>.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D36">
+      <span id="D36"></span>
+      <details><summary>Source notes · 24 Nov</summary>
+      <div id="D36-source">
+        <ex-callout title="Decided by you, 24 November 2026" tone="decision">
+        <p>To the Mac Lead, about 22:42 Eastern, after you had to remote in for a Cloudflare device login, to approve the second Mac and to enter your authenticator code on the machine-approval page: "this just proves we need a cli for automation and staging" and "this with be 2b you do make sure we have this after so autoamte verciaiotn in soem way so yo udont need me ok" (this will be 2b; make sure we have it afterwards, so verification is automated and agents do not need you).</p>
+        </ex-callout>
+        <p><strong>Where it stands:</strong> a direction only; no design exists yet.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D37">
+      <span id="D37"></span>
+      <details><summary>Source notes · 25 Nov</summary>
+      <div id="D37-source">
+        <ex-callout title="Decided by you, 25 November 2026" tone="decision">
+        <p>In chat with the Mac Lead, about 07:00 Eastern, after asking why the plan gave no order of work: "ok here the idea, initiative is fodlers -> projects (not inducivdial lanes of work) -> deiverables." (the idea: an initiative is the folder, then projects, which are not individual lanes of work, then deliverables), then "mile stone was suposed ot a be aoutcome of deivlelrsbs so we can add that alter." (a milestone was supposed to be an outcome of deliverables, so we can add that later), and then "ok inititaitve is what orders proejcts" (the initiative is what orders projects).</p>
+        </ex-callout>
+        <p><strong>What it changes:</strong> the folder this page describes is an initiative. The nine folders called milestones are projects. "Milestone" now means an outcome made of deliverables and is not built yet.</p>
+        <p><strong>Where it stands:</strong> a direction. Three things follow and none is done: the typed files and their tool are renamed (asked of the Demistify lead on 25 November); the nine folders are re-cut so each project can finish and be put in order (the Mac Lead's review); central's workspace gains an order on an initiative's projects (a change to stored data, not designed; your <a href="../../specs/owner-designs-2026-11-17/2026-11-12-workspace-storage/requirements.html#U2">workspace need U2</a> is amended to say so).</p>
+        <p><strong>Not yet said by you:</strong> whether order means stages that can hold several projects side by side, or one project after another. The Mac Lead is assuming stages.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D38">
+      <ex-choice>
+        <template data-record-body>
+          <p><a href="#D38-source">Source notes</a></p>
+        </template>
+        <ex-option data-option="eight"><template slot="summary"></template></ex-option>
+        <ex-option data-option="five"><template slot="summary"></template></ex-option>
+        <ex-option data-option="keep-nine"><template slot="summary"></template></ex-option>
+      </ex-choice>
+    </ex-section-item>
+    <ex-section-item record="initiative/D39">
+      <ex-choice>
+        <template data-record-body>
+          <p><a href="#D39-source">Source notes</a></p>
+        </template>
+        <ex-option data-option="first"><template slot="summary"></template></ex-option>
+        <ex-option data-option="stage"><template slot="summary"></template></ex-option>
+        <ex-option data-option="end"><template slot="summary"></template></ex-option>
+      </ex-choice>
+    </ex-section-item>
+    <ex-section-item record="initiative/D52">
+      <span id="D52"></span>
+      <details><summary>Source notes · 2026-11-25</summary>
+      <div id="D52-source">
+        <p>Decision D52. Your words, 25 November: "You can merge whatever you want and bump whatever", and a few minutes later, "We dont want to deploy I'll stay on 125 until we are ready".</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D61">
+      <span id="D61"></span>
+      <details><summary>Source notes · 2026-11-21</summary>
+      <div id="D61-source">
+        <p>Decision D61. Your words on state machines, said four times and recorded as a ruling only on 26 November. 19 November, about central: its lifecycles must use the state machine crate, tested with Hegel and Turmoil. 20 November, for the Mac side: "also implcit state machiesn are state machines". 21 November: "they should live in the service or crate which actually is related to their logic", and "i need stamehicne sfor major impcikclit statemahcines dont for get this and hegal tests make sure you have done htis or do sol ivnentory if you need to". 25 November, about the harness contract: state machines are needed wherever the Router handles state outside the harness and changes it on events. Until today this lived only in the Lead&apos;s notes, which is why the plan of 25 November missed it.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D62">
+      <span id="D62"></span>
+      <details><summary>Source notes · 2026-10-14</summary>
+      <div id="D62-source">
+        <p>Decision D62. Your words of 14 October, as the Lead wrote them down that day: "please use sol 6.1 high or xhigh and lets move forward with proper verifications in each stage, that is real app works with debug router etc." The model named there has since been replaced by your later seat rules; the real-app rule stands. Until 26 November this lived only in the Lead&apos;s notes, which is why the plan for part two of the harness contract and three merges of 25 and 26 November went without a real-app run until the Lead added one.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D63">
+      <span id="D63"></span>
+      <details><summary>Source notes · 2026-11-20</summary>
+      <div id="D63-source">
+        <p>Decision D63. Your words of 20 November, after two Leads had designed a claim mechanism for a case nobody had: "lets not careatse machineriy when basic funcitonality is not done". Repeated on 22 November about approvals: "it feels like it may be a diversion". As the Lead wrote them down that day; typed as a ruling on 26 November.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D64">
+      <span id="D64"></span>
+      <details><summary>Source notes · 2026-11-22</summary>
+      <div id="D64-source">
+        <p>Decision D64. Your words of 22 November, in the morning, after two days of crate moves with the types crate on hold: "the types are necessary to build well. How do you build well if you don&apos;t have types?" And that evening, after a day of point-by-point messages between the two Leads: "maybe you guys didn&apos;t define the contracts first?" As the Lead wrote them down that day; typed as a ruling on 26 November.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D65">
+      <span id="D65"></span>
+      <details><summary>Source notes · 2026-11-22</summary>
+      <div id="D65-source">
+        <p>Decision D65. Your words of 22 November, while four units were in correction after reviews found values the rules forbade and the types allowed: "Make sure the types have good discriminate unions." "Errors should be rust types not throws etc. we want type safety". Later that day, on our own RPC against a framework: "our own rpc is fine as long as we use discriminant unions to properly type things exhaustively". And on TypeScript: "then use anything from rust in ts with specta and transforms". As the Lead wrote them down that day; typed as a ruling on 26 November.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D66">
+      <span id="D66"></span>
+      <details><summary>Source notes · 2026-11-21</summary>
+      <div id="D66-source">
+        <p>Decision D66. Your words of 21 November, on finding about fourteen thousand lines of session logic in the Host crate: "the host should have no logic, nothing, none of this should be in the host. it became some kind of master service amalgam"; "none of the schema work should be in the host". As the Lead wrote them down that day; typed as a ruling on 26 November.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D67">
+      <span id="D67"></span>
+      <details><summary>Source notes · 2026-11-19</summary>
+      <div id="D67-source">
+        <p>Decision D67. Your words of 19 November, after allowing builders a little leeway inside good guardrails: "Yes be good about crates, boundaries, seams organizing and where decoupling, invariants and implicit state machines are." And the same evening: "You should remember that. Our fuzz test g gonna help us." As the Lead wrote them down that day; typed as a ruling on 26 November.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D68">
+      <span id="D68"></span>
+      <details><summary>Source notes · 2026-11-21</summary>
+      <div id="D68-source">
+        <p>Decision D68. Your words of 21 November, reviewing the Router side plan page: "there are clear boundaries going on here you need to be really clear about seams"; "the services are more clear here: process → services → crates right?" As the Lead wrote them down that day; typed as a ruling on 26 November.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D6">
+      <span id="D6"></span>
+      <details><summary>Source notes · 22 Nov</summary>
+      <div id="D6-source">
+        <ex-callout title="Decided by you, and said many times before it was recorded here" tone="decision">
+        <p>On 22 November 2026, as comments on the Mac Lead's page on what names a session: "when we finish we re movign to new systme.  im fine with not migrating history" and "yes, we copy and back up my current mac and sunclaw thats good enough". Then to both Leads: "i kept sayign cut over what di you carry over?" And later that morning, when I proposed writing a change-over design that day: "and backup is jus tmoveing hte data safey when we do produciton cutover not nwo we are not even close..  we hav ea lto to do before then"</p>
+        <p>Your standing rule has long been "hard cutover, no backward compatibility", and on 20 November you said "remove the machine, then register again". Until this record existed, nothing in the typed files said so, and both Leads designed to carry stored state forward. That is why it is a project decision now, with rules that point at it.</p>
+        </ex-callout>
+        <p><strong>What it means, in the central Lead's words:</strong> at the change-over this Mac and the second Mac are copied and backed up; the new system is installed on empty state; each Mac enrolls fresh; no new code reads the old Router's or the old central's stored state. So no design or unit in this project contains a migration of old data, a reader of an old stored form, a remembered old identity, or a proof that an old store upgrades. A migration has only to apply on an empty store. A rule that would keep something of the old system has to cite a later decision of yours that says so. <strong>And it is not now:</strong> the backup is only moving the old data somewhere safe when the change-over happens. The change-over is not close, and nothing about it is designed or built until you say so.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D69">
+      <span id="D69"></span>
+      <details><summary>Source notes · 2026-11-26</summary>
+      <div id="D69-source">
+        <p>Decision D69. Said by you to the Demistify Lead on 26 November, about how Demistify's records relate to Central's workspace model, and passed to the Mac Lead by it in writing with your word that they be recorded. The Mac Lead did not hear these six (D69 to D74); the words are as the Demistify Lead wrote them down. "demsitfy can be a subset of wroksapce central.  but not the othe rway aorund"</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D70">
+      <span id="D70"></span>
+      <details><summary>Source notes · 2026-11-26</summary>
+      <div id="D70-source">
+        <p>Decision D70. The same conversation: "also if some deicion icnetnral dosent work we can chagne titat its stil lbeing built with godo reason we are flexible"</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D71">
+      <span id="D71"></span>
+      <details><summary>Source notes · 2026-11-26</summary>
+      <div id="D71-source">
+        <p>Decision D71. The same conversation, replacing an earlier wording that sync is one way and comes later: "Sync is one way and comes later. this is not need to be specified.  jus tsay itnegration is tbd"</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D72">
+      <span id="D72"></span>
+      <details><summary>Source notes · 2026-11-26</summary>
+      <div id="D72-source">
+        <p>Decision D72. The same conversation. The Demistify Lead proposed that a project belongs to exactly one workspace area, carried in Demistify as the optional project area; you agreed: "its jsut a beongs to area fiel drigh?"</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D73">
+      <span id="D73"></span>
+      <details><summary>Source notes · 2026-11-26</summary>
+      <div id="D73-source">
+        <p>Decision D73. The same conversation. The Demistify Lead recommended that Central's Project gets an acceptance field, since everything Demistify holds needs a home in Central; you agreed and sent it to the Mac Lead: "central we add acceptance or wht?" and then "we can tell macp lead". For later; nothing is built now.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D74">
+      <span id="D74"></span>
+      <details><summary>Source notes · 2026-11-26</summary>
+      <div id="D74-source">
+        <p>Decision D74. The same conversation. The Demistify Lead proposed that a deliverable Demistify marks as later shows as Open in Central for now; you agreed: "eyaah i think its fien for now? for central we ahav eopen and closed." To revisit; nothing is built now.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D86">
+      <p>Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-27.html#D86-source">27 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D87">
+      <p>Supersedes <code>initiative/D38</code>. Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-28.html#D87-source">28 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D88">
+      <p>Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-28.html#D88-source">28 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D89">
+      <p>Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-28.html#D89-source">28 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D90">
+      <p>Supersedes <code>initiative/D37</code>. Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-28.html#D90-source">28 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D91">
+      <p>Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-28.html#D91-source">28 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D92">
+      <p>Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-28.html#D92-source">28 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D93">
+      <p>Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-28.html#D93-source">28 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D94">
+      <p>Verbatim owner words recorded in <a href="work-logs/worklog-2026-11-28.html#D94-source">28 November work log</a>.</p>
+    </ex-section-item>
+    <ex-section-item record="initiative/D106">
+      <span id="D106"></span>
+      <details><summary>Source notes · 2026-12-01</summary>
+      <div id="D106-source">
+        <p>Owner rulings on 1 December 2026 (07:06–07:16 EST, Initiative Lead chat): (1) "mf3 is fine it ened sto b eslotted in" (slot Central <code>workspace_members</code> after M2); (2) "why did you ptu stuf fin in m3 aht  dostn bbelogn to tui mvp and tui full driving /" (keep M3/M4 strictly TUI, giving human workspace membership its own <code>M2b</code> parallel slot); (3) "ok so ehrs the tdea we ahve m3 -&gt; then we can do m4/m5 then itnegration m6 and check sof everything" (historical 07:16 EST ordering before <a href="#D109">initiative/D109</a>; <code>D109</code> later placed <code>M5a</code>/<code>M5b</code>/<code>M5c</code> after <code>M4</code>).</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D107">
+      <span id="D107"></span>
+      <details><summary>Source notes · 2026-12-01</summary>
+      <div id="D107-source">
+        <p>Owner ruling relayed by M3/M4 Lead (<code>d4d5c3ad</code>, board post <code>01a23174</code>, ~07:10 EST 1 Dec 2026): "no I asked for Claude to go through SDK not ACP" followed by "if that needs to be replaced then we can keep Claude as ACP then later replace it in a later milestone, but it needs to be planned." Planned explicitly inside <code>harness-contract/DEL-11</code> (M5).</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D108">
+      <span id="D108"></span>
+      <details><summary>Source notes · 2026-12-01</summary>
+      <div id="D108-source">
+        <p>Owner ruling on 1 December 2026 (07:34 EST, Initiative Lead chat) settling <code>m3-stage-1-design.html#codex-in-m3</code> as Option B: "ok lets do m5 codex". Codex stays in M5 (<code>harness-contract/DEL-07</code> + <code>DEL-02</code> alongside Claude SDK <code>DEL-11</code>), keeping M3 Stage 1 focused on the three ACP agents (Claude, Cursor, Antigravity).</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D109">
+      <span id="D109"></span>
+      <details><summary>Source notes · 2026-12-01</summary>
+      <div id="D109-source">
+        <p>Owner direction on 1 December 2026 (~07:45–07:50 EST, relayed and normalized by M3/M4 Lead <code>d4d5c3ad</code> on thread <code>01a22fa6</code>, post <code>01a231d2</code>; not raw verbatim transcript), refining <code>D106</code>, <code>D107</code>, and <code>D108</code>:</p>
+        <ul>
+          <li>Relayed summary 1: "the milestones make sense with initiative. I'll go check project after breakfast. yes let's do claude sdk and codex sdk as their own milestones, sorry for confusion, they are parallel works after M4, does that make sense?" → Initiative Lead mapping: shared prerequisite <strong>M5a</strong> (acceptance of <code>harness-contract/DEL-07</code> incl. piece 2c, <code>A4</code>/<code>A5</code>, and <code>harness-contract/D86</code> layout gate, plus <code>DEL-06</code>/<code>10</code>/<code>12</code> and <code>sessions/DEL-14</code>) unlocking parallel <strong>M5b · Claude Native SDK</strong> (<code>DEL-11</code>) and <strong>M5c · Codex App-Server</strong> (<code>DEL-02</code>, <code>sessions/DEL-19</code>, <code>messages/DEL-07..08</code>).</li>
+          <li>Relayed summary 2: "tell the lead to update the docs, I'll check project and milestone. There should be a project for harness and sessions -&gt; and a project from daemon -&gt; gateway and TUI." → Initiative Lead mapping: <strong>Track A · Harness &amp; Sessions</strong> (preserving existing Router project IDs <code>harness-contract</code>, <code>session-stream</code>, <code>mac-cutover/DEL-11</code>, <code>sessions</code>) and <strong>Track B · Daemon → Gateway → TUI</strong> (newly registered project <code>daemon-gateway-tui</code> owning <code>DEL-01</code> Stage 1 TUI cutover + local gateway + QUIC test-peer replay and <code>DEL-02</code> Stage 2 <code>agentstudio-daemon</code> QUIC-to-<code>/mcp/session</code> bridge + live watch under M2 admission).</li>
+        </ul>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D110">
+      <span id="D110"></span>
+      <details><summary>Source notes · 2026-12-04</summary>
+      <div id="D110-source">
+        <p>Owner ruling on 4 December 2026 (09:45 EST, Initiative Lead chat): "ok lets do that" — locking dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> for <code>machine_identity</code> (including <code>enrollment_sealed</code>) and universal <code>session_credentials</code> across all harnesses, leaving zero auth secrets in <code>provider-operations.sqlite</code>, <code>machine_local.sqlite</code>, or M3 session content.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D111">
+      <span id="D111"></span>
+      <details><summary>Source notes · 2026-12-04</summary>
+      <div id="D111-source">
+        <p>Owner ruling on 4 December 2026 (09:42 EST, Initiative Lead chat): "yes" — locking portable/re-attachable sessions so VM swaps and Mac re-enrollments rotate <code>secret_hash</code> onto the new host and fence the old host without ending <code>central_session_id</code>, Wakes, Schedules, or Board roles.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D112">
+      <span id="D112"></span>
+      <details><summary>Source notes · 2026-12-04</summary>
+      <div id="D112-source">
+        <p>Owner review on 4 December 2026 (Review <code>3d081b48</code> &amp; <code>3ef8ebe4</code>): "SHoukld this be called workspace bot?" / "Switchboard bot?" — renaming the 1-home-workspace bot subtype to <strong>Workspace Bot</strong> (<code>actor_workspace_bots</code>), reserving <strong>Switchboard Bot</strong> for the future org-level unscoped mode, and keeping <strong>External Bots</strong> in post-Approvals <code>workspace-collaboration/DEL-03</code>.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D113">
+      <span id="D113"></span>
+      <details><summary>Source notes · 2026-12-04</summary>
+      <div id="D113-source">
+        <p>Owner reviews on 4 December 2026 (Reviews <code>3ef8ebe4</code> &amp; <code>3d081b48</code> + chat 09:56–09:57 EST): "i need wakes frsit. then i need create sesions", "no i dont want thi snew arhice3cut aprpovasl supsseo dto b ece3ntral", "1. yes that amek sensne" (Claude + Cursor + Antigravity ACP first), "central cutover after we fix ecssionc reation and get cetnral workign righ?", "this shoud not be a toggle its a text it dpeends on harness", and D76 owner+delegate settings control.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D114">
+      <span id="D114"></span>
+      <details><summary>Source notes · 2026-12-04</summary>
+      <div id="D114-source">
+        <p>Owner review on 4 December 2026 (Review <code>eb1312fe</code> &amp; <code>c21692f2</code>): selected Option B (additive automatic healthy-machine session move on top of Lane 3's Owner recovery path) with comment: "a agent or sesison movign is what Yo usay right? it must belong to teh same workspace. same for user?"</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D115">
+      <span id="D115"></span>
+      <details><summary>Source notes · 2026-12-04</summary>
+      <div id="D115-source">
+        <p>Owner review on 4 December 2026 (Review <code>d6a676b0</code>): selected Option A (keep 100% of fuzz proofs on every Switchboard PR, ~15–18m) with comment: "i talked to the u i lead maybe we can ukse cachign or other ways to spee dhtings up?"</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D116">
+      <span id="D116"></span>
+      <details><summary>Source notes · 2026-12-04 (workspace presets refined by D123)</summary>
+      <div id="D116-source">
+        <p>Owner review on 4 December 2026 (Review <code>d6a676b0</code>): selected strict workspace membership + auto-add workspace creator + 2-level roles (originally naming Manager/Member for workspaces) with comment: "but can we not autmaotically add the user it there no other? someone needs to create the workspace. the someone is a owner, or manager no? memebers can only join workspaces? each workspace has manager or member; each org has owner (admin) manager or member?" <a href="#D123"><code>D123</code></a> refines which workspace presets are active for M2b (<code>workspace_manager</code>, <code>workspace_operator</code>, reserved <code>workspace_member</code>). The organization roles, creator enrollment, and strict workspace-membership requirements in <code>D116</code> still govern (superseding <a href="#D28"><code>D28</code></a> for M2b).</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D117">
+      <span id="D117"></span>
+      <details><summary>Source notes · 2026-12-04 / 2026-12-05</summary>
+      <div id="D117-source">
+        <p>Owner direction on 4 December 2026 (21:18 EST) &amp; clarified 5 December 2026 (06:54 EST): "tell all agents opus impementor sol verifier, sol reviwer. tell all leads i eman ... goign forward i mean ... only the fable lead for session willd o diffferent ... oh its a lead but i guess release doent need a lead it just need sa hylper", plus mandatory <code>/sunstack-dev:practices-cleanup</code> removal of squashed-and-merged worktrees.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D118">
+      <span id="D118"></span>
+      <details><summary>Source notes · 2026-12-05</summary>
+      <div id="D118-source">
+        <p>Owner direction on 5 December 2026 (07:37–07:43 EST, Initiative Lead chat): "fo rnow we need to relax this rule mak eit simple then and ahv e a override cli to do this ... ok lets go over it and how to do it fast. mvp1 no approval unblcokiign. mvp2 we nee dto approve a non router session joinigng a worksapce yes? with ui? ... there shoud be appoval link and i willg ocheck it and allwo ... ok mvp1 need sthe skill to be kudpated oto".</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D119">
+      <span id="D119"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D119-source">
+        <p>Owner review <code>1325a23b-475b-4cd4-89ef-6d86cc7489dc</code> of <a href="decisions-2026-12-06-owner-review.html">decisions-2026-12-06-owner-review.html</a> (07:55 EST, 6 December 2026): selected Option A (<code>q1-opt-a-shared-envelope</code>) — keep live provider approvals and questions in <code>approval_lifecycle_requests</code> (1h Mac waiter + <code>DeliverEnding</code>), introduce one shared durable Central approval envelope in migration <code>0028</code> for <code>workspace_join</code>, add <code>session_join</code> in <code>D118</code>'s build window, and cover <code>owner_decision</code> / <code>workspace_bot</code> with folding or bridging recorded separately.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D120">
+      <span id="D120"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D120-source">
+        <p>Owner review <code>1325a23b-475b-4cd4-89ef-6d86cc7489dc</code> of <a href="decisions-2026-12-06-owner-review.html">decisions-2026-12-06-owner-review.html</a> (07:55 EST, 6 December 2026): selected Option A (<code>q2-opt-a-retire</code>) — retire unused <code>unproven_call</code> (0 production callers across <code>codex-router</code>) after M2 Release 1a (<code>#526</code>) and Release 1b Parent Approvals (<code>DEL-15</code>, <code>#525</code>) land; direct CLI callers join via <code>D118</code>.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D121">
+      <span id="D121"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D121-source">
+        <p>Owner review <code>1325a23b-475b-4cd4-89ef-6d86cc7489dc</code> of <a href="decisions-2026-12-06-owner-review.html">decisions-2026-12-06-owner-review.html</a> (07:55 EST, 6 December 2026): selected Option A (<code>q3-opt-a-mgr-no-2fa</code>) — once enrolled and allowed for the target workspace, an active <code>Workspace Manager</code> with <code>ApproveSessionJoin</code> or the <code>Org Owner</code> after becoming an active member of that workspace (applying <code>D17</code>/<code>D116</code> audited self-join) approves <code>D118</code> direct CLI session joins with no fresh 2FA step-up (<code>D16</code>).</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D122">
+      <span id="D122"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D122-source">
+        <p>Owner review <code>1325a23b-475b-4cd4-89ef-6d86cc7489dc</code> of <a href="decisions-2026-12-06-owner-review.html">decisions-2026-12-06-owner-review.html</a> (07:55 EST, 6 December 2026): selected Option A (<code>q4-opt-a-after-m2</code>) — lock <code>D119</code>–<code>D121</code> before migration <code>0028</code>; finish M2 Release 1a (<code>#526</code>, merged <code>959fac3cd</code>), <code>DEL-15</code> (<code>#525</code>), and joined staging proof + merge of Switchboard <code>#59</code> before building <code>D118</code> MVP2 (clickable <code>/approvals/&lt;id&gt;</code> link + <code>--wait</code>); retire temporary <code>SessionCreator::RouterOperator {}</code> in production after MVP2 ships there.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D123">
+      <span id="D123"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D123-source">
+        <p>Owner architecture ruling on 6 December 2026 (08:02 EST, Initiative Lead chat, refining <code>initiative/D116</code>): keep concrete <strong>WorkspacePermissions</strong> (illustrative examples: <code>UseMachines</code>, <code>UseWorkspaceBots</code>, <code>ManageWorkspace</code>, <code>ApproveSessionJoin</code> — checked by Central handlers), <strong>WorkspaceRole</strong> (<code>workspace_manager</code> and <code>workspace_operator</code> active in M2b; <code>workspace_member</code> reserved in the typed enum and specification for future Board &amp; Workspace Bots access without Machines — resolved in one Rust resolver, distinct type from <code>OrganizationRole</code>), and <strong>Policy</strong> (<code>AllowMachine</code>, Track 2 timed leases, 2FA step-up) strictly separate.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D124">
+      <span id="D124"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D124-source">
+        <p>Owner review <code>2302cece-e787-4c72-a8cb-76095a79b512</code> of <a href="decisions-2026-12-06-non-m3-owner-review.html#q1">decisions-2026-12-06-non-m3-owner-review.html#q1</a> (11:13 EST, 6 December 2026): "yes hard cutover" — selecting Option A for Track A (<code>D-A1</code>): <code>whoami --json</code> switches <code>machineId</code> to Central's enrolled Fleet ID (<code>null</code> if unenrolled), splits local <code>serviceId</code>, and adds <code>dmAddress</code>.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D125">
+      <span id="D125"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D125-source">
+        <p>Owner review <code>2302cece-e787-4c72-a8cb-76095a79b512</code> of <a href="decisions-2026-12-06-non-m3-owner-review.html#q2">decisions-2026-12-06-non-m3-owner-review.html#q2</a> (11:13 EST, 6 December 2026): "yes i aprpove" — approving the milestone map diff placing <code>staging/DEL-08</code> and <code>staging/DEL-09</code> into M1 Staging and authorizing Track A's deliverable (<code>messages/DEL-09</code>) in M2.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D126">
+      <span id="D126"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D126-source">
+        <p>Owner review <code>2302cece-e787-4c72-a8cb-76095a79b512</code> of <a href="decisions-2026-12-06-non-m3-owner-review.html#q3">Q3 (D8)</a>, <a href="decisions-2026-12-06-non-m3-owner-review.html#q4">Q4 (D9)</a>, and <a href="decisions-2026-12-06-non-m3-owner-review.html#q5">Q5 (D10)</a> (11:13 EST, 6 December 2026): selected Option A across <code>workspace-collaboration/D8</code> ("yes"), <code>D9</code> ("yes"), and <code>D10</code> ("yeah we need to have implclit permsiosn"), settling all three M2b migration <code>0028</code> authorization boundaries.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D127">
+      <span id="D127"></span>
+      <details><summary>Source notes · 2026-12-06</summary>
+      <div id="D127-source">
+        <p>Owner direct approval in Initiative Lead chat (13:29 EST, 6 December 2026): "yes i allow it." — approving the milestone map diff in <a href="handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-MILESTONES.md">FROM-INITIATIVE-LEAD-MILESTONES.md</a> (following joint Sol, Gemini, and Initiative Lead validation of Fable's <a href="projects/2026-11-session-stream/m3-part-4-fit-and-milestones.html">m3-part-4-fit-and-milestones.html</a>): moving SQLite storage, search, and <code>daemon-gateway-tui/DEL-03, 04, 07</code> into M3, defining M4 Driving, parallel M5a/b/c and M5d Hardening, M5e Many-to-Many + <code>DEL-17</code>, M6 Integration, and M7 iPhone Client, registering <code>iphone-client</code> in <code>initiative.ts</code>, and assigning single-owner homes for all 8 missing stubs.</p>
+      </div>
+      </details>
+    </ex-section-item>
+    <ex-section-item record="initiative/D128">
+      <span id="D128"></span>
+      <details><summary>Source notes · 2026-12-07</summary>
+      <div id="D128-source">
+        <p>Verbatim export archived at <a href="evidence/2026-12-07-owner-review-c7d70662.md"><code>evidence/2026-12-07-owner-review-c7d70662.md</code></a> — Owner review <code>c7d70662-5590-4c3b-b2d0-3d721a5eca56</code> of <a href="decisions-2026-12-07-parked-owner-decisions.html">decisions-2026-12-07-parked-owner-decisions.html</a> (08:52 EST, 7 December 2026): selected <code>p1-a</code> (<code>session_admission</code> + YOLO <code>session_full_access</code> on <code>D119</code>), <code>p2-a</code> (consolidated <code>milestones.ts</code> diff with parallel <code>M2c</code>, <code>M2b -&gt; M3</code> edge, <code>messages/DEL-10</code>, and 5 post-<code>D127</code> pending homes), <code>p3-a</code> (clean-squash <code>design/central-and-mac</code> with zero <code>op://</code> refs and push), <strong><code>p4-a</code> as amended by Owner comment <code>4078fe9e</code></strong> (pulling <code>D25</code> screenshots/images/file attachments + clipboard copy/paste &amp; normal TUI usability into M4 alongside <code>D22</code>, <code>D23</code>, <code>D24</code>; deferring only <code>D26</code> &amp; <code>D27</code>), <code>p5-a</code> + comment <code>65581f02</code> (Terra <code>tmp/</code> inventory + Agent Studio CLI removal of 28 tracked-clean merge-proven <code>codex-router</code> worktrees), and <code>p6-a</code> (intermediate <code>a02</code>/<code>a03</code> staging pass + Router release after PR <code>#532</code>, <code>#533</code>, and work-root diagnostics merge).</p>
+      </div>
+      </details>
+    </ex-section-item>
+  </ex-document>
+</body>
+</html>

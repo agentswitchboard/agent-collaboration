@@ -1,0 +1,45 @@
+ ⠼ Load hidden-burst-30s-toast   +
+     eiusmod ad id deserunt qui qui culpa sunt enim enim. Laborum mollit dolor labore deserunt
+     aliquip duis esse ex eiusmod commodo nisi. Aliqua consequat et qui excepteur aliquip           Load hidden-burst-30s-toast
+     exercitation dolore magna occaecat qui adipiscing. Velit duis nostrud occaecat
+     reprehenderit elit aliqua voluptate veniam eiusmod et est. Do excepteur aliqua est esse sed    Context
+     dolore aute incididunt lorem veniam lorem. Aliqua et magna nulla eiusmod quis magna velit      4,100 tokens
+     deserunt et irure nostrud. Proident proident est adipiscing est qui mollit fugiat eiusmod      2% used
+     cillum sit sed. Dolore officia dolor elit velit qui sint reprehenderit eiusmod est ut qui.
+     Consequat adipiscing est pariatur duis ad sunt reprehenderit veniam sed tempor dolor. Elit
+     id adipiscing qui deserunt in cillum non consectetur non ea excepteur. Dolore enim ex
+     aliqua esse ex tempor et quis consectetur dolor laborum. Veniam amet fugiat incididunt
+     ipsum deserunt commodo ipsum ullamco cillum dolore incididunt. Est laboris sunt ea quis
+     dolor dolore ullamco minim reprehenderit laboris id. Aliquip adipiscing enim dolore aute
+     commodo qui consectetur ex do sit pariatur. Duis occaecat quis velit culpa officia minim
+     laboris amet ex lorem sint. Incididunt dolore fugiat eiusmod sed consectetur pariatur
+     dolore tempor lorem lorem tempor. Anim excepteur sed nostrud laboris nisi ipsum qui esse
+     nulla consectetur deserunt. Occaecat anim nulla occaecat non anim adipiscing laborum
+     aliquip cillum laboris non. Non cupidatat fugiat laborum exercitation magna laborum elit
+     adipiscing sint lorem dolore. Et ullamco aute ex proident sit in labore dolore minim labore
+     eiusmod. Culpa labore reprehenderit tempor enim nulla qui culpa cillum laboris ullamco
+     sint. Laborum minim enim anim exercitation lorem quis ullamco quis consequat deserunt
+     aliqua. Fugiat nulla cupidatat excepteur quis adipiscing ipsum cillum fugiat eiusmod
+     deserunt sint. Occaecat amet incididunt in do sit amet duis elit excepteur officia nisi.
+     Lorem culpa commodo laborum do ullamco laborum minim enim est amet esse. Ex occaecat
+     eiusmod duis nostrud lorem incididunt do aute non officia ex. Quis pariatur enim eiusmod
+     enim deserunt cillum est adipiscing nisi deserunt dolore. Reprehenderit ea sed aliqua ea ex
+     excepteur culpa do exercitation labore voluptate. Deserunt pariatur cillum laborum ipsum ea
+     cupidatat labore excepteur pariatur fugiat quis. Anim sed irure fugiat non irure sit
+     incididunt enim id dolor irure. Sunt magna cupidatat duis dolore qui voluptate est quis
+     occaecat occaecat et. Et aliquip deserunt sit laboris anim dolore mollit sed enim commodo
+     officia. Proident veniam sit nisi dolor velit minim sint duis ipsum voluptate elit. Commodo
+     nostrud et ex nostrud exercitation esse aliqua velit laboris in velit. Consequat nostrud         ⬖ Getting started                ✕
+     reprehenderit deserunt commodo consectetur enim minim duis veniam elit occaecat. Do magna
+     exercitation laborum ex do adipiscing adipiscing officia duis deserunt duis. Elit labore           OpenCode includes free models so
+     magna culpa cupidatat et ea ullamco quis occaecat duis culpa. Culpa velit lorem pariatur           you can start immediately.
+     incididunt commodo id consequat id dolor velit ipsum. Cillum sint nostrud nostrud
+     adipiscing consectetur excepteur non ut excepteur deserunt lorem. Exercitation proident            Connect from 75+ providers to
+                                                                                Jump to latest ↓        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ■■■⬝⬝⬝⬝⬝ esc interrupt                                             4.1K (2%)  ctrl+p commands    /…/tmp/agentswitchboard-tui-AwJQJG/cwd
+

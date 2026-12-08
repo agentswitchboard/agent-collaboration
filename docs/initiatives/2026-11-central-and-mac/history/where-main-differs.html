@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Where main differs from what you decided</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../index.html">Back to the project</a></p>
+<h1>Where main differs from what you decided</h1>
+
+<ex-callout title="The answer" tone="tldr">
+<p>Nothing you asked for works end to end yet. The tables below have 40 rows where main is not what you decided, in five areas (row E5 is no longer one of them). Most are not built, or built wrong and get fixed to your words. <strong>You have decided all that were real</strong>: D1, D3, D4, D5, D7 and D8. Five questions that were put to you should never have been asked as they were (D2, D6, D9, D10, D11): you had already decided them, or the question rested on a wrong reading of your words. For D10 you then stated the real rule, and that card stands as decided.</p>
+</ex-callout>
+
+<ex-callout title="Reviewed by the Central Lead, 06:08 Eastern, Monday 23 November" tone="note">
+<p>Written by the Mac Lead; the Central Lead read it twice and his corrections are in. <strong>Read from source by a Lead:</strong> all S rows; A1 to A4 and A6; E1 to E3, E6, E7; T7; all M rows, which were also compared with your decisions of 20 to 22 November. <strong>Still an inventory helper's claim, not opened by a Lead:</strong> A5, part of E4, E8, T3, T6, T8, T10. Those seven are marked in their rows.</p>
+</ex-callout>
+
+<h2 id="mac-today">The Mac side today, Monday 23 November (kept current by the Mac Lead)</h2>
+<p><strong>On main:</strong> every piece of the Mac's message system, built and tested. <strong>Not yet:</strong> anything that starts them, so main still cannot send a message between two sessions. That last step is in build as a small state machine first, because the plan for it failed its review twice. <strong>As of 20:17 EST:</strong> the state machine that decides when the message system starts and stops is on main (pull request 401), and so are "one organization per Mac" (402) and the Mac telling central which calls it can take (406). Left, in order, to one real message between two Macs through staging: three parts made stoppable (in review), the piece that runs the state machine, the Host starting it, the enroll command (in build), the tools to send and read, and handing a message to its session. Nine pull requests in all; one is merged. Also on main this evening: a repair to the secret store so two parts of the Router can no longer give one store two ids on a first start (pull request 400).</p>
+<ex-mermaid id="mac-today-pic" label="The Mac's message path: what is on main (seven pull requests today) and what is left" data-width="canvas"><script type="text/plain">
+flowchart LR
+  enr["Enrollment kept on the Machine's row<br/>credential encrypted · ON MAIN (392)"]
+  lease["Link's lease and its renewal<br/>ending an enrollment · ON MAIN (398)"]
+  ob["Outbox · every waiting write at the mark<br/>ON MAIN (391)"]
+  ib["Inbox · expiry and 60 days<br/>ON MAIN (385)"]
+  who["Who is on this Mac<br/>ON MAIN (390)"]
+  net["Simulated-network tests<br/>four receipt faults fixed · ON MAIN (388, 395)"]
+  host["The Host starts all of it<br/>STATE MACHINE (401) AND CALLS A MAC CAN TAKE (406) ON MAIN<br/>three parts IN REVIEW · executor and Host NEXT"]
+  one["One organization per Mac, enforced<br/>ON MAIN (402)"]
+  enroll["Enroll command and status<br/>IN BUILD"]
+  tools["Tools to send and read<br/>NEXT · names shown to you first"]
+  hand["Hand a message to its agent<br/>NEXT · D4"]
+  enr --> lease --> host
+  enr --> one --> host
+  ob --> host
+  ib --> host
+  who --> host
+  host --> enroll --> tools --> hand
+  class enr,lease,ob,ib,who,net slot1
+  class host slot2
+  class one slot1
+  class enroll slot2
+  class tools,hand slot3
+</script></ex-mermaid>
+<p><strong>Decisions the Mac Lead made today on lines that are yours.</strong> Each is built or planned as stated; each is yours to change.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Decision</th><th scope="col">Why</th><th scope="col">What it costs</th></tr></thead>
+<tbody>
+<tr><td>A Mac never changes organization in place; "remove the machine" deletes its identity, enrollment, outbox and inbox (row M14)</td><td>Your words of 20 November. The outbox and inbox rows carry no organization, so nothing of one organization may be left to travel under another</td><td>Changing organization discards messages still waiting on that Mac</td></tr>
+<tr><td>A notice goes only into an open, idle session; "written" is one named signal per program (D4 card)</td><td>Your "any session that is open and idle may begin a turn for it", and "the Router's completed write is enough"</td><td>A busy session waits for the next minute. A notice whose write is not known is never repeated; it is found when the agent next reads its inbox</td></tr>
+<tr><td>A message is refused "no such session" only when Codex, the sessions the Router runs and terminals all proved they saw everything (row M13)</td><td>A wrong refusal destroys a message for good</td><td>When any of the three cannot answer, the message waits and can end at 15 minutes unrefused</td></tr>
+<tr><td>If the Keychain key is lost while an enrollment is stored, a new key may be created; the old enrollment reads as unreadable</td><td>A lock between processes for this case was built and removed: review found three ways it could hang</td><td>The Mac must end that enrollment and enroll again; it was already unreadable</td></tr>
+<tr><td>The message system is rebuilt together with the Host's session machinery when Codex's schema changes</td><td>The pieces "who is on this Mac" consults live there; a second copy would give wrong answers</td><td>On that rare rebuild the link reconnects, and three things in memory are lost that a plain network drop keeps: an offer whose session lookup was pending, an answer checked but not yet written, a tool request in progress. No stored message is lost. <strong>Decided 23 November evening: accepted, no draining step.</strong> Each is bounded and the rebuild is rare; draining would add a second stop protocol to custody</td></tr>
+<tr><td>An ended enrollment keeps its sign-in deployment as well as its organization, inside the same stored document (no new column). An older ended record without it is rejected as corrupt</td><td>Without it the Mac could not tell, after an ending, that a new enrollment was for a different deployment, so "one organization per Mac" could not be enforced</td><td>A stored-format change. Nothing has ever started this store outside tests, so no real record is affected</td></tr>
+<tr><td>The Mac checks the stored organization before it asks sign-in, and says "Remove this machine first, then enroll it in the new organization or sign-in deployment"</td><td>Otherwise central would grant an enrollment the Mac then refuses to keep</td><td>If two first enrollments for different organizations race on an empty Mac, the loser is told only "conflict" and gets the true message on a second try; an unused enrollment can be left at central for the admin to revoke</td></tr>
+<tr><td>After a Codex schema change, no second message system is started while a part of the old one is still stopping</td><td>Two owners of the same outbox or enrollment store at once is the fault every review of this step found first</td><td>If one part hangs in its stop, this Mac sends and receives no messages until it lets go or the Router is restarted</td></tr>
+<tr><td>The commands are <code>codex-router enroll --organization … --sign-in …</code> and <code>codex-router enrollment status</code>. Status says "This Mac is enrolled." with the organization and sign-in address, "This Mac is not enrolled.", or "This Mac’s enrollment ended: …"</td><td>Status reads only what the Mac has stored, without the Keychain, and creates nothing on a fresh Mac</td><td>Status cannot say whether the link to central is up; it says so. In this first version the debug Router should be stopped while enrolling</td></tr>
+<tr><td>The first tools are <code>message_send(to, body)</code> and <code>message_status(requestId)</code>; on the command line <code>agent-collaboration message send</code> and <code>message status</code>. An address is a Mac’s machine id plus the session’s id. Status words: "In outbox. Leaves at …", "In flight, awaiting central’s answer", "Answered" (central accepted it; not that the recipient has it), "Refused: …", "Not sent", "Not confirmed", "Request not found", "Status unavailable"</td><td>Each word says only what the Mac can prove at that moment. "Sent" is not used because the Mac marks a write before the frame leaves</td><td>No lookup by name yet: for the first staging message the address is read from the other Mac (<code>enrollment status</code> shows its machine id) and passed by hand</td></tr>
+<tr><td><strong>You decided at about 21:10 EST, 23 November (D29):</strong> "yes for v0 we can add secret and session auth later as long as we don’t [break] a design to have proof"; "just put in the hooks and systems in place. when creating session it should call central to get token. but we can have a stub"; "you can design that too … and do things in parallel". My own earlier version of this (trust the sender, no seam) is withdrawn: it had no hook for proof</td><td>So: two seams exist from the first day. <strong>Who is calling</strong>: every message tool takes one "admitted session" value from a single place; in v0 that place admits the session the caller names if it is exactly one session on this Mac, and is named as the v0 stub in the code. <strong>A session’s token</strong>: session creation asks one place for the token; in v0 a stub. On the wire each message call carries "proof: proven or not yet"; ending v0 is deleting "not yet"</td><td>Until the real fillings land, any local process that can call the tool can send as a session on that Mac. The real proof is designed now and built beside the main chain, not after it: the Mac cannot yet make a call to central over the link at all, and that lane, the token at creation, and the tool interface’s own check are being designed tonight</td></tr>
+<tr><td>A kept message’s hand-over states (waiting, writing, not known, not seen, seen) are stored inside the inbox row’s existing state field. No new column. The notice an agent gets is one line: "You have N new message(s). Read them with message_inbox."; the body is read from the inbox, never put in the notice</td><td>Your D4: "writing" must be saved before anything is sent, so a restart finds it and never writes a second notice. Memory alone cannot do that</td><td>A stored-format change to the inbox row (the page said this would be put to you first; I decided it under "leads decide", and it is yours to change before the hand-over merges). First version is for a Claude session the Router runs; Codex, Cursor and terminal Claude follow</td></tr>
+<tr><td>The part that starts the message system tells a caller exactly why it is refusing: awaiting first read, not enrolled, enrollment ended, unreadable, starting, restarting, enrolled for another organization, shutting down</td><td>A caller told "restarting" retries; one told "another organization" or "shutting down" must not</td><td>Eight reasons to keep true instead of one vague one</td></tr>
+<tr><td>An answer learned after a write's 15-minute end is kept and shown; an inbox row whose receipt central has not confirmed is not removed at 60 days</td><td>Both keep something true that would otherwise be thrown away</td><td>A write can show "not confirmed" and later its answer</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Where the Mac Lead was wrong today and it was caught:</strong> at 21:00, a decision to let the first message tools trust the sender a caller reports, against your written rule that a call with no proof does nothing (a builder stopped and quoted it; withdrawn within the hour); this evening, that an ended enrollment still recorded its deployment (the builder stopped and showed it does not), and a proposal that the Router fill in a helper’s project from its parent, withdrawn because the Mac would then keep a fact central owns; earlier, that the terminal registry could be trusted as it was; that nobody else could know a new Codex session's id; that a core type wiped its secret; a second mechanism for ending an enrollment that the first plan had ruled out; and a plan for the Host step that kept custody across a replaced link. Each was found by a reviewer, the Schema Lead or a builder's own reading before it reached main.</p>
+
+<h2 id="decisions">Your decisions</h2>
+<p>In every choice box, option A is your own rule as recorded. D2, D6 and D11 were removed: you had already decided all three. D2 and D6 turned out not to be differences at all; D11 is a fix. You decided seven on 23 November. You then decided D12. None is open.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">#</th><th scope="col">The question</th><th scope="col">Your answer</th><th scope="col">What waits on it</th></tr></thead>
+<tbody>
+<tr><td><a href="#d1">D1</a></td><td>How many writes leave on one minute mark?</td><td><strong>Decided: A</strong>, no limit</td><td>Nothing; the outbox works either way</td></tr>
+<tr><td><a href="#d3">D3</a></td><td>Simulated-network tests now, or with the connecting?</td><td><strong>Decided: A</strong>, in parallel</td><td>Whether connecting starts today</td></tr>
+<tr><td><a href="#d4">D4</a></td><td>A notice that may not have reached the session</td><td><strong>Decided: A</strong>; the exact transitions are now on the card, for you to read</td><td>One branch of handing a message to its agent</td></tr>
+<tr><td><a href="#d5">D5</a></td><td>Where the Mac keeps whether it is enrolled</td><td><strong>Decided: A</strong></td><td>A real Mac connecting to central</td></tr>
+<tr><td><a href="#d8">D8</a></td><td>What central keeps about a message beyond your rulings</td><td><strong>Decided: A</strong></td><td>The wire between central and the Mac</td></tr>
+<tr><td><a href="#d7">D7</a></td><td>A wake set for a time already past</td><td><strong>Decided</strong>: not allowed to set; fires at once if its time passes</td><td>Nothing else</td></tr>
+<tr><td><a href="#d9">D9</a></td><td>May an alarm ever be off the five-minute mark?</td><td><strong>Withdrawn</strong>: no difference; your 15 November design stands</td><td>Nothing</td></tr>
+<tr><td><a href="#d10">D10</a></td><td>Which thread does a schedule own?</td><td>decided 23 November: a schedule owns the thread it defines; any other session can have many</td><td>The schedule build at central</td></tr>
+<tr><td><a href="#d12">D12</a></td><td>Where does the Mac keep the enrollment's credential itself?</td><td><strong>Decided: A</strong>, encrypted in the Machine's row</td><td>A real Mac connecting to central</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="messages">M · Messages on the Mac</h2>
+<p>The outbox, the link and the inbox are written and tested and nothing starts them. Handing a message to its agent is not written. Two things you decided for the inbox are missing from it: the expiry column, and keeping a message for 60 days.</p>
+<ex-mermaid id="message-path" label="One message from Mac A to an agent on Mac B, and which parts exist" data-width="canvas"><script type="text/plain">
+flowchart TB
+  a["Agent on Mac A sends"]
+  ob["Outbox · minute mark · 15-minute ending<br/>WRITTEN, NOT SWITCHED ON"]
+  la["Link to central<br/>WRITTEN, NOT SWITCHED ON"]
+  c["Central<br/>takes it and offers it to Mac B"]
+  ib["Inbox on Mac B · keep, then acknowledge<br/>WRITTEN, NOT SWITCHED ON · expiry and 60 days now on main"]
+  ho["Hand to the agent, once a minute<br/>NOT BUILT · M9"]
+  b["Agent on Mac B"]
+  host["The Router starts outbox, link and inbox<br/>NOT BUILT · M12"]
+  enr["The Mac keeps its enrollment<br/>STORAGE AND LEASE ON MAIN · not started by the Host"]
+  a --> ob --> la --> c --> ib --> ho --> b
+  host -.-> ob
+  host -.-> ib
+  enr -.-> la
+  class ob,la,ib slot1
+  class ho,host slot2
+  class enr slot3
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">#</th><th scope="col">You said</th><th scope="col">Main today</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr id="M1"><td>M1</td><td>Both kinds of write "get sent in 1 minute marks", all that are waiting, for 15 minutes</td><td>At most 64 writes and a size limit per mark; nothing is sent in a write's last 35 seconds</td><td><strong>Done</strong>, on main 23 November (pull request 391): every waiting write is sent at its mark; 64 and the byte limit are only one frame's size; the 35-second hold-back is gone</td></tr>
+<tr id="M2"><td>M2</td><td>A short receipt naming the next minute mark</td><td>A write made just after a mark can be given that mark, already past</td><td>Fix</td></tr>
+<tr id="M3"><td>M3</td><td>"It should be able to pull the status with a request"; its own unsent writes "show as pending or in outbox"</td><td>"Sent" can show before anything left the Mac; another session asking does not always get "not found"</td><td>Fix</td></tr>
+<tr id="M4"><td>M4</td><td>At 15 minutes a write ends</td><td>It does. An answer that arrives later is also kept and shown</td><td>Added by the Mac Lead; yours to overturn</td></tr>
+<tr id="M5"><td>M5</td><td>"When router sends to inbox it adds expiry column and populates it"</td><td>Fixed on main, 23 November (pull request 385): the inbox row has the expiry, set to arrival plus the time left that central sends</td><td><strong>Done</strong></td></tr>
+<tr id="M6"><td>M6</td><td>"The receipts back to session should be batched by session and be token efficient"</td><td>The Mac works out the notice; nothing gives it to the session</td><td>Not built</td></tr>
+<tr id="M7"><td>M7</td><td>"OK, let's always do this: session id and machine id"</td><td>The old three-part address is used everywhere. Same as S5</td><td>Not built</td></tr>
+<tr id="M8"><td>M8</td><td>A Mac is let in by its sign-in token and renews it</td><td>Sign-in works in tests. Nowhere to keep the enrollment; renewal not written</td><td>You decided D5: on the Machine's row. <strong>The storage is on main</strong>, 23 November (pull request 392): three columns on the Machine's row, the credential encrypted there with its key in the Keychain. The link's use of it (the lease and its renewal, and ending an enrollment when sign-in or central refuses it) is on main too (pull request 398). Still to build: starting all of it from the Host, and the enroll command</td></tr>
+<tr id="M9"><td>M9</td><td>The agent gets each message once, as a short notice once a minute, never starting a session for a message, and any session that is open and idle may begin a turn for it; for what counts as seen you chose "C. The Router's completed write is enough", adding "for now simple is better until we need otherwise. We can make this easy to change to the harness receiving the steer"</td><td>Nothing hands a kept message to an agent. No agent can read its inbox. No "seen" receipt is sent</td><td>Not built. You decided D4; the exact transitions are on its card below</td></tr>
+<tr id="M10"><td>M10</td><td>The inbox keeps a message 60 days from when it arrived, read or unread</td><td>Fixed on main, 23 November (pull request 385): the text stays and a row is removed 60 days after it arrived</td><td><strong>Done</strong></td></tr>
+<tr id="M11"><td>M11</td><td>Proven by property tests and simulated-network tests</td><td>Property tests, yes. Simulated-network tests, none</td><td><strong>Done</strong>, on main 23 November (pull request 388): 16 simulated-network cases. They found four faults in the Mac's receipt path, fixed in the same change: a receipt could leave after its mark closed; a mark could be used up without sending; a retry reused its id and was rejected until a reconnect; one function sent outside any mark</td></tr>
+<tr id="M12"><td>M12</td><td>All of the above, in the Router you run</td><td>No shipped program starts the outbox, the link or the inbox</td><td>Not built</td></tr>
+<tr id="M13"><td>M13</td><td>21 November: "It should not accept a message for a session that doesn't exist." 19 November: a Router that cannot find the session id refuses for good with that reason; 23 November: the reasons are exactly "no such session" and "two sessions match"</td><td>The answer is on main, 23 November (pull request 390): the Mac asks three places (Codex; Claude and Cursor it runs; Claude terminals) and refuses "no such session" only when all three proved they saw everything, and "two sessions match" when two are proved. Anything unproved makes the message wait. Nothing starts it yet (row M12)</td><td><strong>Built, not switched on.</strong> Two calls by the Mac Lead on the way were wrong and are withdrawn; the Schema Lead caught both. Named limit: a process id reused within the same second as the session it replaced cannot be told apart</td></tr>
+<tr id="M14"><td>M14</td><td>20 November: "a machine cannot move to another organization"; "you get rid of the machine then reregister. organizations are silos"; kept "only by the Router"</td><td>Not built. The Mac's outbox and inbox rows carry no organization. As planned on 23 November: enrolling is refused when this Mac already holds an enrollment, active or ended, for another organization or another sign-in deployment; "removing the machine" is one explicit command that deletes this Mac's identity, enrollment, outbox and inbox, and the next start is a new Machine</td><td>Planned from your words, no new column and nothing between organizations. <strong>The cost is yours to accept or overturn:</strong> changing organization discards any messages still waiting on that Mac</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Removed from this list:</strong> an earlier draft said the old Mac storage should have been deleted before the new was built (it was D2). Your instruction of 22 November put the port first and left the delete to the switch, so that is not a difference.</p>
+
+<ex-card id="d1" title="D1 · Decided: all waiting writes leave on the minute mark, with no limit" tone="decision" tag="You decided · 23 November" pick>
+<p><strong>Your answer:</strong> A. "I did not ask for any limits. The server already has batching, so what is the real problem doing this?"</p>
+<p><strong>There was no real problem.</strong> Central takes up to 64 writes in one frame; the Mac Lead turned that frame size into a per-minute limit. The Mac now sends as many frames as needed on the same mark, and the rule that stopped sending in a write's last 35 seconds is removed.</p>
+</ex-card>
+
+<ex-card id="d3" title="D3 · Decided: simulated-network tests now, in parallel" tone="decision" tag="You decided · 23 November" pick>
+<p><strong>Your answer:</strong> A. "Can be done in parallel without blocking work, separate worktree."</p>
+<p>One suite over the link, the outbox and the inbox: frames out of order, delayed, lost, a reconnect in the middle. Its own worktree and builder; nothing waits on it.</p>
+</ex-card>
+
+<h3 id="handover">Handing a message to its agent, as you decided it (not built)</h3>
+<ex-mermaid id="handover-state" label="One message in Mac B's inbox, from arrival to its end. What 'written' and 'not known' are for each program is in the D4 table below" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Refused: no such session, or two sessions match
+  [*] --> Waiting: saved in the inbox, expiry filled
+  Waiting --> Writing: minute mark, session open and idle, not expired
+  Waiting --> NotSeen: the 15 minutes ran out first
+  Writing --> Seen: the Router's write of the notice completed
+  Writing --> Waiting: refused before anything was sent, try the next mark
+  Writing --> NotKnown: one of the named moments in the D4 table
+  NotKnown --> Seen: the agent reads its inbox
+  Seen --> [*]
+  NotSeen --> [*]
+  Refused --> [*]
+</script></ex-mermaid>
+<ex-card id="d4" title="D4 · Decided: never write the notice twice; and the Mac Lead owes you the exact transitions" tone="decision" tag="You decided · 23 November" pick>
+<p><strong>Your answer:</strong> A, with: "This cannot be a catch-all. This needs to be a very specific state transition for not having proper feedback. How does the Router know it's done?"</p>
+<p><strong>The transitions, proposed by the Mac Lead from the code on main (23 November). Nothing of this is built.</strong> A notice is written only into a session that is open and idle, which is your sentence in M9; a busy session is tried at the next mark. "Writing" is saved before anything is sent, so a Router that restarts mid-write finds it and moves it to "not known" instead of writing again.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Agent program</th><th scope="col">What the Router does</th><th scope="col">"Written" is exactly</th><th scope="col">"Not known" is exactly</th></tr></thead>
+<tbody>
+<tr><td>Codex</td><td>Reads that the thread is idle, then starts a turn with the notice</td><td>The reply to that start, carrying a turn id. If another client began a turn in the instant after the idle check, Codex puts the notice into that turn and answers the same way; it is still written once</td><td>The start was sent and the connection closed, timed out or answered unreadably before the reply</td></tr>
+<tr><td>Claude or Cursor that the Router runs</td><td>Gives the notice to the session's owner as a prompt</td><td>The owner's writer took the prompt. The program's own answer comes only when the whole turn ends</td><td>The Router stopped between giving it and the take</td></tr>
+<tr><td>Claude in a terminal</td><td>Checks the terminal reports idle, then writes two lines to its socket</td><td>Every byte of both lines accepted. The terminal never answers</td><td>Some bytes were accepted and then the write failed or timed out</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>What "not known" does:</strong> no second notice for that message, ever. It stays in the inbox and is listed whenever the agent reads its inbox; a later notice for another message says how many are waiting. Its "seen" goes to the sender only when the agent has actually read it. "Written" sends "seen" at once, as you chose ("the Router's completed write is enough").</p>
+<p><strong>Calls in this that are the Mac Lead's, yours to overturn:</strong> idle only for every program, never into a running turn; for a session the Router runs, "prompt taken" and not the end of the turn; a terminal must report idle first (today's code writes whatever it reports). <strong>May need you:</strong> if the inbox row cannot already say "writing" and "not known", that is a new stored value and comes to you before it is built. Evidence with file and line: the wiring plan, section W5.</p>
+</ex-card>
+
+<ex-card id="d5" title="D5 · Decided: the Mac keeps whether it is enrolled on the Machine's own row" tone="decision" tag="You decided · 23 November" pick>
+<p><strong>Your answer:</strong> A. One Machine, one row in the core database: its id and its enrollment change in one write. The secret itself stays encrypted, with its key in the Keychain.</p>
+</ex-card>
+
+<h3 id="d12-head">One new question on the enrollment, with everything you already said</h3>
+<p><strong>What you said, newest first.</strong> 23 November (D5): the Mac keeps whether it is enrolled on the Machine's own row. 22 November: "Its database is what I prefer. And the token agent receives should be keyed for that id, not replicated everywhere for authority with device login, right?" 19 November: a Machine is "enrolled at central or not". 7 November: no credential is ever written in plain form.</p>
+<p><strong>What was added to your words by a Lead.</strong> After your 22 November sentence the record goes on: "So: ... the machine credential from device login is kept once, in the Router's secret store". The words "in the Router's secret store" are the Central Lead's conclusion, not yours. The Mac Lead built three plans on them. All three failed review, the last with eleven faults, and for one reason: the enrollment's state would be in the database and its credential in a separate encrypted file, and two stores cannot be changed in one step. Every fault is about the gap between them: two writers sharing a file name, a row pointing at a file not yet safely on disk, a file deleted while a reader holds its name, old files left behind on every renewal.</p>
+<ex-mermaid id="d12-pic" label="Where the credential sits in each option. The key that encrypts it is in the Keychain in both" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph optA["A · in the Machine's row"]
+    a1["machine row<br/>machine id · enrolled or not<br/>the credential, encrypted"]
+  end
+  subgraph optB["B · in a separate encrypted file"]
+    b1["machine row<br/>machine id · enrolled or not<br/>the file's name"]
+    b2["encrypted file<br/>the credential"]
+    b1 -. "must be kept in step" .-> b2
+  end
+  kc["Keychain<br/>the key that encrypts it"]
+  a1 -.-> kc
+  b2 -.-> kc
+</script></ex-mermaid>
+<ex-card id="d12" title="D12 · Decided: the credential is kept encrypted in the Machine's own row" tone="decision" tag="You decided · 23 November" pick>
+<p><strong>Your answer:</strong> A, after asking how the Mac decrypts it. The Router's key stays in the macOS Keychain; the Router reads it at start and holds it in memory; the credential's encrypted bytes are a column on the Machine's row. Two layers, the simplest form of envelope encryption: the Keychain protects the key, the key protects the credential. Enrolling, renewing and ending are each one database write. Typed as D45 on the Mac side.</p>
+</ex-card>
+<p><strong>What waits on it:</strong> storing an enrollment, so a real Mac connecting to central. Nothing else.</p>
+
+<h3 id="central-messages">At central: what it keeps about a message beyond what you ruled</h3>
+<p>Central's receipts follow your decisions of 20 and 21 November. Four details on main were the Central Lead's proposals, marked as proposals at the time and never ruled by you. The Mac sends only "delivered" and "refused" today. Your rules of 19 November for this were never rewritten in your words after you changed them.</p>
+<ex-card id="d8" title="D8 · Decided: central keeps only what you ruled on 20 and 21 November" tone="decision" tag="You decided · 23 November" pick>
+<p><strong>Your answer:</strong> A. Central removes its four additions: the two-minute margin for receipts; "past the mark" as a stored state; a "not seen" receipt that carries why it was waiting; "session closed" as a reason for refusing. On 20 November you said: "At deadline why not just say delivered, not seen? Or something. I think we need to separate those things, be clear. This doesn't require more time-based systems." That stays.</p>
+</ex-card>
+
+<h2 id="sessions">S · Sessions</h2>
+<p><strong>There is nothing to decide here.</strong> You decided all eight already. This section only shows that the work is not done, what that means today, and who does it.</p>
+<p><strong>What it means today, in three sentences.</strong> Anyone on a Mac can start a session without central knowing and without you approving it. A message can be sent to a session that does not exist. The old session registry you told us to delete is still running.</p>
+<ex-mermaid id="sessions-pic" label="Starting a session: the solid line is what happens today, the dashed line is what you decided" data-width="canvas"><script type="text/plain">
+flowchart TB
+  ask["Someone asks to start a session on a Mac"]
+  local["The Mac checks it locally<br/>ON MAIN · this is all that happens today"]
+  gate["It waits until you approve it at central<br/>NOT BUILT · S1"]
+  reserve["Central records the session and checks who is asking<br/>NOT USED BY A LOCAL START · S2"]
+  launch["The agent program starts"]
+  ask --> local
+  local -- "today" --> launch
+  local -. "what you decided" .-> gate -.-> reserve -.-> launch
+  class local,launch slot1
+  class gate,reserve slot2
+</script></ex-mermaid>
+
+<h3 id="sessions-start">Starting a session goes around central</h3>
+<ex-card id="S1" title="S1 · A session starts without your approval" tone="risk" tag="Not built · Mac Lead and Central Lead">
+<p><strong>You said:</strong> "Either I approve things in the client. It goes through the approval system."</p>
+<p><strong>Today:</strong> the Mac starts the session after its own local check. <strong>Needs:</strong> approvals working end to end first (A2), then the start is held for your approval.</p>
+</ex-card>
+<ex-card id="S2" title="S2 · A session starts without central knowing" tone="risk" tag="Not built · Mac Lead · first step is pull request 383">
+<p><strong>You said:</strong> "I wanted the token for agents to be in the router and everything go through the router."</p>
+<p><strong>Today:</strong> a local start asks central nothing. Central's side of the call is on main; the Mac's side has its first of eight steps in review.</p>
+</ex-card>
+<ex-card id="S5" title="S5 · The Mac still names a session the old way" tone="risk" tag="Not built · Mac Lead">
+<p><strong>You said:</strong> "OK, let's always do this: session id and machine id."</p>
+<p><strong>Today:</strong> on the Mac a session is named by three parts: endpoint, service id and session id.</p>
+</ex-card>
+<ex-card id="S8" title="S8 · Managed Codex is still reachable on a local socket" tone="risk" tag="Not built · Schema Lead">
+<p><strong>You said:</strong> "I said leave remote control alone and just start app server and communicate with it."</p>
+<p><strong>Today:</strong> it starts with its local socket. The design where only the Router talks to it, over one private pipe, has no code on main.</p>
+</ex-card>
+
+<h3 id="sessions-who">Central does not yet know who is real</h3>
+<ex-card id="S3" title="S3 · Central does not tell a proven session from one it was only told about" tone="risk" tag="Fix · Central Lead">
+<p><strong>You said, 19 November:</strong> "Routers' sessions only. Routers also know which session is who for real."</p>
+<p><strong>You said, 22 November,</strong> about sessions the Router did not start (you running an agent in a terminal), when asked whether to adopt them: "Yes, but they have no authority because they have no tokens." And: "No approval is needed, it's just for messaging for now."</p>
+<p><strong>So your rule is:</strong> a session outside the Router is allowed, for messaging. What it must never be able to do is act as you, such as answering an approval.</p>
+<p><strong>Today:</strong> an older piece of central makes the same record for any session name it is given, proven or not, and nothing marks a session as "messaging only, no authority". Adopting a terminal session that way is not built.</p>
+<p><strong>What already protects you:</strong> to answer an approval as a session, central requires that session's secret, which a session it was only told about does not have. That part is on main in the approvals store and was observed on both hosts.</p>
+<p><strong>The fix:</strong> central records which sessions are proven and which are adopted for messaging only, and gives the second kind no authority anywhere. It does not start refusing them.</p>
+</ex-card>
+<ex-card id="S4" title="S4 · A message is accepted for a session that does not exist" tone="note" tag="Fix later · Central Lead · allowed today by your own exception">
+<p><strong>You said:</strong> "Yes fix it, it should not accept a message for a session that doesn't exist."</p>
+<p><strong>Today:</strong> central checks only that the Mac is enrolled. You allowed this on 21 November for the first proof, which runs before central creates sessions.</p>
+</ex-card>
+
+<h3 id="sessions-old">Old things you said to remove or never do</h3>
+<ex-card id="S6" title="S6 · The session registry is still running" tone="risk" tag="Fix · Mac Lead · removal is on an unmerged branch">
+<p><strong>You said:</strong> "Yes, delete 3d" (the registry, its watcher, the history tools).</p>
+<p><strong>Today:</strong> all three are on main.</p>
+</ex-card>
+<ex-card id="S7" title="S7 · A message can open a closed session" tone="risk" tag="Fix · Mac Lead">
+<p><strong>You said:</strong> "Never start a session for a message."</p>
+<p><strong>Today:</strong> on one provider path a message can load a session that was closed.</p>
+</ex-card>
+
+<h2 id="approvals">A · Approvals</h2>
+<p>No approval travels today. A permission prompt on main is refused on the Mac, which you accepted for the meantime.</p>
+<ex-mermaid id="approvals-pic" label="One approval, hop by hop" data-width="canvas"><script type="text/plain">
+flowchart TB
+  p["An agent program asks for permission"]
+  h["The Mac's approval holder<br/>ON MAIN · not connected"]
+  refuse["Refused on the Mac<br/>WHAT HAPPENS TODAY · A1"]
+  calls["Register the run, raise, stop<br/>ANSWER 'UNKNOWN CALL' · in build · A2"]
+  store["Central's approval store<br/>ON MAIN"]
+  parent["The parent session answers<br/>NOT CONNECTED · A2"]
+  you["You answer, signed in<br/>NOT STARTED · A2"]
+  back["The ending goes back to the Mac<br/>IN BUILD"]
+  p --> refuse
+  p -.-> h -.-> calls -.-> store
+  store -.-> parent -.-> back
+  store -.-> you -.-> back
+  class h,store slot1
+  class calls,back slot3
+  class parent,you,refuse slot2
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">#</th><th scope="col">You said</th><th scope="col">Main today</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr id="A1"><td>A1</td><td>"B. Build it as part of the approvals work"; and, deleting the old system first: "Sessions on main can't get a permission prompt answered until central approvals exist."</td><td>Permission prompts and questions are refused on the Mac</td><td>Not built. You accepted this for the meantime</td></tr>
+<tr id="A2"><td>A2</td><td>"approvals immediate"; "A delegate's approval is answered by parent. The lead, if the lead cannot answer or has to raise, it goes to owner/user"</td><td>Registering a run, raising and stopping all answer "unknown call"; a session's own answer is not registered; you have no signed way to answer</td><td>Not built. Step 2 is in build; your own answer route is not started</td></tr>
+<tr id="A3"><td>A3</td><td>13 November: act alone inside the project and the session's scratch folder. 16 November (R18): and the Router's work roots are treated as inside (the record of your rule R18 puts it as: same rule, wider set; those four words are the record's, not a quotation of you)</td><td>Auto mode also acts alone in the configured work roots</td><td>Claude and Cursor: main matches your rule. <strong>Codex: fix</strong>, the work roots never reached main for it (Schema Lead)</td></tr>
+<tr id="A4"><td>A4</td><td>"later answers get alreadyDecided { by }"</td><td>A losing answer gets a different reply; none of the replies says "already decided, by whom"</td><td>Fix</td></tr>
+<tr id="A5"><td>A5</td><td>"I said leave remote control alone and just start app server and communicate with it"</td><td>Helper's claim: nothing tells central when Codex takes a request back</td><td>Not built</td></tr>
+<tr id="A6"><td>A6</td><td>"You get rid of the machine then reregister. Organizations are silos"</td><td>Enrolling into a second organization refuses, and does not tell the person to remove the machine first</td><td>Fix: the wording</td></tr>
+</tbody>
+</table>
+</div>
+
+<ex-card id="d6" title="A3 · Where an agent in auto mode may act without asking: what you decided, and how main does it" tone="decision" tag="Your rule · 13, 16 and 17 November · one gap, in Codex" pick>
+<p><strong>It may act outside its project folder.</strong> That is what your work roots are for. Five sources, added together: (1) its project folder; (2) its own scratch folder; (3) the Router's work roots, the <code>workRoots</code> list in the Router's settings, by default <code>~/code/projects</code> (every worktree), <code>~/dev/memory-logs</code>, <code>~/dev/session-logs</code>, the toolchain caches, the system temp folder and <code>/tmp/agents</code>; (4) its project's <code>tmp/</code> and any roots named by whoever creates the session; (5) what the agent program itself already allows in your own settings for it. The Router's list is added on top of the program's own settings and never replaces them.</p>
+<p><strong>How each program is told.</strong> Claude: the roots are passed as additional directories, with a hook that makes it ask before a write or shell command outside them. Cursor: the Router's own allowance answers each permission request with the same folders. <strong>Codex: not on main.</strong> Your 17 November extension to Codex sessions is one commit on the branch <code>feat/codex-work-roots</code> that never reached main; your own design kept Codex as a follow-up, and the Schema Lead carries it.</p>
+<p><strong>Corrected 06:35.</strong> Earlier versions of this card called the work roots a difference, then called them the Mac Lead's own addition to be removed. Both were wrong. Nothing is removed.</p>
+</ex-card>
+
+<ex-card id="d11" title="Answering from an attached client: your approved rule stands" tone="decision" tag="Corrected 06:21 · was D11" pick>
+<p>You approved this on 13 to 15 November: "Local clients can decide; remote ones can once session auth exists", and on 22 November: "Either I approve things in the client, it goes through the approval system." A later call by the Central Lead made an attached client only a view. That call is overturned by your rule; it is built with your signed way to answer.</p>
+</ex-card>
+
+<h2 id="engine">E · Schedules and wakes</h2>
+<p>A wake you set is recorded at central and never reaches a Mac. A schedule never runs.</p>
+<ex-mermaid id="engine-pic" label="A wake and a schedule, from setting to the Mac" data-width="canvas"><script type="text/plain">
+flowchart TB
+  set["An agent sets a wake or a schedule"]
+  timer["Central's timer fires on its mark<br/>ON MAIN"]
+  row["A message row is written<br/>ON MAIN"]
+  offer["Offered to the Mac<br/>NEVER · E2"]
+  mac["The Mac's inbox, then the session"]
+  run["A schedule's run starts on the Mac and reports<br/>ABSENT · E8"]
+  set --> timer --> row -.-> offer -.-> mac
+  timer -.-> run
+  class timer,row slot1
+  class offer,run slot2
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">#</th><th scope="col">You said</th><th scope="col">Main today</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr id="E1"><td>E1</td><td>"They do not expire by default, the agent can set it. There should be a required value here that the agent passes in, none or a value." (16 November)</td><td>A forced seven-day expiry, with no way to pass none or a time. Read from source by the Central Lead. (An earlier version of this row also said "no two schedules for the same session": that was the Central Lead's misquote of you and is removed; see D10.)</td><td>Fix · Central Lead</td></tr>
+<tr id="E2"><td>E2</td><td>"Add creator; one wake and expire the others"; a wake is delivered as an ordinary message</td><td>Several one-shot wakes for one session are accepted, with no creator kept; the wake's row is never offered to a Mac</td><td>Fix. Wakes are not delivered today</td></tr>
+<tr id="E3"><td>E3</td><td>"Expired can be combined with finished", with the four states you approved</td><td>Active, Done and Disabled only: no paused state, no cancelled or finished reason</td><td>Fix</td></tr>
+<tr id="E4"><td>E4</td><td>Every change goes through the transition function; "our queries should have been sqlx"</td><td>Writes are raw SQL text, not checked at compile time. Helper's claim, not yet read by a Lead: cancel and disable also change rows outside their transition functions</td><td>Fix</td></tr>
+<tr id="E5"><td>E5</td><td>15 November: "for next alarm why would we allow past, also why would we not just keep the cadence?"; "OK do 250 then"; "if there was a batch we push out the alarm" (your rule R5: leftovers beyond the cap are the next batch, 30 seconds after the last one started)</td><td>Nothing differs. Main runs your rule R5 exactly</td><td>Not a difference. The Central Lead listed it as one on 23 November by mistake and has withdrawn it</td></tr>
+<tr id="E6"><td>E6</td><td>The earlier behaviour: a wake set for a past time fires at once</td><td>Refused</td><td>Not a difference for setting one: main refuses a past time, as you decided. An accepted wake whose time passes fires at once: not yet verified on main</td></tr>
+<tr id="E7"><td>E7</td><td>"jiff is recommended, use it"</td><td>Central's timer is built on chrono; jiff is nowhere</td><td>Fix</td></tr>
+<tr id="E8"><td>E8</td><td>"You better use the behaviour from before properly"</td><td>Helper's claim: pause, resume, first-fire wait and scheduled runs existed on the Mac and have no central implementation</td><td>Not built. A schedule never runs or reports a run; wake retry and inspection do not exist</td></tr>
+</tbody>
+</table>
+</div>
+
+<ex-card id="d7" title="D7 · Decided: a wake cannot be set for a time already past; one whose time passes after it was set fires at once" tone="decision" tag="You decided · 23 November" pick>
+<p><strong>Setting a wake for a past time is not allowed.</strong> Main already refuses it, so this was not a difference. <strong>A wake that was accepted and whose time then passes fires at once.</strong> Whether main does that has not been read by a Lead yet.</p>
+</ex-card>
+
+<ex-card id="d9" title="D9 · Withdrawn: there was no difference. Your 15 November engine design stands and main runs it" tone="decision" tag="Your decision of 15 November">
+<p>On 23 November this card asked whether central's alarm may ever be off the five-minute mark, and you selected "A · Never: always keep the cadence", writing: "overflow is just queuing another batch? why the batch system is not clear?" The question was wrong, and it was the Central Lead's. Your design of 15 November (requirement U4, rule R5) already says what happens: central is driven by events; each runs the due batch at most every 30 seconds and at most 250 items of one kind; the alarm is only the fallback when no event comes; items left over beyond the cap are the next batch, 30 seconds after the last one started; and a time already past becomes the next five-minute mark, which is all "keep the cadence" means. Main runs exactly that.</p>
+<p>You then asked: "what is off, check the code and designs, you are doing something weird in your understanding". The Central Lead read both, found his reading was the error, and has put pull request 387 back to your design. Detail: <a href="for-you-2026-11-23.html#batch-system">your answers page</a>.</p>
+</ex-card>
+<ex-mermaid id="d9-pic" label="Batches at central, as you designed on 15 November and as main runs them" data-width="canvas"><script type="text/plain">
+flowchart LR
+  ev["An event, or the fallback alarm"] --> b1["Due batch<br/>at most 250 of one kind"]
+  b1 --> left{"More still due?"}
+  left -- "no" --> done["Alarm = the next due time<br/>or none"]
+  left -- "yes" --> m2["Next batch 30 seconds later<br/>by the next event or the alarm"]
+  m2 --> b1
+</script></ex-mermaid>
+
+<ex-card id="d10" title="D10 · A schedule owns the thread it defines; any other session can have many schedules" tone="decision" tag="Owner decided · 23 Nov" pick>
+<p>"OK here's the confusion: a schedule that defines a thread is owned by a thread exclusively. Any other thread should be able to have many schedules."</p>
+<p><strong>Written down by the Central Lead at 06:40 EST, for you to check:</strong> a schedule says when it is created whether it runs in its own thread or sends to an existing session. Its own thread belongs to that schedule alone: no other schedule may run in it or send to it; people and agents can still message it; disabling does not release it; a schedule that needs its context forks it. An ordinary session can have any number of schedules.</p>
+<p><strong>What this replaces:</strong> the Central Lead's "one schedule per session", a misreading of your 19 November sentence ("...so we don't have multiple schedules sending stuff to the same schedule"). Your U6 of 15 November, "a schedule owns its thread exclusively", stands and now says which thread.</p>
+<p><strong>On main today:</strong> central's schedule stores only a target and has no notion of a thread a schedule owns. Not built.</p>
+<footer>Two assumptions of the Central Lead's in that wording, yours to correct: another schedule may not even send to an owned thread; and disabling still does not release it.</footer>
+</ex-card>
+
+<h2 id="storage">T · Storage at central</h2>
+<p>Five rows not already shown above. T1 and T2 are E1; T4 and T5 are E2 and E3; T9 is E7.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">#</th><th scope="col">You said</th><th scope="col">Main today</th><th scope="col">What happens</th></tr></thead>
+<tbody>
+<tr id="T3"><td>T3</td><td>"Set aside the one bad item"</td><td>Helper's claim: one bad notice stops its whole unit, and nothing in that unit is applied</td><td>Fix</td></tr>
+<tr id="T6"><td>T6</td><td>"Make 60 an in-code common constant" for cleaning up finished rows</td><td>Helper's claim: central has no shared 60-day cleanup of finished rows</td><td>Not built</td></tr>
+<tr id="T7"><td>T7</td><td>"Remember no checks or anything that make sqlite have to drop for migration. Only booleans is checks"</td><td>Uniqueness written inside the table definition in three migrations; two of them were merged this weekend by the Central Lead</td><td>Fix</td></tr>
+<tr id="T8"><td>T8</td><td>"Our queries should have been sqlx"; "isn't the point to use it for compile time safety?"</td><td>Checked in part. Helper's claim for the rest: workspace rules still build raw SQL</td><td>Fix</td></tr>
+<tr id="T10"><td>T10</td><td>"Let's make sure it makes sense that assumptions and decisions live in design.ts"</td><td>Helper's claim: some of your board, wake, notice and storage choices are missing from the typed records</td><td>Fix</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="lead-calls">Calls a Lead made on a line that is yours</h2>
+<p>None of these was put to you. Each is yours to overturn. The full lists, with sources, are in the reports named at the end.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Area</th><th scope="col">The call</th><th scope="col">Whose</th></tr></thead>
+<tbody>
+<tr><td>Messages on the Mac</td><td>64 writes per mark and no send in a write's last 35 seconds (D1); a late answer kept on an ended write; a stored row that cannot be read is set aside; a 60-day clock on the outbox; an inbox row whose receipt central has not confirmed is not removed at 60 days; no "no such session" refusal while one kind of Codex session cannot be seen (row M13); the three table names</td><td>Mac Lead</td></tr>
+<tr><td>Sessions on the Mac</td><td>The Mac never ends a session at central that it cannot prove it started; no end after a bind central disputes; a contradictory reply stops the start</td><td>Mac Lead</td></tr>
+<tr><td>Sessions at central</td><td>The order of the four refusals; a list open to any caller in the organization, 30 days from bind; ended records and their roles kept for ever; which kinds of session may create which</td><td>Central Lead</td></tr>
+<tr><td>Approvals</td><td>At most 256 waiting requests for a run, with no queue; three delivery states; a fresh second factor for a kept or unverified answer; ended requests kept 60 days; "always allow" treated as not verified. Decided by you on 23 November, no longer Lead calls: a second notice to a parent after a Router restart is fine; a request stays with a parent that has ended and times out at the hour (what happens to delegates when their parent ends is being drawn for you as its own decision)</td><td>Central Lead, Mac Lead</td></tr>
+<tr><td>Approvals, the link between central and a Mac</td><td>Registering a run and its table; the 256 limit; the delivery states and markers; the signal for an id collision across the organization; retrying a delivery on a healthy link; what a held call carries; the people destination; what happens when a parent is unavailable</td><td>Central Lead</td></tr>
+<tr><td>Schedules and wakes</td><td>The forced seven-day expiry; a one-hour run timeout; what a schedule does when its session is busy or held for approval; applying the 60-day cleanup to runs</td><td>Central Lead</td></tr>
+<tr><td>Storage</td><td>What a thread and a notice keep; that an owner decision in the work log needs a signed-in person as its author</td><td>Central Lead</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="conflicts">Where two of your statements conflict</h2>
+<p>About thirty places are listed in the reports. The ones that blocked work were put to you as D9 and D10. Both questions were wrong: D9 is withdrawn (your 15 November design already answered it and main runs it), and D10 as first asked rested on a misquote. For D10 you then gave the real rule yourself, which is the decided D10 card above. The rest wait in the reports until the work reaches them.</p>
+
+<h2 id="sources">Where each row comes from</h2>
+<ul>
+<li>M rows: <code>tmp/2026-11-23-mac-requirements-inventory/</code> in the Mac Lead's worktree (<code>inventory.md</code> and <code>later-decisions-check.md</code>), against main <code>11bcfe097</code>.</li>
+<li>S, A, E and T rows: <code>docs/wip/2026-11-23-requirements-inventory/</code> (<code>sessions.md</code>, <code>approvals.md</code>, <code>engine.md</code>, <code>storage.md</code>). The Central Lead's own checks are in <code>central-verification.md</code> there.</li>
+<li>Your words are quoted with spelling corrected and the meaning kept.</li>
+</ul>
+</ex-document>
+</body>
+</html>

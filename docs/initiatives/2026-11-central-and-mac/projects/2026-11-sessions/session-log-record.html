@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The log record (draft)</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Sessions project</a> · <a href="session-persistence-requirements.html">The requirements, in your words</a> · <a href="session-storage-layouts.html">Why three stores</a></p>
+<h1>The log record: where the Router writes it, and what one record holds</h1>
+<p>A draft from the Lead, 26 November 2026, written while you were in meetings. It is the step after <a href="session-storage-layouts.html">the storage layouts</a> and holds for any layout that has a log. It is read from the code at main; a helper read every path and I opened the deciding places myself. Nothing here is built or decided.</p>
+
+<ex-callout title="In short" tone="tldr">
+<ul>
+<li><strong>An agent's message passes three places in the Router.</strong> Only the middle one knows the session and the turn and still has everything the agent said.</li>
+<li><strong>What a screen receives today keeps text only.</strong> A tool call's input, output and diff are gone before anything is published. A log written there would lose them for good.</li>
+<li><strong>Proposed:</strong> write at the middle place. One record is our envelope around one of three things: what the agent said, what the Router sent the agent, or what only the Router knows.</li>
+<li><strong>Your prompt is in the second kind.</strong> While a turn runs the agent never repeats it; the Router is the one that sends it.</li>
+<li><strong>For you:</strong> <a href="#q">one question</a>, on what is kept inside "what the agent said". It is the question I left open on the last page; the evidence is now in.</li>
+</ul>
+</ex-callout>
+
+<h2 id="path">Where an agent's message passes today</h2>
+<p>This is Claude Code and Cursor. Codex is <a href="#codex">below</a>.</p>
+<ex-mermaid id="path-pic" label="One message from a Claude Code or Cursor agent, through the Router"><script type="text/plain">
+flowchart TB
+  a["Agent process<br/>one process can hold several sessions"]
+  p1["1 · The line arrives<br/>every session of that process, mixed<br/>with replies and the agent&apos;s own requests"]
+  p2["2 · The session&apos;s stream<br/>session known · turn known<br/>the agent&apos;s message still whole"]
+  p3["3 · Reshaped for screens<br/>items: an id, a kind, text"]
+  p4["Published to whoever is watching<br/>latest copy kept in memory"]
+  a --> p1 --> p2 --> p3 --> p4
+  class a,p1,p4 slot1
+  class p2 slot3
+  class p3 slot2
+</script></ex-mermaid>
+<ex-markdown id="path-table" label="What each place knows, and what a log written there would be"><script type="text/markdown">
+| Place | Knows | Does not have | A log written here |
+| --- | --- | --- | --- |
+| **1 · The line arrives** | The exact bytes | The turn. Who sent the input. For a reply, even the session: a reply carries only a request number | One log per agent process, not per session. Every reader sorts it out afterwards |
+| **2 · The session's stream** | The session, the turn, the Router's own ids, and the agent's message as parsed JSON, including fields the Router does not understand | The exact bytes | One log per session with nothing dropped |
+| **3 · Reshaped for screens** | An item's id, its kind and its text | A tool call's input, output, diff and file locations. A known kind of message that fails to decode is skipped without a trace. Each new piece of text carries the whole text so far | Small and simple, but what is dropped is dropped for good, and a long answer is copied again on every piece |
+</script></ex-markdown>
+<p>Teal marks the place where everything is still known; amber is the reshaping. So the place to write is 2. It is the first point where a record can be filed under its session and turn, and the last point where nothing has been thrown away.</p>
+
+<h2 id="codex">Codex is a different route to the same record</h2>
+<ex-markdown id="codex-table" label="The two kinds of agent, side by side"><script type="text/markdown">
+| | Claude Code, Cursor | Codex |
+| --- | --- | --- |
+| Speaks | ACP | Codex's app-server protocol |
+| Session id | The agent's session id | Codex's thread id |
+| Turn id | None on the wire. The Router makes one | Codex's own |
+| Item id | A message id sometimes. Otherwise the Router makes one | Codex's own |
+| Text arrives as | Small pieces | Small pieces, and the whole item when it starts and when it completes |
+| Where the Router can write | The session's stream | The Router's own reader for Codex sessions it runs |
+</script></ex-markdown>
+<p>One thing differs today: a Codex window connected straight through the Router's relay is forwarded without being read, so the Router sees none of it. Under the Mac-side design the Router holds the only connection to a Codex it runs, and that route goes away (my ruling of 22 November, not yours). Until it does, such a session has no log.</p>
+<p>The record's outside is the same for both kinds. Each kind of agent has its own small part that feeds it. That follows your word of 25 November that the shared part must not assume ACP.</p>
+
+<h2 id="record">One record</h2>
+<ex-board id="record-pic" cols="3" data-width="canvas">
+  <ex-region id="rec-from" title="What the agent said" tone="note" icon="terminal">
+    <p>Text, thoughts, tool calls and their results, plans, usage. Labelled with the protocol it came in.</p>
+  </ex-region>
+  <ex-region id="rec-to" title="What the Router sent the agent" tone="note" icon="cpu">
+    <p>A prompt, a steer, a setting, an answer to the agent's question. With who sent it.</p>
+  </ex-region>
+  <ex-region id="rec-router" title="What only the Router knows" tone="note" icon="database">
+    <p>A turn started or ended. An approval was asked, and who answered what. The session opened or closed. The Router was not watching for a while, and why.</p>
+  </ex-region>
+</ex-board>
+<p>All three sit inside the same envelope: a version, a number that counts up within the session, the time, the session's address and the turn.</p>
+<ex-code id="record-sketch" title="A sketch to react to; the names are not settled" lang="rust"><script type="text/plain">
+struct LogRecord {
+    version: u16,             // of this envelope
+    sequence: u64,            // 1, 2, 3 … within one session; never reused
+    at: Timestamp,            // when the Router wrote it
+    session: SessionAddress,  // machine id + the agent's session id
+    turn: Option<TurnId>,     // the Router's for Claude and Cursor; Codex's own for Codex
+    body: RecordBody,
+}
+
+enum RecordBody {
+    /// What the agent said.
+    FromAgent { protocol: AgentProtocol, message: RawJson },
+    /// What the Router sent the agent.
+    ToAgent { protocol: AgentProtocol, message: RawJson, sender: Sender },
+    /// What only the Router knows.
+    Router(RouterFact),
+}
+
+enum RouterFact {
+    SessionOpened { how: OpenedHow },          // created, loaded or resumed
+    TurnStarted { input: InputId, operation: OperationId },
+    TurnEnded { outcome: TurnOutcome },
+    ApprovalAsked { request: RequestId, approver: Identity },
+    ApprovalAnswered { request: RequestId, by: Identity, choice: ApprovalChoice },
+    StateChanged { state: SessionState },
+    NotWatching { since: Timestamp, why: NotWatchingReason },
+    SessionClosed,
+}
+</script>
+  <ex-note line="5" tone="note">The address is your decision of 19 November: machine id plus the agent's session id.</ex-note>
+  <ex-note line="24" tone="risk">A restart or a lost connection can hide part of a turn. The log says so in a record of its own. Your rule: no mysterious failures.</ex-note>
+</ex-code>
+<ex-code id="record-example" title="One small turn in the log, shortened. The address is left out of each line to fit" lang="jsonl"><script type="text/plain">
+{"v":1,"seq":41,"turn":"t7","body":{"kind":"router","fact":{"kind":"turnStarted","input":"i3","operation":"o9"}}}
+{"v":1,"seq":42,"turn":"t7","body":{"kind":"toAgent","protocol":"acp","sender":{"human":"you"},"message":{"method":"session/prompt","prompt":[{"type":"text","text":"rename the helper"}]}}}
+{"v":1,"seq":43,"turn":"t7","body":{"kind":"fromAgent","protocol":"acp","message":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I will rename it in two files."}}}}
+{"v":1,"seq":44,"turn":"t7","body":{"kind":"fromAgent","protocol":"acp","message":{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"Edit helper.rs","kind":"edit","status":"pending","rawInput":{"path":"src/helper.rs"}}}}
+{"v":1,"seq":45,"turn":"t7","body":{"kind":"router","fact":{"kind":"approvalAsked","request":"r2","approver":{"human":"you"}}}}
+{"v":1,"seq":46,"turn":"t7","body":{"kind":"router","fact":{"kind":"approvalAnswered","request":"r2","by":{"human":"you"},"choice":"allowOnce"}}}
+{"v":1,"seq":47,"turn":"t7","body":{"kind":"fromAgent","protocol":"acp","message":{"sessionUpdate":"tool_call_update","toolCallId":"tc1","status":"completed","content":[{"type":"diff","path":"src/helper.rs"}]}}}
+{"v":1,"seq":48,"turn":"t7","body":{"kind":"router","fact":{"kind":"turnEnded","outcome":{"kind":"ended","stopReason":"endTurn"}}}}
+</script>
+  <ex-note line="2" tone="note">Your words. The agent does not send them back while the turn runs, so only the Router can record them.</ex-note>
+  <ex-note line="4" tone="note">The tool call's input. Today this is dropped before anything is published.</ex-note>
+</ex-code>
+
+<h2 id="why">Why it has this shape</h2>
+<ex-markdown id="why-table" label="One fact about our system, one consequence"><script type="text/markdown">
+| A fact | So |
+| --- | --- |
+| The Router sends your prompt. The agent does not repeat it during the turn | The log records what the Router sends as well as what it receives. Without that, half the conversation is missing |
+| ACP has no turn. The Router makes one | The turn is in the envelope, not inside the agent's message |
+| The Router decides approvals and knows who sent each input. The agent never says | Those are the Router's own records |
+| There are two protocols, and each changes with the agent's releases | What the agent said is labelled with its protocol. A new kind of message is stored from the day the agent starts sending it |
+| Text arrives in small pieces: about 200 bytes each in our test recordings, not measured live | Pieces of one message are joined once per tick and written once. Never the whole text so far |
+| A restart or a lost connection can hide part of a turn | The log says so, with the reason |
+</script></ex-markdown>
+
+<h2 id="q">The one question: what is kept inside "what the agent said"</h2>
+<ex-callout title="This question has moved" tone="note">
+<p>It is now a typed choice in the project made from these pages: <a href="../2026-11-session-stream/step-a-the-typed-item.html">what a record of the agent&apos;s message holds</a>, with the same three options.</p>
+</ex-callout>
+<p>Everything above holds whichever way this goes, except the <code>message</code> field of the first kind of record. Here is one tool call, an edit to a file, kept three ways.</p>
+<ex-markdown id="q-table" label="The same tool call, kept three ways"><script type="text/markdown">
+| | What is in the log for that tool call | What a screen can show from it |
+| --- | --- | --- |
+| **A · As the agent said it** | The agent's own message: the tool's name, its input, its status, the diff, the file locations | Everything the agent sent, now or once a screen learns to draw it |
+| **B · Today's screen events** | An item: an id, "tool call, edit, completed", a title | The title and the status. Nothing else, ever |
+| **C · A new common format** | Whatever fields we design now for tool calls across both protocols | What we foresaw. Not what we did not |
+</script></ex-markdown>
+<ex-mermaid id="q-pic" label="Where the reshaping for screens happens in each"><script type="text/plain">
+flowchart TB
+  subgraph A["A · as the agent said it"]
+    a1["Agent&apos;s message"] --> a2["Log"] --> a3["Reshape when read"] --> a4["Screen"]
+  end
+  subgraph B["B and C · reshaped first"]
+    b1["Agent&apos;s message"] --> b2["Reshape when written"] --> b3["Log"] --> b4["Screen"]
+  end
+  class a1,a4,b1,b4 slot1
+  class a2,b3 slot3
+  class a3,b2 slot2
+</script></ex-mermaid>
+<p>Teal is the log; amber is the reshaping for screens. In A, a live watcher and a reader of an old session go through the same reshaping code, so they receive the same events. What clients and the daemon receive through the Router's interface is our format in all three; the difference is only what sits in the file.</p>
+<ex-choice id="E1" title="What is kept inside a record of what the agent said?">
+<ex-option id="E1-asis" title="**A · The agent's message, as it said it** (recommended by the Lead)">
+<template slot="summary">
+- **Enables:** the TUI, the gateway and other machines can be given tool inputs, outputs and diffs later without recording anything again. A fix to the reshaping improves old sessions too. A new agent feature is stored the day it appears.
+- **Does not give:** a file that another program can read without knowing ACP and Codex's protocol. It reads through the Router, or uses our decoder.
+- **Cost:** reading does the reshaping, one page at a time. The reshaping must be able to start at a turn's first record, so the index marks turn starts. Old protocol versions stay readable for as long as their logs are kept.
+</template>
+</ex-option>
+<ex-option id="E1-screen" title="**B · Today's screen events**">
+<template slot="summary">
+- **Enables:** the simplest read. One format in the file.
+- **Does not give:** anything beyond text for a session recorded this way. A decoding mistake is permanent in its log.
+- **Cost:** small. The copying of the whole text on every piece has to be fixed first.
+</template>
+</ex-option>
+<ex-option id="E1-new" title="**C · A new common format, designed now**">
+<template slot="summary">
+- **Enables:** one format in the file, with tool detail.
+- **Does not give:** what the format did not foresee. Each new agent feature waits for a Router release before it is stored.
+- **Cost:** a large design for you and me now: every tool, diff and plan shape of two protocols.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>If this waits:</strong> the envelope and the Router's own records can still be designed. The build of the log cannot start.</p>
+
+<h2 id="open">Not settled here</h2>
+<ex-markdown id="open-list" label="Open, and what would settle each"><script type="text/markdown">
+- **Which replies to the Router's own requests are logged.** A setting's result, yes. A "session created" reply probably belongs to the session database instead. Settled with the tables.
+- **The events a screen receives need tool detail whichever way E1 goes.** Today's set has text only. That is a need of the terminal client and the daemon, and it is their design to ask for.
+- **A Codex window through the relay has no log** until the Router holds the only connection.
+- **Sizes and the tick.** Not measured. An hour on the debug Router would say.
+- **The session database's tables and the session's saved states.** The step after this one.
+</script></ex-markdown>
+<p>Sources: the helper's reading of every inbound path at main, kept as <code>evidence/2026-11-26-events-at-the-controller.md</code>. I opened the line's arrival, the session's stream, the copying of the whole text per piece, the screen event set and the Codex relay myself. The example lines are illustrative, not captured.</p>
+</ex-document>
+</body>
+</html>

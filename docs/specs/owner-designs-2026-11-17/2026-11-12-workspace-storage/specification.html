@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Specification · Workspace storage redesign</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Specification: workspace storage redesign</h1>
+<p>This page says what must be observably true, grouped by the same capabilities as the <a href="requirements.html#capabilities">Requirements</a>. It starts with the things the system keeps track of, then gives each capability's rules, with what a wrong build would show. How it's built is Program Design.</p>
+
+<h2 id="context">Who touches the system, and through what</h2>
+<p>From outside, the system is one box. You, agents, each Mac's Router and sign-in use it. The old project databases from each Mac sit beside it, backed up and never read.</p>
+<ex-mermaid id="context-diagram" label="The system as one box, with who uses it and through what"><script type="text/plain">
+flowchart LR
+  Owner([You]) -- read, organize, decide --> Sys[[Collaboration system]]
+  Agents([Agents on any Mac]) -- CLI and MCP --> Sys
+  Mac([Each Mac's Router]) -- enroll, one connection --> Sys
+  SignIn([Sign-in]) -- machine and person auth --> Sys
+  Old[(Old project databases, backed up)] -. never read .- Sys
+</script></ex-mermaid>
+
+<section id="entities">
+<h2>The things the system keeps track of</h2>
+<p>Org-level things (machines, messages, automations) belong to the org. Everything about the work belongs to one workspace. An <strong>actor identity</strong> is central's record of who did something (an agent session, a Router component or you), one per identity across the organization; every write, role and membership in a workspace points at one by id (<a href="#E7">E7</a>).</p>
+<ex-mermaid id="entity-map" label="Entities and how they relate"><script type="text/plain">
+erDiagram
+  ORGANIZATION ||--o{ WORKSPACE : has
+  ORGANIZATION ||--o{ MACHINE : enrolls
+  ORGANIZATION ||--o{ MESSAGE : carries
+  ORGANIZATION ||--o{ AUTOMATION : runs
+  WORKSPACE ||--o{ AREA : has
+  WORKSPACE ||--o{ INITIATIVE : has
+  ORGANIZATION ||--o{ ACTOR_IDENTITY : knows
+  AREA ||--o{ PROJECT : holds
+  AREA ||--o{ THREAD : holds
+  AREA ||--o{ BACKLOG_ITEM : holds
+  PROJECT ||--o{ PROJECT_ROLE : "lead 1, advisor 0..1"
+  PROJECT ||--o{ DELIVERABLE : has
+  PROJECT ||--o{ WORK_LOG_ENTRY : has
+  DELIVERABLE ||--o{ DELIVERABLE_ROLE : "implementer, verifier, reviewer"
+  DELIVERABLE ||--o{ ISSUE : contains
+  DELIVERABLE ||--o{ DELIVERABLE_DEPENDENCY : "blocks another deliverable"
+  THREAD ||--o{ POST : has
+  THREAD ||--o{ THREAD_MEMBER : "participants, observers"
+  WORKSPACE ||--o{ REFERENCE : "item to item"
+  WORKSPACE ||--o{ LINK : "item to outside URL"
+  WORKSPACE ||--o{ CHANGE : "ordered change log"
+  ACTOR_IDENTITY ||--o{ READ_MARK : "where it left off"
+</script></ex-mermaid>
+<details>
+<summary>Each entity: identity, relationships, invariants and states (E1–E20)</summary>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Entity</th><th>Same instance when</th><th>Relationships</th><th>Always true</th><th>States</th><th>Basis</th></tr></thead>
+<tbody>
+<tr id="E1"><th scope="row">E1 Organization</th><td>same org identity</td><td>has workspaces, machines, messages, automations</td><td>has exactly one central</td><td>active</td><td>U9, L2</td></tr>
+<tr id="E2"><th scope="row">E2 Machine</th><td>same installation identity on the Mac; re-enrolling keeps it</td><td>in one org</td><td>no request without enrollment</td><td>enrolled → revoked</td><td>U12</td></tr>
+<tr id="E3"><th scope="row">E3 Workspace</th><td>same workspace identity</td><td>in one org; has areas and initiatives; its rows refer to the org's actor identities by id</td><td>has its own storage</td><td>active → archived</td><td>U1, L2</td></tr>
+<tr id="E4"><th scope="row">E4 Area (was "board")</th><td>same area identity</td><td>in one workspace; holds projects, threads, backlog</td><td>—</td><td>open → archived</td><td>U1, U4</td></tr>
+<tr id="E5"><th scope="row">E5 Project</th><td>same project identity</td><td>in exactly one area; has roles, deliverables, work log</td><td>has exactly one lead</td><td>backlog → open → on hold → closed; can close only when all its deliverables are closed</td><td>U1, U3</td></tr>
+<tr id="E6"><th scope="row">E6 Initiative</th><td>same initiative identity</td><td>in one workspace; references its projects</td><td>has a name and a description; never a parent</td><td>backlog → open → on hold → closed; can close only when all its projects are closed</td><td>U2</td></tr>
+<tr id="E7"><th scope="row">E7 Actor identity (<code>actor_identity</code>)</th><td>same identity (agent session, Router component, person) across the organization</td><td>writes, holds roles, joins threads</td><td>one record per identity per organization, owned by central (owner, 2026-11-13)</td><td>—</td><td>U3–U5</td></tr>
+<tr id="E8"><th scope="row">E8 Project role</th><td>project + role + holder + when granted</td><td>on one project</td><td>role is one of a fixed set: <code>lead</code> (exactly one active), <code>advisor</code> (at most one); granted by the lead</td><td>active → ended</td><td>U3</td></tr>
+<tr id="E9"><th scope="row">E9 Deliverable</th><td>same deliverable identity</td><td>in one project; contains issues; blocks or is blocked by other deliverables</td><td>at most one active holder of each role it carries</td><td>no status of its own: computed as closed when it has at least one issue and all its issues are closed, otherwise open</td><td>U7, U13</td></tr>
+<tr id="E10"><th scope="row">E10 Deliverable role</th><td>deliverable + role + holder + when granted</td><td>on one deliverable</td><td>role is one of a fixed set: <code>implementer</code>, <code>verifier</code>, <code>reviewer</code>; one active holder each; granted by the project lead</td><td>active → ended</td><td>U13</td></tr>
+<tr id="E11"><th scope="row">E11 Issue (was "task")</th><td>same issue identity</td><td>in exactly one deliverable</td><td>title and status only; no links to other issues</td><td>backlog → open → on hold → closed</td><td>U6</td></tr>
+<tr id="E12"><th scope="row">E12 Thread</th><td>same thread identity</td><td>in one area; created by one actor identity; may reference deliverables</td><td>only its creator resolves it</td><td>open → resolved</td><td>U4</td></tr>
+<tr id="E13"><th scope="row">E13 Thread member</th><td>thread + actor identity</td><td>in one thread</td><td>role is participant or observer; many of each; observers don't post; notifications on or off, and turning them off (unsubscribing) keeps the membership</td><td>joined → left; notifications on ↔ off</td><td>U5, U10</td></tr>
+<tr id="E14"><th scope="row">E14 Post</th><td>same post identity</td><td>in one thread; written by one participant</td><td>never changes once written</td><td>—</td><td>U4</td></tr>
+<tr id="E15"><th scope="row">E15 Work log entry</th><td>same entry identity</td><td>in one project; written by one actor identity; tagged; may have references and links</td><td>text can be redacted; that it existed stays</td><td>written → redacted</td><td>U8</td></tr>
+<tr id="E16"><th scope="row">E16 Backlog item</th><td>same item identity</td><td>in one area; may have references and links</td><td>has a title and a description; anyone in the workspace may add, update or remove it</td><td>gap: whether picking it up moves it into a deliverable or keeps it and references it</td><td>U14</td></tr>
+<tr id="E17"><th scope="row">E17 Reference</th><td>same reference identity</td><td>from one source item to another item in the same workspace, named by a target kind and a target id; free-form details such as a relation</td><td>the target exists in the same workspace when the reference is written; never points outside the workspace</td><td>—</td><td>U15</td></tr>
+<tr id="E21"><th scope="row">E21 Link</th><td>same link identity</td><td>from one source item to something outside the system, such as a GitHub PR</td><td>a URL and a title; never checked</td><td>—</td><td>U15</td></tr>
+<tr id="E22"><th scope="row">E22 Change</th><td>same change identity; changes are ordered within a workspace</td><td>in one workspace; about one item; by one actor identity</td><td>written in the same step as the change it records; never edited; holds no copy of the record</td><td>—</td><td>U21, U10</td></tr>
+<tr id="E23"><th scope="row">E23 Read mark</th><td>actor identity + what it reads (a thread, or its inbox)</td><td>points at one change position</td><td>only moves forward</td><td>—</td><td>U21</td></tr>
+<tr id="E18"><th scope="row">E18 Message</th><td>same message identity</td><td>from one actor identity to recipients on any machine of the org</td><td>always travels through central, even on the same Mac</td><td>queued → delivered, or failed visibly</td><td>U9</td></tr>
+<tr id="E19"><th scope="row">E19 Notification</th><td>one recipient + one batch or one triggering event</td><td>about activity; to an actor identity</td><td>kinds: @-addressee, new role holder, subscription batch, cancel</td><td>queued → delivered, or cancelled</td><td>U10</td></tr>
+<tr id="E20"><th scope="row">E20 Automation / wake</th><td>same schedule identity</td><td>in one org; targets an actor identity on any machine</td><td>defined in central; fired by central at its due time</td><td>active → done or disabled</td><td>U11</td></tr>
+</tbody>
+</table></div>
+</details>
+</section>
+
+<section id="organize-work">
+<h2>C1 · Organize work</h2>
+<p>Everything sits in exactly one place, and references never move anything. A <strong>reference</strong> points at another item in the same workspace: it must exist, and you can ask what references it. A <strong>link</strong> points outside, such as a GitHub PR: a URL and a title, kept apart from references and never checked.</p>
+<ex-mermaid id="spec-links" label="References stay inside the workspace; links point outside"><script type="text/plain">
+flowchart LR
+  S[Source: backlog item, thread, post, log entry, deliverable] -- reference --> T[Item in the same workspace: must exist, found backward]
+  S -- link --> U[GitHub PR, page: URL + title, not checked]
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R1"><th scope="row">R1</th><td>Every project, thread and backlog item is in exactly one area, every area in one workspace, every workspace in one org.</td><td>a thread in two areas, or in none</td><td><a href="requirements.html#U1">U1</a>, <a href="requirements.html#U4">U4</a></td></tr>
+<tr id="R2"><th scope="row">R2</th><td>An initiative references projects from any area of its workspace. Adding or removing a reference never moves a project. <strong>Amended 25 November 2026:</strong> an initiative holds its projects in order (<a href="requirements.html#U2-order">U2, amended</a>); the rule for how the order is stored and read is not written yet.</td><td>removing a reference changes a project's area</td><td><a href="requirements.html#U2">U2</a></td></tr>
+<tr id="R21"><th scope="row">R21</th><td>An area's backlog items have a title, a description, references and links. Anyone in the workspace may add, update or remove an item (owner, 2026-11-13: "there is no area lead ... we can add more safety later"). A backlog item is open or closed. Closing it records a closing note and, optionally, a reference to where the work went, such as a deliverable or an issue (owner, 2026-11-14: "backlog item would be closed with comment and link"; "backlog item has status and closing note columns and optionally link"). A backlog item is open or closed. Closing it records a closing note and optionally a reference to where the work went, such as a deliverable or an issue (owner, 2026-11-14: "backlog item would be closed with comment and link"; "backlog item has status and closing note columns and optionally link").</td><td>an item without a description is accepted</td><td><a href="requirements.html#U14">U14</a></td></tr>
+<tr id="R22"><th scope="row">R22</th><td>A reference's target exists in the same workspace when it is written, and "what references this item" lists every reference to it. Removing either end removes the reference. Links (a URL and a title) are kept apart from references and never checked.</td><td>a reference to a missing or other-workspace item is accepted, or a reference to a removed thread still shows</td><td><a href="requirements.html#U15">U15</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="roles">
+<h2>C2 · Roles</h2>
+<p>A role has one active holder at a time. Granting it to someone new ends the old holder's assignment. Only the project lead grants roles.</p>
+<ex-mermaid id="spec-states-roles" label="Role assignments: one active holder per role"><script type="text/plain">
+stateDiagram-v2
+  [*] --> active: the project lead grants a role
+  active --> ended: the same role is granted to someone else
+  active --> ended: released
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R3"><th scope="row">R3</th><td>A project always has exactly one active lead, and at most one advisor. A project is created together with its lead, in one step. The lead can be replaced but never released. Only the lead grants roles. Granting a held role ends the old holder's assignment.</td><td>a project with two leads, or none, or a lead released with no successor</td><td><a href="requirements.html#U3">U3</a></td></tr>
+<tr id="R34"><th scope="row">R34</th><td><strong>One five-minute grid.</strong> Central acts on time only at five-minute marks of the clock (UTC :00, :05, :10 …), so every timed event coalesces into at most one central wake per mark.
+<ul>
+<li><strong>Wakes and automations</strong> fire only on five-minute marks. The tool schema prescribes it: a wake time must have a minute that's a multiple of 5 and zero seconds; a delay or repeat interval is a multiple of 5 minutes, at least 5; a cron minute field holds only multiples of 5. Anything else is refused at the boundary, naming the field, and is never silently rounded.</li>
+<li><strong>Thread notices</strong> are delivered to a session in batches. Each session chooses its cadence, <strong>15, 25 or 55 minutes</strong> (default 15), when it subscribes, and can change it. Deliveries fall on <strong>shared clock slots</strong>: multiples of the cadence counted from the Unix epoch, always on five-minute marks, the same for every session on that cadence. At most one delivery per slot, holding every pending notice across every thread it follows (owner, 2026-11-14: "its about hibernation of druabl eobjects and mallieability"). </li>
+<li><strong>Direct messages</strong> are delivered by central at once, with no central alarm. The <strong>recipient's Router</strong> batches each agent's messages per minute before the agent sees them, and an offline recipient's messages wait in central until its Router reconnects (owner, 2026-11-14: "b soudns better make smroe sense"). Approval requests and decisions are delivered immediately and never batched.</li>
+<li><strong>Horizon:</strong> a one-shot wake is due within 7 days; a repeating wake or automation lives at most 7 days and repeats at least every 5 minutes (owner, 2026-11-14: "one shot we can allow up to 7 days"). Anything beyond is refused, naming the limit.</li>
+<li>Nothing pending means no delivery and no alarm.</li>
+</ul>
+(Owner, 2026-11-14: "when a session subscribes to 10 threads i want them to be aligned"; "messages need cadence too to allow everything to be batched"; "the mcp schema should prescribe how wakes and automations work"; "they are 9 or 9:05, or 9:10 … we allow a fidelity of 5 min"; "lets change session batch number for notifications too then. 15, 25, 55".)  </td><td>a wake fires off a five-minute mark, a session gets two deliveries within one cadence, a non-five-minute time is accepted or silently rounded, or an idle central sets an alarm</td><td><a href="requirements.html#U9">U9</a>, <a href="requirements.html#U10">U10</a>, <a href="requirements.html#U11">U11</a></td></tr>
+<tr id="R33"><th scope="row">R33</th><td>Statuses are backlog → open → on hold → closed for issues, projects and initiatives. A deliverable has no status of its own: it reads as closed when it has at least one issue and all its issues are closed, otherwise open; on hold counts as not closed. A project can close only when all its deliverables read closed, and an initiative only when all its projects are closed. Anything that would leave a closed project or initiative with a child that isn't closed is refused until the parent is reopened: reopening an issue in a closed project, creating a deliverable or an issue in one, reopening a project in a closed initiative, or adding a project that isn't closed to a closed initiative. Every refusal names what blocks it, for example "can't close project X: deliverables D2, D5 still have open issues (#41, #44)". (Owner, 2026-11-13: "just a status. backlog -> open -> on hold -> closed", "deliverable is closed if all issues are closed so its computed", "project can be closed if computed deliverables are closed", "system should always give proper messages to agents". The empty-deliverable, on-hold and reopening details are the Lead's, under those words.)</td><td>a project closes while one of its deliverables has an open issue</td><td><a href="requirements.html#U7">U7</a></td></tr>
+<tr id="R20"><th scope="row">R20</th><td>A deliverable has at most one active implementer, verifier and reviewer. Parallel deliverables never share an assignment record.</td><td>two active implementers on one deliverable</td><td><a href="requirements.html#U13">U13</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="conversations">
+<h2>C3 · Conversations</h2>
+<p>A thread is open until its creator resolves it. Participants post; observers only follow.</p>
+<ex-mermaid id="spec-thread-actions" label="Who may do what in a thread"><script type="text/plain">
+flowchart LR
+  Cr([Creator]) -- resolve --> Ok[accepted]
+  Other([Anyone else]) -- resolve --> No[visible refusal]
+  Pa([Participant]) -- post --> Ok
+  Ob([Observer]) -- post --> No
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R4"><th scope="row">R4</th><td>Only a thread's creator can resolve it. Anyone else gets a visible refusal.</td><td>a non-creator resolves a thread</td><td><a href="requirements.html#U4">U4</a></td></tr>
+<tr id="R5"><th scope="row">R5</th><td>A thread has any number of participants and observers. Only participants post.</td><td>an observer's post is accepted</td><td><a href="requirements.html#U5">U5</a></td></tr>
+<tr id="R32"><th scope="row">R32</th><td>Anyone in the workspace may join a thread, as an observer or as a participant (<code>JoinThread { role }</code>). Only the thread's creator can add someone else (<code>AddThreadMember</code>) or turn someone else's observer membership into a participant one. Anyone else trying to add or promote another person gets a visible refusal that names the creator. (Owner, 2026-11-14: "creator can add promote / anyone can join as observer / anyone can join as participant".)</td><td>a non-creator adds or promotes someone else</td><td><a href="requirements.html#U5">U5</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="deliverables">
+<h2>C4 · Deliverables and issues</h2>
+<p>Deliverables run in the order their dependencies allow (A blocks B), and a cycle is refused. Dependencies are their own records between two deliverables of one project, not references. Issues live inside one deliverable and carry no references.</p>
+<ex-mermaid id="spec-deliverables" label="Deliverables run in the order their dependencies allow"><script type="text/plain">
+flowchart LR
+  A[Deliverable A: done] -- blocks --> B[Deliverable B: can start]
+  A -- blocks --> C[Deliverable C: can start]
+  B -- blocks --> D[Deliverable D: waits for B]
+  D -. would block A: refused .-> A
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R6"><th scope="row">R6</th><td>Every issue is in exactly one deliverable and has no links of its own.</td><td>an issue outside a deliverable, or linked to another issue</td><td><a href="requirements.html#U6">U6</a></td></tr>
+<tr id="R7"><th scope="row">R7</th><td>Deliverables are sequenced by dependencies between two deliverables of the same project. A dependency that would make a cycle, or that crosses projects, is refused, and the same pair is never recorded twice.</td><td>A blocks B and B blocks A are both accepted, or a deliverable blocks one in another project</td><td><a href="requirements.html#U7">U7</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="work-log">
+<h2>C5 · Work log</h2>
+<p>You read a project's log in order, with who wrote each entry. Redacting hides the text but keeps the entry.</p>
+<ex-mermaid id="spec-worklog" label="A work log entry's life"><script type="text/plain">
+stateDiagram-v2
+  [*] --> written: an actor identity writes it
+  written --> redacted: text hidden, entry stays
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R8"><th scope="row">R8</th><td>You can read a project's work log in order, with who wrote each entry. A redacted entry shows as hidden.</td><td>entries missing, out of order, or redacted text shown</td><td><a href="requirements.html#U8">U8</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="messages">
+<h2>C6 · Messages and notifications</h2>
+<p>Every message travels through central, even between two sessions on one Mac. Named agents and new role holders hear at once; subscribers get one collated notice per batch.</p>
+<ex-mermaid id="spec-notifications" label="How a notification reaches an agent"><script type="text/plain">
+flowchart LR
+  Act([Activity: a post, a role grant]) --> C[Central]
+  C -- named or role holder --> Now([Notified now])
+  C -- subscriber --> Batch[Collected, default up to 15 min]
+  Batch -- one collated notice --> Sub([Subscriber])
+  Stop([Leaves, unsubscribes, or thread resolved]) -. cancels queued .-> Batch
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R9"><th scope="row">R9</th><td>A message reaches its recipient on any Mac of the org, always through central, even when sender and recipient share a Mac. Central writes each message once and delivers it to the Mac at least once. A message is never dropped because an answer was lost. A session's acknowledgement of the hand-off counts as delivered; there is no extra duplicate handling. In the rare case that acknowledgement is lost, the message is handed over again, so a Claude or ACP session may see it twice. (Owner, 2026-11-13: "if acp acks, why? just trust and move on".)</td><td>a same-Mac message bypasses central</td><td><a href="requirements.html#U9">U9</a></td></tr>
+<tr id="R10"><th scope="row">R10</th><td>Thread activity reaches a session as part of its next delivery on the grid (<a href="#R34">R34</a>): one collated notice covering every thread it follows, never one notice per post. Leaving, unsubscribing or resolving a thread removes that thread's activity from the session's pending delivery.</td><td>a subscriber gets one notice per post or per thread, or a notice for a thread it has left</td><td><a href="requirements.html#U10">U10</a></td></tr>
+<tr id="R30"><th scope="row">R30</th><td>An agent's inbox lists the posts and changes in threads it follows, after its read mark, in order. Marking read moves the mark forward, never back. Current state only: an entry shows the item as it is now.</td><td>an entry missing, out of order, shown again after being marked read, or showing an old version</td><td><a href="requirements.html#U21">U21</a></td></tr>
+<tr id="R18"><th scope="row">R18</th><td>It handles about 1 request a second per org with room to spare. <strong>Threshold</strong> (owner, 2026-11-14: "i think 5/s p99 &lt;1s"): on staging, 5 requests a second for one minute (60% inbox and show reads, 30% posts, 10% messages), with 99% of replies under 1 second and none refused.</td><td>a refusal, or more than 1% of replies over 1 second, at that load</td><td><a href="requirements.html#U9">U9</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="automations">
+<h2>C7 · Automations and wakes</h2>
+<p>An automation or wake is defined once, and central fires it once at its due time to its target, wherever that agent runs.</p>
+<ex-mermaid id="spec-automations" label="An automation fires once, from central"><script type="text/plain">
+sequenceDiagram
+  participant Def as Definer (any agent)
+  participant C as Central
+  participant T as Target agent (any Mac)
+  Def->>C: define schedule or wake
+  Note over C: at its due time
+  C->>T: write the message once; deliver it as R9 says
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R11"><th scope="row">R11</th><td>A wake or automation is defined once, fired by central, and reaches its target on any Mac. It fires at its requested time, which is always a five-minute mark of the clock (<a href="#R34">R34</a>), never early and never twice. The tool's input schema prescribes the allowed times and repeats, so they are part of the contract, not a server-side rounding. No Worker cron is used without your OK.</td><td>a wake fires from a Mac, never fires, or fires twice</td><td><a href="requirements.html#U11">U11</a>, <a href="requirements.html#L7">L7</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="machines">
+<h2>C8 · Machines and sign-in</h2>
+<p>Sign-in keeps working against the new central through the contracts it already uses. A new Mac works the moment it enrolls. When central can't be reached, every operation fails visibly; nothing is held to send later.</p>
+<ex-mermaid id="spec-offline" label="A Mac with and without central"><script type="text/plain">
+flowchart LR
+  Ag([Agent writes]) --> R[Mac Router]
+  R -- central reachable --> OK[Stored, visible to every Mac]
+  R -- central unreachable --> Err[Visible error, nothing queued]
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R12"><th scope="row">R12</th><td>A newly enrolled Mac reads and writes everything in its org immediately, with nothing to download.</td><td>a new Mac must sync before use</td><td><a href="requirements.html#U12">U12</a>, <a href="requirements.html#L1">L1</a></td></tr>
+<tr id="R29"><th scope="row">R29</th><td>Central keeps the four contracts sign-in calls: (1) provisioning an organization with <code>replaces</code> answers "already done" for the identical stored statement, and replaces an expired one only when it names the stored digest exactly; (2) the stamp digest read returns the digest, expiry and key of the stored stamp, including an expired one (its expiry shows it), and refuses only on a signature or configuration failure (owner, 2026-11-14: "yes i agree to change r29", on the Fleet access Lead&#39;s proposal), and answers "no stamp" (not an error) for an organization it doesn't know; (3) a permission revision push applies a higher revision, treats the same revision as already applied, acknowledges after commit, and refuses tokens below the floor with <code>refreshRequired</code>; (4) a machine approval returns what central stored, and a repeated request id returns the first approval. Because central starts empty, sign-in provisions each organization again on first contact.</td><td>a sign-in call that works today fails or changes its answer against the new central</td><td><a href="requirements.html#U12">U12</a></td></tr>
+<tr id="R16"><th scope="row">R16</th><td>When central is unreachable, operations fail visibly. Nothing is queued to send later.</td><td>a write "succeeds" while offline</td><td><a href="requirements.html#L6">L6</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="clean-up">
+<h2>C9 · Clean up</h2>
+<p>Every item on the rip-out list is gone from the product and from CI, and what replaced it is stock: SQLx, central, and one store per workspace. Each rule names what a reviewer can look for.</p>
+<ex-mermaid id="spec-cleanup" label="The old chain comes apart; the new chain replaces it"><script type="text/plain">
+flowchart LR
+  subgraph Old
+    O1[Mac project file] --> O2[Replication + locks] --> O3[Copy object in central]
+    O4[Custom query and migration pipeline] --> O1
+    O5[Mac wake workers] --> O1
+  end
+  subgraph New
+    N1[Mac Router] --> N2[Central: rules, mail, wakes] --> N3[(Workspace store)]
+    N4[Stock SQLx migrations] --> N3
+  end
+  Old -. ripped out .-> New
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R17"><th scope="row">R17</th><td>Nothing on the rip-out list remains in the product or in CI.</td><td>a listed piece still builds or runs</td><td><a href="requirements.html#L8">L8</a></td></tr>
+<tr id="R24"><th scope="row">R24</th><td>Queries and migrations are stock SQLx: no <code>*-queries.json</code> manifests, query generator, generated wrappers, query fingerprints or build-script freshness checks; no central migration runner or custom journal; no converter (<code>tools/central-migration</code>), cutover tools or decode gate; no project-fingerprint check. <code>examples/</code> holds no hidden programs. No UW-15 entry for our own code and no pin to an unmerged SDK branch. Stale runbooks are gone. #253's timeout raise is removed once build time is fixed (you allowed it for this release).</td><td>any of those files, tools or CI steps still exists or runs</td><td><a href="requirements.html#U16">U16</a></td></tr>
+<tr id="R25"><th scope="row">R25</th><td>No project replication, leases, holders or takeover, no Copy objects, no project files on Macs, no <code>project_feed</code> copy, and no Turso dependency anywhere in the build.</td><td>the dependency tree contains Turso or the replication library, or a Mac has a project file</td><td><a href="requirements.html#U17">U17</a></td></tr>
+<tr id="R26"><th scope="row">R26</th><td>No table, command or tool remains for subtasks, task link history, workstreams, plan revisions, owner grants, stand-down acknowledgements, thread refilings, ADRs (including central's ADR tables and conformance tests) or facts.</td><td>one of those commands still answers, or its table exists</td><td><a href="requirements.html#U18">U18</a></td></tr>
+<tr id="R27"><th scope="row">R27</th><td>No <code>durable-steps</code> crate, step journal or operations tables. Migrations run inside the real transaction through the SQLx driver.</td><td>the crate or its tables still exist</td><td><a href="requirements.html#U19">U19</a></td></tr>
+<tr id="R28"><th scope="row">R28</th><td>No wake or schedule store and no wake-firing worker on any Mac. Wakes and schedules exist only in central.</td><td>a Mac fires a wake, or holds a schedule table</td><td><a href="requirements.html#U20">U20</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="platform">
+<h2>Platform limits</h2>
+<p>These rules hold for every capability: where data lives, which engines store it, and what the workspace store may and may not do.</p>
+<ex-mermaid id="spec-platform" label="Central decides, the workspace store only stores"><script type="text/plain">
+flowchart LR
+  Mac([Mac Router: no project data]) --> Central[Central: checks every rule]
+  Central -- statements, run atomically --> WS[(Workspace store: SQLite via SQLx, no rules)]
+  Central --> CDB[(Central's own SQLite via SQLx)]
+</script></ex-mermaid>
+<div class="ex-table-scroll"><table>
+<thead><tr><th>Rule</th><th>What must be true</th><th>A wrong build shows</th><th>Serves</th></tr></thead>
+<tbody>
+<tr id="R13"><th scope="row">R13</th><td>No area, project or thread data is stored on a Mac. There's one central per org, and one database per workspace.</td><td>project data in a Mac file</td><td><a href="requirements.html#L1">L1</a>, <a href="requirements.html#L2">L2</a></td></tr>
+<tr id="R14"><th scope="row">R14</th><td>Every store is SQLite through SQLx, and every schema change is a SQLx migration. No schema forces SQLite to rebuild a table: CHECK constraints only on boolean columns, uniqueness as separate indexes, no generated columns. Kinds, states and lengths are checked in Rust.</td><td>a Turso dependency, a non-SQLx migration path, a CHECK on anything but a boolean, or an inline UNIQUE</td><td><a href="requirements.html#L3">L3</a>, <a href="requirements.html#L4">L4</a></td></tr>
+<tr id="R15"><th scope="row">R15</th><td>The new system starts empty. The project databases on each Mac are backed up and untouched. Nothing is downloaded from Cloudflare.</td><td>an old project database changes, old data appears unasked, or the release downloads data from Cloudflare</td><td><a href="requirements.html#L5">L5</a></td></tr>
+<tr id="R19"><th scope="row">R19</th><td>Only current state is kept; past versions of records can't be read back.</td><td>an old version is readable</td><td><a href="requirements.html#L9">L9</a></td></tr>
+<tr id="R31"><th scope="row">R31</th><td>Every write carries a request id, a UUIDv7 the caller (the CLI or MCP tool) mints once and reuses on every retry. New entities get their ids from central, never from the caller (<a href="program-design.html#BD3-brief">BD3</a>). For 24 hours, central and the workspace store each keep the request id, the caller, a digest of the request's content and the first answer in a request log. A retry with the same request id, caller and content gets that first answer back and nothing is applied twice; the same request id with different content or from another caller is refused. When central can't tell whether a write landed, it answers "outcome unknown", not "unavailable", so the caller knows to retry with the same request id. (Owner, 2026-11-13, <a href="decision-tables.html#t-replay">decision tables</a>: "i think separate request id table that's cleaned up is good"; "applied_requests request_log … other than that approved".)</td><td>a retry applies twice, returns a different answer than the first, or a lost answer is reported as plain unavailability</td><td><a href="requirements.html#L6">L6</a></td></tr>
+<tr id="R23"><th scope="row">R23</th><td>A workspace's storage only stores. Every rule above is enforced by central, and the store only runs the statements it's given, atomically.</td><td>a rule decided inside the workspace store</td><td><a href="requirements.html#L10">L10</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section id="open">
+<h2>Still open</h2>
+<ul>
+<li><strong>Backlog pickup (E16):</strong> decided by you (2026-11-14): keep and link, and "backlog item would be closed with comment and link". The storage shape is waiting on your OK.</li>
+<li><strong>Requirements:</strong> your <a href="requirements.html#confirm">confirmation</a>.</li>
+</ul>
+</section>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-14, sessions through central, on the Mac</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../2026-11-sessions/index.html#DEL-14">Back to the records</a></p>
+<h1>DEL-14 · Sessions through central, on the Mac</h1>
+<p><strong>In one sentence:</strong> the Router asks central before it starts a Claude or Cursor session, launches the agent program only after central says "reserved", tells central the agent program's session id, and lets nobody see or use the session until central says "active" and the Router has made it ready; with central unreachable, or the Mac not enrolled, nothing starts.</p>
+<p>Written by the Mac Lead on 22 November 2026; third revision the same night, after one independent review (fail, 9; all taken) and its one confirmation (two closed, seven narrowed; all seven applied by me; not reviewed again). Both are in my worktree under <code>tmp/2026-11-22-del-14-design-review/</code>. Nothing here is built. It is the Mac's half of the sessions milestone's second deliverable, for the first target the Central Lead and I agreed that day. The steps of a start are the Central Lead's ("The Router's table" in <a href="../2026-11-sessions/program-design.html">the sessions program design</a>); this page says which of them the first target takes, where they run on the Mac, what today's code must stop doing, and what is stored. Facts about today's code are from a helper's source read of main and the reviewer's own reading, with file and line; I opened the session table, the operation record's retention and the place a new session becomes addressable myself. Names of crates and types are proposals.</p>
+
+<ex-callout title="One choice of yours inside it" tone="risk">
+<p>What the Mac writes down about a start and a session central created, and where: <a href="decision-session-start-record.html">drawn with three options and my recommendation</a> (D39). Only the part that saves a start waits on it.</p>
+</ex-callout>
+
+<h2 id="decided">What you decided that governs it</h2>
+<ex-card id="c-no-central" title="No central, no new session; and with central unreachable a session does nothing" tone="decision" tag="Owner selected · 16 and 21 Nov" pick>
+<p>"no central, no new session"; and on 21 November, through the Central Lead: "we have tied everything to central". A Router that is not enrolled starts nothing, and you answered the sessions design's question about what an existing session may do while central cannot be reached: nothing.</p>
+</ex-card>
+<ex-card id="c-router-only" title="Central knows Router sessions only" tone="decision" tag="Owner selected · 19 Nov" pick>
+<p>"Routers sessions only. Routers also know which session is who for real."</p>
+</ex-card>
+<ex-card id="c-address" title="A session's address is its machine id and its session id" tone="decision" tag="Owner selected · 19 Nov" pick>
+<p>"ok lets always do this session id and machine id". Central gives a session that address once, when the Router reports the agent program's id.</p>
+</ex-card>
+<ex-card id="c-token" title="A secret per session, held by its Router" tone="decision" tag="Owner selected · 16 Nov" pick>
+<p>"i wanted token for agents to be in the router and everything go through the router".</p>
+</ex-card>
+<ex-card id="c-proof" title="A call with no proof of who it is does nothing on its own" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>"It goes through approval system." Naming yourself is not proof.</p>
+</ex-card>
+
+<h2 id="today">Today</h2>
+<p>A start never asks central. If the local checks pass, the Router launches the agent program whether or not the Mac is enrolled or central can be reached. A new session becomes visible in pieces that are not tied together: as soon as the agent program returns an id the session is entered under its address and can be attached to, before it is set up; then it goes live; then it is saved and listed; and a start that fails half-way can still leave a saved session behind. The agent programs' own lists can show a conversation earlier still. Nothing on the Mac records which of central's sessions a session is.</p>
+<ex-mermaid id="today-pic" label="Today: eleven ways in, no question to central" data-width="canvas"><script type="text/plain">
+flowchart TB
+  ways["Seven ways to start a Claude or Cursor session<br/>two tools, two commands, the picker, two protocol interfaces"]
+  sup["The Host's provider supervisor<br/>local checks only"]
+  launch["Launch the agent program"]
+  seen["Visible in pieces<br/>attachable by address · live · saved and listed"]
+  codex["Four ways to start a Codex session<br/>one managed, two passed straight through, one fork"]
+  ways --> sup --> launch --> seen
+  codex -.-> launch
+</script></ex-mermaid>
+
+<h2 id="after">After</h2>
+<ex-mermaid id="after-pic" label="After: one start, asked of central first, offered once" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant W as Whoever asks
+  participant R as Router: the start
+  participant C as Central
+  participant P as Agent program
+  W->>R: start a session
+  R->>R: link ready? write the start down
+  R->>C: create (operation id, attempt 1)
+  C-->>R: reserved: central's id, the secret
+  R->>R: save the reservation, then note the launch
+  R->>P: start a conversation
+  P-->>R: its session id
+  R->>R: set it up, held where nobody can reach it
+  R->>C: bind: central's id, that session id, the secret
+  C-->>R: active: the address
+  R->>R: make everything ready, then open it once
+  R-->>W: started
+</script></ex-mermaid>
+
+<h2 id="first">The first target, and what it leaves for the next part</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">In the first target</th><th scope="col">Next part (no type, no stub, no timer for it yet)</th></tr></thead>
+<tbody>
+<tr><td>Create, safe to ask again while the same start is still being worked on</td><td>Finishing or settling a start after a restart or a reconnect</td></tr>
+<tr><td>Launch only after "reserved"; bind; "active"; one opening</td><td>Looking for a conversation whose launch answer was lost</td></tr>
+<tr><td>Central unreachable, or the Mac not enrolled: refused before anything is accepted</td><td>The asker giving up half-way</td></tr>
+<tr><td>Every answer central's types allow to a create, a bind and an end, each with its own outcome on the Mac (table below)</td><td>Asking central about sessions after a reconnect; central's hint that a session was ended</td></tr>
+<tr><td>Clean-up of a start that is <strong>known</strong> to have failed in the same run: one "given up" to central, and the conversation closed</td><td>Codex sessions</td></tr>
+<tr><td>What cannot be known is written down as unknown and not acted on</td><td>A session starting a delegate (needs the interface)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="who">Who is starting it</h2>
+<p>Central's create says who is asking: the Router's operator, or a session; a session's request must carry the secret that session <strong>presented</strong>. Central trusts the Mac to tell the two apart, so a mislabelled start defeats the proof. Today's seven ways in do not tell them apart: some pass a session's name by design, some pass whatever the caller typed, and the check they share proves only that the caller is on this Mac.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Way in today</th><th scope="col">Who it says is asking</th><th scope="col">In the first target</th></tr></thead>
+<tbody>
+<tr><td>The session picker's "New"</td><td>You, as a stored name the picker looks up</td><td>A candidate operator way in (below)</td></tr>
+<tr><td>The Codex-shaped interface on the Router's private socket</td><td>You: the Host sets that interface up with your name, on a socket only your user can open</td><td>A candidate operator way in (below)</td></tr>
+<tr><td>The command <code>conversation create</code>; the tool <code>conversation_create</code></td><td>Whatever the caller supplies: a session, or a person's name</td><td>A session's name stays a session and gets central's refusal. A person's name with no proof is not an operator: held</td></tr>
+<tr><td>The command <code>conversation prompt --new</code>; the tool <code>conversation_create_and_prompt</code></td><td>The command: the calling session. The tool: whatever the caller supplies</td><td>The same check as the row above. No prompt follows a start that was refused or not opened</td></tr>
+<tr><td>The ACP interface <code>session/new</code></td><td>Whoever its connection was set up as</td><td>Held, until where that identity comes from is checked</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>Updated per <code>initiative/D113</code> &amp; <code>initiative/D16</code> (2026-12-04):</strong> The Router never substitutes its own stored secret for an unproven caller. For M2 Goal #1, controlled harness sessions (Claude, Cursor, and Antigravity ACP) authenticate at Hop 1 via per-session MCP Bearer header or dedicated stdio bridge (never exposing secrets in bash env), and Central enforces Hop 2 via <code>secret_hash</code> against the Active session and current host attachment before admitting <code>create_admitted()</code> intake. Unproven callers have zero local-socket bypass and park for 100% Central Approvals.</li>
+<li>Delegate starts with a parent session carry the parent's Hop 1 MCP proof into Central-authenticated <code>create_admitted()</code> intake (no longer parked waiting on a future interface).</li>
+<li><strong>Owner authentication (<code>initiative/D16</code>, <code>initiative/D113</code>):</strong> Every local process runs as the same macOS user, so reaching a local socket proves nothing on its own. An unproven local start is parked for 100% Central Approvals and approved by the signed-in owner (with no additional fresh second factor / Touch ID required beyond the signed-in owner per <code>initiative/D16</code>).</li>
+</ul>
+
+<h2 id="hold">Held, then opened once</h2>
+<p>Today the moment the agent program returns an id, the start's private owner is moved under the session's address, a store lane and a hub entry are made for that address, and only then is the conversation set up. That move is what makes it reachable too early.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td>Held under the start</td><td>The start's owner, the handle to the conversation, the agent program's id, the route and any updates the agent sends stay private to that start. Taking the id (so a second conversation with the same id on this Mac is refused before anything is set up) is separated from entering the session under its address</td></tr>
+<tr><td>Set up while held</td><td>The folders and the tool configuration go in with the launch. The mode and other settings are applied on the private handle, which today's code already allows. Nothing is moved to "after opening" to make this work. A set-up that fails, or half succeeds, leaves a private note for clean-up and never a saved session; today's "created without settings" outcome does not exist for a start that was not opened</td></tr>
+<tr><td>Made ready after "active"</td><td>The saved association, the session's record and lane, its route and its first batch of events are all prepared, under one authority</td></tr>
+<tr><td>Opened once</td><td>One step marks the session opened and from then every reader sees it: the result of the start, attach, list, inspect, prompt, restore, delivery of a message, and the agent programs' own lists as far as they show sessions the Router manages. Before that step none of them does. An agent program's own list is shown only for conversations whose origin is proved. A launch whose answer never arrived may have made a conversation the Router has no id for, and such a list cannot tell it from one you started yourself; where that is so, that list is withheld on the affected path until it can. Conversations proved not to be the Router's stay readable</td></tr>
+<tr><td>Telling the asker</td><td>"Started" is sent only after the opened session can actually be read. The two protocol interfaces, which today wait on the hub before they answer, are answered by the same step and do not wait on themselves</td></tr>
+<tr><td>Failing after "active"</td><td>If making it ready fails, no address is shown, the association stays unopened, and the start takes the same clean-up as any failure known before opening: "given up" to central, and the conversation closed. A clean-up whose outcome is not known stays a private note and never becomes a visible failed session. It is never a reason to launch again</td></tr>
+<tr><td>The address</td><td>What callers see is central's pair: machine id and session id. Inside the Router it is matched to today's three-part route privately until the address change (<a href="index.html#D28">D28</a>) is built. Central's id alone is not a route to an agent program</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="restart">What a restart does in the first target</h2>
+<p>Each step is written down before the action it permits. That records what the Router decided; it does not prove what happened outside it.</p>
+<ul>
+<li>A start that a restart interrupts before it was opened stays written, is unavailable to every reader, and is reported as <strong>interrupted</strong>. Nothing reopens it, sends for it or launches for it.</li>
+<li>What may be left behind is said plainly: central may hold a reservation, which runs out by itself; or, if the bind reached central and its answer was lost, central may hold the session as <strong>active</strong>, which does not run out. If the launch was sent, a conversation may exist at the agent program, with its id only if the answer arrived. The Mac does not call such a start abandoned, ended, closed, or safe to launch again.</li>
+<li>A session that was opened is a finished start, also if the asker never got the answer. Opening it again follows the rule below.</li>
+<li>Interrupted starts are kept out of the two-month clean-up of finished operations. Settling them is the next part, and has what it needs because the step, the attempt, the ids and what is unknown were stored.</li>
+</ul>
+
+<h2 id="reopen">Opening a session again</h2>
+<p>Today a caller can load or resume a session by any id it supplies, a message being delivered can open a saved session or join one that is loading, and none of it asks whether central made that session.</p>
+<ul>
+<li>One check covers every way: explicit load and resume, the two interfaces' restore, a delivery opening or joining a session, and reuse of one already in memory.</li>
+<li>It requires the Mac's metadata record in <code>provider-operations.sqlite</code> (zero secrets) and the matching encrypted credential in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (<code>session_credentials</code> keyed by <code>central_session_id</code> per <code>initiative/D110</code>): active attachment, <code>central_session_id</code>, <code>agent_session_id</code>, and a usable secret, with no permanent settlement or end in progress. Per <code>initiative/D111</code>, an ended enrollment fences the old host attachment locally while portable <code>central_session_id</code> remains re-attachable via Owner-authorized <code>AuthorizeSessionReattachmentRpc</code> + <code>ReattachSessionRpc</code>.</li>
+<li>A session that was never opened, or whose start was interrupted, cannot be produced by a load, by details the caller supplies, or by the agent programs' lists.</li>
+<li>With central unreachable, opening again is refused, following your answer of 21 November. With the link ready, the Mac acts on what it last learned: "last known opened and active". It may be behind central until the next part can ask.</li>
+<li>Looking at sessions the Router did not start (next section but one) stays possible; looking never turns one into a session central knows.</li>
+</ul>
+
+<h2 id="end">Ending for good</h2>
+<p>Closing, unloading and restarting send nothing to central and do not end a session. Ending for good is a separate request. Your designs name the cause; none names the command. I add one for the operator in the first target, at the same two operator ways in.</p>
+<ul>
+<li>It names one opened session under the current enrollment, has its own operation id, and needs the same operator proof as a start.</li>
+<li>Before anything is sent, the intent is saved and the session stops being admitted or opened again.</li>
+<li>The fence is lifted only when no attempt of this end could have reached central and nothing else fences the session. Once one attempt may have reached central, the outcome stays "settling, not known" and the fence stays, also if a later attempt was provably not sent; the same end may be sent again.</li>
+<li>"Settled" or "already settled": central's exact state, cause and time are saved, and the conversation is closed. An agent program that cannot or will not close leaves an honest note; the session is still never served.</li>
+<li>"No such start": the end is finished as "central has no record"; the session stays not served on the Mac, its conversation is closed or noted, and no settlement is made up. "Not yours to end" can only answer an end sent by operation id, which is the clean-up of a failed start: only that attempt is retired and only the conversation proved to be this start's is cleaned up. Nobody else's association is ever changed.</li>
+<li>The start's own stored result stays "started". "Given up" is only ever the clean-up of a start that failed before it was opened.</li>
+</ul>
+
+<h2 id="not-started">Sessions the Router did not start</h2>
+<ex-card id="c-adopt" title="A session the Router did not start is adopted at central, for messaging only" tone="decision" tag="Owner selected · 22 Nov, to the Central Lead" pick>
+<p>To "adopt them: when the Router sees a terminal session, it registers it with central": "yes, but they have no authority cuz they have no tokens". And: "no approval is needed, it's just for messaging for now".</p>
+<p>So a session you start in a terminal becomes known to central and can be written to, with no approval step. It holds no secret, so it can make no request in its own name: it cannot answer an approval, pass one on, or start a delegate. The Central Lead's reading of that, not your words: a Lead running in a terminal cannot answer its delegates' approvals, so those come to you.</p>
+</ex-card>
+<p>The source read found sessions that today are recognised or served with no start through the Router at all; every Lead session today, this one included, is one a person started in a terminal. Adopting them is not in this deliverable's first target and is needed before the switch.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What</th><th scope="col">Today</th><th scope="col">In this deliverable</th></tr></thead>
+<tbody>
+<tr><td>A person runs Claude or Codex in a terminal</td><td>The Router finds it and it can send and receive through the Router</td><td>Not changed, and not a session central knows: it raises no approval and makes no request in a session's name</td></tr>
+<tr><td>A Codex session started or forked on the Router's pass-through socket</td><td>The Router passes the bytes and keeps no record of the start</td><td>Not changed here; Codex is the next part</td></tr>
+<tr><td>Loading or resuming a session by an id the caller supplies</td><td>Opened, with no earlier start needed</td><td>Refused for Claude and Cursor unless the session was opened through central (the rule above)</td></tr>
+<tr><td>Finding and reading sessions the agent programs keep themselves</td><td>Listed and readable</td><td>Still listed and readable, except conversations the Router is holding</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="seams">The seams, named</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Seam</th><th scope="col">What crosses</th><th scope="col">Contract</th><th scope="col">Owner each side</th></tr></thead>
+<tbody>
+<tr><td>A way in to the start</td><td>The request, and who is asking as a checked type: operator, a session, or nobody provable</td><td>Decided once, where the request enters. No way in can turn a session or a bare name into an operator</td><td>Mac Lead, both sides</td></tr>
+<tr><td>The start to central</td><td>Create, bind, end, each one call with one reply</td><td>The Central Lead's session types. They are compiled and say how each call is named; central does not answer them yet. The link carries them and reports each as answered, refused, not reached or answer lost. Only the start decides to send again</td><td>Central Lead (the calls, central) · Mac Lead (the start, the link)</td></tr>
+<tr><td>The start to the harness</td><td>"Start a conversation for this start", "set it up", "close it"; back: its session id, or a failure that says whether a conversation may exist</td><td>The harness holds the conversation under the start and gives it no address. It has no edge to central</td><td>Mac Lead, both sides</td></tr>
+<tr><td>The start to the session controller</td><td>"Open this session": the address, central's id, its settings, its prepared first events</td><td>Given once. The controller's single opening step is the only thing that makes a session readable</td><td>Mac Lead, both sides</td></tr>
+<tr><td>The start to its record</td><td>Each step, written before the action it permits</td><td>Your choice D39. The Mac's record is a copy; central's is the truth</td><td>Mac Lead</td></tr>
+<tr><td>The start to the credentials store (<code>initiative/D110</code>)</td><td>Put one session's secret away, read it, rotate/retire it in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code></td><td>Encrypted per-session secrets live exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (<code>session_credentials</code> keyed by <code>central_session_id</code>, alongside <code>machine_identity</code>) wrapped by the Keychain/VM AES-256-GCM envelope key, with ZERO secrets in <code>provider-operations.sqlite</code> or <code>machine_local.sqlite</code>. No readable value is ever written</td><td>Mac Lead, both sides</td></tr>
+<tr><td>Anyone asking "is this session opened, and which central session is it?"</td><td>A read of the opened association</td><td>What reopening, delivery and the approval core (<a href="del-12-approval-core-on-the-mac.html">DEL-12</a>) use. It answers from what the Mac knows: the opened association and anything lasting against it (a settlement, an end in progress, an ended enrollment). It answers the same while the link is down. Whether the link is ready is added by each user at its own gate: reopening at its check, the approval core at its run gate, so an approval asked during an outage is held and not refused. It sits below both the controller and the approval service, so neither depends on the start</td><td>Mac Lead, both sides</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="crates">Where the code lives, what it waits on, and what the build refuses</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Part</th><th scope="col">Holds</th><th scope="col">May depend on</th></tr></thead>
+<tbody>
+<tr><td><code>switchboard-session-start</code> (new)</td><td>One explicit state machine for a start, with the first target's rows of the table above and nothing from the next part. Being asked, and the one result of the one thing it last said to do, are its only inputs (an ended enrollment reaches it as such a result); "save", "send create", "launch", "bind", "open", "end", "close the conversation", "report" are what it says must happen. Also the declarations of the record and the secret store. The opened-association read is declared with its first user, in a home below both the controller and the approval service. Pure: no clock, no I/O</td><td>The session types, the identifier crate, the state machine library</td></tr>
+<tr><td>The start service</td><td>Carries out what the machine says, in order, and owns what the machine cannot: time limits, saving, matching each answer to its own call. No decision of its own. It lives in the session controller's crate once the controller has left the Host (<a href="index.html#DEL-06">DEL-06</a>), whose list of allowed dependencies gains the machine and the link's handle, by name</td><td>The machine, the clock, the link's handle, the harness interface of <a href="index.html#DEL-07">DEL-07</a> with "start held", "set up", "close" and "activate" as real calls</td></tr>
+<tr><td>The record's adapter</td><td>The record of your choice D39, carried out on the Router's database</td><td>The machine's declarations and the session store</td></tr>
+<tr><td>The credentials adapter (<code>initiative/D110</code>)</td><td>Dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (<code>machine_identity</code> + universal <code>session_credentials</code>) backed by <code>DataKeyCustody</code> / <code>SessionSecretSealer</code></td><td>The machine's declarations and <code>codex-router-secret-store</code> (zero secrets in <code>provider-operations.sqlite</code> or <code>machine_local.sqlite</code>)</td></tr>
+<tr><td>The Host</td><td>Connects real parts. No logic</td><td>The parts above</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Order.</strong> The machine, the adapters and the service can each be built and tested whole against test doubles now. They are connected in the shipped Router only after: the controller's move (DEL-06), the harness interface they call (DEL-07), the link's typed calls (DEL-13), and central actually answering create, bind and end from its own store. Until all four exist nothing is connected and today's behaviour stays; there is no half-connected state and no stand-in for central.</p>
+<p>The build's dependency check, on declared and resolved edges by kind and by feature, with a failing example for each: the machine depending on a runtime, the link, a store or a harness; a harness depending on the start, the link or central; central's server crates anywhere but one named test crate.</p>
+
+<h2 id="proof">How we will know it holds (V14)</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Check</th><th scope="col">What is done and seen</th><th scope="col">The wrong build it catches</th></tr></thead>
+<tbody>
+<tr><td>The machine alone</td><td>Generated orders of central's replies, lost answers, later attempts and the harness's answers, against an independent model written from the table above</td><td>A launch before "reserved"; an opening before a current "active"; a result that is not the outstanding one changing anything; a positive answer from a connection that is no longer current being acted on; a settlement, once held, being lost or overwritten; an end for another start's record</td></tr>
+<tr><td>Who is asking, and nothing starts without central</td><td>Each of the seven ways in is driven, or shown to be held. Enrollment, the link and who is asking are varied separately. On each way in that is enabled, the "who is creating" field of the create actually sent to central is read, and the frames sent to the agent program are counted. On each held way in: a refusal, and no create sent at all</td><td>A local caller or a session turned into an operator; a launch on an old reservation; a start kept to send later</td></tr>
+<tr><td>Asked again, and races</td><td>The same operation id with a changed folder or mode and an unchanged central fingerprint; a late "reserved"; a newer attempt replacing the secret; an old "active"; a settlement arriving in the middle. The secret and time limit used, and the exact bind sent, are read</td><td>A different launch accepted under a used id; the old secret used; a second launch on every retry. After a call that may have reached central, deleting what was saved is itself a failure</td></tr>
+<tr><td>Held, then opened once</td><td>The start is paused after the id arrives, after set-up, after bind is sent, after "active", and just before the opening. At each pause every reader is tried: attach by a known address, list (including the agent programs' own), inspect, prompt, restore, delivery, the start's own result, both interfaces' replies. Set-up and making-ready are made to fail</td><td>A session reachable through an early event, a half-failed set-up, or a list that reads the agent program directly; an interface that answers before the session can be read, or waits on itself for ever</td></tr>
+<tr><td>Restart and the secret</td><td>The Router is stopped between: the secret saved and the record pointed at it; the launch noted and sent; the bind reaching central and its answer; "active" and the opening; and after the opening. A secret save is made to fail twice. Then central's real state is compared with what the Mac reports, and the database, its journal, every file, every reply, log line and error are searched for the secret</td><td>A second launch; a hidden opening; "abandoned" claimed after central bound it; an interrupted start reopened; an opened session lost; a secret readable anywhere</td></tr>
+<tr><td>Opening again, and ending</td><td>Load, resume, delivery (opening, joining, reusing) and the interfaces' restore, each for: no record, never opened, another enrollment, an end in progress, the link down. Close and unload are watched for any end sent. An end is made to lose its answer, to be possibly sent and then provably not sent on the retry, to find the session already settled, not to exist, and to meet an agent program that will not close</td><td>A session produced by a load; one opened behind an end; a fence lifted by a later not-sent attempt; "ended" reported from a lost or empty answer; "no record" confused with "no answer"; an end sent by a close</td></tr>
+<tr><td>Against the real central</td><td>The service against central's server in one named test crate, with a real enrollment in the test and central really answering create, bind, active and end from its store</td><td>Anything that only works against a script</td></tr>
+<tr><td>A real session</td><td>On a debug Router enrolled against staging, with a real operator proof: the operator starts a Claude session on Haiku; central shows it active with its address before the Router shows it at all; the same ids are on both sides. With the link cut first: refused, and no conversation was started. The operator ends it for good; central shows it ended. Cursor's path is recorded separately. One working start is not proof of every way in</td><td>This is the first session counted as created through central, and nothing earlier is</td></tr>
+</tbody>
+</table>
+</div>
+<p>No test waits on real time, none reads source text, and each is shown failing on its wrong build.</p>
+
+<h2 id="order">Build order</h2>
+<ex-trace id="del14-order" label="Each step is one pull request with its own proof">
+<details open><summary>1 · The start's state machine, its types and its declared interfaces</summary><p>Pure, with its generated tests. Needs the Central Lead's session types on main. Does not wait on D39.</p></details>
+<details open><summary>2 · The record's adapter and the secret adapter</summary><p>Waits on D39.</p></details>
+<details open><summary>3 · The start service against test doubles</summary><p>Needs the link's handle and the harness interface as types.</p></details>
+<details open><summary>4 · Who is asking, as a type, at each way in</summary><p>Every way in refuses or is held; the two candidates accept an operator proof, which until it exists is supplied only by tests.</p></details>
+<details open><summary>5 · The controller: hold, set up, open once; the one check for opening again; ending for good</summary><p>The change to today's code that "nothing reachable before it is opened" needs.</p></details>
+<details open><summary>6 · The dependency rule, with its failing examples</summary><p></p></details>
+<details open><summary>7 · The Host connects the real parts</summary><p>Only when the four things under "Order" exist.</p></details>
+<details><summary>8 · A real session against staging</summary><p>A verifier's journey.</p></details>
+</ex-trace>
+
+<h2 id="unchecked">What is not settled or not checked</h2>
+<ul>
+<li><strong>Your choice D39</strong>, the record.</li>
+<li><strong>Adopting sessions the Router did not start</strong> (decided by you; for messaging only) is not designed on the Mac: when the Router sees one, what it sends central, and what the session then can and cannot do. It is needed before the switch.</li>
+<li><strong>The operator's "end for good" command</strong> is my addition. Say if it should be shaped differently.</li>
+<li><strong>Holding a start until you approve it</strong> is not designed on the Mac yet. It uses the approval core's held request (<a href="del-12-approval-core-on-the-mac.html">DEL-12</a>) with a new kind, the unproven session call, whose types are on main since 22 November (central's pull request 366). The holder's change for it is built on a branch of mine and follows as its own pull request; the Mac's part of the start path that raises it is the next design here. Every held start or end of this kind needs a fresh second factor from you; that is a fixed rule of the kind, settled with the Central Lead on 22 November, and central enforces it.</li>
+<li><strong>Codex</strong> is not behind these steps in the first target. Before the switch every way to start a session must be.</li>
+<li>Whether the agent programs' own lists can leave out a held conversation is not tried; if not, that list is not served for managed sessions.</li>
+<li>The facts about today's code are a helper's and the reviewer's source reads, with file and line; I opened three anchors myself.</li>
+</ul>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,45 @@
+ ⠸ probe unknown-not-done        +
+
+  ┃
+  ┃  question a0000001z
+  ┃
+
+     ROUND8-LIVE-BASE HEALTH-FLOW-1 HEALTH-FLOW-2
+
+     Fixture · Fixture model · 1.0s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  FIXTURE-DRAFT-ACTION
+  ┃
+  ┃  Fixture · Fixture model
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ■■■⬝⬝es...pt  shift+tab agents  ctrl+p commands
+

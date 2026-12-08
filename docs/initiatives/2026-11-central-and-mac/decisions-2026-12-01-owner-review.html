@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>For you: Two Quick Decisions (TUI Live Streaming &amp; PR #32 Review) + Opus Audit Summary</title>
+  <meta name="demistify-records" content="./records.generated.js">
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Initiative Overview</a> · <a href="milestones.html">Milestones (M0–M6)</a> · <a href="decisions-2026-11-30-m2-unblock.html">30 Nov Settled Decisions</a> · <a href="decisions.html">All Decisions</a></p>
+    <h1>For you: Two Open Decisions + Cloud/Sealing Trait Audit</h1>
+    <p>Everything explained in plain English with diagrams — no internal deliverable codes required to understand what you're choosing. Click your preferred option on each open decision below, or click <strong>Details</strong> if you want the underlying file/code references.</p>
+
+    <ex-callout title="Summary of Claude Opus's Cloud VM &amp; Secret-Sealing Audit (Good News)" tone="done">
+      <p>We asked an independent Claude Opus reviewer to verify whether our Mac Router's authentication and secret storage will work cleanly on future Fly.io / OIDC cloud VMs without a rewrite:</p>
+      <ul>
+        <li><strong>Machine login (Layer 1) already works for Fly/OIDC VMs with zero changes right now.</strong> The link driver is completely agnostic to where the token came from; future OIDC VMs just plug in a new token source without touching the Mac path.</li>
+        <li><strong>Local secret sealing (Layer 2) needs one cleaner abstraction:</strong> instead of a generic 2-method encrypt/decrypt trait (which makes every caller hand-build anti-tamper metadata), we put one <code>DataKeyCustody</code> trait in the secret-store crate (macOS Keychain today; mounted secret file / KMS / RAM on cloud VMs later) and wrap it in two typed sealers — one for machine enrollment rows (100% compatible with Sunbook &amp; Sunclaw today) and one for per-session secrets.</li>
+      </ul>
+    </ex-callout>
+
+    <ex-section id="open-next-review" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent-next-review" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled-next-review" title="You decided" holds="settled"></ex-section>
+
+    <!-- D104: Plain-English TUI Live Streaming Decision -->
+    <ex-section-item record="initiative/D104">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>What actually sits between an agent (Claude / Cursor) and the TUI screen:</strong></p>
+          <p>Right now, the Mac Router drops tool details (shell commands, file diffs, tool output) and reorders items whenever they update, so the TUI agent has been building against an old fake mock. Getting a real live agent turn onto the TUI takes three clean pieces:</p>
+
+          <ex-mermaid id="tui-pipeline-pic" data-width="canvas" label="How a real agent turn travels from Claude/Cursor to the TUI screen"><script type="text/plain">
+flowchart LR
+  agent["1. Agent<br/>Claude / Cursor runs<br/>tools &amp; writes text"]
+  shape["2. Rich Session Data<br/>Router stops dropping tool commands,<br/>diffs &amp; output; fixes item order;<br/>exports schema + sample turns"]
+  bouncer["3. Security Bouncer<br/>Central checks the session is live<br/>AND approvals system admits<br/>this reader"]
+  tui["4. TUI Screen<br/>Draws messages, tool rows,<br/>pending approvals &amp; reconnects"]
+
+  agent --> shape --> bouncer --> tui
+
+  class agent slot1
+  class shape slot2
+  class bouncer slot4
+  class tui slot6
+          </script></ex-mermaid>
+
+          <p><strong>What is already unblocked vs what this choice is about:</strong></p>
+          <ul>
+            <li><strong>Step 2 (Rich Session Data + sample turns) does NOT wait on Central or approvals.</strong> Once you review the design, we can finish it in parallel right away so the TUI agent stops coding against fake mocks and builds the real UI against real Router-generated transcripts.</li>
+            <li><strong>The ONLY question is Step 3 (the Security Bouncer):</strong> On 22 November you set a strict "no shortcuts" rule — the Router must not stream live sessions to the TUI until <em>both</em> Central session registration <em>and</em> the full Central approvals system are finished.</li>
+          </ul>
+
+          <ex-mermaid id="tui-options-pic" data-width="canvas" label="Option A (wait for full approvals bouncer) vs Option B (temporary debug-only local stream sooner)"><script type="text/plain">
+flowchart TB
+  subgraph optA["Option A · Keep strict no-shortcuts rule (Recommended)"]
+    a1["Design &amp; build Rich Session Data +<br/>real sample transcripts now"] --> a2["TUI agent builds full UI against<br/>real schema &amp; examples in parallel"]
+    a2 --> a3["Once Central sessions + approvals finish,<br/>real live streaming turns on cleanly"]
+  end
+  subgraph optB["Option B · Temporary debug-only local preview sooner"]
+    b1["Design &amp; build Rich Session Data now"] --> b2["Add temporary debug-build-only bypass<br/>once Central sessions land (before approvals)"]
+    b2 --> b3["TUI watches local live turns earlier;<br/>delete bypass once approvals finish"]
+  end
+  class a1,a2,a3 slot6
+  class b1,b2,b3 slot2
+          </script></ex-mermaid>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · Keep strict no-shortcuts rule</th><th>B · Debug-only local stream sooner</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>TUI builds against the real schema + Router-generated sample turns while approvals finish, then flips straight onto real live streaming with zero throwaway code.</td><td>Add a temporary debug-build-only local stream once Central session registration finishes, so the TUI can watch live local turns before approvals are done.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>Zero throwaway security bypasses to maintain or rip out; honors your 22 Nov rule.</td><td>You can watch a real live Claude/Cursor turn inside the local debug TUI sooner.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>Live TUI streaming waits until the Central approvals system finishes in Milestone 2.</td><td>Relaxes your "no interim admission flag" rule for local debug builds and adds a temporary gate to delete later.</td></tr>
+              <tr><td><strong>Reversible?</strong></td><td>Yes — you can always add a debug flag later if approvals drag.</td><td>Reversible, but creates temporary test/auth code you have to remove.</td></tr>
+            </tbody>
+          </table>
+        </template>
+        <ex-option data-option="keep-d34-strict">
+          <template slot="summary"><strong>Recommended · Option A:</strong> Keep the no-shortcuts rule — finish the rich data format + real sample turns now so the TUI agent builds immediately, and turn on live streaming once Central sessions + approvals finish.</template>
+          <template slot="details">
+            <p><strong>Internal mapping:</strong> Stage 1 finishes <code>session-stream/DEL-11</code> (2 issues left), <code>mac-cutover/DEL-11</code> types &amp; schema export, and <code>session-stream/DEL-12</code> (ACP tool details + fixed first-seen order) after owner design review. Stage 2 (<code>session-stream/DEL-14</code> live watch) honors <code>mac-cutover/D34</code> and <code>approvals/R14</code> once M2 closes.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="debug-only-watch-after-del16">
+          <template slot="summary"><strong>Option B:</strong> Allow a temporary debug-build-only local watch as soon as Central session registration lands (keeping production and staging strictly behind full approvals).</template>
+          <template slot="details">
+            <p><strong>Internal mapping:</strong> Relaxes <code>mac-cutover/D34</code> / <code>approvals/R14</code> strictly for local debug Router builds once <code>sessions/DEL-16</code> lands; release builds remain gated on <code>approvals/DEL-08</code>.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D105: PR #32 Independent Review Unblock -->
+    <ex-section-item record="initiative/D105">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>Why PR #32 is sitting idle even though all tests are green:</strong></p>
+
+          <ex-mermaid id="pr32-block-pic" data-width="canvas" label="What PR #32 is blocking right now"><script type="text/plain">
+flowchart LR
+  pr32["PR #32 (Sign-in &amp; Admin UX fixes)<br/>All CI tests 100% GREEN"]
+  gate{"Independent Review<br/>Blocked: OpenAI Sol hit<br/>cyber_policy on auth/2FA code"}
+  ui["UI Lead next branch<br/>(passkey step-up, /people, /me)"]
+  prod["Live auth.getagentswitchboard.com<br/>deploy (fixes prod org ID)"]
+
+  pr32 --> gate
+  gate --> ui
+  gate --> prod
+
+  class pr32 slot6
+  class gate slot4
+  class ui,prod slot2
+          </script></ex-mermaid>
+
+          <p>Our OpenAI Sol reviewer stopped mid-review because OpenAI's cyber-policy blocks auth/passkey/2FA code reviews unless your Codex CLI is re-authenticated with a hardware key. I will never silently swap reviewer models without your OK — pick how you want to unblock it:</p>
+
+          <table>
+            <thead>
+              <tr><th></th><th>A · Use fresh Claude Opus reviewer for PR #32 only</th><th>B · Re-authenticate Codex CLI with hardware key</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>In one sentence</strong></td><td>Run a fresh independent Claude Opus reviewer on just this one web-auth PR so it merges and deploys tonight.</td><td>Keep PR #32 on OpenAI Sol and wait until you re-authenticate Codex CLI with your hardware key.</td></tr>
+              <tr><td><strong>What you gain</strong></td><td>Zero hardware-key friction; still strict independent cross-model review; unblocks UI Lead + live sign-in deploy immediately.</td><td>Keeps every PR on OpenAI Sol.</td></tr>
+              <tr><td><strong>What it costs</strong></td><td>Uses Claude Opus instead of OpenAI Sol for this one TypeScript web-auth PR (all Rust PRs stay on OpenAI Sol).</td><td>PR #32 merge, UI Lead rebase, and live sign-in fix stay blocked until you re-auth.</td></tr>
+            </tbody>
+          </table>
+        </template>
+        <ex-option data-option="authorize-fresh-opus-reviewer-for-pr32">
+          <template slot="summary"><strong>Recommended · Option A:</strong> Use a fresh independent Claude Opus reviewer for PR #32 only so it can merge, unblock UI Lead, and deploy live right away.</template>
+          <template slot="details">
+            <p><strong>References:</strong> <code>agentswitchboard/switchboard#32</code> at <code>155d1245f</code>, CI run <code>46541159311</code> (green). Live <code>switchboard-auth</code> deploy updates <code>SIGN_IN_CONFIGURATION.organizationIds</code> to include prod org <code>01a22cac-f77c-73d5-80a7-5afa1b306b70</code>.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="reauth-sol-with-hardware-key">
+          <template slot="summary"><strong>Option B:</strong> Hold PR #32 until you re-authenticate Codex CLI with your hardware key so OpenAI Sol completes the review.</template>
+          <template slot="details">
+            <p><strong>Blocker log:</strong> Work-trail entry <code>01a22f2e-a391-7cc1-bf6a-859a1f6c5d3d</code> (OpenAI Sol session <code>01a22f1c</code> hit <code>codex_error_info: cyber_policy</code>).</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <!-- D103: Settled by Owner (Option B) -->
+    <ex-section-item record="initiative/D103">
+      <ex-choice>
+        <template data-record-body>
+          <p><strong>The scenario that caused the question:</strong> If your Mac sends <code>Register</code> for a new session, the message gets lost on the network, and the Mac sends <code>End</code> to clean up, Central has no row for that session. We asked whether Central should store a tombstone for that unseen address or simply treat <code>End</code> as a clean no-op.</p>
+          <p><strong>Your decision (Option B):</strong> No tombstones — <code>End</code> for a session Central never registered is a clean no-op writing nothing, and every core column in the sessions table stays strictly <code>NOT NULL</code>. If cross-connection causal ordering is ever needed in the future, handle it cleanly with an event log and Lamport clock.</p>
+        </template>
+        <ex-option data-option="ended-never-registered-row-kind">
+          <template slot="summary"><strong>Option A:</strong> Store a special "ended, never registered" row in the sessions table (makes 5 core columns nullable).</template>
+          <template slot="details">
+            <p>Not chosen — adds nullable launch columns and a synthetic row kind to guard against a dead-socket reordering edge case.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="drop-r2-unknown-address-end">
+          <template slot="summary"><strong>Chosen · Option B:</strong> Clean no-op — write nothing when Central gets <code>End</code> for an unseen session; keep every core column strictly <code>NOT NULL</code>, zero tombstones.</template>
+          <template slot="details">
+            <p><strong>Internal mapping:</strong> Simplifies <code>sessions/R2</code> and <code>actor_machine_sessions</code> in migration <code>0017</code>/<code>0018</code> so <code>workspace_id</code>, <code>secret_hash</code>, <code>agent_program</code>, <code>session_kind</code>, and <code>creator_kind</code> remain strictly <code>NOT NULL</code> with no tombstone table.</p>
+          </template>
+        </ex-option>
+        <ex-option data-option="restore-tombstone-table">
+          <template slot="summary"><strong>Option C:</strong> Keep a separate tombstone table for unseen ended addresses.</template>
+          <template slot="details">
+            <p>Not chosen — reverses <code>D98 A</code>'s single-table simplification.</p>
+          </template>
+        </ex-option>
+      </ex-choice>
+    </ex-section-item>
+
+    <p id="initiative/D103-answer">Decision initiative/D103. Your words, 2026-11-30 (chat): "no no stombsotne sits not a good snwercio. allf othes fucnitosn can be nooops, and also if we really need this keep an event log and hten process them with lamport closk later. rngiht nwo tis not rquired. ... no need for wierd cons ye eveyr olumn shodu be not null i agree" → Option B: clean no-op writing nothing, every core column strictly <code>NOT NULL</code>, zero tombstones.</p>
+  </ex-document>
+</body>
+</html>

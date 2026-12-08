@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The next two pieces, in pictures: check these before I build</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="work-account.html">Back to the account</a></p>
+<h1>The next two pieces, in pictures: check these before I build</h1>
+<p>Written by the Mac Lead on Monday 23 November 2026. Nothing on this page is built. Each picture is my reading of what you decided; tell me where a picture is wrong. One box is a choice for you.</p>
+
+<h2 id="handover">1 · A message reaching the agent</h2>
+<p>From your decisions of 19 to 21 November. A message from an agent on Mac A to a session on Mac B, when the session is open and idle.</p>
+<ex-mermaid id="handover-seq" label="The normal case: the session on Mac B is open and idle" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent on Mac A
+  participant C as Central
+  participant R as Router on Mac B
+  participant S as Session on Mac B
+  A->>C: message (through Mac A's outbox, on the minute)
+  C->>R: offers the message, with the time left
+  R->>R: saves it in the inbox, fills the expiry column
+  R->>C: receipt on the next minute: delivered
+  Note over R: the next minute mark
+  R->>R: is the session open and idle? has the message expired?
+  R->>S: one short notice: you have a message
+  R->>C: receipt on the next minute: seen
+  S->>R: the agent reads the full text from its inbox
+</script></ex-mermaid>
+
+<h3 id="handover-states">What can happen to one kept message</h3>
+<ex-mermaid id="handover-state" label="One message in Mac B's inbox, from arrival to its end" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Refused: no such session, or two sessions match
+  [*] --> Waiting: saved in the inbox, expiry filled
+  Waiting --> Writing: minute mark, session open and idle, not expired
+  Waiting --> NotSeen: the 15 minutes ran out first
+  Writing --> Seen: the Router's write of the notice completed
+  Writing --> NotKnown: the write may or may not have completed
+  Seen --> [*]
+  NotSeen --> [*]
+  Refused --> [*]
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Box</th><th scope="col">Your words</th><th scope="col">What central is told</th></tr></thead>
+<tbody>
+<tr><td>Waiting</td><td>"when router sends to inbox it adds expriy column and ppulates it"</td><td>delivered, and why it is waiting, once</td></tr>
+<tr><td>Writing, then Seen</td><td>"C. The Router's completed write is enough"</td><td>seen</td></tr>
+<tr><td>Not seen</td><td>"at deadline why not just say delviered, not seen?"</td><td>not seen, and why</td></tr>
+<tr><td>Refused</td><td>your rule R4: refused for good, with that reason</td><td>refused, and why</td></tr>
+<tr><td>Not known</td><td><strong>You have not decided this one.</strong> Your rule R17 says the agent gets each message exactly once</td><td>nothing yet</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="handover-rules">The rules in the picture, one line each</h3>
+<ul>
+<li>The notice is short. The full text stays in the inbox and the agent reads it there.</li>
+<li>A session gets its waiting messages together, at most once a minute.</li>
+<li>A notice starts a turn only in a session that is already open and idle. A message never starts a session.</li>
+<li>The Router checks the expiry immediately before it starts writing. A write already under way may finish.</li>
+<li>News that reaches central after the sender was told changes the record only. There is no sender cancel.</li>
+</ul>
+
+<ex-choice id="choice-not-known" title="The one box you have not decided: the Router cannot tell whether its notice was written">
+<ex-option id="unknown-never-twice" title="**A · Never write it a second time** (recommended)">
+<template slot="summary">
+The Router crashes, or loses the session, in the middle of writing the notice. It does not write it again. The message stays in the inbox, where the agent can still read it, and the sender is told "delivered, not seen".
+
+- **Gain:** the agent never gets the same notice twice. That keeps your "exactly once" on the side of never more than once.
+- **Cost:** in that rare case the agent may get no notice, and finds the message only when it next reads its inbox.
+</template>
+</ex-option>
+<ex-option id="unknown-write-again" title="**B · Write it again at the next minute mark**">
+<template slot="summary">
+- **Gain:** the agent always gets a notice.
+- **Cost:** in that rare case the agent may get the notice twice, which your rule R17 says must not happen.
+</template>
+</ex-option>
+</ex-choice>
+
+<h2 id="enrollment">2 · Where the Mac keeps whether it is enrolled</h2>
+<ex-callout title="Superseded by initiative/D110 (2026-12-04)" tone="changed">
+  <p><strong>Superseded:</strong> Under owner ruling <code>initiative/D110</code>, <code>machine_identity</code> (including <code>enrollment_sealed</code>) and universal <code>session_credentials</code> live exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> wrapped by the Keychain/VM AES-256-GCM envelope key, leaving <code>machine_local.sqlite</code> (core DB) queues-only with ZERO auth secrets. Historical 23 November core-DB options retained below.</p>
+</ex-callout>
+<p>Your design of 19 November: the Machine is one thing, "Enrolled at central or not", and its id is in the core database. It does not say where the enrollment's state goes inside that database. The secret itself stays encrypted, with its key in the Keychain, in both options.</p>
+<ex-mermaid id="enrollment-pic" label="The two places inside the core database" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph optA["A · on the Machine's own row"]
+    a1["machine row<br/>machine id<br/>+ enrolled or not<br/>+ which enrollment"]
+  end
+  subgraph optB["B · its own table"]
+    b1["machine row<br/>machine id"]
+    b2["enrollment row<br/>enrolled or not<br/>which enrollment"]
+    b1 --- b2
+  end
+  kc["Keychain key<br/>encrypted secret"]
+  a1 -.-> kc
+  b2 -.-> kc
+</script></ex-mermaid>
+<ex-choice id="choice-enrollment-home-2" title="Where in the core database the Mac keeps whether it is enrolled">
+<ex-option id="enroll-row" title="**A · On the Machine's own row** (recommended)">
+<template slot="summary">
+- **Gain:** one Machine, one row, as you drew it. The id and the enrollment change in one database write.
+- **Cost:** new columns on the machine row, which is why I am asking.
+</template>
+</ex-option>
+<ex-option id="enroll-table" title="**B · Its own one-row table in the core database**">
+<template slot="summary">
+- **Gain:** the machine id row never changes after the first start.
+- **Cost:** a new table for something your design treats as part of the Machine, and two rows to keep in step.
+</template>
+</ex-option>
+</ex-choice>
+
+<h2 id="waits">What waits on you, and what does not</h2>
+<p><strong>Waits:</strong> the enrollment storage waits on the second choice. The "not known" branch of the hand-over waits on the first. <strong>Does not wait:</strong> everything else in the first picture. I start on that now.</p>
+</ex-document>
+</body>
+</html>

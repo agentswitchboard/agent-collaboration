@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Every state machine</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="map.html">The map</a></p>
+<h1>Every state machine</h1>
+<p>Written by the Lead, Tuesday 24 November 2026, 05:43 Eastern, from the code on main at <code>5835d9a86</code>. This is the page you asked for on 21 November: each state machine, what it is the life of, and the crate that drives it.</p>
+
+<ex-callout title="The answer" tone="tldr">
+<p><strong>40 lifecycles are on your library today, and a survey of every crate found about 40 more that are still hand-written. Nine of them were put there last night, and a tenth, the one that starts and stops the message system, was on main with nothing running it until last night.</strong> The survey is a builder's reading of the source at this commit; I checked three of its findings against the code and they hold, and I have not checked the rest. So delivery 10 is about half done, not nearly done, and the remaining half is grouped below by how much it matters. What the rule means for that half is yours: decision M5 at the end.</p>
+</ex-callout>
+
+<h2 id="path">One message, and the state machine that owns each step</h2>
+<ex-mermaid id="path-pic" label="The path of one message from a session on Mac A to a session on Mac B; each box is one state machine"><script type="text/plain">
+flowchart TB
+  sup["Start and stop<br/>of the message system"]
+  row["One outbox row"]
+  sched["The outbox's minute<br/>and batch"]
+  link["The link to central<br/>and one admitted socket"]
+  dm["Central: one<br/>direct message"]
+  owed["Central: one reply<br/>owed to a Mac"]
+  hand["Mac B: one message<br/>kept for a session"]
+  sup --> row --> sched --> link --> dm --> owed --> hand
+  class sup,row,sched,link,hand slot1
+  class dm,owed slot2
+</script></ex-mermaid>
+<p>Blue is a Mac; the other colour is central. The start-and-stop machine does not carry the message: it decides whether the rest is running at all.</p>
+
+<h2 id="mac-message">On a Mac: the message path</h2>
+<ex-markdown id="mac-message-table" label="Six state machines"><script type="text/markdown">
+| The life of | Name in code | Crate that drives it | Since |
+| --- | --- | --- | --- |
+| starting and stopping the message system | `Supervisor` | `switchboard-message-system` | existed, and nothing ran it until last night (413) |
+| the lease and deadlines of the one link to central | `LinkPolicy` | `switchboard-central-link` | before |
+| the commands in flight on one admitted socket | `AdmittedLanePolicy` | `switchboard-central-link` | before |
+| one outbox row: eight stored states | `OutboxRowMachine` | `switchboard-machine-core-store` | last night (414) |
+| the outbox's minute, wake and single batch | `OutboxSchedule` | `switchboard-message-custody` | last night (419) |
+| one message kept for a session, and its one notice | `DirectHandoffMachine` | `switchboard-message-custody` | last night (411); the acknowledge transition after it (418) |
+</script></ex-markdown>
+
+<h2 id="mac-who">On a Mac: who this Mac is</h2>
+<ex-markdown id="mac-who-table" label="Six state machines, all from last night"><script type="text/markdown">
+| The life of | Name in code | Crate that drives it | Since |
+| --- | --- | --- | --- |
+| the one stored enrollment row | `EnrollmentRowMachine` | `switchboard-machine-enrollment-store` | last night (420); proven to write the same bytes as before |
+| one sign-in on a device | `DeviceSignInMachine` | `switchboard-machine-enrollment` | last night (421) |
+| saving an enrollment that sign-in approved | `ApprovedEnrollmentSaveMachine` | `switchboard-machine-enrollment` | last night (421) |
+| renewing the Mac's token | `RenewalMachine` | `switchboard-machine-enrollment` | last night (423) |
+| retiring an enrollment | `RetirementMachine` | `switchboard-machine-enrollment` | last night (423) |
+| the worker that keeps the enrollment store running: five states, eight transitions | `EnrollmentWorkerMachine` | `switchboard-machine-enrollment-store` | this morning (425). One table, but its state is held in two places split by phase (one value until the worker's loop ends, another after) |
+</script></ex-markdown>
+
+<h2 id="mac-sessions">On a Mac: sessions with the agent programs</h2>
+<ex-markdown id="mac-sessions-table" label="Twelve state machines, all from before last night"><script type="text/markdown">
+| The life of | Name in code | Crate that drives it |
+| --- | --- | --- |
+| one session: its lifecycle, queue and turn together | `SessionCellMachine` | `provider-session-machines` |
+| one session on a connection | `SessionLifecycleMachine` | `provider-session-machines` |
+| one session's turn | `SessionTurnMachine` | `provider-session-machines` |
+| one session's queue line | `QueueLineMachine` | `provider-session-machines` |
+| one queued message in that line | `QueuedEntryMachine` | `provider-session-machines` |
+| one setting of one session (mode, model, effort or fast) | `SessionSettingMachine` | `provider-session-machines` |
+| starting one session on this Mac | `StartMachine` | `switchboard-session-start` |
+| the record of one operation sent to an agent program | `OperationRecordMachine` | `codex-router-host` |
+| who may still write that operation's row | `OperationCustodyMachine` | `codex-router-host` |
+| one connection's sends whose outcome is unknown | `UncertaintyCellMachine` | `codex-router-host` |
+| one Claude session's cache-warm cycle | `CacheWarmMachine` | `codex-router-host` |
+| the ordered effects of one bounded observation of an agent program | `ObservationCallMachine` | `collaboration-service` |
+</script></ex-markdown>
+<p>Four of these live in <code>codex-router-host</code>, the crate you said holds no logic, and the code that drives them is in that crate too. Moving them is part of delivery 11.</p>
+
+<h2 id="mac-approvals">On a Mac: approvals</h2>
+<ex-markdown id="mac-approvals-table" label="Two state machines, from before last night"><script type="text/markdown">
+| The life of | Name in code | Crate |
+| --- | --- | --- |
+| one Router run's registration and authority for approvals | `RunGate` | `switchboard-approval-holder` |
+| one approval a session is waiting on | `WaitingRequest` | `switchboard-approval-holder` |
+</script></ex-markdown>
+<p>No other crate uses <code>switchboard-approval-holder</code> yet, so nothing runs these two. Approvals are parked on the map.</p>
+
+<h2 id="central-engine">Central: the engine's state machines</h2>
+<p>These are stored, and the engine wakes them when they are due. They use the engine's own trait, which is built on your library's states, events and transition table.</p>
+<ex-markdown id="central-engine-table" label="Eight state machines, all from before last night"><script type="text/markdown">
+| The life of | Name in code | Crate |
+| --- | --- | --- |
+| one direct message: delivery evidence and its deadline | `DirectMessage` | `fleet-mail` |
+| a queued notice or delivery outcome reaching its deadline | `SystemMessageExpiry` | `fleet-mail` |
+| one reply a Router is owed | `OwedReply` | `collaboration-central-core` |
+| one approval | `ApprovalLifecycle` | `fleet-approvals` |
+| one session, as central knows it | `SessionLifecycle` | `fleet-actor-identity` |
+| one wake's timer | `WakeTimer` | `fleet-wakes` |
+| one schedule's timer | `AutomationTimer` | `fleet-schedules` |
+| the seven-day finish of a timer | `LifecycleFinish` | `fleet-timer-policy` |
+</script></ex-markdown>
+
+<h2 id="central-login">Central: Macs, enrollments and what it remembers about sign-in</h2>
+<ex-markdown id="central-login-table" label="Six state machines, all from before last night"><script type="text/markdown">
+| The life of | Name in code | Crate |
+| --- | --- | --- |
+| one enrollment, as central stores it | `EnrollmentLifecycle` | `fleet-machine-login` |
+| one Mac, as central stores it | `MachineLifecycle` | `fleet-machine-login` |
+| one Mac's allowance in one workspace | `AllowanceLifecycle` | `fleet-machine-login` |
+| sign-in's signing keys, kept five minutes | `IssuerCacheMachine` | `fleet-signin` |
+| the stored stamp of an organization | `StampMachine` | `fleet-signin` |
+| whether that stamp has been checked in this process | `StandingMachine` | `fleet-signin` |
+</script></ex-markdown>
+
+<h2 id="not-yet">Not on the library yet</h2>
+<p>A builder read all 101 crates and the 36 migration files at this commit and listed every lifecycle that is kept by hand: an enum matched in several places, a set of flags that together mean a phase, or a stored status written from more than one place. The full list, with file and line for every place that changes each one, is <code>respec/for-agents/deliverables/10-every-lifecycle-is-a-state-machine/lifecycle-survey-2026-11-24.md</code>.</p>
+<ex-markdown id="not-yet-table" label="What the survey found, most important first"><script type="text/markdown">
+| Group | How many | Examples | Why it matters |
+| --- | --- | --- | --- |
+| Stored, and written from more than one place | 12 | an account's credential upkeep (five stored states); central's engine failure and intervention; a person's and an organization's standing; the "seen" receipt inside a kept message; a workspace issue's status | two writers can disagree about the same stored row, and the disagreement survives a restart |
+| Sockets, workers and transport, in memory | 13 | the Mac's low-level link and heartbeat; the first-byte write fence; central's count of what it has offered on one socket; the outbox's recovery phase; a person's socket | a late event from a replaced socket or a stopped worker can be applied to the wrong attempt |
+| The Router's connection to agent programs, the Host and the terminal screens, in memory | 16 | the Host's own start, steady, changing and stopping; the session event hub; an ACP prompt and its cancel; the quota reset screen | a stale completion can update the wrong view or unblock the next prompt early |
+| Already known | 2 | central's side of one Mac's connection (delivery 7, your ruling M4); the turn's "settling" state (draft 424) | |
+</script></ex-markdown>
+<ul>
+<li><strong>One of these is mine from last night.</strong> The outbox's recovery phase (four states) sits beside the outbox schedule machine I landed in 419 and is still changed by plain assignment. It should have been part of that machine or a second one.</li>
+<li><strong>Not every one should become a state machine.</strong> The survey lists candidates; it proposes nothing. Several are screens in the terminal programs, which are parked. Choosing which to do, and in what order, is a design step with one page per group, starting with the stored ones.</li>
+<li><strong>Five areas the survey could not settle</strong> by reading alone (who writes the message board's task status, the automation run records, two terminal screens, the proxy's reconnect, and test fixtures) are named at the end of its first section.</li>
+</ul>
+
+<h2 id="how">How each one is checked</h2>
+<p>The same survey looked for two tests per machine among the 36 it was given: one that runs the library's shared checker against the machine's table in both directions, and one that generates histories (Hegel). It read the tests and ran nothing.</p>
+<ex-markdown id="how-table" label="The 36 that were examined: which lack one of the two tests"><script type="text/markdown">
+| Test | Have it | Lack it |
+| --- | --- | --- |
+| The shared checker on the table | 30 | `LinkPolicy` and `AdmittedLanePolicy` (their own edge checks), `SessionCellMachine`, `StartMachine` (its own two-way walk), `SystemMessageExpiry`, `IssuerCacheMachine` |
+| Generated histories | 34 | `ObservationCallMachine`, `LifecycleFinish` |
+</script></ex-markdown>
+<p>The three it added to my count (<code>UncertaintyCellMachine</code>, <code>RunGate</code>, <code>WaitingRequest</code>) were not examined for these tests. Last night's nine each have both, and each was shown failing on deliberately wrong builds before it merged.</p>
+
+<h2 id="you">What I need you to rule on</h2>
+<p>You said every lifecycle is a state machine on your library. The survey gives that its real size: 40 done, about 41 not. That is too many to be one delivery you watch, so the question is what the rule means from here.</p>
+<ex-markdown id="twelve-table" label="The twelve that are stored and written from more than one place"><script type="text/markdown">
+| Lifecycle | Where |
+| --- | --- |
+| an account being enabled or disabled, and its current credential | the Router's own state (quota and accounts) |
+| credential upkeep: healthy, retrying, sign-in needed, cannot refresh, in progress | the Router's own state |
+| an account marked as probably out of quota for a while | the Router's own state |
+| which credit reading is the current one | the Router's own state |
+| central's engine: a piece of work failing, retired, and an operator stepping in | central |
+| central's record of a Router run that may answer approvals | central |
+| a person's and an organization's standing (active, stopped, deleted) | central, from sign-in |
+| the notification window that gathers messages before one notice | central |
+| a workspace issue, project or initiative: backlog, open, on hold, closed | central, workspace |
+| a session's membership of a thread, and whether it is notified | central, workspace |
+| the "seen" receipt inside a message this Mac is keeping | a Mac, the inbox |
+| the conditions in SQL that guard an operation's row, beside the machine that already owns it | a Mac, sessions with agent programs |
+</script></ex-markdown>
+<ex-choice id="M5" title="Decision M5 · What does &quot;every lifecycle is a state machine&quot; mean for the 41 that are not?">
+<ex-option id="M5-twelve" title="**A · The twelve stored ones are work for their own sake; the rest move when the code is next touched** (recommended)">
+<template slot="summary">
+- **Gain:** the twelve are where two writers can disagree about a row that survives a restart, which is where last night's real faults were. Each gets the same treatment as the enrollment row: a table, the shared checker, generated histories, and proof that the bytes written do not change. The other 29 are in memory; each becomes a state machine as part of the next change that touches it, which the plan's rule 10 already requires.
+- **Cost:** twelve small changes, each the size of last night's enrollment row (not measured further), most of them in central and in the Router's quota code, none on the path to the first message. The in-memory ones stay hand-written until something touches them, so the count goes down slowly.
+</template>
+</ex-option>
+<ex-option id="M5-all" title="**B · All 41 are one delivery, done before new features**">
+<template slot="summary">
+- **Gain:** the rule is true everywhere, and the generated listing can then check it.
+- **Cost:** about 41 changes, including terminal screens and connections to agent programs that are parked on the map. Weeks during which nothing new works.
+</template>
+</ex-option>
+<ex-option id="M5-touch" title="**C · A standing rule only: nothing is moved for its own sake**">
+<template slot="summary">
+- **Gain:** no work that is not attached to something you watch.
+- **Cost:** the stored multi-writer ones stay as they are until a feature happens to touch them, and those are the ones that fail silently.
+</template>
+</ex-option>
+</ex-choice>
+<p>If you defer: I continue as in A for the message path only (three of the lifecycles are in last night's outbox and inbox code, and a builder is reading them now), and nothing else is started.</p>
+<p><strong>Also yours:</strong> this page is written by hand, so it will drift from the code. The lasting form is a listing generated from the transition tables themselves: one small program that prints every machine, its states and its edges. It is a new tool, so I have not built it. Say if you want it; nothing waits on it.</p>
+</ex-document>
+</body>
+</html>

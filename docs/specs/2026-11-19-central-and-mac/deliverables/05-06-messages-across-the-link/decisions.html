@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Decisions: 5–6 · Messages across the link</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Decisions: 5–6 · Messages across the link</h1>
+    <p>These are your decisions for this deliverable, with quotes as recorded.</p>
+    <h2 id="decided">Decided</h2>
+    <ex-markdown id="decided-table" label="Decided"><script type="text/markdown">
+| What | Your decision | Where it is detailed |
+| --- | --- | --- |
+| 21 November · How the 15 minutes are held | "your chose can be way simpler man.  when router sends to inbox it adds expriy column and ppulates it." And: "on reception of the even the rotuer writes that date so why dont we add expiry?  shodu the router have its own tiemout when it recienves oemthign in inbox / doe stha tmaek thigns simpler? 15 in central?  then what? what sa simple elegat wayt o dothsi we havec kotnorl voe rinbox data columsn". Decided: an expiry column on the inbox row, filled when the Router saves the message; the Router shows a row only while it has not expired. How the column is filled, decided at 11:32 EST: "Arrival plus the time central says is left (proposed)" | [The model, the expiry](message-model.html#choice-time) |
+| 21 November · News that arrives after the sender was told | You selected "A · The record only (recommended)" (review 32fccda5). A late receipt changes central's record and queues no second outcome | [The model, late news](message-model.html#choice) |
+| 21 November · Cancelling a message | "tehres no cancelling planend at allf". There is no sender cancel, and none is designed | [The model, the review table](message-model.html#review) |
+| 20 November · What counts as seen | You selected "C. The Router's completed write is enough". Your comment: "for now simle is better until we nee dotherwise /. we can make this easy to chagne to the hanress receiving the steer". What is decided is the rule for now. How it is kept easy to change (the receipt naming its kind of evidence) is my proposal and not your ruling | [Seams, what counts as seen](../../seams.html#seen) |
+| 20 November · What the sender hears at the deadline | "at deadline why not just say delviered, not seen? or soemtihng i think we nee dto speerate thoks thigns be clear. t his doesnt requirem more time base dsytems for 1". You asked for delivered and seen to be kept clearly apart at the deadline, with no more time-based machinery. How central does that (a snapshot of the evidence it holds, updated by a later receipt) is my proposal and not your ruling | [Seams, messages](../../seams.html#messages-decided) |
+| 20 November · How central learns a message was shown | You selected option A, that central's message gets one more step. Your comments: "wokuldnt the router B tell central as a receipt?  it can be sent at the 1min sweep?" and "lets be expclit on teh statemchine here and make srue its all event batch driven in central does event bach make sense?" What is decided is the Shown step and a receipt on the minute. The receipt's shape, and what happens when none arrives, are not | [Map, topic 3](../../map.html#t3) |
+| 19 November · A message for an open, idle session | The notice begins a turn in any Idle session, as a state machine rule (you first said "active in the last day", then confirmed any Idle) | [Messages](messages.html#decision-1b) |
+| 19 November · A message that cannot be shown | One limit of 15 minutes from sending to the session being shown it; then it expires for good and the sender is told why | [Messages](messages.html#sender-told) |
+</script></ex-markdown>
+    <h2 id="open">Open</h2>
+    <ul>
+      <li>The exact words a sender reads at the deadline. Which wins when a late receipt arrives is decided above: the record changes, nothing more is sent. The meanings are on <a href="message-model.html#machine">the model page</a>; the wording follows with the contract.</li>    </ul>
+  </ex-document>
+</body>
+</html>

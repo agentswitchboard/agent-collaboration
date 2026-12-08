@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control: who owns a request. Current state, what is cruft, and the target</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Who owns a request: current state, what is cruft, and the target</h1>
+<p><strong>In one sentence:</strong> a request to a harness session passes through two authorities today, an older layer in the Host that admits and settles it and the new session controller that decides everything else, and every review finding of the last day comes from the seam between them; I think the older layer mostly exists to enforce one inherited rule that nobody wrote a reason for, and that without it the session controller can own a request from arrival to its final record.</p>
+<ex-callout title="How to read this page" tone="tldr">
+<ul>
+<li>You asked for the current state as an inventory, so I don't just accept old decisions; for the cruft to be sorted from what matters; and for the problem and the fix to be presented properly. This page is that. It replaces what I told you in chat on 21 November.</li>
+<li><strong>It also withdraws my own proposal of an hour earlier</strong> (add one controller per harness for its requests). Stepping back, that would have built a proper home for a rule I can't justify.</li>
+<li>Each row says whether I checked it in the code myself today, or whether it rests on the builder's source reading that the reviewer checked, or is not yet checked. The builder is writing the full inventory with the history of each mechanism now; where it contradicts this page, this page changes.</li>
+</ul>
+</ex-callout>
+
+<section id="needs">
+<h2>What a request actually needs</h2>
+<p>Take one request: "send this message to that Claude session". Four things matter, and nothing else on this page is a goal in itself.</p>
+<ex-markdown id="needs-table" label="The four things that matter"><script type="text/markdown">
+| # | What matters | Why |
+| --- | --- | --- |
+| 1 | **Sent at most once.** | A message must never reach the harness twice, including when the caller retries with the same request id. |
+| 2 | **The caller always gets a true answer, in bounded time:** sent, not sent, or "may have been sent, check". | No hanging, and no false "sent" or "not sent". |
+| 3 | **After a crash or restart, the Router knows what may have gone out.** | So it doesn't send it again, and can tell the caller to check. This is the only reason anything has to be written to the database before sending. |
+| 4 | **One session's trouble doesn't stop another session.** | A stalled harness, a slow store or an unknown outcome on session A must not hold session B. |
+</script></ex-markdown>
+<p>Number 3 needs exactly one durable thing: a note written <em>before</em> the send that says "this may go out", replaced after by what happened. Everything else in the inventory below is machinery around that note.</p>
+</section>
+
+<section id="today">
+<h2>Current state: two authorities over one request</h2>
+<ex-mermaid id="today-pic" label="A request's path today" data-width="canvas"><script type="text/plain">
+flowchart LR
+  c["Caller<br/>(MCP, CLI, mail, ACP socket)"] --> sup
+  subgraph host["Host"]
+    subgraph sup["Operation supervisor (the older layer)"]
+      a["Admits the request:<br/>reserves its id, checks an 'in flight' list<br/>and an 'outcome unknown' list,<br/>writes the record 'accepted'"]
+      f["Settles it:<br/>writes the final record,<br/>answers the caller"]
+    end
+    subgraph sc["Session controller (new in pull request 291)"]
+      d["Decides: start, steer, queue,<br/>cancel, close, reopen"]
+      l["Its write lane:<br/>writes 'possibly sent' and the<br/>final record for prompts"]
+    end
+  end
+  sup --> sc
+  sc --> h["Harness<br/>(Claude, Cursor)"]
+  a -.-> db[("Request records")]
+  f -.-> db
+  l -.-> db
+  class sup slot2
+  class sc slot1
+</script></ex-mermaid>
+<p><strong>The Host's operation supervisor</strong> is a layer of about 7,300 lines in <code>codex-router-host</code> (its own description: "Host-owned admission and settlement for external ACP provider operations"). Before pull request 291 it did everything for a request. Pull request 291 put a controller behind it for each session and gave that controller the decisions, but left the supervisor in front, still admitting requests, still settling them, and still writing their records. My design page said of it: "kept: operation custody, outside the session". That sentence is the old decision I accepted without examining.</p>
+<p>So a request's record is written by both. The supervisor keeps two lists in memory to decide who may start; the session controller's lane changes the facts those lists are about. Every finding from the fourth review check on is the two of them disagreeing for a moment.</p>
+</section>
+
+<section id="inventory">
+<h2>Inventory: every mechanism around a request, and whether it matters</h2>
+<p>"Checked" says where each row comes from: <strong>me</strong> = I read the code today; <strong>model</strong> = the builder's reading of the code at the merged head, checked by the reviewer; <strong>open</strong> = not yet checked, the builder's inventory will settle it.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Mechanism</th><th scope="col">What it is</th><th scope="col">Which of the four needs it</th><th scope="col">Verdict</th><th scope="col">Checked</th></tr></thead>
+<tbody>
+<tr><td>The request record with a "possibly sent" note written before the send</td><td>One row per request: accepted, possibly sent, then sent, not sent or unknown</td><td>3, and 1 for retries</td><td><strong>Essential.</strong> Keep. One writer.</td><td>model</td></tr>
+<tr><td>Request id reservation and "same id, same answer"</td><td>A retry with the same id gets the first answer and never a second send</td><td>1</td><td><strong>Essential.</strong> Keep. It is a look-up by id.</td><td>model</td></tr>
+<tr><td>The hold after an unknown outcome, for the same session</td><td>If we don't know whether a message reached session A, hold A's next input until someone checks and reconciles</td><td>1</td><td><strong>Essential</strong>, and it is a fact about one session.</td><td>model</td></tr>
+<tr><td><code>operation reconcile</code>, <code>operation show</code>, <code>operation wait</code></td><td>A person clears an unknown outcome; a caller reads a request's state</td><td>2</td><td><strong>Essential.</strong> Keep as commands; who serves them changes.</td><td>model</td></tr>
+<tr><td>Shutdown waits for writes in progress; old records are cleaned up</td><td>Housekeeping</td><td>3</td><td>Keep. Small.</td><td>model</td></tr>
+<tr><td><strong>The harness-wide rule:</strong> a "new session" request in flight, or one whose outcome is unknown, blocks every session on that harness</td><td>The only reason anything about a request has to be decided across sessions</td><td>None that I can find. It works against number 4.</td><td><strong>Question it.</strong> The code's own comment gives its reason as "as today's scan treats them": it was carried over from an older database scan. I searched the docs tree for a written reason and found none.</td><td>me</td></tr>
+<tr><td>The "in flight" list in the Host's memory</td><td>Which requests are in progress, read when the next one arrives</td><td>Only the harness-wide rule, plus same-session conflicts the session controller already decides</td><td><strong>Goes away</strong> if the harness-wide rule goes.</td><td>model</td></tr>
+<tr><td>The conflict rule (harness-wide against per-session)</td><td>A table of what blocks what</td><td>Same</td><td><strong>Goes away</strong> with it.</td><td>me</td></tr>
+<tr><td>The harness-wide half of the "outcome unknown" list</td><td>Unknown outcomes with no session, blocking all sessions</td><td>Same</td><td><strong>Goes away</strong> with it; the per-session half moves into the session controller.</td><td>me</td></tr>
+<tr><td>Custody ("answered, write still held"); two kinds of hold; request kinds; the waiting queue head; the fence around a mark; handing evidence over before release; the late-repair authority</td><td>Everything added in review rounds 6 to 8</td><td>None directly. Each one keeps the two authorities from contradicting each other.</td><td><strong>Compensation for the split.</strong> With one owner per request, "answered, write still pending" is just a state inside that owner, and the rest has nothing left to do.</td><td>model</td></tr>
+<tr><td>Two places that write "possibly sent": the supervisor for create, load, resume and close; the lane for prompts</td><td>Two marking paths</td><td>3</td><td>One is needed. The owner of the request writes it.</td><td>model</td></tr>
+<tr><td>The provisional owner for a "new session" request</td><td>A session controller filed under the request id until the harness replies with the session id</td><td>All four, for creates</td><td><strong>Keep.</strong> It already exists, and it is why a create does not need a harness-wide owner: it has an owner of its own from the start.</td><td>me (design T1 and the registry's code)</td></tr>
+<tr><td>The supervisor's other jobs: starting the harness program, settings, session inspection, scratch folders, the full-access guard</td><td>Not about a request's record</td><td>n/a</td><td>Outside this question. Not examined.</td><td>open</td></tr>
+<tr><td>Delivery evidence for mail; the queue's own registry of requests; the dispatch permit</td><td>Three more stores or lists near this path</td><td>?</td><td><strong>Not examined.</strong> Each could be a fourth copy of the same facts.</td><td>open</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="break">
+<h2>The break, stated once</h2>
+<p>The design said "one controller decides everything about a session" and then left a request's admission, its record and its settlement outside that controller, in the layer that existed before. A request is a session's request. It was given two owners.</p>
+<p>You asked me this morning whether the Host's handling of a request was a state machine on our crate. It was half on it, and that was the visible sign: a real owner would have had one machine. I answered the question you asked and then spent three more rounds strengthening the layer that shouldn't be an authority at all.</p>
+</section>
+
+<section id="target">
+<h2>Target: a request belongs to one session controller from arrival to its final record</h2>
+<ex-mermaid id="target-pic" label="Proposed" data-width="canvas"><script type="text/plain">
+flowchart LR
+  c["Caller"] --> dir["Thin entry in the Host:<br/>find the session's controller<br/>(or make a provisional one for a create).<br/>Look-up by request id for retries,<br/>show, wait and reconcile."]
+  dir --> sc
+  subgraph sc["Session controller: one task, one mailbox, one state machine"]
+    s1["Accepts the request (id reserved)"] --> s2["Writes 'possibly sent'"] --> s3["Sends"] --> s4["Records what happened,<br/>answers the caller"]
+    s5["Holds its own unknown outcomes;<br/>reconcile is an event to it"]
+  end
+  sc -->|"the only writer of its requests' records"| db[("Request records")]
+  sc --> h["Harness"]
+  class sc slot1
+</script></ex-mermaid>
+<ex-markdown id="target-table" label="What changes"><script type="text/markdown">
+| | Today | Target |
+| --- | --- | --- |
+| Who accepts a request | the Host's supervisor | the session's controller |
+| Who writes its record | the supervisor and the controller's lane | the controller's lane only |
+| Who answers the caller | the supervisor, from the controller's result | the controller |
+| Where "in flight" and "outcome unknown" live | two lists in the Host's memory, plus the records | the controller's own state; the records are that state saved |
+| What is decided across sessions | which requests block which | nothing |
+| What stays shared by a harness's sessions | the connection, the harness program, the request records table | the same, and only that |
+| The Host's supervisor | 7,300 lines that admit, settle and coordinate | a thin entry that routes by session or by request id, plus its unrelated jobs |
+</script></ex-markdown>
+<p><strong>What this deletes</strong>, if the open question below goes the way I recommend: the "in flight" list, the conflict rule, the harness-wide unknown list, custody as a separate thing, the two holds, the request kinds at admission, the fence around a mark, evidence hand-over and the late-repair authority. The four state machines moved into the Host this morning fold into the session controller's machine or go. The session controller gains three things it doesn't have today: accepting a request, holding its unknown outcomes, and answering reconcile.</p>
+<p><strong>What it costs.</strong> The session controller's machine grows. A request's answer now depends on that one task being alive, which it is built to be (see T1 on the session-owner page). And the work of the last three review rounds is mostly thrown away. I think that is the right price: it was scaffolding around the wrong structure.</p>
+</section>
+
+<section id="open">
+<h2>Two questions that are yours</h2>
+
+<h3 id="q-harness-wide">1 · Should anything about one request block a different session?</h3>
+<p><strong>Today</strong> a "new session" request that is in flight, or whose outcome is unknown, blocks every session on that harness: nothing else may start until it ends or is reconciled. I can find no written reason for it. The code says it is how an older scan behaved. It is the single rule that forces a harness-wide authority to exist.</p>
+<ex-mermaid id="q1-pic" label="What the rule does" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph keep["Keep the rule"]
+    k1["New session being created on Claude"] --> k2["Prompt to an unrelated Claude session:<br/>refused, 'an earlier send is still in flight'"]
+    k3["A create's outcome is unknown"] --> k4["Every Claude session refuses input<br/>until someone reconciles"]
+  end
+  subgraph drop["Drop the rule"]
+    d1["New session being created on Claude"] --> d2["Prompt to an unrelated session: goes"]
+    d3["A create's outcome is unknown"] --> d4["Only that create is held.<br/>Other sessions carry on."]
+  end
+</script></ex-mermaid>
+<p><strong>I recommend dropping it</strong>, unless a harness really can't take a prompt for one session while it is creating another. I've asked the builder to find the commit that introduced the rule and to check both harnesses' behaviour; if either needs it, I'll say so here before you decide.</p>
+<ex-choice id="harness-wide-rule" title="Should anything about one request block a different session?">
+  <ex-option id="drop" title="No. A request can only hold its own session (recommended)">
+    <template slot="summary">Removes the reason for a harness-wide authority. The session controller owns its requests end to end.</template>
+  </ex-option>
+  <ex-option id="keep" title="Yes. Keep harness-wide blocking">
+    <template slot="summary">Then something harness-wide must own requests, and the design is the one I proposed earlier: a controller per harness.</template>
+  </ex-option>
+  <ex-option id="evidence-first" title="Decide after the builder's inventory">
+    <template slot="summary">Wait for the history of the rule and the two harnesses' behaviour.</template>
+  </ex-option>
+</ex-choice>
+
+<h3 id="q-process">2 · "We want to get rid of the process": which one?</h3>
+<p>You wrote that while asking what the Host's supervisor is. I have nothing recorded about removing a process, and I won't guess. The candidates I can see:</p>
+<ex-choice id="which-process" title="Which do you want gone?">
+  <ex-option id="supervisor-layer" title="The Host's operation supervisor as an authority (the layer above)">
+    <template slot="summary">That is what this page proposes.</template>
+  </ex-option>
+  <ex-option id="host-program" title="The Host as a separate program">
+    <template slot="summary">A larger change than this page; I'd need your picture of where its jobs go.</template>
+  </ex-option>
+  <ex-option id="harness-child" title="The harness running as a child program (the direct-SDK direction for Claude)">
+    <template slot="summary">The Schema Lead's line; it changes what sits behind the session controller, not the controller.</template>
+  </ex-option>
+</ex-choice>
+<p>Use Comments to qualify either answer, then hand it back to me.</p>
+</section>
+
+<section id="scope">
+<h2>Scope and order of the work</h2>
+<ex-markdown id="scope-table" label="Scope"><script type="text/markdown">
+| | Size today | What happens to it |
+| --- | --- | --- |
+| The Host's operation supervisor | about 7,300 lines, not counting tests | The request path (admission, hand-over, finish, the in-flight list, the conflict rule, reconcile: about 3,000 lines in six files) is replaced by a thin entry. The rest is its unrelated jobs and stays. |
+| The session controller's write lane and its Host-side glue | about 1,700 lines in three files | Becomes the only writer. Loses the code that keeps the supervisor's lists in step. |
+| The four machines moved into the Host this morning | about 900 lines | Fold into the session controller's machine, or are deleted. |
+| The session controller's state machine | about 6,100 lines | Grows by: accept a request, hold its unknown outcomes, answer reconcile. |
+| Callers, harness adapters, the wire, the CLI and MCP tools, the database table | | Not touched. The same answers come back. |
+</script></ex-markdown>
+<ol>
+<li><strong>Finish the inventory</strong> (the builder, now): each mechanism's history and readers, the origin of the harness-wide rule, what a harness really needs shared, and which programs run where.</li>
+<li><strong>Your two answers</strong> above.</li>
+<li><strong>The design set</strong> for "a request belongs to its session controller": requirements, specification, program design, verification design, with the machine declared on the crate and its generated test planned first. An independent design review before any build.</li>
+<li><strong>Build</strong> in small pull requests against main, each leaving it working: the controller accepts and settles its own requests; the supervisor's request path is deleted; reconcile, shutdown and clean-up move.</li>
+<li>The follow-up that fixes the four known defects on main (already built) is still worth merging, because main is used for the builds above. Nothing more is added to the old layer after it.</li>
+</ol>
+<p><strong>What I don't know:</strong> whether a harness needs creates to be serialized; what the three unexamined stores hold; and how much of the supervisor's "unrelated jobs" is really unrelated. The inventory answers the first two.</p>
+</section>
+</ex-document>
+</body>
+</html>

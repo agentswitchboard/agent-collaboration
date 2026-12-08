@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Router side structure: requirements</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+<style>
+aside.design-item { padding-inline-start: 1.2rem; margin-block: 1rem; }
+aside.design-item::before { content: "[ " attr(id) " · " attr(data-design-item) " · from: " attr(data-authority) " ]"; display: block; }
+</style>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>Requirements</h1>
+<p><strong>In one sentence:</strong> on a Mac, the Router's programs start by themselves and stay up, everything that uses the Router comes in through one door, one controller owns each session, every agent program sits behind the same interface, the code is divided so those things cannot quietly come apart, and everything callers can do today keeps working except what you chose to retire.</p>
+<p>This page says what you asked for and why. It does not say how it is built. Every statement that settles something is marked with where its authority comes from: your words (exactly as you typed them), an option you selected, an existing rule or approved page, or my own reading. Where a need is my proposal and not yet yours, the table says so.</p>
+
+<section id="at-a-glance">
+<h2>What you asked for, at a glance</h2>
+<ex-mermaid id="map" label="Six groups and the 24 needs under them" data-width="canvas"><script type="text/plain">
+flowchart TB
+  RUN["RUN · It starts by itself and stays up<br/>U1 runs at start-up after any install · U2 the system starts it and brings it back<br/>U3 Mac now, Linux later, nothing hardcoded · U4 the Host supervises nothing<br/>U5 nothing replaces production unasked · U23 a crash never changes the version"]
+  DOOR["DOOR · One way in<br/>U6 one door, open to agents, the CLI and the daemon · U7 no second permission layer<br/>U8 the old doors are retired · U9 the Router side exposes nothing over Tailscale"]
+  CTRL["CTRL · One controller owns each session<br/>U10 one decider per session, always in a known state · U11 the Router says what close is<br/>U12 queue is never changed into something else · U13 state changes are explicit and proven<br/>U14 approvals are central's"]
+  HARN["HARN · Any agent program behind one interface<br/>U15 one harness service for all of them · U16 Codex like the others<br/>U17 Claude by its SDK, Antigravity added, later · U18 Codex Remote Control stays on for now"]
+  KEEP["KEEP · A structure that keeps itself<br/>U19 clear boundaries you can see · U20 one session program, separate crates<br/>U21 no catch-all crate · U22 the names"]
+  HOLD["HOLD · What works today keeps working<br/>U24 every earlier promise stands, except the ones listed as replaced"]
+  RUN --> DOOR --> CTRL --> HARN --> KEEP --> HOLD
+</script></ex-mermaid>
+<aside class="design-item" id="A1" data-design-item="assumption" data-authority="author">
+<p>The six group names and the grouping are mine. You named the things inside them; you did not name these groups.</p>
+<p>Depends on it: the order of this page. No need changes if a group is renamed.</p>
+</aside>
+</section>
+
+<section id="who">
+<h2>Who this is for</h2>
+<ex-markdown id="who-table" label="The people and programs these needs serve"><script type="text/markdown">
+| Who | What they do with the Router side |
+| --- | --- |
+| **You, running it** | Install it on a Mac, later on other machines, and expect it to be up |
+| **Callers** | Agents and the CLI today: they start, prompt, watch and close sessions. The AgentStudio daemon may become one |
+| **Leads and their helpers** | Change the code, and need boundaries that hold while they do |
+| **Central** | The shared system this Mac reports to. It holds messages, boards and approvals |
+</script></ex-markdown>
+</section>
+
+<section id="hold">
+<h2>HOLD · What works today keeps working, and what today's decisions replace</h2>
+<p>This comes first because it bounds everything else. You have approved two earlier sets of needs. This work is about where things live, so every one of those needs stands unless it is named below as replaced.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Need</th><th scope="col">What you get</th><th scope="col">Why it matters</th><th scope="col">From</th></tr></thead>
+<tbody>
+<tr id="U24"><td><strong>U24</strong></td><td>Everything the session-control set and your 18 November design promise to callers still holds after this work, except the items in the table below, which your decisions of 21 November replace or hand to other work</td><td>A restructure must not quietly drop a promise. A caller should not be able to tell the code moved</td><td><a href="#D43">D43</a>, <a href="#D44">D44</a></td></tr>
+</tbody>
+</table>
+</div>
+<ex-markdown id="replaced" label="Earlier promises that change, and by what"><script type="text/markdown">
+| Earlier promise | What happens to it | By |
+| --- | --- | --- |
+| Session-control set, U13: "the Codex CLI keeps working", meaning a Codex terminal client connected to the Router sees no change | **Replaced.** Starting a Codex terminal client through the Router is retired with the pass-through. There is no terminal client for a Router-managed Codex session until the Phase 2 work provides one | D14, D45 |
+| Session-control set, U1 where it names the incoming ACP route and the Codex CLI route as ways in | **Replaced** for those two routes. The one door remains | D11, D12, D13, D14 |
+| 18 November design, R6: the hosted Codex cutover waits for a replacement client and proves retained workflows | **Replaced** as to waiting. What still holds: the launcher, the listener and the advertised channel are removed as accounted steps, after nothing inside uses them | D14, D45 |
+| 18 November design, U5 to U9 and R5, R7 to R9: the terminal client, its placement, grants, packaging and profile | **Handed to the Phase 2 work.** Not dropped; not this work's | D14, D9 |
+| 18 November design: approvals decided by a broker on the Mac | **Replaced** by your 19 November decisions: central holds the record and decides | D21 |
+| 18 November design: Claude through its SDK as part of the first Router delivery | **Moved later**, after the structure | D26 |
+| 18 November design: the Host builds session control | **Replaced.** The Host supervises and builds nothing | D5, D6 |
+</script></ex-markdown>
+<ex-markdown id="kept" label="Earlier promises this work must not break (named because they are easy to lose)"><script type="text/markdown">
+| Earlier promise | Where it is written |
+| --- | --- |
+| Starting, resuming, prompting, steering and interrupting sessions on the harness connections that exist today, from the CLI and from MCP | 18 November U1, R1; session-control U1, U2, U12 |
+| Restore never blocks or fails without saying why; every answer says what was asked and what happened | Session-control U14, U15 |
+| Who is asking, which session, and which operation are checked as they are today; a stale interrupt or a stale result is not applied | 18 November R1, R7; session-control U16 |
+| Claude's skills and commands, its model-bound effort choices, and truthful "confirmed, partial or unknown" answers when a setting is changed | 18 November U2, R2, R9 |
+| A fault in optional data does not break a session; an unreadable permission request grants nothing; nothing is sent twice on a guess | 18 November R3 |
+| One home for every vendor's message formats and their translation, with drift reported and checked at release | 18 November U4, R4 |
+| The model-traffic program keeps doing what it does, as its own program | The picture you confirmed |
+</script></ex-markdown>
+<aside class="design-item" id="D43" data-design-item="decision" data-authority="contract" data-source="deliverables/11a-session-control/requirements.html (needs U1 to U16) and codex-router.feat-codex-app-server-contract/docs/wip/2026-11-18-session-and-tui-control/requirements.html and specification.html">
+<p>The session-control set's needs and the 18 November design's needs and rules are the baseline this work inherits.</p>
+</aside>
+<aside class="design-item" id="D44" data-design-item="decision" data-authority="author">
+<p>The two tables above are my reconciliation of that baseline with your decisions of 21 November, using an independent reviewer's row-by-row comparison (<code>codex-router.feat-acp-cli-actions/tmp/2026-11-21-requirements-review/review.md</code>). You have not read the replaced list as a list. The first row is the one that takes something away from you today.</p>
+</aside>
+<aside class="design-item" id="D45" data-design-item="decision" data-authority="contract" data-source="deliverables/11-mac-lane/old-client-doors.html, sections c1 and c1-retire-too: the record of your two answers on the pass-through and of what removing it removes">
+<p>What "the native thing" covers, and that it goes now and not when a replacement client works, is recorded on the old client doors page from your two answers that day.</p>
+</aside>
+</section>
+
+<section id="run">
+<h2>RUN · It starts by itself and stays up</h2>
+<p>Today you start the Router by running a command in a terminal and leaving it open. You want to install it once and have the machine bring it up.</p>
+<ex-mermaid id="run-journey" label="Running it: today, and what you asked for" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph T["Today"]
+    t1["Run codex-router host in a terminal"] --> t2["Keep that terminal open"] --> t3["After a restart of the Mac, run it again"]
+  end
+  subgraph W["What you asked for"]
+    w1["Install it once, with one easy command"] --> w2["The machine starts it at start-up"] --> w3["If it fails, the machine brings it back"]
+  end
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Need</th><th scope="col">What you get</th><th scope="col">Why it matters</th><th scope="col">From</th></tr></thead>
+<tbody>
+<tr id="U1"><td><strong>U1</strong></td><td>One easy command on the machine installs everything needed, and from then on the programs run with the machine's start-up. Carrying the program to the machine over SSH is a helper for later. On a VM, the VM comes up with it running; that is later work too</td><td>You should not have to be at the machine, or keep a terminal open</td><td><a href="#D1">D1</a>, <a href="#D39">D39</a>, <a href="#D40">D40</a>, <a href="#A22">A22</a></td></tr>
+<tr id="U2"><td><strong>U2</strong></td><td>The machine's own service manager starts our programs, and brings one back if it fails. The Host is commands you run, not a program that stays running</td><td>One thing supervises, and it is the one the machine cannot run without</td><td><a href="#D2">D2</a>, <a href="#D3">D3</a></td></tr>
+<tr id="U3"><td><strong>U3</strong></td><td>The Mac is the goal now. Linux comes later. Nothing about start-up is hardcoded for one system</td><td>Another system should be an addition, not a rewrite</td><td><a href="#D4">D4</a>, <a href="#A2">A2</a></td></tr>
+<tr id="U4"><td><strong>U4</strong></td><td>The Host supervises nothing, is nobody's parent, and holds no session or harness logic. What it keeps is the install, status and upgrade commands</td><td>It had become the place where everything lived</td><td><a href="#D5">D5</a>, <a href="#D6">D6</a>, <a href="#D3">D3</a></td></tr>
+<tr id="U5"><td><strong>U5</strong></td><td>Nothing stops, restarts or replaces the production Router unless you say so in the agreed words. Installing a new version is not replacing the running one</td><td>A restart cuts every running agent turn</td><td><a href="#D7">D7</a></td></tr>
+<tr id="U23"><td><strong>U23</strong></td><td>A program that crashes is brought back automatically, on the same version it was running. A program you stopped on purpose stays stopped, including across a login, until you start it. Switching to a newer version is always an explicit command, and on the production install it needs the agreed words</td><td>U2 and U5 collide without it: a crash while a new version sits on the machine would otherwise replace production without your say</td><td><a href="#D48">D48</a></td></tr>
+</tbody>
+</table>
+</div>
+<aside class="design-item" id="D1" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 10:40 EST">
+<p>It runs at the machine's start-up after install; the same on a VM. (The SSH part of this sentence was later made a helper for later: D39, D40.)</p>
+<blockquote>the idea is to ssh install their program, whatever that is, and have it run with any startups for that machine or, if it's in a VM, have the VM spin up and boot up with the program, the host, any.</blockquote>
+</aside>
+<aside class="design-item" id="D39" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 12:50 EST, commenting on U1">
+<p>The way of installing is open. What is required is that it runs on start-up after install.</p>
+<blockquote>Im open to diffrent ways to isntall the program whatever it is.  it needs to krun on some startup after isntall</blockquote>
+</aside>
+<aside class="design-item" id="D40" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 afternoon">
+<p>Installing over SSH is a later helper. One easy command installs everything needed.</p>
+<blockquote>that sa helper we can do later.  for just some transprot then isntall with easy cli eveyrhting we need.</blockquote>
+</aside>
+<aside class="design-item" id="A22" data-design-item="assumption" data-authority="unknown">
+<p>You have not said whether a Mac must have the programs running before anyone logs in. In this work "start-up" on a Mac means your login. Starting before login is not promised: it cannot read the login Keychain, where the Router's credentials are kept today, and nothing about it has been tested.</p>
+<p>Depends on it: <a href="#U1">U1</a>.</p>
+</aside>
+<aside class="design-item" id="D2" data-design-item="decision" data-authority="owner-accepted" data-source="Review c6a56ec4-d563-4ee1-87c1-eeed60dffc06 of router-side-decisions.html, question what-starts-programs, 2026-11-21. The option's summary on that page said the launcher 'starts it at login and restarts it after a crash'">
+<p>The system's service manager starts our programs and restarts one after a crash. You selected the option worded:</p>
+<blockquote>B · The system's launcher starts it</blockquote>
+</aside>
+<aside class="design-item" id="D3" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 11:45 EST">
+<p>launchd for now, and the Host is a command-line tool.</p>
+<blockquote>your lauchd is good for now then host is a cli</blockquote>
+</aside>
+<aside class="design-item" id="D4" data-design-item="decision" data-authority="owner-words" data-source="Review 9630de84-ee7d-45e8-9c69-d50652865a6c of router-side-decisions.html, 2026-11-21">
+<p>Mac now, Linux later, start-up behind an interface.</p>
+<blockquote>mac is current goal.  linux later delvirable butw e wild o it later.  point is make srue to use traits and dont hardcode thigns for startup and servcie boot etc</blockquote>
+</aside>
+<aside class="design-item" id="A2" data-design-item="assumption" data-authority="author" data-reads="D4">
+<p>I read "don't hardcode things for start-up" as: adding another way of starting the programs later should not require changing the programs. I make no promise about any particular hosted machine; you pasted a note that several have no systemd, and I have not checked them.</p>
+<p>Depends on it: <a href="#U3">U3</a>.</p>
+</aside>
+<aside class="design-item" id="D5" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat paste against the plan page's Host box, 2026-11-21 about 10:20 EST">
+<p>The Host does not launch subprocesses.</p>
+<blockquote>i dont what this to laukch subprocess it shodu be cotnorling staritn pcoess</blockquote>
+</aside>
+<aside class="design-item" id="D6" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, 2026-11-21 morning; wording as recorded in my memory note host-holds-no-logic, original message not available to me now">
+<p>The Host holds no logic. Read with D3: the install, status and upgrade commands are what remains.</p>
+<blockquote>the host should have no logic, nothing none of this should be in the host it became some kind of master service amalgam</blockquote>
+</aside>
+<aside class="design-item" id="D7" data-design-item="decision" data-authority="contract" data-source="AGENTS.md, Local Debug Boundaries, and Release And Homebrew Distribution">
+<p>The production Router is never stopped, restarted or replaced unless you explicitly say "replace the production Codex router process". Publishing or installing a new binary never authorizes restarting the running production Router.</p>
+</aside>
+<aside class="design-item" id="D48" data-design-item="decision" data-authority="owner-accepted" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 14:10 EST. My three recommendations, as I had written them to you: 'A program that crashes is brought back automatically, on the same version it was running. A program you stopped on purpose stays stopped, including across a login, until you start it. Switching to a newer version is always an explicit command, and on the production install it needs the agreed words.'">
+<p>You accepted my three recommendations on what happens after a program stops, in these words:</p>
+<blockquote>yes to all 3 your reocmmand let smvoe forwrd</blockquote>
+</aside>
+</section>
+
+<section id="door">
+<h2>DOOR · One way in</h2>
+<p>Everything that uses the Router comes through one door that speaks one protocol, MCP. The older doors, each built so some existing client could be pointed at the Router, go.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Need</th><th scope="col">What you get</th><th scope="col">Why it matters</th><th scope="col">From</th></tr></thead>
+<tbody>
+<tr id="U6"><td><strong>U6</strong></td><td>There is one door, speaking MCP, with three groups of tools (session, coordination, workspace). Agents and the CLI use it. It is open to the AgentStudio daemon in the same way, should that project use it; connecting the daemon is not this work. Session work on this Mac does not need central to be reachable</td><td>One thing to keep correct</td><td><a href="#D8">D8</a>, <a href="#D9">D9</a>, <a href="#D46">D46</a></td></tr>
+<tr id="U7"><td><strong>U7</strong></td><td>No second permission layer is built for the daemon: at the door it stands where the CLI stands. This changes nothing about what is checked on each call today (who is asking, which session, which operation), and nothing about a person's decisions, which stay with central's sign-in</td><td>No new permission system, and no loss of an existing check</td><td><a href="#D10">D10</a>, <a href="#A7">A7</a></td></tr>
+<tr id="U8"><td><strong>U8</strong></td><td>The three older doors are retired: the pass-through to the Codex app-server with the launches through it, the ACP door with the command <code>agent-collaboration acp</code>, and the app-server-shaped door. The command <code>agent-collaboration native</code> is retired too. Each goes only after nothing inside the Router still uses it, and after what callers still need from it (settings, skills, trust) is available at the one door</td><td>They are most of what stands between today's code and one door</td><td><a href="#D11">D11</a>, <a href="#D12">D12</a>, <a href="#D13">D13</a>, <a href="#D14">D14</a>, <a href="#D45">D45</a></td></tr>
+<tr id="U9"><td><strong>U9</strong></td><td>The Router side no longer exposes itself over Tailscale</td><td>You said central is what is reached from outside</td><td><a href="#D15">D15</a>, <a href="#A4">A4</a></td></tr>
+</tbody>
+</table>
+</div>
+<aside class="design-item" id="D8" data-design-item="decision" data-authority="owner-words" data-source="Review 966e27e5-c419-423c-99ed-d5463b642e53 of router-side-plan.html, 2026-11-21">
+<p>The daemon might use the same door as the CLI.</p>
+<blockquote>it mgiht use the mcp endpiotns too via the socket like cli.</blockquote>
+</aside>
+<aside class="design-item" id="D9" data-design-item="decision" data-authority="owner-words" data-source="Review 966e27e5-c419-423c-99ed-d5463b642e53 of router-side-plan.html, 2026-11-21">
+<p>The daemon is out of scope.</p>
+<blockquote>deamon talsk to session process and othe rpocess for git and other systems so its out of scope</blockquote>
+</aside>
+<aside class="design-item" id="D46" data-design-item="decision" data-authority="contract" data-source="deliverables/11-mac-lane/router-side-plan.html, section 'The whole picture', which you confirmed (D30); and deliverables/11a-session-control/requirements.html, which keeps the session tools in this lane and leaves coordination and workspace until central">
+<p>One MCP door with session, coordination and workspace tools is on the picture you confirmed. The session tools are this lane's; the other two wait for central.</p>
+</aside>
+<aside class="design-item" id="D10" data-design-item="decision" data-authority="owner-accepted" data-source="Review d7817215-8b7e-475e-815a-9011e7fd9206 of router-side-open-questions.html, question daemon-permission, 2026-11-21">
+<p>You selected the option worded:</p>
+<blockquote>The same as the CLI: anything your account may do on this Mac (recommended)</blockquote>
+</aside>
+<aside class="design-item" id="A7" data-design-item="assumption" data-authority="author" data-reads="D10">
+<p>I read D10 narrowly: no new permission system for the daemon. I do not read it as removing any check a call gets today, or as letting a caller answer in a person's name. Separately: agents run as your account and can do what your account can do on the machine; this work does not try to separate them from it.</p>
+<p>Depends on it: <a href="#U7">U7</a>.</p>
+</aside>
+<aside class="design-item" id="D11" data-design-item="decision" data-authority="owner-words" data-source="Review 966e27e5-c419-423c-99ed-d5463b642e53 of router-side-plan.html, 2026-11-21">
+<p>The app-server-to-ACP shim is not used for clients. (That the other two doors go as well rests on D12, D13, D14 and D45, not on this sentence.)</p>
+<blockquote>we are nto suign teh appserver -&gt; apc shipm for clietn.</blockquote>
+</aside>
+<aside class="design-item" id="D12" data-design-item="decision" data-authority="owner-accepted" data-source="Review 1bdc0466-52bf-4228-b06a-10c6444d0c64 of old-client-doors.html, question acp-bridge, 2026-11-21">
+<p>The command <code>agent-collaboration acp</code> is retired. You selected the option worded:</p>
+<blockquote>Retire it (recommended)</blockquote>
+</aside>
+<aside class="design-item" id="D13" data-design-item="decision" data-authority="owner-accepted" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 11:05 EST: the option text pasted under the heading for agent-collaboration native">
+<p>The command <code>agent-collaboration native</code> is retired. You pasted the option worded:</p>
+<blockquote>Retire it (recommended)</blockquote>
+</aside>
+<aside class="design-item" id="D14" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 11:10 EST, answering whether the pass-through is retired now">
+<p>The native pass-through is not needed; the Phase 2 terminal client is its replacement and is out of scope. What "the native thing" covers is recorded in D45.</p>
+<blockquote>yeah we dont need the nateive thing we have diffne whas in pahse 2 twui to do this thats ocmpetley out ofs cope.</blockquote>
+</aside>
+<aside class="design-item" id="D15" data-design-item="decision" data-authority="owner-words" data-source="Review 966e27e5-c419-423c-99ed-d5463b642e53 of router-side-plan.html, comment on the Tailscale Serve box, 2026-11-21">
+<p>The Router side's Tailscale exposure is not needed.</p>
+<blockquote>we dont need this anymroe with central.  the central is what is expsoed even in a tailscale entwork and all the routers connecto to the node central right</blockquote>
+</aside>
+<aside class="design-item" id="A4" data-design-item="assumption" data-authority="unknown" data-reads="D15">
+<p>D15 ends with "right", a question to me. That central is the only thing exposed on a tailnet is central's design to confirm; the Central Lead has been asked. U9 itself only removes the Router side's exposure and does not depend on the answer. Whether the verification driver built for that exposure goes too waits for it.</p>
+<p>Depends on it: nothing in U9; the fate of the verification driver.</p>
+</aside>
+</section>
+
+<section id="ctrl">
+<h2>CTRL · One controller owns each session</h2>
+<p>For each session there is one place that decides what happens. The Router's own rules, not an agent program's, say what a command means.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Need</th><th scope="col">What you get</th><th scope="col">Why it matters</th><th scope="col">From</th></tr></thead>
+<tbody>
+<tr id="U10"><td><strong>U10</strong></td><td>One controller per session, always in a state that is known and named. If its work fails, callers learn what is known (not sent, or possibly sent), a fresh controller takes over, and stale results are ignored. In the target there is one saver of a session's records and its requests' records</td><td>Two deciders kept out of step was what most of the review of the earlier work was about</td><td><a href="#D16">D16</a>, <a href="#D38">D38</a>, <a href="#A23">A23</a></td></tr>
+<tr id="U11"><td><strong>U11</strong></td><td>For a Codex session, closing means what the Router says it means, not what Codex reports. For the other harnesses, close keeps the meaning the session-control set gives it</td><td>An agent program's own idea of "closed" must not decide ours</td><td><a href="#D17">D17</a></td></tr>
+<tr id="U12"><td><strong>U12</strong></td><td>When a caller asks to queue on a Codex that has no queue, the Router refuses and says what the caller can do instead. Later the Router may offer a queue of its own</td><td>A caller who asked not to interrupt must never interrupt</td><td><a href="#D18">D18</a>, <a href="#D19">D19</a>, <a href="#A24">A24</a></td></tr>
+<tr id="U13"><td><strong>U13</strong></td><td>The major lifecycles that today exist only as scattered conditions become explicit: each state and each allowed move is written down in one place, next to the logic it belongs to, and tested with generated cases</td><td>Rules that exist only as scattered conditions cannot be checked</td><td><a href="#D20">D20</a>, <a href="#D37">D37</a></td></tr>
+<tr id="U14"><td><strong>U14</strong></td><td>Approvals are central's: it keeps the record and decides which answer counts, as you decided on 19 November. In this work a managed Codex session keeps refusing a permission request, as it does today. Approvals through central arrive with central's own work, on its terms</td><td>Two places must never both decide an approval</td><td><a href="#D21">D21</a>, <a href="#A25">A25</a></td></tr>
+</tbody>
+</table>
+</div>
+<aside class="design-item" id="D16" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, 2026-11-21 morning; wording as recorded in my memory note harness-session-controller-name, original messages not available to me now">
+<p>It must always be in a state. (The name "controller" is recorded on the session-control set's session-owner page.)</p>
+<blockquote>it should never crash, it should always be in a state so im concerned</blockquote>
+</aside>
+<aside class="design-item" id="D38" data-design-item="decision" data-authority="contract" data-source="deliverables/11a-session-control/session-owner.html, section on the owner's lifecycle">
+<p>One logical owner per session, with explicit recovery when its task fails, is the approved session-control design. That design still had two writers of request records in its current cut.</p>
+</aside>
+<aside class="design-item" id="A23" data-design-item="assumption" data-authority="author" data-reads="D38">
+<p>"One saver of a session's and its requests' records" as the target, and no rule that blocks one session because of another, are my rulings of 21 November on the working pages. You confirmed the picture they sit in; you have not confirmed them by name.</p>
+<p>Depends on it: <a href="#U10">U10</a>.</p>
+</aside>
+<aside class="design-item" id="D17" data-design-item="decision" data-authority="owner-words" data-source="Review d7817215-8b7e-475e-815a-9011e7fd9206 of router-side-open-questions.html, comment on 'What close means for a Codex session', 2026-11-21">
+<p>The Router defines close. You wrote this about a Codex session.</p>
+<blockquote>its what we tell it we control wthorkuhg our router what close is.  not thorugh harness</blockquote>
+</aside>
+<aside class="design-item" id="D18" data-design-item="decision" data-authority="owner-accepted" data-source="Review d7817215-8b7e-475e-815a-9011e7fd9206 of router-side-open-questions.html, question codex-queue-absent, 2026-11-21">
+<p>On a Codex with no queue. You selected the option worded:</p>
+<blockquote>Refuse, and say why (recommended; the Phase 1 Lead recommends the same)</blockquote>
+</aside>
+<aside class="design-item" id="D19" data-design-item="decision" data-authority="owner-words" data-source="Review d7817215-8b7e-475e-815a-9011e7fd9206 of router-side-open-questions.html, comment on that option, 2026-11-21">
+<p>A queue of the Router's own is a later option.</p>
+<blockquote>i think later rotuer can offer it sown memroy queue, for reject and explain options as we discced tahts valid</blockquote>
+</aside>
+<aside class="design-item" id="A24" data-design-item="assumption" data-authority="author" data-reads="D18">
+<p>D18 is about Codex. I do not extend it to the other harnesses in this page: for them, the session-control set's rules on steering and queueing stand unchanged, including its separate 20 November answer about steering.</p>
+<p>Depends on it: <a href="#U12">U12</a>.</p>
+</aside>
+<aside class="design-item" id="D20" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, 2026-11-21 morning; wording as recorded in my session notes, original messages not available to me now">
+<p>State machines for the major implicit ones, with generated tests. Which machines, and what a generated test must reject, are listed on the session-control set's state-machines page.</p>
+<blockquote>i need state machines for major implicit state machines dont forget this and hegel tests</blockquote>
+</aside>
+<aside class="design-item" id="D37" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, 2026-11-21 morning; wording as recorded in my memory note machines-live-with-their-logic, original message not available to me now">
+<p>A state machine lives with the logic it belongs to.</p>
+<blockquote>they should live in the service or crate which actually is related to their logic</blockquote>
+</aside>
+<aside class="design-item" id="D21" data-design-item="decision" data-authority="contract" data-source="deliverables/08c-approvals/approvals.html, the table of your 19 November decisions, and its section on the contract between the two Leads">
+<p>Central keeps the approval record and list and decides which answer counts; the Mac keeps only the waiting turn. Who may answer, and from where, is as that page says; it is not "anyone".</p>
+</aside>
+<aside class="design-item" id="A25" data-design-item="assumption" data-authority="author">
+<p>"Keeps refusing in this work" is my ruling of 21 November for managed Codex sessions, so that no approval is decided on the Mac before central's side exists. For Claude and Cursor sessions, whatever they do today about a permission request is unchanged by this work.</p>
+<p>Depends on it: <a href="#U14">U14</a>.</p>
+</aside>
+</section>
+
+<section id="harn">
+<h2>HARN · Any agent program behind one interface</h2>
+<p>A "harness" is a program that runs an agent: Codex, Claude, Cursor, Antigravity. You want one service of ours that talks to all of them.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Need</th><th scope="col">What you get</th><th scope="col">Why it matters</th><th scope="col">From</th></tr></thead>
+<tbody>
+<tr id="U15"><td><strong>U15</strong></td><td>One harness service of ours talks to every harness, and it is decoupled: the part that decides cannot see the part that talks to them. What a harness can and cannot do is told to the deciding part as a list of abilities, never by the harness's name</td><td>Adding a harness should be an addition beside the others, not a change through the middle</td><td><a href="#D22">D22</a>, <a href="#D23">D23</a></td></tr>
+<tr id="U16"><td><strong>U16</strong></td><td>Codex sits behind the same interface as the others. Its message formats come from the schema generation system, and no Codex crate is imported above the harness service</td><td>The Codex crates are heavy and not well decoupled</td><td><a href="#D24">D24</a>, <a href="#D22">D22</a></td></tr>
+<tr id="U17"><td><strong>U17</strong></td><td>Claude is driven through its SDK, and Antigravity is added beside Cursor over ACP. Both come after the structure is in place with today's connections</td><td>You asked for both; doing them after keeps two kinds of change apart</td><td><a href="#D25">D25</a>, <a href="#D47">D47</a>, <a href="#D26">D26</a></td></tr>
+<tr id="U18"><td><strong>U18</strong></td><td>Codex's own Remote Control stays switched on for the Router's Codex, for now</td><td>You use it. It can be switched off later</td><td><a href="#D27">D27</a>, <a href="#A5">A5</a></td></tr>
+</tbody>
+</table>
+</div>
+<aside class="design-item" id="D22" data-design-item="decision" data-authority="owner-words" data-source="Review 966e27e5-c419-423c-99ed-d5463b642e53 of router-side-plan.html, 2026-11-21">
+<p>One harness service for every harness, decoupled.</p>
+<blockquote>our harness service talsk to all harness -&gt; claudesdk, codex appserver, acp or whteer we shodku endevour to dcokuple</blockquote>
+</aside>
+<aside class="design-item" id="D23" data-design-item="decision" data-authority="owner-accepted" data-source="Review 3f0c3b69-2f8e-44fa-a9a2-f1d4be7d5ae3 of router-side-open-questions.html, question controller-sees-providers, 2026-11-21">
+<p>You selected the option worded:</p>
+<blockquote>A · No. The deciding crate owns the interface; the providers implement it (recommended)</blockquote>
+</aside>
+<aside class="design-item" id="D24" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 10:20 EST">
+<p>Schema generation for Codex; no Codex crates imported. (That Codex goes behind the common interface rests on D22.)</p>
+<blockquote>the shcema lead shoud work on this we have a schema genaerion ssytem no codex creats shoukb e improtatne dtheyare heavy and nto well decouped</blockquote>
+</aside>
+<aside class="design-item" id="D25" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, 2026-11-21 morning; wording as recorded in my session notes, original messages not available to me now">
+<p>Claude through its SDK.</p>
+<blockquote>i wanted claude to communicate with claude sdk</blockquote>
+</aside>
+<aside class="design-item" id="D47" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, 2026-11-21 morning; wording as recorded in my session notes, original messages not available to me now">
+<p>Cursor and Antigravity over ACP.</p>
+<blockquote>i wanted agy with cursor for acp. cursor acp and agy acp</blockquote>
+</aside>
+<aside class="design-item" id="D26" data-design-item="decision" data-authority="owner-accepted" data-source="Review d7817215-8b7e-475e-815a-9011e7fd9206 of router-side-open-questions.html, question new-harnesses-when, 2026-11-21">
+<p>You selected the option worded:</p>
+<blockquote>After the structure is in place, with today's harness connections (recommended)</blockquote>
+</aside>
+<aside class="design-item" id="D27" data-design-item="decision" data-authority="owner-words" data-source="Review 3f0c3b69-2f8e-44fa-a9a2-f1d4be7d5ae3 of router-side-open-questions.html, comment on the option Keep it on, 2026-11-21">
+<p>Codex Remote Control stays on for now.</p>
+<blockquote>we can turn it off later, its usefkul for me for now, it wont cause issues right?</blockquote>
+</aside>
+<aside class="design-item" id="A5" data-design-item="assumption" data-authority="author" data-reads="D27">
+<p>D27 only keeps Remote Control on. How the Router treats what a paired Codex client does in a session it manages is mine: a turn started there counts as a running turn; the Router's own rules apply only to what comes through the Router; a permission request answered there is recorded as answered elsewhere, without naming who, because Codex does not say. You have read this on the answers page; you have not confirmed it by name.</p>
+<p>Depends on it: <a href="#U18">U18</a>.</p>
+</aside>
+</section>
+
+<section id="keep">
+<h2>KEEP · A structure that keeps itself</h2>
+<p>The earlier work put about 14,500 lines of session logic into the Host because nothing stopped it. You want the division itself to do the stopping. A "crate" is one separately built unit of our code.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Need</th><th scope="col">What you get</th><th scope="col">Why it matters</th><th scope="col">From</th></tr></thead>
+<tbody>
+<tr id="U19"><td><strong>U19</strong></td><td>You and the Leads can see where one part of the Router side ends and the next begins, at three levels (processes, services, crates), and at each meeting point what crosses and who owns each side</td><td>So there is one shared picture, and a change at a boundary is visible as one</td><td><a href="#D28">D28</a>, <a href="#D29">D29</a>, <a href="#D30">D30</a></td></tr>
+<tr id="U20"><td><strong>U20</strong></td><td>One session program, made of separate crates with clear boundaries, with the harness side able to be lifted out later. The model-traffic program stays its own program</td><td>The simplest thing that works now, without closing off a split</td><td><a href="#D31">D31</a>, <a href="#D32">D32</a></td></tr>
+<tr id="U21"><td><strong>U21</strong></td><td>The catch-all crate <code>collaboration-runtime</code> is taken apart, and what replaces it is named for the job it does</td><td>It had become the home of several unrelated jobs</td><td><a href="#D33">D33</a></td></tr>
+<tr id="U22"><td><strong>U22</strong></td><td>Two crates are named <code>switchboard-router-cli</code> and <code>switchboard-router-host</code>. The model-traffic program is called the harness provider proxy. The installed command, the Homebrew formula and the signing names change later, in a release of their own</td><td>It is not a Codex router. Installed names are tied to the signing identity that Keychain approvals belong to, so they are changed once, alone</td><td><a href="#D34">D34</a>, <a href="#D35">D35</a>, <a href="#D36">D36</a></td></tr>
+</tbody>
+</table>
+</div>
+<aside class="design-item" id="D28" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 10:10 EST">
+<p>Seams must be really clear.</p>
+<blockquote>there are clear bokduanries goign on here ykouk ened to be really clear about seams</blockquote>
+</aside>
+<aside class="design-item" id="D29" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 10:12 EST">
+<p>The levels are process, then services, then crates.</p>
+<blockquote>but the srivces are more ldera here process -&gt; servcies -&gt; crates right?</blockquote>
+</aside>
+<aside class="design-item" id="D30" data-design-item="decision" data-authority="owner-words" data-source="Mac Lead session 2352c15e, chat, 2026-11-21 about 11:45 EST, about the first diagram on router-side-plan.html">
+<p>The picture on the plan page is right. This confirms that picture; it does not by itself confirm anything on this page that the picture does not show.</p>
+<blockquote>The whole picture looks good</blockquote>
+</aside>
+<aside class="design-item" id="D31" data-design-item="decision" data-authority="owner-accepted" data-source="Review d7817215-8b7e-475e-815a-9011e7fd9206 of router-side-open-questions.html, question how-many-programs, 2026-11-21">
+<p>You selected the option worded:</p>
+<blockquote>A · One session program, with the seam kept clean so the harness side can be lifted out later (recommended)</blockquote>
+</aside>
+<aside class="design-item" id="D32" data-design-item="decision" data-authority="owner-words" data-source="Review d7817215-8b7e-475e-815a-9011e7fd9206 of router-side-open-questions.html, comment on that option, 2026-11-21">
+<p>Separate crates, clear boundaries.</p>
+<blockquote>seperate crates and clear baordanreis pelase.</blockquote>
+</aside>
+<aside class="design-item" id="D33" data-design-item="decision" data-authority="owner-words" data-source="Review 966e27e5-c419-423c-99ed-d5463b642e53 of router-side-plan.html, comment on collaboration-runtime, 2026-11-21">
+<p>The crate <code>collaboration-runtime</code> is not a good crate.</p>
+<blockquote>reuntiem cannot be agod crate</blockquote>
+</aside>
+<aside class="design-item" id="D34" data-design-item="decision" data-authority="owner-words" data-source="Review 966e27e5-c419-423c-99ed-d5463b642e53 of router-side-plan.html, comment on codex-router-cli, 2026-11-21">
+<p>The two crate names.</p>
+<blockquote>switchboard-router-cli and switchboard-router-host</blockquote>
+</aside>
+<aside class="design-item" id="D35" data-design-item="decision" data-authority="owner-words" data-source="Review 966e27e5-c419-423c-99ed-d5463b642e53 of router-side-plan.html, comment on the model-traffic router box, 2026-11-21">
+<p>The model-traffic program's name.</p>
+<blockquote>call this harness provider proxy</blockquote>
+</aside>
+<aside class="design-item" id="D36" data-design-item="decision" data-authority="owner-accepted" data-source="Review d7817215-8b7e-475e-815a-9011e7fd9206 of router-side-open-questions.html, question installed-names, 2026-11-21">
+<p>You selected the option worded:</p>
+<blockquote>Crates now; installed names in one later release of their own (recommended)</blockquote>
+</aside>
+<aside class="design-item" id="A6" data-design-item="assumption" data-authority="author" data-reads="D34">
+<p>You named two crates and suggested <code>switchboard-harness-controller</code> with a question mark. Using "switchboard" for the other new crates is the Program Design's proposal, not a requirement.</p>
+<p>Depends on it: nothing on this page.</p>
+</aside>
+</section>
+
+<section id="not">
+<h2>What this work does not include</h2>
+<ex-markdown id="not-table" label="Outside this work, and why"><script type="text/markdown">
+| Not included | Why | From |
+| --- | --- | --- |
+| A terminal client for sessions, and everything the 18 November design says about it | It is the Phase 2 work | D14 |
+| Connecting the AgentStudio daemon, and its gateway | A separate project | D9 |
+| Central's own design, and approvals through central | The Central Lead's | D21 |
+| Linux, VMs and hosted machines | Later. This work only avoids closing them off | D4 |
+| Installing over SSH | A later helper | D40 |
+| Claude through its SDK, and Antigravity | After the structure is in place | D26 |
+| Renaming the installed command, the Homebrew formula and the signing names | A later release of its own | D36 |
+| Starting before anyone has logged in on a Mac | Not asked for; not tested | A22 |
+| A queue of the Router's own | A later option | D19 |
+| Separating agents from what your account can do on the machine | Not asked for. It would be done by the operating system, not by this work | A7 |
+</script></ex-markdown>
+</section>
+
+<section id="priority">
+<h2>What comes first</h2>
+<p>You gave an order in two places: the Mac before Linux (D4), and the structure before Claude's SDK and Antigravity (D26). The order of building is the plan's.</p>
+<aside class="design-item" id="A8" data-design-item="assumption" data-authority="author">
+<p>I treat U1 to U24 as required for this work, apart from the parts each one marks as later.</p>
+<p>Depends on it: the plan, when it is written.</p>
+</aside>
+</section>
+
+<section id="open">
+<h2>What needs you</h2>
+<ex-markdown id="needs-you" label="Three things, most important first"><script type="text/markdown">
+| What | Why it is yours | Where |
+| --- | --- | --- |
+| The list of earlier promises that today's decisions replace, above all: no terminal client for a Router-managed Codex session until Phase 2 | It takes something away that you approved on 14 November | [HOLD](#hold), D44 |
+| How the Router treats what a paired Codex client does | My reading, not your words | A5 |
+| Whether a Mac must have the programs up before anyone logs in | Not said either way | A22 |
+</script></ex-markdown>
+<p>This page governs once you say these are right. The design below it is written on my recommendation for each, and changes where you choose differently.</p>
+</section>
+</ex-document>
+</body>
+</html>

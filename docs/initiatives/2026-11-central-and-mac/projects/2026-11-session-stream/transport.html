@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session stream · Transport</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="event-log.html">The event log</a> · <a href="specification.html">Specification</a> · <a href="../2026-11-daemon-gateway-tui/program-design.html">Daemon, gateway and TUI: program design</a></p>
+<h1>Transport: shim, gateway and daemon</h1>
+<ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+  <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+</ex-callout>
+<p>Written on 2 December 2026 by the M3 Design Lead (Claude Fable 5.2, session <code>b6c5a046</code>) for your review. You asked for the transport, its resilience and its efficiency to be designed, with the connection itself taken as given. This page is a proposal. It is not in typed records yet: the two hops belong to the <a href="../2026-11-daemon-gateway-tui/overview.html">daemon, gateway and TUI project</a>, and I have asked the Initiative Lead how its records should change. Nothing here has been run.</p>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>Three hops, one contract. The shim talks to the gateway over the private socket with HTTP and one event stream per watched session, because that is what the OpenCode screen speaks. The gateway talks to the daemon over one QUIC connection per machine, with one stream per watched session and one stream per call. Every numbered event arrives once, in order; a reader that lost its connection says "after event N" and continues. Text being written travels as unnumbered additions that are merged, never queued. Nothing on any hop holds truth: the Router's log is the buffer.</p>
+</ex-callout>
+
+<ex-callout title="Taken as given" tone="note">
+  <p>An open, authenticated QUIC connection from a gateway to the daemon on the session's machine exists, supplied through Central. How it is made, how the two ends find each other and how each proves who it is are not designed here.</p>
+</ex-callout>
+
+<h2 id="one-way">One way</h2>
+<p>You decided on 2 December that session data flows one way and only the Router writes. Everything on this page follows from it.</p>
+<ex-mermaid id="transport-one-way" label="Data goes down; only requests go up"><script type="text/plain">
+flowchart LR
+  router["Router<br/>the only writer"]
+  daemon["Daemon<br/>holds nothing"]
+  gateway["Gateway<br/>holds nothing"]
+  shim["Shim<br/>a disposable copy for the screen"]
+  router ==>|"events · additions · pages · search results"| daemon ==> gateway ==> shim
+  shim -.->|"requests only: watch after N · page · search · cancel<br/>later: prompt, steer, interrupt, answer"| gateway -.-> daemon -.-> router
+  class router slot2
+  class daemon slot3
+  class gateway slot5
+  class shim slot6
+</script></ex-mermaid>
+<ul>
+  <li><strong>Down:</strong> data. Nothing below the Router creates, changes or stores session data as its own.</li>
+  <li><strong>Up:</strong> requests. A request never carries session data to be stored by a hop; when a person types a prompt (M4), it goes up as a request, the Router records it as an event, and the screen sees it come back down like everything else.</li>
+  <li><strong>A reader's place travels with the reader.</strong> The Router keeps no record of where each reader is. The reader says "after N" each time, so a daemon or gateway that restarts has lost nothing.</li>
+  <li><strong>What this rules out:</strong> a cache in the daemon or gateway that could disagree with the Router, a hop that repairs or fills in history, and a screen that keeps its own version of a message after the Router's arrives.</li>
+</ul>
+<ex-section id="transport-settled" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D30">
+  <p>The exception you named is performance. Nothing measured so far asks for one. If a hop ever needs a cache, it is a copy with a stated rule for when it is thrown away, never a second place where session data is written.</p>
+</ex-section-item>
+<p id="D30-answer">Decision session-stream/D30. Your words, 2026-12-02, to the M3 Design Lead (claude-local session b6c5a046): "we shoukd ukse one way dataflows for this deamon system i think it owul dmaek sense unles stehr sperformance issue, the router writes"</p>
+
+<h2 id="hops">The three hops</h2>
+<ex-mermaid id="transport-hops" data-width="canvas" label="What travels on each hop"><script type="text/plain">
+flowchart LR
+  screen["OpenCode screen<br/>unchanged"]
+  shim["Shim<br/>our events → OpenCode events"]
+  gateway["Gateway<br/>one per client"]
+  daemon["Daemon<br/>one per machine, holds nothing"]
+  router["Router<br/>log · view · search · text of open items"]
+  screen <-->|"OpenCode's own HTTP and events,<br/>in process"| shim
+  shim <-->|"① private socket<br/>HTTP calls · one event stream per watched session"| gateway
+  gateway <-->|"② one QUIC connection per machine<br/>one stream per watched session · one stream per call"| daemon
+  daemon <-->|"③ owner-only socket<br/>read after N · additions · calls"| router
+  class screen,shim slot6
+  class gateway slot5
+  class daemon slot3
+  class router slot2
+</script></ex-mermaid>
+<h3 id="many-to-many">Many clients, many machines</h3>
+<ex-mermaid id="transport-many" data-width="canvas" label="Each client reaches each machine over one connection of its own"><script type="text/plain">
+flowchart LR
+  a["Client A<br/>screen · shim · gateway A"]
+  b["Client B<br/>screen · shim · gateway B"]
+  m1["Machine 1<br/>daemon 1 · Router 1"]
+  m2["Machine 2<br/>daemon 2 · Router 2"]
+  a ==>|"one QUIC connection"| m1
+  a ==>|"one QUIC connection"| m2
+  b ==>|"one QUIC connection"| m1
+  b ==>|"one QUIC connection"| m2
+  class a,b slot6
+  class m1,m2 slot3
+</script></ex-mermaid>
+<p>Two readers of one session get the same events with the same numbers, because both read the one log (<a href="specification.html#R38">R38</a>).</p>
+
+<h3 id="inside-connection">Inside one connection</h3>
+<ex-mermaid id="transport-streams" label="One connection carries a long-lived stream per watched session and a short stream per call"><script type="text/plain">
+flowchart LR
+  subgraph conn["One QUIC connection · Gateway A to Daemon 1"]
+    w1["Watch stream · session X<br/>long-lived · events and additions, in order"]
+    w2["Watch stream · session Y<br/>long-lived"]
+    c1["Call stream · read a page<br/>one request, one answer, closed"]
+    c2["Call stream · search<br/>one request, one answer, closed"]
+  end
+  fc["Each stream has its own window,<br/>so a stuck session X does not stop session Y.<br/>The connection's window is larger<br/>than any one stream's"]
+  conn --- fc
+  class w1,w2 slot3
+  class c1,c2 slot5
+  class fc slot2
+</script></ex-mermaid>
+
+<h3 id="inside-shim">Inside the shim</h3>
+<ex-mermaid id="transport-shim" data-width="canvas" label="The shim today, part by part: what of OpenCode is kept and what is ours"><script type="text/plain">
+flowchart TB
+  gw["Gateway socket<br/>HTTP and one event stream"]
+  att["gateway-attachment.ts · ours<br/>receives the Router's session events"]
+  proj["session-projection.ts · ours<br/>transcript entries by id · a number that is not<br/>the last plus one invalidates the session"]
+  stream["open-code-stream.ts · ours<br/>turns entries into OpenCode events"]
+  screen["OpenCode screen · kept unchanged<br/>appends a delta · replaces the text at the end ·<br/>refetches the page after a dropped connection"]
+  gw --> att --> proj --> stream --> screen
+  class gw slot5
+  class att,proj,stream slot6
+  class screen slot1
+</script></ex-mermaid>
+<ul>
+  <li><strong>Kept from OpenCode:</strong> the screen and its own events, untouched. It only talks to an OpenCode server, so the shim answers as one.</li>
+  <li><strong>What changes in the shim:</strong> an addition must carry no number, or the projection would read it as a gap; the stream sends <code>session.text.delta</code> for additions, where today it sends the whole text as <code>session.text.ended</code> at every update.</li>
+</ul>
+<ex-markdown id="hops-table" label="Each hop: what it is today and what this proposes"><script type="text/markdown">
+| Hop | Today | Proposed | Why |
+| --- | --- | --- | --- |
+| ① Shim to gateway | HTTP on a Unix socket; server-sent frames `item`, `snapshotEnd`, `gap`, `ended`, `heartbeat`; a cursor of `epoch` and `sequence`; 1 MiB a frame (`crates/agentstudio-gateway/src/local_wire.rs`) | The same socket and frames, plus an `addition` frame, a "continue after N" parameter, and page and search calls. Frame limit 512 KiB, your D22 | The OpenCode screen speaks HTTP and an event stream. The cursor's shape already fits |
+| ② Gateway to daemon | A Quinn proof: one two-way stream per call, a 4-byte length then a JSON body, a version checked before anything runs, refusals before dispatch (`tmp/2026-11-21-phase-2b-fixture-wire.md` in the TUI repository) | Keep all of that. A watch is one long-lived stream that carries numbered events and additions together. One connection per client and machine | Streams give order and no gaps without us writing it. One stream per session keeps additions in place between an item's "opened" and "finished" |
+| ③ Daemon to Router | Bounded calls: wait up to a time, return up to so many events or bytes, after a sequence (`ObserveArguments` in `session_source.rs`); the daemon joins them into one stream | The same bounded "read after N" for numbered events. Additions need a live call that the bounded one cannot carry at ten sends a second: open point below | The log is read at the reader's pace, so the daemon needs no memory of its own |
+</script></ex-markdown>
+
+<h2 id="watch-stream">One watch, on the QUIC hop</h2>
+<p>The gateway opens one two-way stream for each session it watches. It sends one request and closes its sending side. The daemon answers with frames until the watch ends.</p>
+<ex-mermaid id="watch-states" label="One watch stream, from the request to its end"><script type="text/plain">
+stateDiagram-v2
+  state "Request sent" as req
+  state "Refused" as refused
+  state "View · one viewItem per item" as view
+  state "Catch-up · saved events in order" as catchup
+  state "Live · events and additions" as live
+  state "Ended, with a reason" as ended
+  state "Lost · closed with no end frame" as lost
+  [*] --> req
+  req --> refused: a wire version the daemon does not serve
+  req --> view: the reader gave no number
+  req --> catchup: the reader gave history H and event N
+  view --> catchup: cut, the view above is as of event N
+  catchup --> live: caught up, then textSoFar once per open item
+  live --> ended: start again, or stopped
+  catchup --> ended: start again, or stopped
+  live --> lost: the connection drops
+  catchup --> lost: the connection drops
+  lost --> req: reopen after the last number seen
+  refused --> [*]
+  ended --> [*]
+</script></ex-mermaid>
+<ex-markdown id="watch-frames" label="Frames on a watch stream, in the order they can appear"><script type="text/markdown">
+| Frame | Carries | Numbered | Notes |
+| --- | --- | --- | --- |
+| Request | Wire version, the session, and either "after history H, event N" or nothing | | A version the daemon does not serve is refused before anything is read from the Router |
+| `viewItem` | One item at its latest state | No | Only for a reader that gave no number. Sent in place order |
+| `cut` | "The view above is as of event N" | N | Exactly one, and only after `viewItem` frames |
+| `event` | One saved event, whole | Yes | Each number once, in order, no gap |
+| `textSoFar` | An open item's text up to now, with its length | No | Sent once per open item after catch-up, before any addition to it |
+| `addition` | Item id, the offset it starts at, the new text | No | Merged if the reader is behind; never replayed |
+| End | One of: start again with a reason; stopped with a reason | | The stream then closes. A stream that closes without an end frame is a lost connection |
+</script></ex-markdown>
+<p>One stream, not two, for events and additions. I first proposed a second stream for additions and withdrew it: on separate streams an addition can arrive before the event that opens its item, and the reader would have to hold and reorder. On one stream the daemon's writer decides what goes next, so order is the daemon's choice and not an accident of the network.</p>
+
+<h2 id="resilience">Resilience</h2>
+<ex-mermaid id="transport-reconnect" label="The connection drops mid-turn and the watch continues"><script type="text/plain">
+sequenceDiagram
+  participant S as Shim
+  participant G as Gateway
+  participant D as Daemon
+  participant R as Router (log)
+  D->>G: event 41 · item opened
+  G->>S: event 41
+  D-->>G: additions
+  G-->>S: additions
+  Note over G,D: connection lost
+  G->>S: lost (not an ending)
+  Note over R: events 42, 43, 44 saved meanwhile
+  Note over G,D: connection back (supplied by Central)
+  G->>D: watch, after event 41
+  D->>R: read after 41
+  D->>G: events 42, 43, 44
+  D->>G: textSoFar for the item still open
+  D-->>G: additions
+  G->>S: events 42, 43, 44, then live
+</script></ex-mermaid>
+<h3 id="slow-reader">A reader is slow</h3>
+<ex-mermaid id="transport-slow" label="A slow reader: the log is the buffer, and waiting additions are joined"><script type="text/plain">
+sequenceDiagram
+  participant R as Router (log)
+  participant D as Daemon
+  participant G as Gateway, slow
+  Note over R: events 50 to 90 are saved during a busy turn
+  D->>G: event 50
+  Note over G: stops taking data · the stream's window fills
+  Note over D: holds one frame · reads nothing more from the log
+  R-->>D: additions for the open item keep arriving
+  Note over D: joined into one waiting addition
+  Note over G: takes data again
+  D->>R: read after 50
+  D->>G: events 51 to 90, in order
+  D-->>G: the one joined addition, or textSoFar if it grew past the item limit
+</script></ex-mermaid>
+<h3 id="stuck-reader">A reader stops for good</h3>
+<ex-mermaid id="transport-stuck" label="One stuck watch is ended; the other sessions on the connection carry on"><script type="text/plain">
+sequenceDiagram
+  participant D as Daemon
+  participant X as Watch on session X, stuck
+  participant Y as Watch on session Y
+  D->>X: event 50
+  Note over X: never takes data again
+  D->>Y: events keep flowing
+  Note over D: the write to X stays blocked past the deadline (not set yet)
+  Note over D,X: watch X is ended · the Router call behind it is retired
+  D->>Y: events keep flowing
+  Note over X: later it reopens after event 50
+</script></ex-mermaid>
+<h3 id="router-restart">The Router restarts</h3>
+<ex-mermaid id="transport-router-restart" label="A Router restart, seen from the screen"><script type="text/plain">
+sequenceDiagram
+  participant S as Shim
+  participant G as Gateway
+  participant D as Daemon
+  participant R as Router
+  D->>G: event 41 · item opened
+  G->>S: event 41
+  Note over R: the Router is killed · its agents die with it
+  Note over D: calls to the Router fail
+  Note over R: the Router starts and saves 42 · item interrupted and 43 · turn interrupted
+  D->>R: read after 41
+  D->>G: events 42, 43
+  G->>S: events 42, 43
+  Note over S: the row reads interrupted · the numbers carried on
+</script></ex-mermaid>
+<h3 id="resilience-all">Every case</h3>
+<ex-markdown id="resilience-table" label="What can go wrong on the transport, and what happens"><script type="text/markdown">
+| What happens | Who notices | Result | What makes it safe |
+| --- | --- | --- | --- |
+| The connection is lost | Gateway, by the stream closing with no end frame or the idle timeout | The shim shows "connection lost", which is not one of the endings. On return the gateway reopens each watch "after N" | N is saved in the Router's log, so it still means something. Rule R38 |
+| The peer goes silent | Quinn's idle timeout: 30 seconds by default, and keep-alive is off by default | The gateway turns keep-alive on, so a quiet session stays up and a dead peer is found within the timeout | Quinn's documented defaults; values to be set and recorded in the proof |
+| The daemon restarts | As a lost connection | The same reconnect | The daemon holds nothing; the log is in the Router |
+| The Router restarts | Daemon's calls fail, then succeed | Open items read "interrupted" (rule R40); numbers continue | The log's numbers survive a restart |
+| A reader is slow, numbered events | Nobody has to | The daemon reads the next event from the log only when the stream can take it | The log is the buffer. Memory on every hop is one frame |
+| A reader is slow, additions | Daemon's writer | Waiting additions for an item are joined into one; if the join passes the item's size limit the daemon sends `textSoFar` instead | Additions are appends, so joining is concatenation |
+| One session's reader stops reading entirely | Daemon, by a write that stays blocked past a deadline | That one watch is ended; the others on the connection carry on. It reopens "after N" | Per-stream flow control. The connection-wide window must be larger than any one stream's, or one stuck stream starves the rest: Quinn's documentation says to set the stream window smaller for exactly this |
+| The TUI closes a watch | Gateway | The stream is stopped; the daemon retires the Router call | Already designed and planned as a proof on 21 November |
+| A frame over the limit | The sender, before sending | A protocol error, never a cut or split frame | Every item fits one frame by rule R32 |
+| A version mismatch | The daemon, at the request | Refused before anything is dispatched | Already in the 21 November wire |
+</script></ex-markdown>
+
+<h2 id="efficiency">Efficiency</h2>
+<ex-markdown id="efficiency-table" label="Where bytes and work are saved, and what each costs"><script type="text/markdown">
+| Measure | Saves | Costs | Status |
+| --- | --- | --- | --- |
+| Additions in place of the whole item | A reply costs a reader about its own size plus the finished item once, in place of many times its size | The reader joins text; a joiner needs `textSoFar` | Rule R37 |
+| A fresh reader gets the view, not the log | A long session opens with one frame per item, not one per event | Two ways to start a watch | Rule R38's "no number" case |
+| Catch-up read at the reader's pace | No queue to size, no cut-off for numbered events | A read of the log per reader | Follows from the log |
+| One connection per client and machine | One handshake, one keep-alive; Quinn streams are "cheap and instantaneous to open" | Sessions share the connection-wide window | Proposed |
+| Compress frames on the wire, chosen per stream at the request | Measured on real sessions: a turn's events together shrink 3.3 to 4.0 times, single events 1.7 to 3.2 times, at about 215 MB a second | A few millionths of a second a frame; two encodings to test | Proposed for catch-up bursts and large frames. It is a transport choice, so it commits nothing about what is saved (D27) |
+| A dictionary on the wire | Small events shrink about 3 times in place of 1.7 to 3.2 | Both ends must hold the same dictionary; it can be named in the request and dropped at will, unlike on disk | Not proposed now; possible later because the encoding is named per stream |
+| JSON bodies | Nothing | Larger than a binary form | Kept: the contract and its examples are JSON, and compression takes most of the difference. Revisit by measurement |
+</script></ex-markdown>
+<p>The compression numbers are from <a href="../../evidence/2026-12-02-event-log-measurements/README.md">the 2 December measurement</a> and were measured on stored events, not on this wire.</p>
+
+<h2 id="types">The types on each hop</h2>
+<ex-mermaid id="types-chain" data-width="canvas" label="From one Rust type to the validator and type the TUI uses"><script type="text/plain">
+flowchart TB
+  rust["Rust type · the one source"]
+  schemars["schemars · already in the session crates"]
+  schema["JSON Schema file"]
+  gen["generate-contract.ts · hand-written generator<br/>fault today: ignores the schema's no-other-fields rule"]
+  effect["Effect Schema validator · the library OpenCode is built on<br/>also reads back example frames written by the Rust code"]
+  ts["TypeScript type · read off the validator"]
+  rust --> schemars --> schema --> gen --> effect --> ts
+  class rust,schemars,schema slot2
+  class gen,effect,ts slot6
+</script></ex-mermaid>
+<ex-mermaid id="types-decided" label="Decided: the types come from Rust through Specta, the way Central's contracts already do"><script type="text/plain">
+flowchart TB
+  rust2["Rust type on the session crates"]
+  feat["wire-export feature · derive specta::Type"]
+  test["export test · writes contracts/*.ts, fails when stale"]
+  ts2["TypeScript types the TUI compiles against"]
+  rust2 --> feat --> test --> ts2
+  class rust2,feat,test slot2
+  class ts2 slot6
+</script></ex-mermaid>
+<p><strong>Decided by you: the types come from Rust through Specta.</strong> An earlier version of this page recommended against it; that was wrong and is withdrawn. Router main already pins Specta (<code>Cargo.toml:243-245</code> at <code>7259892</code>) and eleven crates can derive Specta types behind an optional feature. Four of them run the exporter in a test and compare the TypeScript, among them the approval protocol and the Central link protocol. The session crates do not have the feature yet, and the TUI repo still generates from the JSON Schema shown above, so the first picture is today and this one is the target. The facts and anchors are on <a href="../2026-11-daemon-gateway-tui/opencode-surface-map.html#types">the surface map</a>. Not established: how run-time checks of incoming data are produced, since Specta writes types and not validators.</p>
+<p>Two faults in today's chain: the generator is hand-written and ignores the schema's "no other fields" rule, so unknown fields are not refused on the TypeScript side; and every new frame on this page needs a real example written by the Rust code and read back by the generated validator, as the existing frames have.</p>
+
+<h2 id="open">Open points</h2>
+<ul>
+  <li id="open-additions-local"><strong>Additions from the Router to the daemon.</strong> The Router's calls today are bounded: wait, return, call again. Ten additions a second per open item does not fit that without either a call that stays open or a very short wait. This needs designing with the Router's session port (mac-cutover DEL-15).</li>
+  <li id="open-windows"><strong>The window sizes.</strong> I read Quinn's documentation for what the settings do, not the default numbers. The stream and connection windows, the keep-alive interval and the blocked-write deadline have to be chosen and written into the proof.</li>
+  <li id="open-fairness"><strong>Fairness between sessions on one connection.</strong> Quinn can send same-priority streams in turn. Whether that is its default I did not confirm.</li>
+  <li id="open-race"><strong>Page fetch against the first addition in the shim.</strong> The OpenCode screen fetches the message page and then appends additions. Whether the two can arrive out of order through our shim is not traced.</li>
+  <li id="open-records"><strong>Typed records.</strong> The gateway project's rule that every item is handed on "unchanged and whole, one item per frame", and its decision D1, need rewording for events and additions. That is with the Initiative Lead.</li>
+</ul>
+</ex-document>
+</body>
+</html>

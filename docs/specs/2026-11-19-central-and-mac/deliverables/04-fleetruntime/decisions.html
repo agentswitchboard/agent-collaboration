@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Decisions: 4 · FleetRuntime onto main</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>Decisions: 4 · FleetRuntime onto main</h1>
+    <p>These are your decisions for this deliverable, with quotes as recorded.</p>
+    <h2 id="decided">Decided</h2>
+    <ex-markdown id="decided-table" label="Decided"><script type="text/markdown">
+| What | Your decision | Where it is detailed |
+| --- | --- | --- |
+| 20 November · A machine does not move | "a machien cannot move to another organization". Said in answer to whether a moved machine's old enrolment is ended or blocked. And: "you get rid of the mahcine then reregister.  orgnization are silos". Organizations are separate; nothing on the server compares them. To change organization, remove the machine and register it again. No claim design is built | [A machine cannot move](#claim-no-move) |
+| 20 November · One machine, one organization | Asked "may one machine be enrolled in two organizations at once?", you answered: "no it may not, but how we ensure this /  only by the router righ?" So the rule stands as written in U31: a machine belongs to one organization at a time. Who enforces it is not decided; your question about it is under Open | [The machine claim](#claim) |
+| 20 November · A crate for each job in central | You were asked about a crate per job and said: "2. fleetrutnime has oteh r crates that plug into its traits. i dotn ukdnteand wha tyou saying c b? are you exclusign msitakes you made and findign work aroudsn i dont dunetand your qeutison". Then, choosing between fixing the split while FleetRuntime is carried onto main (B) and landing the branch's shape and moving it later (C): "no i wnat b". So wakes, schedules and notices each land as their own crate plugging into FleetRuntime's traits, the engine keeps only the generic driver, and nothing lands in the branch's shape to be moved later. Option C was my mistake: it was a shortcut, and a sequencing question put to you as a design question | [Map, item 2.10](../../map.html#t2-conflicts) |
+| 20 November · Where a machine's allowed workspaces are stored | "we want allwoance talbes", said to the Sign-in Lead on 20 November and relayed to me. A separate table, one row per machine and workspace, as you chose on 9 November; the column on the machine row that main has today gives way to it | [Map, item 2.12](../../map.html#t2-conflicts) |
+| 20 November · When FleetRuntime goes onto main | You selected option A, titled "A. Now, beside the Mac deletions". Its text on the page you chose from included: "The message state change is then built once, in the fleet crates." Your comment: "shortest path does not mean take shortcuts! i thoguht you meant delvierables!" So: the order of deliverables may be the shortest; no deliverable is built by a shortcut, such as writing new code into a crate your design deletes | [Delivery order](../../delivery-order.html#order) |
+</script></ex-markdown>
+    <h2 id="open">Open</h2>
+    <ul>
+      <li>Decided on 21 November: no "wrong side" test. Asked where the sentence came from and what it tests, you said: "we could just use sqlite?  thats what that durable objec tis?  its a repo caller you can consider that" and "repo rpc  consoldiate sqltie calls or compose them.  is it not?" The proof for a contracts interface is its real repository on in-memory SQLite, driven through the caller's real path. The sentence was a Lead's, not yours. The decision page is removed. Nothing is open here.</li>
+      <li>Withdrawn on 21 November: where the three row helper modules live. Those helpers are the hand-written row decoding. On 21 November you said: "our our qurieis shodu ahve been sqlx" and "isnt the point to use it for compile time safety?" With queries checked by SQLx and rows read into typed structs, most of that code goes away, so the question as I put it no longer stands. Its page is removed; what replaces it is the design for checked queries, which is being written.</li>
+      <li><strong>Being designed, coming to you: compile-time checked queries for central and the workspace store.</strong> Central and every fleet crate send SQL as unchecked text and decode rows by hand; the Mac side uses SQLx's checked queries. Your standing preference, 21 November: "i want and prefer compile tiem safety i strucutr emyd atabase choices an dsystem chocies this way". A spike is running; the design page follows it. The requests and sign-in builds wait for it.</li>
+      <li><strong>Not raised yet, and nothing waits on them.</strong> Two places where your revision 3 and your decision of 20 November (a crate for each job; the engine keeps only the generic driver) pull apart. I have left both where they are on main and will bring each to you with pictures when it is the next thing to build, one at a time: where the workspace drain's code ends up (revision 3: mail implements it; it calls the notices planner, which is now its own crate), and where the owed-reply machine lives (revision 3: the engine holds every state machine). Recorded on <a href="plan.html#s4f-ruling-1">the plan page</a>.</li>
+      <li>FleetRuntime's packaging. Your record says one pull request per layer, and that stands unless you change it: <a href="../../map.html#t2-conflicts">map item 2.8</a>.</li>
+      <li>Decided on 20 November: "a machien cannot move to another organization". <a href="#claim-no-move">What it means and what it removes</a>. Organizations are silos; no claim design is built. Nothing is open here.</li>
+      <li>Who makes sure a machine is in one organization only. You asked whether the easy way is the private link the sign-in service already has to central. Closed by your ruling the same day that organizations are silos: no design is being written for it. The earlier analysis is kept below as history: <a href="#claim-enforce">who enforces it</a>.</li>
+    </ul>
+
+    <h2 id="claim">Decided: one machine may not be enrolled in two organizations at once</h2>
+    <p><strong>Your answer, 20 November:</strong> "no it may not, but how we ensure this /  only by the router righ?" And then: "Whats teh best deppoulec solutoin fro this?  enrollment is hwo's repsosnability? is the easy way a private link to singin service like sign in to central areayd exists?"</p>
+    <p><strong>What your answer settles.</strong> Option C below, no rule across organizations, is out. Option D alone does not meet the rule: under D only the Router keeps to one organization, and the server would still accept a second one. So the server has to enforce it, which leaves where the claim is kept: the sign-in service (option A) or central (option B).</p>
+    <h3 id="claim-enforce">Open: who enforces it</h3>
+    <p><strong>Whose responsibility enrolment is today.</strong> Read on main at <code>c6c2b13c5</code> on 20 November. The record of an enrolment is kept by central, in each organization's own store. The sign-in service is the door: the owner approves there and tokens are issued there. Central's private entry for the sign-in service carries three enrolment calls today: device-login decisions, machine-token decisions, and revoking an enrolment (<code>collaboration-central-cloudflare/src/organization_signin_link.rs</code>, lines 13 to 30). I found no call in the other direction on that list; central does not call the sign-in service there.</p>
+    <ex-mermaid id="claim-responsibility" data-width="canvas" label="TODAY on main. Who does what when a Router is enrolled"><script type="text/plain">
+flowchart LR
+  r[The Router<br/>asks to be enrolled<br/>and asks for tokens]
+  s[Sign-in service<br/>the owner approves<br/>here. Tokens are<br/>issued here]
+  c[Central, one<br/>organization's store<br/>keeps the enrolment<br/>record. Answers<br/>three calls:<br/>device-login decision,<br/>machine-token decision,<br/>revoke]
+  r -- "asks" --> s
+  s -- "private link" --> c
+  class r slot3
+  class s slot6
+  class c slot1
+</script></ex-mermaid>
+    <p><strong>Your easy way is option A.</strong> The sign-in service keeps one row per machine id, saying which organization holds it, in the database it already has, and checks that row before it passes an approval on. Central stays one store per organization, with no new shared store and no calls between organizations.</p>
+    <p><strong>What is not designed yet. PROPOSED by me, not reviewed.</strong> The cost table below charges option A a new call from central back to the sign-in service, to release a claim when an enrolment ends. Main has three ended states for an enrolment: lapsed, expired and revoked. They are written in two places. The token decision writes a lapse when a first grant comes after the code expired, an idle expiry when a token request comes 30 days or more after the last grant, and the end of an old enrolment when a newer one in the same organization is activated (<code>machine_token_decision.rs</code>, lines 87, 117 and 190). The revoke writes the fourth (<code>revoke_enrollment.rs</code>, line 37). On the private entry these are reached by the machine-token call and the revoke call, both made by the sign-in service. If each answer tells the sign-in service enough, it can release the claim itself and no call back is needed. Not checked: whether anything else reaches those two places; what each answer carries; an approval that is never used, which main never marks ended; and the six requirements listed below, which any design has to meet. The sign-in service's database is the Sign-in Lead's, so this is designed with that Lead and reviewed before it comes to you.</p>
+    <p><strong>You asked, on reading that: "so what happeners here two way itnernal comm?"</strong> No. PROPOSED by me: it stays one-way, as it is today. The sign-in service asks and central answers. When a second organization's owner approves a machine id that the claim row says another organization holds, the sign-in service asks that organization's store, over the same link, whether the enrolment is still live. That question is the one new thing. It is needed because an enrolment that goes quiet is never marked ended on main: nobody asks for a token, so nothing writes "expired".</p>
+    <ex-mermaid id="claim-one-way" data-width="canvas" label="PROPOSED, not reviewed. Organization B's owner approves a machine that A holds. Every call goes from the sign-in service to central"><script type="text/plain">
+sequenceDiagram
+  participant O as Owner of organization B
+  participant S as Sign-in service (claim row)
+  participant A as Central, A's store
+  participant B as Central, B's store
+  O->>S: approve machine M
+  S->>S: read the claim row: M is held by A
+  S->>A: NEW question: is M's enrolment still live?
+  alt ended
+    A-->>S: ended
+    S->>S: move the claim to B
+    S->>B: device-login decision, as today
+    B-->>S: approved
+  else still live
+    A-->>S: live
+    S-->>O: refused: the machine is in another organization
+  else A cannot be reached
+    S-->>O: retry later. The claim is kept
+  end
+</script></ex-mermaid>
+    <p><strong>The Sign-in Lead's answer, 20 November. PROPOSED by it, not reviewed.</strong> It supports the one-way design, read from the sign-in service's code. Its own client makes the device-login and machine-token calls and reads each typed answer before replying to the Router, and a revoke goes out and comes back through it, so nothing about an enrolment bypasses the sign-in service. Every first grant passes through it too, so the sign-in service itself can refuse to activate an old approval once a claim has moved; central then needs no claim id and no new write. What it would cost:</p>
+    <ul>
+      <li><strong>Sign-in service:</strong> one new table in its existing database, one row per machine id, and a check on that row each time it forwards a call. It also has to replace two old machine id columns with the one machine id, which it owes whatever is chosen here.</li>
+      <li><strong>Central:</strong> one new read-only question, "is this machine's enrolment live in this organization", answered by that organization's store.</li>
+      <li><strong>What it would not see:</strong> an enrolment ended inside central without a call from it, such as an organization being deleted or a store being reset. The claim row is then out of date until another organization asks for that machine, when the question corrects it.</li>
+    </ul>
+    <p><strong>What happens next.</strong> Both halves are now written as drafts: <a href="signin-machine-claim.html">the Sign-in Lead's</a> and <a href="machine-claim-central.html">central's</a>. An independent review read both together on 20 November and found the design <strong>not sound, with 5 blockers</strong>; the full review is in <code>codex-router.collab-improvements/tmp/2026-11-19-unravel/machine-claim-review.md</code>. The direction you asked about still looks right, but it is not as small as "one table and one read", and the paragraphs and the sequence drawing above this one describe that first, smaller version. Both halves are rewritten: central now keeps a small fence in each organization's store so a call sent before a claim moved cannot take effect after it. The second versions are being reviewed again. What would then come to you is listed on <a href="machine-claim-central.html#owner">central's half</a>. What then comes to you is one decision: a new table in the sign-in service's database, and one new read route on central.</p>
+    <h3 id="claim-no-move">Decided: a machine cannot move to another organization</h3>
+    <p><strong>Your answer, 20 November</strong>, to "when a machine moves to another organization, is the old enrolment ended or only blocked?": "a machien cannot move to another organization".</p>
+    <p>My first reading of that was wrong: I took it as "a machine id belongs to its first organization for good". You corrected it the same hour: "you get rid of the mahcine then reregister.  orgnization are silos".</p>
+    <p><strong>What it means.</strong> Organizations are silos. Nothing connects one organization to another, and nothing on the server compares them. A Mac is in one organization because its Router holds one enrolment. To put it in another, you remove the machine from the first and register it with the second, as two ordinary steps.</p>
+    <p><strong>What it removes.</strong> The whole claim design. No claim table in the sign-in service, no question to central, no fence, no rule about one organization taking a machine from another. Both halves of that design, and their two failed reviews, are history. Central and the sign-in service change nothing for this.</p>
+    <p><strong>What is left, and it is small.</strong> On the Router: registering while it is already registered is refused with plain words that say to remove it first; removing drops the old credential. That is in the Mac Lead's set. It was already there as "the Router uses one organization at a time".</p>
+    <p><strong>What went wrong on my side.</strong> I treated your "no it may not" as a call for the servers to police organizations against each other, and two Leads spent hours designing that. Your sentence about the Router, "only by the router righ?", was the answer. I should have stopped there.</p>
+
+    <h3 id="claim-meaning">Superseded: the question that was put to you</h3>
+    <p>Kept as the record of what was asked. It assumed a machine could move.</p>
+    <p>The second review of the fenced design, on 20 November, found that the two Leads had not said what your rule means at one point, and that the design cannot be finished until it is said. The reviewer framed the two meanings below; the recommendation is mine.</p>
+    <p><strong>The case.</strong> A machine is enrolled in organization A and has not been used for 30 days, or A approved it and the code was never used. Organization B's owner approves it. B gets the machine. What is true of A's enrolment from that moment?</p>
+    <ex-mermaid id="claim-meaning-picture" data-width="canvas" label="The same move under each meaning. Both are PROPOSED; neither is built"><script type="text/plain">
+flowchart TB
+  start[Machine M: enrolled in A, idle.<br/>B's owner approves M]
+  subgraph one[Meaning 1: A's enrolment is ended]
+    a1[A's store writes its enrolment as ended,<br/>reason: moved to another organization.<br/>Its sockets are closed]
+    a2[If M ever comes back to A,<br/>A's owner approves it again<br/>and it gets a new login]
+    a1 --> a2
+  end
+  subgraph two[Meaning 2: A's enrolment is only blocked]
+    b1[A's store changes nothing.<br/>Calls for A are refused<br/>while B holds the claim]
+    b2[If M ever comes back to A,<br/>the old login can work again<br/>with no new approval]
+    b1 --> b2
+  end
+  start --> a1
+  start --> b1
+  class a1,a2 slot1
+  class b1,b2 slot3
+  class start slot6
+</script></ex-mermaid>
+    <ex-markdown id="claim-meaning-table" label="What each meaning gains and costs"><script type="text/markdown">
+| | What it gains | What it costs, and who pays |
+| --- | --- | --- |
+| **1. Ended** | "A machine is enrolled in one organization" is true of what each organization's list shows, not only of what can be granted. An old login can never come back to life. A's list shows the machine as moved | Central writes more at a transfer: the ending, its record of the change, and the socket close, which is what a revoke does today. A machine that returns to A needs a fresh approval. Central lane pays |
+| **2. Blocked** | Central writes only the fence. Nothing about A's stored enrolment changes | A's list still shows the machine as enrolled after it has moved. An old login of A's works again if the claim returns to A. The rule holds only as "one organization at a time can be granted", which has to be explained wherever the list is shown |
+</script></ex-markdown>
+    <p><strong>What I recommend: 1, ended.</strong> It is what "may not be enrolled in two organizations" says in plain words, and it removes the case the reviewer could still break. Its cost is work central already knows how to do, because a revoke does the same writes. What would change my mind: a need for a machine to move back and forth between organizations without anyone approving it again.</p>
+    <p><strong>What waits if you defer:</strong> the third version of both halves of the claim design. Slices S1 to S4b do not wait on it; S5 does.</p>
+    <p><strong>Two limits whichever way it is built.</strong> The machine id is chosen by the Router install, so a claim stops one id being in two organizations and does not stop a reinstalled Router with a new id. And the Router still has to use one organization at a time and drop its old credential.</p>
+    <h3 id="claim-brief">The comparison you answered from</h3>
+    <p>Kept as the record of the four options. It was written before your answer.</p>
+    <p>Written by the central Lead on 20 November from the Sign-in Lead's page and both other Leads' positions. Revision 3. An independent reviewer read revision 1 and said it was not ready: five statements wrong, the Leads' conditions dropped, and no like-for-like example. It read revision 2 and said "ready after corrections", naming four more, and then five wording points in the choice box. All are applied, and the reviewer confirmed the section ready on 20 November. One thing changed after that confirmation: the Sign-in Lead updated its position, which is now stated under "Where the Leads stand" and in option D. The reviewer read that change too and its two corrections are applied. The review read sources; nothing was run.</p>
+    <p><strong>The question as it was put.</strong> When a Router that is enrolled in one organization logs in to a second one, what should be true of the first enrolment, and who makes it so? A Router here means the install on any machine, a Mac or a Linux host.</p>
+    <p><strong>Why it is open.</strong> Your approved Fleet requirement U31 reads: "Only you log machines in, by approving each machine's device code. A machine belongs to exactly one organization." U31 is the approved baseline. The second sentence was written by the agents, and your own words recorded beside it are "only owner can log a comptuer in" and "someone has to authorizxe that machien". Your quoted words say who authorizes a login. They leave open what happens to an old enrolment. Enforcing "exactly one" on the server needs an authority that all the organization stores share, and where that authority lives is a storage decision, which is yours.</p>
+    <p><strong>What the machine id is.</strong> The Router supplies its own id. The sign-in service signs the enrolment's claims, and central checks that they match a live enrolment. That authenticates the identity that was granted. It does not show that the id belongs to one physical machine.</p>
+    <ex-mermaid id="claim-today" data-width="canvas" label="TODAY, central's side on main. Each organization's store checks only its own machines"><script type="text/plain">
+flowchart LR
+  r[A Router, or any peer<br/>that supplies the same<br/>machine id]
+  a[Organization A's store<br/>checks uniqueness<br/>inside A only]
+  b[Organization B's store<br/>checks uniqueness<br/>inside B only]
+  s[Sign-in service<br/>issues a token<br/>per enrolment]
+  r -- "approved, then<br/>first grant" --> a
+  r -- "approved, then<br/>first grant" --> b
+  s -. "keeps no claim<br/>across organizations" .- a
+  s -.- b
+  class r slot3
+  class a,b slot1
+  class s slot6
+</script></ex-mermaid>
+    <p>On main, central admits a machine claim by looking inside one organization. Two organizations can each admit the same supplied id after their own approval and first grant. That is what the code allows; this brief has no observation of two such enrolments in a running system. The picture shows central's side only: the Router's new login path is candidate code and is not on main.</p>
+    <h3 id="claim-example">One example through all four options</h3>
+    <p>Within one sign-in service, a Router has an active enrolment in organization A under its machine id. An authorized owner of organization B then tries to approve the same id. The table compares what happens to that approval and to the first grant after it. In the column where A's store cannot be reached, B and the shared services are healthy.</p>
+    <ex-markdown id="claim-example-table" label="The same move under each option"><script type="text/markdown">
+| Option | Can B's enrolment become active? | What A still lists and accepts | If A's store cannot be reached | Where the rule is enforced |
+| --- | --- | --- | --- | --- |
+| **A. A claim kept by the sign-in service** | No, not while A holds the claim. B's approval is refused. There is no automatic takeover: A's enrolment has to end and the claim be safely released before B can be approved | Unchanged. A's stays the only active enrolment for this id in this sign-in service | The claim is kept and B is told to retry | On the server, within one sign-in service. Sign-in reserves the claim in its existing database before passing an approval on. A release is conditional: see the cost table |
+| **B. A registry in central** | The same as A | The same as A | The same as A | On the server, within one sign-in service. A new shared registry in central, called by each organization's store at approval and again at first grant |
+| **C. No rule across organizations** | Yes, after B's own approval and first grant. Both are active at once, and the Router uses both | Unchanged and active | B does not depend on A, so B goes ahead. A's entry cannot be looked at or revoked while its store is down | No shared rule. Each organization's own admission still applies. The Router has to serve two organizations |
+| **D. The Router uses one at a time** | Yes, after B's own approval and first grant | A can keep listing the enrolment as active until it is revoked or expires on a qualifying later token request. No automatic removal at 30 days is promised. A can also still accept a token that sign-in already issued for A, while that token's original deadline and the enrolment remain live. Switching starts no new window. Tokens are issued for ten minutes by your rule; main accepts shorter ones too | B does not depend on A, so B goes ahead. A's list and its revoke are unavailable, and the switch leaves A's server state as it was | On the Router. Before it uses B it stops its link to A and retires A's token and refresh credential. That clean-up is not yet verified in the candidate code |
+</script></ex-markdown>
+    <h3 id="claim-costs">What each option gains and costs</h3>
+    <ex-markdown id="claim-options" label="The four options"><script type="text/markdown">
+| Option | What it gains | What it costs, and who pays |
+| --- | --- | --- |
+| **A. A claim kept by the sign-in service** | One server claim per supplied id, within one sign-in service. It narrows who can hold authority for that id at the same time | A new table in sign-in's database, a new call from central to sign-in, and reconciliation between the two. Six requirements came out of review and any design must meet them: the claim belongs to the organization and survives a replacement inside it; a claim id travels with the approval and fences both approval and activation; a release happens only after an observation, made under the owning organization's turn, that no enrolment is live, tied to its latest approval deadline, and only if a version that every approval or grant advances still matches at the moment of release, so an approval or grant in between blocks it; a plain "this enrolment ended" call is not enough; an approval whose code expired with no first grant attempted counts as ended; an unreachable store keeps the claim; the scope is one sign-in service. The protocol itself is designed only if you choose A or B. Sign-in and central lanes pay |
+| **B. A registry in central** | The same as A, held in central | A new shared store in central and two calls across objects, at approval and at first grant, with the same six requirements. Central lane pays |
+| **C. No rule** | Real simultaneous use of two organizations from one Router | It changes U31. On the Router almost everything assumes one central today: one token, one link, no organization on the outbox, the inbox or the identity. Every tool, session and message would have to be routed to the right organization, and two identical machine and session addresses would have to be told apart by organization. The Mac Lead calls it a much larger deliverable than the Router's side of the link. Mac lane pays |
+| **D. The Router uses one at a time** | No shared claim authority to build | It leaves the server overlap legal: A's enrolment stays until an authorized person revokes it, or until a token request for it is processed 30 days or more after its last grant, which may never happen, so A can list it for longer than 30 days. Central has to supply an enrolment list that carries the time of the last token grant, and sign-in has to show it as "last token grant" so an owner can spot a stale entry and revoke it; that list is itself only proposed. On the Router: the inbox and outbox are stamped with the enrolment they belong to; on a switch the old route is frozen, known-unsent old work ends with a reason, old writes that may have been committed stay tied to the old enrolment, and old inbox items are not handed to sessions under the new one; this has to survive a crash, with a test that fails if anything crosses over or falls back to the old credential. Central, sign-in and Mac lanes each pay a part |
+</script></ex-markdown>
+    <p>A and B enforce at most one active server enrolment per supplied id within one sign-in service. A pending or past enrolment can exist beside the active one. They do not attest hardware, and they do not replace each organization's own admission. C and D relax the server rule: C to "as many as are approved", D to "the Router uses one at a time, and the server may briefly or lastingly show two".</p>
+    <ex-mermaid id="claim-option-d" data-width="canvas" label="OPTION D. The Router moves to organization B. No shared claim authority"><script type="text/plain">
+flowchart LR
+  r[The Router<br/>uses organization B.<br/>Stops A's link, retires<br/>A's token and credential]
+  a[Organization A's store<br/>still lists it as enrolled<br/>until revoked, or expired<br/>at a later token request]
+  b[Organization B's store<br/>the enrolment in use]
+  box[The Router's outbox<br/>and inbox, stamped with<br/>their enrolment.<br/>A's work ends or stays A's]
+  r -- "connects" --> b
+  r -. "stops using" .- a
+  r --> box
+  class r,box slot3
+  class b slot1
+  class a slot6
+</script></ex-mermaid>
+    <ex-mermaid id="claim-option-a" data-width="canvas" label="OPTION A. A claim kept by the sign-in service"><script type="text/plain">
+flowchart TB
+  r[The Router<br/>asks to enrol in B]
+  s[Sign-in service<br/>NEW claim table:<br/>one row per machine id.<br/>Refuses B while A<br/>holds the claim]
+  a[Organization A's store<br/>NEW conditional release<br/>call to sign-in]
+  b[Organization B's store<br/>gets the approval once<br/>the claim is free]
+  r --> s
+  a --> s
+  s --> b
+</script></ex-mermaid>
+    <p>Option B has the same shape as A with the claim held by a shared registry in central instead of by sign-in, and with its own calls from each organization's store at approval and at first grant. Option C has no picture of its own: it is today's picture, kept, with the Router rebuilt to serve two organizations.</p>
+    <p><strong>Not established for D.</strong> Whether the candidate Router code deletes the old credential when it enrols again has not been verified. The Mac Lead read that the token source holds one grant, that the Host stops and drains the old link driver before publishing its replacement to that source, and that one driver per source is a documented convention, not an enforced one. It did not read the old credential's cleanup. D rests on that cleanup, so it has to be checked before D is relied on.</p>
+    <p><strong>Where the Leads stood before your answer.</strong> All three recommended D with a bound. Your answer asks for more than D gives, so these positions are superseded and each Lead is being told.</p>
+    <ul>
+      <li><strong>Sign-in Lead</strong> (position updated on 20 November, after the review showed main gives no 30-day limit): it does not support D with an overlap that has no end. It supports D only together with a bound it proposes: an enrolment whose last token grant is 30 or more days old counts as ended wherever it is read, in the list, at admission, at the live check and in any claim, without waiting for a token request to mark it expired. This follows the same read-time treatment it proposes for approvals that expired without being used. The guarded write that marks the row expired still happens lazily, the next time the enrolment is touched. It calls this the cheapest bound. With it the overlap lasts at most 30 days after the old enrolment's latest token grant, and the old organization's owner can see it and revoke sooner. Without the bound, its choice is A. The issuer itself needs no claim, because it issues tokens per enrolment. The old organization's machines list still needs the last token grant shown.</li>
+      <li><strong>Mac Lead:</strong> supports D, with custody tied to the enrolment written into the design of the Router's identity and link, and a test that fails if an old item crosses over. The old-credential cleanup is unverified. C would turn the Router's core into a per-organization design.</li>
+      <li><strong>Central Lead, me:</strong> D, with the Sign-in Lead's bound. The bound is a change to central's behaviour in the machine login code, on the four places an enrolment is read. I expect it to be small; that is my estimate, not something measured. It gives D the limit I had wrongly assumed main already had. My planning assumption, not a fact about the plan's pages: the first proof and the switch involve one organization.</li>
+    </ul>
+    <p><strong>What does not wait on the open part.</strong> Splitting machine login and admin out of central's crate can go ahead, because it carries main's behaviour, which is per organization. A first proof that is explicitly within one organization does not need the claim; it still needs the Router's identity, link and messages work. What the Router does with its custody and old credential when it moves to another organization is designed in the Mac Lead's set whichever way the claim is kept.</p>
+  </ex-document>
+</body>
+</html>

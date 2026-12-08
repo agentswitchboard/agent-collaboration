@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Approvals: Plain-English Overview &amp; Clean Release Split</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content"></ex-nav>
+  <ex-document id="content">
+    <p><a href="overview.html">Approvals overview</a> · <a href="../../milestones.html#M2">Initiative milestones</a> · <a href="../../decisions-2026-12-05-owner-review.html">5 Dec decisions</a></p>
+
+    <h1>Approvals: What Is Happening &amp; How to Split Releases Cleanly</h1>
+    <p class="lead">Most of the core Approvals plumbing is already built and merged. Everything looks stuck only because our checklists still bundle four separate things into one big gate &mdash; holding back live browser approvals behind unbuilt parent tools, unbuilt unauthenticated session-start parks, and future timed auto-approve rules.</p>
+
+    <ex-grid cols="4" data-width="canvas">
+      <ex-stat value="Built" label="Human browser &amp; Mac plumbing" tone="done" note="Central storage, routing &amp; Mac callback bridge are merged"></ex-stat>
+      <ex-stat value="Stale" label="Paperwork fell behind code" tone="question" note="5 shipped pieces still aren't checked off in docs"></ex-stat>
+      <ex-stat value="Locked" label="One all-or-nothing gate" tone="risk" note="Holds live web /approvals until every edge case finishes"></ex-stat>
+      <ex-stat value="Next" label="Separate smart rules layer" tone="planned" note="Timed leases &amp; other systems belong in Track 2"></ex-stat>
+    </ex-grid>
+
+    <h2 id="what-happening">1. What Is Happening Right Now (Plain English)</h2>
+    <p>Four different pieces are sitting in one pile right now. That makes shipped work look unstarted, and mixes future smart rules with basic delivery.</p>
+
+    <ex-mermaid id="what-happening-pic" data-width="canvas" label="Why finished work looks blocked right now: stale paperwork and one giant all-or-nothing release lock"><script type="text/plain">
+flowchart LR
+  done["Already Merged in Code\nAgent asks -> Central saves -> Mac runs\n(Just needs final Claude smoke + doc checkoffs)"] -->|"stuck on stale checklists"| parent["Not Built Yet: Parent Approvals\nWaking a parent agent so it can answer child asks\n(Also carries unrelated auth-blip retry fix)"]
+  park["Not Built on Mac: Parked Unproven Starts\nLetting an unknown caller ask Human to start or end a session"] --> gate["One Giant All-or-Nothing Lock\nBlocks live Browser /approvals UI until ALL finish"]
+  done --> gate
+  parent --> gate
+  gate -.->|"holds back"| ui["Switchboard Web /approvals Screen"]
+
+  class done slot6
+  class parent slot1
+  class park,gate slot5
+  class ui slot4
+    </script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Piece</th>
+            <th scope="col">What it does for you</th>
+            <th scope="col">Where it stands right now</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. Human Approvals (Web &amp; CLI)</strong></td>
+            <td>An agent on your Mac asks permission; Central holds it so you can approve or deny from any browser or terminal.</td>
+            <td><strong>Code merged.</strong> Only needs a live Claude approval smoke test + doc checkoffs to ship.</td>
+          </tr>
+          <tr>
+            <td><strong>2. Parent-to-Child Approvals</strong></td>
+            <td>When a child delegate agent asks permission, Central wakes its parent agent first so the parent can answer or escalate to you.</td>
+            <td><strong>Central half merged; Mac half not built yet.</strong> Currently tagged &ldquo;blocked&rdquo; only because piece #1&rsquo;s docs aren&rsquo;t checked off.</td>
+          </tr>
+          <tr>
+            <td><strong>3. Auth Server Blip Retry</strong></td>
+            <td>Keeps Macs online without failing permanently when the sign-in server returns a brief <code>500&ndash;504</code> or <code>429</code> during deploys.</td>
+            <td><strong>Moving out cleanly:</strong> Because a sign-in deploy blip could brick an enrolled Mac link, an earlier draft bundled this fix into the upcoming Parent Approvals packet. Moving it back to sign-in/link keeps Approvals purely about approvals.</td>
+          </tr>
+          <tr>
+            <td><strong>4. Parked Unproven Actions</strong></td>
+            <td>If an unauthenticated caller tries to start or permanently close a Claude/Cursor session without proof, Switchboard parks the action and asks you &ldquo;Allow or Decline?&rdquo;.</td>
+            <td><strong>Central half exists; Mac caller not built yet.</strong> Yet our all-or-nothing gate currently locks the whole Approvals release behind this!</td>
+          </tr>
+          <tr>
+            <td><strong>5. Timed Auto-Approve &amp; Other Systems</strong></td>
+            <td>Your smart layer: Switchboard timed approval grant leases (Central source &rarr; Router timer &rarr; Central auto-approves), delegation-tree rules, Tool Portal, Agent VMs.</td>
+            <td><strong>Zero code built yet</strong> (confirmed by Sol inventory). Needs its own clean design milestone instead of mixing into Track 1.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="harness-vs-central-auto">2. Harness <code>auto</code> vs. Central <code>auto</code> (Two Separate Systems)</h2>
+    <p>Yes &mdash; harness <code>auto</code> mode and Switchboard&rsquo;s Central timed auto-approve are two completely different layers that never touch each other&rsquo;s timers.</p>
+
+    <ex-mermaid id="harness-vs-central-pic" data-width="canvas" label="Harness auto runs inside the agent before asking; Central auto runs inside Switchboard after the agent asks"><script type="text/plain">
+flowchart LR
+  h["1. Harness auto mode\nInside Claude / Codex / Cursor\nDecides BEFORE asking Switchboard"] -->|"Still asks Switchboard?"| mac["Mac Router\nOnly answers Switchboard MCP tools\n&amp; allowed workspace folders"]
+  mac -->|"Everything else goes up"| cent["2. Switchboard Central (Track 1 -> Track 2)\nTrack 2 checks timed leases &amp; rules\nReplies simple 'Allow once' down Track 1"]
+  class h slot2
+  class mac slot1
+  class cent slot3
+    </script></ex-mermaid>
+
+    <ex-compare id="harness-auto-vs-central-auto" label="Harness auto (already on main) vs. Central auto (Track 2 smart layer)" data-width="canvas">
+      <section id="cmp-harness" label="Harness auto (Inside the Agent)" icon="terminal">
+        <section data-compare-row="who"><p><strong>Who runs it</strong></p><p>Claude Code, Codex, or Cursor running in <code>auto</code> mode (plus narrow Mac helpers that allow Switchboard&rsquo;s own tools and allowed project folders).</p></section>
+        <section data-compare-row="when"><p><strong>When it happens</strong></p><p><strong>Before Central is ever called.</strong> If the harness handles it locally, Central never sees a request. Once the harness pauses to ask Switchboard, harness <code>auto</code> is out of the picture.</p></section>
+        <section data-compare-row="timer"><p><strong>Timed grants</strong></p><p>None. External harnesses do not manage Switchboard&rsquo;s timed leases.</p></section>
+      </section>
+      <section id="cmp-central" label="Central auto (Switchboard Track 2)" icon="cloud">
+        <section data-compare-row="who"><p><strong>Who runs it</strong></p><p><strong>Switchboard itself:</strong> a timed approval grant lease issued from a source in Central, with its countdown expiry held in the Mac Router and auto-approve decision logic in Central.</p></section>
+        <section data-compare-row="when"><p><strong>When it happens</strong></p><p><strong>After the agent raises a request to Central,</strong> regardless of whether the harness ran in normal or auto mode.</p></section>
+        <section data-compare-row="timer"><p><strong>Timed grants</strong></p><p>100% Switchboard-owned. Central checks the active timed lease and sends a plain single &ldquo;allow once&rdquo; answer down Track 1 to the agent.</p></section>
+      </section>
+    </ex-compare>
+
+    <h2 id="track1-vs-track2">3. Your Clean Two-Track Split</h2>
+    <p>Separating <strong>Track 1 (simple delivery rail)</strong> from <strong>Track 2 (extra timing &amp; policy logic)</strong> lets finished work ship now without blocking on complex policies.</p>
+
+    <ex-mermaid id="two-track-pic" data-width="canvas" label="Track 1 routes asks cleanly to Parent or Human with zero extra logic; Track 2 adds timers and cross-system policies on top"><script type="text/plain">
+flowchart TB
+  subgraph t1["Track 1 · Simple Approval Pipe (Zero Extra Logic)"]
+    direction LR
+    a1["Mac Agent asks"] --> c1["Central Core\nRoutes to Parent or Human"]
+    c1 --> r1["Release 1 · Human Answers\nBrowser /approvals &amp; CLI\n(Code already merged)"]
+    c1 --> r2["Release 2 · Parent Answers\nWakes Parent agent on Mac\n(Next build)"]
+    r1 --> c1
+    r2 --> c1
+    c1 -->|"Single answer back"| a1
+  end
+
+  subgraph t2["Track 2 · Extra Central Logic (Separate Milestone)"]
+    direction LR
+    src["Source in Central"] --> lease["Timed Grant Lease"]
+    lease --> rtr["Expiry in Mac Router"]
+    other["Connected Systems\nTool Portal · Agent VMs · Join Links"] --> logic["Central Auto-Approve Logic"]
+    rtr --> logic
+    logic -.->|"Sends plain allow via Track 1"| c1
+  end
+
+  class a1,c1,r1 slot6
+  class r2 slot1
+  class src,lease,rtr,other,logic slot3
+    </script></ex-mermaid>
+
+    <ex-compare id="track1-vs-track2-compare" label="Track 1 (Simple Pipe) vs. Track 2 (Extra Logic &amp; Other Systems)" data-width="canvas">
+      <section id="cmp-t1" label="Track 1 · Simple Routing Rail" icon="shield-check">
+        <section data-compare-row="does"><p><strong>What it does</strong></p><p>Delivers a waiting ask to <strong>either a Parent agent or a Human</strong> and sends back one simple answer (allow once, session, or escalate up).</p></section>
+        <section data-compare-row="releases"><p><strong>Clean releases</strong></p><p><strong>Release 1 (now):</strong> Human web/CLI answers (close smoke test + doc checkoffs). <strong>Release 2 (next):</strong> Parent-child answers on Mac. <strong>Release 3 (later):</strong> Parked unproven session starts/ends.</p></section>
+      </section>
+      <section id="cmp-t2" label="Track 2 · Extra Logic Layer" icon="clock">
+        <section data-compare-row="does"><p><strong>What it does</strong></p><p>Adds all smart rules in Central: timed approval grant leases (with Router expiry), source &amp; delegation-tree rules, and connected-system policies (Tool Portal, Agent VMs, join approvals).</p></section>
+        <section data-compare-row="releases"><p><strong>Clean release</strong></p><p><strong>Dedicated Post-M2 Milestone:</strong> Spec out timed leases, sources, delegation-tree inheritance, and audit records properly first &mdash; without holding back Track 1.</p></section>
+      </section>
+    </ex-compare>
+
+    <h2 id="decisions">4. All Four Choices Settled (2026-12-05)</h2>
+    <p>All four questions &mdash; including your Parent-first, 1-layer confirmation for Track 2 Timed Leases &mdash; are locked. Below is the exact locked model plus your answers to why Sign-in retry was previously bundled.</p>
+
+    <ex-grid cols="2" data-width="canvas">
+      <ex-card title="1 · Track 1 vs. Track 2 Split" tone="done" pick icon="shield-check" tag="Owner Selected · A">
+        <p>Separate <strong>Track 1</strong> (simple Parent/Human pipe) from <strong>Track 2</strong> (timed leases &amp; other systems), and peel the unrelated sign-in <code>5xx</code> retry fix back out to Link Calls.</p>
+      </ex-card>
+      <ex-card title="2 · Unlock Browser /approvals" tone="done" pick icon="globe" tag="Owner Selected · A">
+        <p>Ship <strong>Release 1 (Human web &amp; CLI approvals)</strong> as soon as the final Claude smoke test &amp; checkoffs pass &mdash; without waiting for Parent Tools or Parked Starts.</p>
+      </ex-card>
+      <ex-card title="3 · Track 2 Parent-First + 1-Layer Leases" tone="done" pick icon="lock" tag="Owner Selected · A">
+        <p>Child asks always go to <strong>Parent first</strong>; timed leases attach at Parent / Top Session (or Root), with Router expiry and Central auto-approve &amp; audit log &mdash; zero child inheritance.</p>
+      </ex-card>
+      <ex-card title="4 · Immediate Build Order" tone="done" pick icon="rocket" tag="Owner Selected · A">
+        <p>Close Release 1 smoke/checkoffs, build <strong>Release 2 (Parent Approvals)</strong> cleanly next, and draft Track 2 Timed Leases properly in parallel.</p>
+      </ex-card>
+    </ex-grid>
+
+    <ex-card title="Answer to your note on #1 · Why was Sign-in retry inside Approvals before?" tone="note" icon="chat-circle" data-width="canvas">
+      <p>Nothing about approvals needed sign-in retry logic. When teams tested enrolled Mac links around server deploys, brief <code>500&ndash;504</code> / <code>429</code> HTML responses from the sign-in edge could latch a permanent renewal failure on the Mac. An earlier author parked that hardening task inside the very next Mac delivery packet (Parent Approvals) purely for shipping convenience. Peeling it out into link/sign-in fixes the mistake cleanly.</p>
+    </ex-card>
+
+    <h3 id="root-vs-session-heading">Question 3 · Checking Your Note: &ldquo;Go to Parent First + Only 1 Layer of Delegates &mdash; Does This Make Sense?&rdquo;</h3>
+    <p><strong>Yes &mdash; 100% makes sense, and it matches what Switchboard actually enforces in code today.</strong> Your note caught a contradiction in our previous Option A text (we wrote &ldquo;auto-approve immediately at Root&rdquo;, which could skip the Parent). Here is the clean, faithful picture:</p>
+    <ul>
+      <li><strong>In-harness subagents stay inside the harness:</strong> Subagents inside Claude Code, Codex, or Cursor never create separate Switchboard sessions.</li>
+      <li><strong>Only 1 layer of delegates exists in Switchboard:</strong> Switchboard explicitly blocks delegates from spawning sub-delegates. Every session is either a <strong>top-level Parent / standalone session</strong> or a <strong>1st-layer Child Delegate</strong>.</li>
+      <li><strong>Child asks ALWAYS go to Parent first (Release 2):</strong> Central never lets a Human timed lease sneak behind the Parent&rsquo;s back to auto-approve a Child Delegate directly.</li>
+      <li><strong>Where Track 2 Timed Auto-Approve attaches:</strong> A timed lease attaches to a <strong>Parent / top-level Session</strong> (or Workspace Root at the Human gate). Whenever an ask from that Parent (or escalated up by that Parent) reaches the Human gate during the lease window, Central auto-approves it &mdash; zero child inheritance needed.</li>
+    </ul>
+
+    <ex-mermaid id="root-vs-session-pic" data-width="canvas" label="Exact 1-layer flow: child delegates go to Parent first; timed auto-approve attaches at the Parent / Root Human gate"><script type="text/plain">
+flowchart LR
+  sub["In-Harness Subagents\n(Inside Claude / Codex / Cursor)"] -->|"stays inside harness"| parent
+  child["Child Delegate\n(Only 1 layer allowed)"] -->|"1. ALWAYS goes to Parent first"| parent["Parent Session\n(Release 2 answers or escalates)"]
+  parent -->|"2. Only when Parent asks Human\n(or escalates child ask up)"| gate["Human Gate in Central"]
+  lease["Track 2 Timed Lease\nAttached to Parent Session OR Workspace Root\n(Countdown in Router -> Logic in Central)"] -.->|"3. Auto-approves at Parent/Root gate\n(Logs: Auto-approved by Lease)"| gate
+  gate -->|"Single plain allow back"| parent
+
+  class sub slot2
+  class child slot1
+  class parent slot6
+  class lease,gate slot3
+    </script></ex-mermaid>
+
+    <ex-callout title="Locked for Track 2 spec (Owner confirmed 2026-12-05)" tone="done" data-width="canvas">
+      <p id="D43-answer"><strong>Parent-first + 1-layer delegate rule is locked:</strong> <code>A &middot; Yes &mdash; Lock this Parent-first, 1-layer model for Track 2 Timed Leases (Recommended)</code> &mdash; Child goes to Parent first: Child Delegates always route to their Parent session first &mdash; never bypassed directly by a Human lease. Timed lease attaches on Parent / Top Session (or Root): Covers asks hitting the Human gate from that Parent (or Workspace Root), with countdown held in the Router, auto-approve logic in Central, explicit Auto-approved by Lease logging, and zero child-tree inheritance. ready</p>
+    </ex-callout>
+
+    <h2 id="what-moves-now">5. What Starts Moving Right Now</h2>
+    <ex-grid cols="3" data-width="canvas">
+      <ex-card title="Moving Now · Release 1 &amp; 2" tone="done" icon="rocket">
+        <p>Close Release 1 smoke test &amp; doc checkoffs, unlock Browser <code>/approvals</code>, peel Sign-in retry out, and start Parent Approvals.</p>
+      </ex-card>
+      <ex-card title="Next Spec · Track 2 Leases" tone="planned" icon="clock">
+        <p>Draft the standalone Timed Leases &amp; Connected Systems design on this Parent-first model (Router timer + Central logic + audit).</p>
+      </ex-card>
+      <ex-card title="Queued Right After" tone="planned" icon="stack">
+        <p>Rewrite the &ldquo;who owns a Mac on session move&rdquo; question in plain English, then spec full Workspace Data &amp; Access cleanly.</p>
+      </ex-card>
+    </ex-grid>
+
+    <details data-width="canvas">
+      <summary>Engineering mapping (code &amp; doc IDs — click only if needed)</summary>
+      <ul>
+        <li><strong>Why 1-layer delegates holds in code:</strong> <code>crates/fleet-actor-identity/src/session_register_service.rs:59-81</code> enforces single-hop delegation (<code>Delegate</code> cannot create a sub-delegate); <code>crates/fleet-approvals/src/actor_approval_session_facts.rs</code> resolves child asks to <code>ApprovalRouting::Delegate</code> (Parent first).</li>
+        <li><strong>Track 1 · Release 1 (Human Approvals):</strong> <code>approvals/DEL-01..04, DEL-06, DEL-12, DEL-14</code> already merged on <code>main @ 6766fecb1</code> (<code>DEL-05</code> superseded by <code>people-without-relay/DEL-09</code>). Remaining: close <code>DEL-03</code> (Workerd guard controls), <code>DEL-12</code> (<code>V11 R13</code> + live default-mode Claude smoke), typed <code>acceptances[]</code>, and decouple Browser <code>/approvals</code> (<code>switchboard-public/DEL-UI-4</code>) from <code>UnprovenCall</code>.</li>
+        <li><strong>Track 1 · Release 2 (Parent Loop):</strong> <code>approvals/DEL-15</code> (<code>/mcp/coordination</code> + CLI tools + <code>MacCall::ApprovalNotice</code> demux; 0 Central changes). Auth <code>429/5xx</code> backoff (<code>N5</code>/<code>R54</code>/<code>V16</code>) moves out to link/sign-in.</li>
+        <li><strong>Track 1 · Release 3 (Parked Unproven Actions):</strong> <code>StartSession</code> / <code>EndSessionForGood</code> requests submitted without valid session/person proof (<code>UnprovenCall</code> in <code>unproven_session_call.rs:88-98</code>, missing Host producer) + full <code>approvals/DEL-08</code> (<code>V7</code>).</li>
+        <li><strong>Track 2 (Timed Leases &amp; Connected Systems):</strong> Supersedes Lead <code>approvals/D17</code>; Sol&rsquo;s read-only inventory (<code>tmp/practices-research/2026-12-05-timed-approval-lease-inventory.md</code>) confirmed 0 existing timed approval grants (<code>keep-warm</code> in <code>0018</code> is a neighboring Central-policy + Router-countdown pattern).</li>
+      </ul>
+    </details>
+  </ex-document>
+</body>
+</html>

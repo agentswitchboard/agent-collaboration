@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Schedules and runs</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M2">M2 · Autonomous Agents: Sessions, Wakes, Schedules, Notices &amp; Approvals</a> · <a href="../../milestones.html">All milestones</a></p>
+    <h1>Schedules and runs</h1>
+    <p>Restored from 19 November deliverable 8b. Central schedule storage is on main awaiting verification; Mac schedule and run-log tools (U16, CO3) wait on DEL-01 and wakes/DEL-02.</p>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="sr-work" data-width="canvas" label="Schedules and runs deliverables"><script type="text/plain">
+flowchart LR
+  schedules_and_runs_DEL_01["DEL-01 · Central schedule and run<br/>storage engine on main<br/>built, to be verified"]
+  schedules_and_runs_DEL_02["DEL-02 · Mac schedule and run-log<br/>tools (U16, CO3)<br/>waits on another deliverable"]
+  wakes_DEL_02(["Wakes · DEL-02<br/>waits on another deliverable"])
+  schedules_and_runs_DEL_01 --> schedules_and_runs_DEL_02
+  wakes_DEL_02 --> schedules_and_runs_DEL_02
+  class schedules_and_runs_DEL_01 slot3
+  class schedules_and_runs_DEL_02,wakes_DEL_02 slot5
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 27 November 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="note">being built</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-01 · Central schedule and run storage engine on main · built, waiting to be verified · <a href="index.html#DEL-01">Open deliverable</a></li>
+      <li>DEL-02 · Mac schedule and run-log tools (U16, CO3) · waits on another deliverable · <a href="index.html#DEL-02">Open deliverable</a></li>
+      <li>Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm · waits on another deliverable · <a href="../2026-11-wakes/index.html#DEL-02">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="schedules_and_runs_DEL_01" title="DEL-01 · Central schedule and run storage engine on main" tone="note">
+      <p><strong>Where it stands:</strong> built, waiting to be verified.</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-02 · Mac schedule and run-log tools (U16, CO3).</p>
+      <p><strong>Work:</strong> 2 of 2 done.</p>
+      <ul>
+        <li>Done: Store automation schedules and serve SetAutomation and DisableAutomation on main</li>
+        <li>Done: Advance recurring automation timers atomically on Tokio and Cloudflare</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-01"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="schedules_and_runs_DEL_02" title="DEL-02 · Mac schedule and run-log tools (U16, CO3)" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-01 · Central schedule and run storage engine on main (built, waiting to be verified); Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> The Mac cutover · DEL-03 · One interface that does everything the old ones did.</p>
+      <p><strong>Work:</strong> 0 of 3 done.</p>
+      <ul>
+        <li>Open: Persist U16 schedule run logs in Central and expose read queries</li>
+        <li>Open: Wire Mac MCP and CLI schedule and run-log tools enforcing CO3</li>
+        <li>Open: Prove recurring schedule firing and run-log inspection on staging</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="index.html#DEL-02"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="wakes_DEL_02" title="Wakes across central · DEL-02 · Central-to-Mac wake delivery offer, all 11 S4a ops (d5-d10), jiff 1, CO1-CO2, and cache keep-warm" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p>This one belongs to another project: <a href="../2026-11-wakes/overview.html"><strong>Wakes across central</strong></a>.</p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+    <ex-project-overview src="./project-overview.generated.json">
+      <a slot="decision-history" href="index.html">All decisions</a>
+    </ex-project-overview>
+  </ex-document>
+</body>
+</html>

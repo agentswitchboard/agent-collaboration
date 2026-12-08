@@ -1,0 +1,208 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Before the bad event."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Before the bad event."
+        }
+      }
+    },
+    {
+      "event": {
+        "id": "bad_0004",
+        "created": "$T",
+        "type": "session.synthetic",
+        "data": {
+          "sessionID": "ses_exp0001",
+          "text": "bad id",
+          "description": "Synthetic with bad id"
+        }
+      },
+      "raw": true,
+      "delay": 0
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1
+        }
+      },
+      "delay": 0
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 1,
+          "text": "Same-batch update after the bad event."
+        }
+      },
+      "delay": 300
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 2
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 2,
+          "text": "Later update in its own batch."
+        }
+      }
+    },
+    {
+      "capture": "e4-1-after-later-batch",
+      "delay": 1000
+    },
+    {
+      "event": {
+        "type": "session.synthetic",
+        "data": {
+          "text": "good synthetic",
+          "description": "Synthetic row in a later batch"
+        }
+      }
+    },
+    {
+      "capture": "e4-2-after-synthetic",
+      "delay": 1000
+    },
+    {
+      "event": {
+        "type": "session.step.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "finish": "stop",
+          "cost": 0,
+          "tokens": {
+            "input": 2500,
+            "output": 500,
+            "reasoning": 100,
+            "cache": {
+              "read": 1000,
+              "write": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.succeeded",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0004_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0004_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0004_asst",
+          "ordinal": 0,
+          "delta": "Second assistant after the bad event."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0004_asst",
+          "ordinal": 0,
+          "text": "Second assistant after the bad event."
+        }
+      }
+    },
+    {
+      "capture": "e4-3-after-new-turn",
+      "delay": 1500
+    }
+  ],
+  "name": "S3e4",
+  "sessionID": "ses_exp0001"
+}

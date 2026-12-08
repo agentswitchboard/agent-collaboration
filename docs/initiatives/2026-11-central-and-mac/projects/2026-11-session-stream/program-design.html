@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The session stream · Program design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../../index.html">The initiative</a> · <a href="overview.html">This project</a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program design</a> · <a href="verification.html">Verification</a> · <a href="m3-stage-1-design.html">M3 Stage 1 design</a></p>
+<h1>The session stream · Program design</h1>
+<ex-callout id="superseded-2026-12-06" title="This page's prose is older than its records" tone="risk">
+<p>The rules, checks and decisions shown on this page by their ids are current: the typed records were brought up to the M3 and M4 design on 6 December. The prose and pictures around them on this page are older and have not been rewritten yet. For the current explanation read <a href="m3-whole.html">M3, whole</a>, its four parts, <a href="m4-driving.html">M4 · Driving</a> and <a href="m3-m4-deliverables.html">the deliverables</a>.</p>
+</ex-callout>
+
+<ex-callout title="Superseded on 2 December 2026" tone="risk">
+  <p>You asked for an event-log based system, with the view and the search derived from it (<a href="specification.html#D26">D26</a>). The parts of this page about the kept view, its tables, its writer and "in doubt" describe the design that was replaced. They stay for history. The current design is on <a href="event-log.html">the event log page</a> and the <a href="specification.html">specification</a>.</p>
+</ex-callout>
+
+<p>Rewritten on 1 December 2026 by the M3/M4 Milestone Lead, for the <a href="specification.html">refreshed specification</a>. It replaces the retired log design (<a href="specification.html#D21">D21</a>). Code anchors are at codex-router <code>origin/main</code> <code>45f43fc07</code>.</p>
+
+<ex-callout title="The answer" tone="tldr">
+  <p>Two parts of the Router change, and two are added later. The <strong>ACP client harness</strong> stops dropping tool detail: it merges each tool call's messages and fills the item, cut to the size limits. The <strong>session hub</strong> stops moving rows: it gives each item its id and fixed place once, and stamps every version with a reading position. In M4 one <strong>writer</strong> saves the hub's latest state to SQLite off the turn's path. In Stage 2 a <strong>session port</strong> serves reads from the hub. The item's shape lives in one place, the two types-only session crates, and every hop after the harness passes it unchanged.</p>
+</ex-callout>
+
+<ex-callout title="What this design leans on" tone="risk">
+  <p>Four of your open choices shape parts of it: one definition or two (<a href="specification.html#D20">D20</a>), the size limits (<a href="specification.html#D22">D22</a>), how long a view is kept (<a href="specification.html#D23">D23</a>) and what makes a view in doubt (<a href="specification.html#D24">D24</a>). The SQLite tables wait on <a href="storage-the-tables.html#D19">D19</a>. The design below assumes the recommended answer to each and says where a different answer would change it.</p>
+</ex-callout>
+
+<h2 id="who-does-what">Who does what, and where the boundaries are</h2>
+<p>The structure choice is <a href="#D25">D25</a>: agent knowledge stays in the harness, and only the hub places items, because only the hub sees every event of a session in order.</p>
+<ex-mermaid id="pd-components" label="The components that realize the session stream, their jobs and when each arrives"><script type="text/plain">
+flowchart TB
+  subgraph harness["acp-client-runtime · modified in M3"]
+    proj["ACP client harness<br/>merges a tool call's messages,<br/>fills the item body, cuts to limits"]
+  end
+  trait["Harness trait · existing<br/>switchboard-harness-contracts<br/>event port carries SessionEvent"]
+  owner["Session owner · existing<br/>codex-router-host<br/>orders each session's events"]
+  subgraph hubpkg["switchboard-session-events · modified in M3"]
+    hub["Session hub<br/>ids, fixed places, reading positions,<br/>latest version of each item"]
+  end
+  writer["Kept-view writer · new in M4<br/>one writer, batched, off the turn path"]
+  db[("Provider sessions database · existing<br/>new tables in M4")]
+  port["Session port · new in Stage 2<br/>switchboard-session-ports"]
+  fallback["Version fallback · new in M3<br/>Router-side, at the read edge"]
+  types["Types-only crates · existing<br/>switchboard-session-payloads: the item<br/>switchboard-session-calls: the read calls"]
+  proj --> trait --> owner --> hub
+  hub -.->|"M4"| writer -.-> db
+  hub -.->|"Stage 2"| port
+  port -.-> fallback
+  types -.->|"shapes used by"| proj
+  types -.-> hub
+  class proj slot1
+  class trait,owner slot2
+  class hub slot3
+  class writer,db,port,fallback slot4
+  class types slot6
+</script></ex-mermaid>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Component</th><th>Owns</th><th>Lives in</th><th>Changes when</th><th>Realizes</th></tr></thead>
+<tbody>
+<tr><td>ACP client harness projection</td><td>The merged state of each tool call; the item body; cutting to limits</td><td><code>acp-client-runtime</code> (modified; today <code>provider_item_projection.rs:355–423</code> keeps only id, kind, status, title)</td><td>An agent reports something new</td><td><span data-design-record="M11"></span></td></tr>
+<tr><td>Session hub</td><td>Item ids, places, first-seen times, groups, reading positions, the current history number</td><td><code>switchboard-session-events</code> (modified; today <code>provider_session_event_hub.rs:92–100</code> sorts by latest update)</td><td>How items are ordered or read</td><td><span data-design-record="M12"></span></td></tr>
+<tr><td>Published read contract</td><td>The item's shape and the read calls' answers; the export and examples</td><td><code>switchboard-session-payloads</code>, <code>switchboard-session-calls</code> (modified)</td><td>The published format gets a new version</td><td><span data-design-record="M13"></span></td></tr>
+<tr><td>Version fallback</td><td>What an older client sees for a newer kind</td><td>A Router-side function in <code>codex-router-host</code>, at the read edge (new); the types-only crates stay free of logic</td><td>A new kind is added</td><td><span data-design-record="M14"></span></td></tr>
+<tr><td>Event log, view, search, streaming (redrawn next)</td><td>Saving each event with its view row and search entry; additions to readers; continuing from an event number</td><td>Not drawn yet</td><td>Rules R34 to R41 change</td><td>None yet: the kept-view writer, the retention sweep and the hub-served port (M15 to M17) were removed on 2 December with the design they realized</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Dependency rules.</strong> The two types-only crates depend on shared ids only (<code>workspace_boundaries.rs:178–181</code>); allowing <code>switchboard-session-calls</code> to use <code>switchboard-session-payloads</code> is one new row. With one definition (<a href="specification.html#D20">D20</a>), the harness and the hub may also use the payloads crate: a handful of rows change, and there is no loop because the payloads crate depends only on shared ids. Nothing after the trait may depend on <code>acp-client-runtime</code>; a closed-edges check enforces it for the event model, the hub and the read crates.</p>
+
+<h2 id="bindings">Where each entity lives</h2>
+<p>Each entity from the specification has one owner, one home and one place its shape is declared. Shapes follow the repository's convention for these crates: closed <code>wire_object!</code> and <code>wire_enum!</code> types that refuse unknown fields, tagged by <code>kind</code>, in camelCase (<code>switchboard-session-payloads</code>).</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>E</th><th>Owner</th><th>Home</th><th>Shape declared in</th><th>Shape at each boundary</th><th>Kept as</th><th>Storage</th></tr></thead>
+<tbody>
+<tr><td>E1 Session</td><td>Session owner</td><td><code>codex-router-host</code> (existing)</td><td><code>workspace_ids::SessionRef</code> + portable <code>central_session_id</code> (<code>initiative/D111</code>)</td><td>Portable <code>central_session_id</code> separated from mutable current host attachment (<code>current_machine_id</code>, <code>current_enrollment_id</code>, <code>current_agent_session_id</code>, <code>attachment_generation</code>). Local read calls address the current attachment; gap: joining legacy hub key happens at the port in Stage 2</td><td>Persisted metadata (zero auth secrets in <code>provider-operations.sqlite</code>; secrets live strictly in <code>credentials.sqlite</code> per <code>initiative/D110</code>)</td><td>Existing SQLite via <code>sqlx</code>; <code>sqlx</code> migrations (existing)</td></tr>
+<tr><td>E2 Item</td><td>Session hub</td><td><code>switchboard-session-events</code> (modified)</td><td><code>switchboard_session_payloads::Item</code> (existing)</td><td>Harness → hub: the placement-free body inside <code>SessionEvent</code> (D20); hub → reader: <code>Item</code> with id, turn, order, first-seen, body</td><td>Derived in memory (M3); persisted (M4)</td><td>M4: provider sessions database, <code>sqlx</code> (existing); tables per D19</td></tr>
+<tr><td>E3 Tool call</td><td>ACP client harness (fills); hub (keeps)</td><td><code>acp-client-runtime</code> (modified)</td><td><code>switchboard_session_payloads::ToolCall</code> (existing), modified before version 1 is published: <code>BoundedText</code> gains <code>fullBytes</code> (present when <code>cut</code> is true) and <code>FileDiff</code> gains <code>Cut { bytes }</code>, so a cut says how big the original was (R32)</td><td>Inside the item body: name, kind, title, action (closed set or other), state, locations</td><td>As E2</td><td>As E2</td></tr>
+<tr><td>E4 Place</td><td>Session hub</td><td><code>switchboard-session-events</code></td><td><code>ItemOrder</code>, <code>FirstSeenAtMs</code> (existing)</td><td><code>order</code> and <code>firstSeenAtMs</code> on every item</td><td>As E2</td><td>As E2</td></tr>
+<tr><td>E5 Reading position</td><td>Session hub</td><td><code>switchboard-session-events</code></td><td><code>switchboard_session_calls::IssuedPosition</code>, <code>Continuation</code> (existing)</td><td>On every watch record; handed back by the reader as a continuation (session, Router run, history, position)</td><td>Derived; never saved</td><td>None</td></tr>
+<tr><td>E6 History</td><td>Session hub</td><td><code>switchboard-session-events</code></td><td><code>switchboard_session_calls::HistoryEpoch</code> (existing)</td><td>In every continuation and every "start again"</td><td>Persisted on the view row (M4)</td><td>As E2</td></tr>
+<tr><td>E7 Kept view</td><td>Kept-view writer</td><td>In <code>switchboard-session-store</code> (new, M4)</td><td>gap: the table shapes wait on D19</td><td>Writer → database: one row per item, the body as the item's own JSON; one row per view with its history number and whole/in-doubt state</td><td>Persisted</td><td>Provider sessions database through <code>sqlx</code> (existing); <code>sqlx</code> migrations (existing)</td></tr>
+<tr><td>E8 Group</td><td>Session hub</td><td><code>switchboard-session-events</code></td><td><code>GroupPlace</code> (existing)</td><td>On every assistant item: group id and the group's own order</td><td>As E2</td><td>As E2</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="paths">What happens when an agent reports a tool call</h2>
+<p>Today the detail is dropped in the harness and the row moves when it updates. The proposed path keeps the detail and the place. Both paths are source-derived up to the hub; the writer and port edges are proposed.</p>
+<ex-mermaid id="pd-path" label="A tool call from the agent to a reader, today and proposed"><script type="text/plain">
+sequenceDiagram
+  participant A as Agent (ACP)
+  participant P as ACP client harness
+  participant O as Session owner
+  participant H as Session hub
+  participant W as Kept-view writer (M4)
+  participant R as Reader (Stage 2, via port)
+  A->>P: tool_call (id, kind, title, rawInput)
+  Note over P: today: keeps id, kind, status, title only
+  P->>P: proposed: start merged state for this id
+  A->>P: tool_call_update (status, content, diff, rawOutput)
+  P->>P: merge: reported fields replace, missing keep, empty stays empty
+  P->>P: fill item body, cut to limits (D22)
+  P->>O: SessionEvent through the event port
+  O->>H: in session order
+  Note over H: today: replaces latest, re-sorts by sequence
+  H->>H: proposed: new id gets id and place once; later versions keep place
+  H->>H: stamp the version with the next reading position
+  H-->>W: settled change, bounded queue, never waits
+  H-->>R: watch record: item + position
+</script></ex-mermaid>
+<p>Anchors: harness projection <code>acp-client-runtime/src/provider_item_projection.rs:355–423</code>; event port <code>switchboard-harness-contracts/src/harness_reply_ports.rs:37</code>; owner entries <code>codex-router-host/src/session_owner_ingress.rs:53</code> and <code>session_owner_lifecycle_reports.rs:131</code>; hub publish and snapshot <code>switchboard-session-events/src/provider_session_event_hub.rs:92–100, 284–330</code> and inbox <code>provider_session_event_hub_inbox.rs:411–431</code>.</p>
+
+<h2 id="edges">What changes on the path, edge by edge</h2>
+<p>Source-derived at <code>45f43fc07</code>; "proposed" edges are new.</p>
+<div class="ex-table-scroll" data-width="canvas">
+<table>
+<thead><tr><th>Edge</th><th>Today</th><th>Proposed</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td>ACP update → harness projection</td><td>Keeps id, kind, status, title (<code>provider_item_projection.rs:355–423</code>)</td><td>Merges every reported field per tool-call id; fills the item body; cuts to limits</td><td>Changed</td></tr>
+<tr><td>Harness → event port → session owner</td><td><code>SessionEvent</code> through <code>EventPort</code> and the callback entry</td><td>Same edge; the event carries the placement-free reported body (one definition, D20)</td><td>Changed payload, edge preserved</td></tr>
+<tr><td>Session owner → hub inbox</td><td>Events applied in session order (<code>provider_session_event_hub_inbox.rs:411–431</code>)</td><td>Same order; the hub assigns id, place and group once</td><td>Changed</td></tr>
+<tr><td>Hub snapshot order</td><td>Sorted by latest update (<code>provider_session_event_hub.rs:92–100</code>)</td><td>Sorted by fixed place</td><td>Changed</td></tr>
+<tr><td>Hub → legacy observation tool</td><td><code>events_observe</code> output, schema pinned byte for byte (<code>provider_observation_schema_test.rs:112–129</code>)</td><td>Unchanged; derived at its own edge</td><td>Preserved, critical</td></tr>
+<tr><td>Hub → kept-view writer (M4)</td><td>None</td><td>Settled changes on a bounded queue the hub never waits on</td><td>Added</td></tr>
+<tr><td>Port → reader (Stage 2)</td><td>None</td><td>Watch frames through the session port, after the version fallback</td><td>Added</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="contracts">The contracts at each boundary</h2>
+<ul>
+  <li><strong>Harness → hub (with one definition, D20):</strong> a new placement-free type in <code>switchboard-session-payloads</code>, a closed <code>kind</code>-tagged union of the user, assistant and session bodies the item already defines, with no id, order or first-seen time. With two definitions, it stays inside <code>session-event-model</code> and a translation in the hub makes the item.</li>
+  <li><strong>Hub → reader:</strong> the read slice's records and endings, defined once on the <a href="../2026-11-mac-side/del-11-read-slice.html">read slice page</a>: a watch record is history, end of history or live, and every call ends in exactly one of continue, start again (Router restarted, history reset, reader too far behind) or stop (session closed or unavailable). There is no "too large" ending: every item fits one frame (R32). From M4 the end-of-history record also says whether the history is whole or may be incomplete, which a client shows as "this history may be incomplete, reloading".</li>
+  <li><strong>Session identity at the port (E1 gap):</strong> the hub keys sessions by endpoint and session id; the port maps the published machine-and-session name to that key once, and stamps the Router run id into every continuation, so a position from an older run gets "start again". This holds while a watch reads from memory (M3 Stage 2). Once the session log is in place a position is a log number and survives a restart (<a href="specification.html#R38">R38</a>).</li>
+  <li><strong>Homes:</strong> the version fallback in <code>codex-router-host</code>, beside the read edge; the kept-view writer and the retention sweep in <code>switchboard-session-store</code>, using its existing <code>sqlx</code> pool and migrations; the port trait in the new <code>switchboard-session-ports</code>.</li>
+</ul>
+
+<h2 id="concurrency">Ordering, queues and shutdown</h2>
+<ul>
+  <li>One hub inbox per session applies events in order; ids and places are given only there, so two harness callbacks can't race for a place.</li>
+  <li>The writer's queue is bounded. When it is full the hub drops the change, marks the view in doubt with the next thing saved, and never waits.</li>
+  <li>The writer and the sweep run as tasks under the Router host's existing <code>TaskTracker</code>; on shutdown the writer drains its queue within a deadline and marks any view it could not finish in doubt.</li>
+  <li>Batching and the sweep's schedule read the injected <code>RuntimeClock</code> (<code>router-clock</code>), so tests drive time with its manual clock.</li>
+</ul>
+
+<h2 id="states">How an item and a view move through their states</h2>
+<p>Both lifecycles are declared state machines with tests, as the initiative's rule asks. The hub owns the item's; the writer owns the view's.</p>
+<ex-mermaid id="pd-item-states" label="The life of an item in the session hub"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Placed: first version seen, id and place given
+  Placed --> Placed: newer version, body replaced, place kept
+  Placed --> Settled: tool completed, failed or declined; text ended
+  Settled --> Settled: a late correction replaces the body
+  note right of Placed: never allowed - a new place for a known id
+</script></ex-mermaid>
+<p>Illegal moves and their handling: a version for a known id never gets a new place (the hub ignores any place in the input; it isn't representable in the placement-free body); a version from another history is dropped and counted; an item over the size total is a harness bug, caught by tests, and the harness cuts rather than sends it.</p>
+<p>The kept view's life (whole, in doubt, let go) belonged to the replaced design. With the event log there is no such state: what a restart does is rule <a href="specification.html#R40">R40</a>, and this section is redrawn with the rest of the program design.</p>
+
+<h2 id="failure">What fails, and what happens</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th>Failure</th><th>Detected by</th><th>What happens</th><th>Recovery owner</th></tr></thead>
+<tbody>
+<tr><td>An agent sends a field the item has no place for</td><td>Harness projection</td><td>Kept in the raw input of "other"; never silently lost</td><td>Harness</td></tr>
+<tr><td>Output or diff over its limit</td><td>Harness projection</td><td>Cut, marked, full size recorded</td><td>Harness</td></tr>
+<tr><td>A reader falls too far behind</td><td>Session hub</td><td>That reader is told to start again; the session never waits</td><td>Reader</td></tr>
+<tr><td>Router restart</td><td>The reader's continuation names an old Router run</td><td>While a watch reads from memory (M3 Stage 2): "start again", and a fresh watch reads the agent's replay. Once the session log is in place: the reader continues from its number (<a href="specification.html#R38">R38</a>)</td><td>Reader</td></tr>
+<tr><td>A save fails or the writer's queue overflows (M4)</td><td>Kept-view writer</td><td>The view is marked in doubt with the next thing saved; the turn is never failed</td><td>Writer; refilled at the next load</td></tr>
+<tr><td>Killed mid-turn (M4)</td><td>Writer at start: a turn may have reached the agent with no ending saved</td><td>View in doubt</td><td>Next load</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="trust">Who is trusted with what</h2>
+<ul>
+  <li><strong>The agent's words are data.</strong> Commands, output and diffs are stored and shown as text, cut to limits; nothing in them is run or followed by the Router.</li>
+  <li><strong>The harness is trusted</strong> to report what the agent said, for its own sessions only; it can't place items or touch other sessions.</li>
+  <li><strong>Readers are admitted at the serving edge, not by the port.</strong> In Stage 2a the session port serves reads inside the Router (session-stream DEL-14). In Stage 2b the <code>/mcp/session</code> serving edge (mac-cutover DEL-15) admits a caller under M2's session and approval rules before any read reaches the port. In Stage 1 nothing is served.</li>
+</ul>
+
+<h2 id="performance">Performance budgets</h2>
+<ul>
+  <li>Saving never sits on a turn's path: one writer, batches about 0.1 s apart, a caller's write first (measured 26 November: typical 0.5 ms, slow one in a hundred under 8 ms).</li>
+  <li>A page of 50 items from SQLite within 1 ms (measured 0.3 ms).</li>
+  <li>Every item fits one frame (<a href="specification.html#D22">D22</a>).</li>
+  <li><strong>Gate on M4:</strong> the 4.2 s and 10.7 ms stalls seen in the 26 November measurement are measured again on a quiet Mac before the writer is built (<a href="storage-the-tables.html">the tables page</a>).</li>
+</ul>
+
+<h2 id="proof-seams">Where proof can observe each part</h2>
+<ul>
+  <li><strong>Harness:</strong> recorded real ACP frames (Claude, Cursor, Antigravity) replayed through the real projection; no fake agent.</li>
+  <li><strong>Hub:</strong> property tests on the item state machine (late update, reconnect, two kinds with one agent id) against the real hub.</li>
+  <li><strong>Contract:</strong> the export and examples regenerated at one revision and compared byte for byte.</li>
+  <li><strong>Dependency rules:</strong> the architecture check, including the closed-edges rule after the trait.</li>
+  <li><strong>Writer (M4):</strong> kill and fault injection against a real SQLite file.</li>
+</ul>
+
+<h2 id="decisions">Structure decision</h2>
+<ex-section id="pd-open" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="pd-agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="pd-settled" title="You decided" holds="settled"></ex-section>
+<ex-section-item record="D25">
+  <ex-choice>
+    <template data-record-body>
+      <p>Falsifier: if a harness ever needs to place items across sessions, or the hub can't keep up with placing, reopen this.</p>
+    </template>
+    <ex-option data-option="harness-body-hub-place">
+      <template slot="summary">
+- **Gain:** agent knowledge stays in front of the trait; places come from the only part that sees every event in order.
+- **Cost:** the hub's inbox changes in M3.
+      </template>
+    </ex-option>
+    <ex-option data-option="harness-makes-everything">
+      <template slot="summary">
+- **Gain:** the hub stays as it is.
+- **Cost:** each harness invents places; two harnesses could disagree.
+      </template>
+    </ex-option>
+    <ex-option data-option="translate-at-read">
+      <template slot="summary">
+- **Gain:** no change at the harness.
+- **Cost:** the detail is already lost before the translator sees it.
+      </template>
+    </ex-option>
+  </ex-choice>
+</ex-section-item>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Multi-workspace collaboration and bot subtypes · Verification design</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> · <a href="overview.html">Project overview</a> · <a href="requirements.html">Requirements (DEL-04 · M2b)</a> · <a href="specification.html">Specification (DEL-04 · M2b)</a> · <a href="program-design.html">Program design (DEL-04)</a> · <a href="index.html">DEL-01..03 records</a> · <a href="../../verification-standard.html">5-Tier Verification Standard</a></p>
+
+    <h1>Multi-workspace collaboration and bot subtypes · Verification design</h1>
+
+    <section id="del-04">
+      <h2>DEL-04 Verification Design · Multi-Person Workspaces (M2b · D92 &amp; D116)</h2>
+      <p><strong>What the owner checks for DEL-04:</strong> on <strong>both actual Central hosts</strong> (Tokio + SQLite and persistent local Cloudflare Workerd DO/SQLite), creating a workspace atomically enrolls the creator as active Workspace Manager, active Workspace Managers control membership with org-active target validation and last-manager protection, Organization Owners holding <code>JoinAnyWorkspace</code> can discover unjoined workspaces (<code>notMember</code>) but have zero content access until calling audited <code>JoinWorkspaceAsOwner</code>, and removing a person immediately revokes every workspace read, mutation, approval (both replay paths + <code>RecordOwnerDecision</code>), and previously issued unconsumed reattachment authorization without killing active sessions. <em>Planned checks — nothing observed yet.</em></p>
+
+      <div class="ex-table-scroll" data-width="canvas">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Check</th>
+              <th scope="col">Observation boundary (Both Hosts)</th>
+              <th scope="col">Wrong-build behavior rejected</th>
+              <th scope="col">Separate external / unverified limit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a href="#V3"><code>V3</code></a></td>
+              <td>Tokio + Workerd Person WS create, membership CRUD, collaboration/bot/allowance &amp; session paths</td>
+              <td>Rejects split create/enroll transactions (forced rollback), duplicate events on replay, stale replay after removal, skipping claim-time <code>authorized_by_person_id</code> recheck, checking target/count before live caller authority on mutual removal, or non-atomic last-manager checks on competing self-leaves.</td>
+              <td>Live Sign-in three-role issuer rollout (test attachments used locally); browser UI screens in <code>switchboard-ui</code>.</td>
+            </tr>
+            <tr>
+              <td><a href="#V4"><code>V4</code></a></td>
+              <td>Tokio + Workerd <code>fleet-approvals</code> reads/lists/decisions/replays + <code>RecordOwnerDecision</code> + bot approval isolation</td>
+              <td>Rejects post-page filtering (hidden rows shrinking pages/cursors), implicit Owner approval visibility, disclosing retained answers on either <code>decide_person_request</code> OR <code>replay_person_decision</code> OR <code>RecordOwnerDecision</code> after removal, mutating decision/delivery state on denial, or treating missing session provenance as org-unscoped.</td>
+              <td>Browser approval inbox UI rendering verified in <code>switchboard-ui</code>.</td>
+            </tr>
+            <tr>
+              <td><a href="#V5"><code>V5</code></a></td>
+              <td>Tokio + Workerd directory listing/lookup + <code>WorkspaceMembershipRpc</code> Person WS / CLI / Specta</td>
+              <td>Rejects post-limit filtering over interleaved visible/hidden workspaces, existence leaks on <code>LookupOrganizationWorkspace</code> (must match <code>Absent</code>), breaking strict <code>Create</code>/<code>Lookup</code> wire decoders, or non-camelCase refusal/field serialization.</td>
+              <td>Web UI "Join as Owner" button verified in <code>switchboard-ui</code>.</td>
+            </tr>
+            <tr>
+              <td><a href="#V6"><code>V6</code></a></td>
+              <td>Tokio + Workerd production-history <code>0001..=0027 &rarr; 0028</code> reopen, corruption, target/2FA/re-add/24h</td>
+              <td>Rejects SQL backfill heuristics, probe-fixture version-0028 collisions, SQL <code>WHERE state = 'active'</code> hiding corrupt rows, accepting unknown/inactive/cross-org targets, wrong 2FA gating on admin writes vs <code>LeaveWorkspace</code>, duplicate events on same-role add, or off-by-one 24h boundary.</td>
+              <td>Hosted Cloudflare staging/production migration <code>0028</code> and live Sign-in cutover remain separate post-merge rollout proofs.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p data-design-record="V3"></p>
+      <p data-design-record="V4"></p>
+      <p data-design-record="V5"></p>
+      <p data-design-record="V6"></p>
+    </section>
+
+    <hr>
+    <h2>Whole-Project 5-Tier Baseline (DEL-01..04)</h2>
+    <p><strong>Milestone:</strong> M2 · Autonomous Agents (<code>DEL-01</code>–<code>DEL-03</code>) &amp; M2b · Multi-Person Workspaces (<code>DEL-04</code>) · <strong>5-Tier Verification Design (Pillar 3)</strong> · <strong>Date:</strong> 2 December 2026</p>
+    <p><strong>What the owner checks:</strong> two workspaces collaborate bilaterally (<code>Proposed → Active → Revoked</code>) only when both approve — scoping default access to DMs and invited threads via an instrumented <code>O(1)</code> <code>workspace_shared_threads</code> index with zero cross-workspace leakage across all 12 <code>(checkpoint × revocation cause × host)</code> combinations — while Workspace Bots (<code>actor_workspace_bots</code>, <code>origin_kind = workspace_bot</code> per <code>initiative/D112</code>; renamed from <code>#514</code> <code>actor_switchboard_bots</code> in migration <code>0027</code>, reserving <strong>Switchboard Bot</strong> for future org-level unscoped mode) bind strictly to one home <code>workspace_id</code> with internal sessions, and human <code>workspace_members</code> enforce immediate <code>person ∩ workspace</code> revocation at both admission time and applying time (including a removed member's own sessions) on both Tokio and Cloudflare.</p>
+
+    <ex-callout title="In short" tone="tldr">
+      <p><strong>Honest current reality (DEL-01 &amp; DEL-02 code merged on main <code>6766fecb1</code>; typed acceptance open; DEL-04 settled under <code>D116</code>):</strong> <code>origin/main</code> contains migration <code>0017</code>/<code>0022</code> (<code>workspace_collaborations</code>, PRs <code>#508</code>/<code>#511</code>; PR <code>#513</code> delivered live Session proof) and PRs <code>#514</code>/<code>#521</code> (Workspace Bot <code>actor_workspace_bots</code>, mig <code>0024</code> &amp; <code>0027</code> per <code>initiative/D112</code>), while typed Demistify acceptance remains open. <code>initiative/D116</code> expressly closes <code>D28</code> for M2b <code>DEL-04</code>; the authoritative <code>DEL-04</code> oracle lives in <a href="#del-04"><strong>DEL-04 Verification Design (<code>V3</code>&ndash;<code>V6</code>)</strong></a> above. Post-Approvals external bots (<code>DEL-03</code>) remain deferred per <code>D112</code>.</p>
+      <p><strong>5-Tier Verification Plan (DEL-01 &amp; DEL-02 baseline below; DEL-04 <code>R4</code>&ndash;<code>R9</code> / <code>V3</code>&ndash;<code>V6</code> in <a href="#del-04">#del-04</a>):</strong> (1) Tier 1 core Rust unit tests, (2) Tier 2 pure Rust <code>Hegel</code> PBT against an independent pure oracle, (3) Tier 3 dual-host <code>Hegel</code> integration across <strong>BOTH</strong> <code>Tokio+SQLite</code> and persistent local <code>Workerd DO/SQLite</code> proving all <strong><code>3 × 2 × 2 = 12</code></strong> checkpoint &times; revocation-cause &times; host cells (6 per-predicate mutants), instrumented <code>O(1)</code> query plans, bot single-home &amp; bilateral boundaries (<code>V2</code>), and <code>DEL-04</code> checks <code>V3</code>&ndash;<code>V6</code> above, (4) Tier 4 real local &amp; two-Mac staging isolation E2E, and (5) Tier 5 a planned cold-start <code>verify-codex-router</code> journey.</p>
+      <p><strong>Explicit N/A boundaries:</strong> Tier 1 <code>@vitest/browser</code> and Tier 4 <code>Bombadil</code> browser UI E2E PBT are <strong><code>N/A</code></strong> because <code>workspace-collaboration</code> owns Central Rust SQL tables, <code>CentralObject</code> admission checkpoints, and Person WS/CLI/Specta backend contracts (any future web UI consumption belongs to a separate Switchboard UI deliverable).</p>
+    </ex-callout>
+
+    <h2 id="tiers">Verification Architecture &amp; 5-Tier Strategy</h2>
+    <p><code>workspace-collaboration</code> defines three interlocking Central authorization boundaries: bilateral workspace collaborations with instrumented <code>O(1)</code> shared-thread discovery and 3 live checkpoints (<code>R1</code>, <code>R2</code>, <code>M1</code>), single-home Workspace Bot identities (<code>actor_workspace_bots</code>, <code>R3</code>, <code>M2</code> per <code>initiative/D112</code>), and human <code>workspace_members</code> with immediate admission-time and applying-time revocation (<code>R4</code>, <code>R5</code>, <code>M3</code>). Every tier is declared explicitly below.</p>
+
+    <ex-mermaid id="wc-tiers-diagram" data-width="canvas" label="Five-tier verification map for Multi-workspace collaboration and bot subtypes"><script type="text/plain">
+flowchart LR
+  t1["Tier 1: Core Rust Unit<br/>0017 table/read seam, Proposed-Active-Revoked,<br/>bot single-home, predicates (Vitest Browser: N/A)"]
+  t2["Tier 2: Pure PBT (Hegel)<br/>Multi-workspace graphs, 2-cause revocations,<br/>applying-time removal race vs independent oracle"]
+  t3["Tier 3: Dual-Host Hegel &amp; 6-Predicate Mutation<br/>12 checkpoint×cause×host cells, EXPLAIN O(1),<br/>in-flight applying race &amp; exact SIGKILL cuts"]
+  t4["Tier 4: Local &amp; Two-Mac Staging E2E<br/>Mac A to Mac B multi-workspace isolation &amp;<br/>Person WS/CLI/Specta E2E (Bombadil: N/A)"]
+  t5["Tier 5: Living verify-codex-router<br/>Planned cold-start M2 workspace-collaboration<br/>journey (DEL-04 settled under D116)"]
+  t1 --> t2 --> t3 --> t4 --> t5
+  class t1 slot1
+  class t2 slot2
+  class t3 slot3
+  class t4 slot4
+  class t5 slot6
+</script></ex-mermaid>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Tier</th>
+            <th scope="col">Stack &amp; Target</th>
+            <th scope="col">What It Proves (Generators / Faults / Oracles)</th>
+            <th scope="col">Current Reality (Observed vs Unbuilt)</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier 1</strong><br>Core Unit &amp; Schema Tests</td>
+            <td>Rust <code>cargo test</code>.<br><em><code>@vitest/browser</code>: <strong>N/A</strong> — Central Rust schema, admission checkpoints, and Person WS/CLI/Specta backend contracts with no browser UI component owned here.</em></td>
+            <td>Schema constraints (<code>workspace_a_id &lt; workspace_b_id</code>, <code>workspace_id NOT NULL</code>, nullable <code>machine_id</code> for <code>workspace_bot</code> per <code>initiative/D112</code>), <code>Proposed → Active → Revoked</code> illegal-transition refusals, single-home Workspace Bot registration validation (refusing 0 or 2 home workspaces and external webhook adapters), and <code>person ∩ workspace</code> membership predicate checks.</td>
+            <td><strong>Code merged for <code>DEL-01</code> (#508/#511) &amp; <code>DEL-02</code> (#514/mig 0027); <code>0/4</code> DEL accepted; <code>DEL-04</code> planned:</strong> Bilateral collaboration and Workspace Bot unit/integration tests exist on <code>origin/main</code> with typed Demistify acceptance open; <code>DEL-04</code> (<code>V3</code>&ndash;<code>V6</code>) remains planned pending design sign-off.</td>
+            <td><ex-badge tone="note">DEL-01/02 merged · 0/4 accepted · DEL-04 planned</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 2</strong><br>Pure Property-Based Tests (PBT)</td>
+            <td>Rust <code>hegeltest</code> pure multi-workspace authorization &amp; graph model</td>
+            <td>Generates arbitrary compound multi-organization, multi-workspace graphs, unilateral vs bilateral approvals and revocations, allowance withdrawals independent of collaboration state, thread invitations, bot registrations/sessions, and <code>workspace_members</code> admission-time + in-flight applying-time removal races against an <strong>independently written pure spec oracle</strong> (zero production helper imports), recording seeds and independently tabulated expected response, exact effects, and state at every step.</td>
+            <td><strong>Unbuilt (Planned):</strong> No pure <code>hegeltest</code> multi-workspace / bot / membership model exists yet.</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 3</strong><br>Dual-Host <code>Hegel</code> &amp; Per-Predicate Guard-Removal PBT</td>
+            <td>Rust <code>hegeltest</code> per-cell integration on <strong>BOTH <code>Tokio+SQLite</code> and persistent local <code>Workerd DO/SQLite</code></strong> (recording which local <code>workerd</code> process owns the persistent DO store and reporting hosted-eviction limits separately)</td>
+            <td>(1) <strong>12-cell checkpoint × revocation-cause × host matrix (<code>V1</code>):</strong> crosses ALL 3 checkpoints (<code>direct_send_requests</code> enqueue, <code>workspace_drain</code> fanout, <code>mail_delivery_authority</code> delivery) with <strong>BOTH revocation causes independently</strong> (allowance withdrawal while collaboration stays <code>Active</code>, AND collaboration revocation while allowance stays active) on BOTH hosts (<code>3 × 2 × 2 = 12</code> cells), proving each guarded stage was reached after earlier stages succeeded, with exact enqueue/no-enqueue, fanout/no-fanout, delivery/no-delivery evidence and <strong>6 distinct per-predicate guard-removal controls</strong> (one per predicate at its deciding stage);<br>(2) <strong>Instrumented <code>O(1)</code> discovery (<code>V1</code>):</strong> exact invited output across increasing unshared sizes (100 / 1,000 / 10,000 unshared threads) PLUS <code>EXPLAIN QUERY PLAN</code> / examined-row-count instrumentation confirming scanned rows do not grow with unshared threads;<br>(3) <strong>Workspace Bot single-home &amp; bilateral boundaries (<code>V2</code>, <code>initiative/D112</code>):</strong> <code>actor_workspace_bots</code> home + active <code>W ↔ W2</code> + unapproved/revoked refusal + approval provenance (<code>origin_kind = workspace_bot</code>);<br>(4) <strong>DEL-04 multi-person workspace checks (<code>V3</code>&ndash;<code>V6</code>):</strong> see the authoritative <a href="#del-04"><code>DEL-04</code> verification matrix</a> above (settled under <code>initiative/D116</code>, covering atomic create/enroll, dual replay &amp; <code>RecordOwnerDecision</code> revocation, scoped pagination, and production-history <code>0027 &rarr; 0028</code> upgrade);<br>(5) <strong>Exact pre-/post-image <code>SIGKILL</code> crash recovery per valid <code>(check, operation family, host, owning writer, cut)</code> cell:</strong> per actual owning writer process and host, runs separate mid-write fault, pre-commit barrier placed explicitly <strong>after a dependent write and before commit</strong> + unclean <code>SIGKILL</code> of the <strong>actual owning writer process</strong> with independent OS exit evidence (proving no supervisor-only kill while writer survives) + <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact <strong>pre-image</strong>, and post-commit reply-withheld durable commit barrier + unclean <code>SIGKILL</code> of the <strong>actual owning writer process</strong> with independent OS exit evidence + <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong>, followed by single-effect idempotent retry convergence.</td>
+            <td><strong>Unbuilt / Unaccepted:</strong> <code>DEL-01</code> (#508/#511; #513 live Session proof) &amp; <code>DEL-02</code> (#514 + mig 0027) code merged on <code>main</code> with typed acceptance open; <code>DEL-04</code> in design review (gated on <code>sessions/DEL-16</code> &amp; <code>people-without-relay/DEL-21</code> typed acceptance plus Phase 1 Central deploy before Phase 2 Sign-in activation).</td>
+            <td><ex-badge tone="risk">Unbuilt (Planned)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 4</strong><br>Real Local &amp; Two-Mac Staging E2E</td>
+            <td>Real local &amp; two-Mac (<code>Mac A ↔ Mac B</code>) staging multi-workspace isolation E2E.<br><em><code>Bombadil</code> browser UI E2E PBT: <strong>N/A</strong> — Central/Router backend authorization boundary with no browser UI owned here.</em></td>
+            <td>Exercises bilateral proposal/approval/revocation, invited-thread &amp; cross-workspace DM flows, Workspace Bot (<code>actor_workspace_bots</code>) session isolation, and human <code>workspace_members</code> Add/List/Remove across Person WS, CLI, and Specta types on live enrolled Macs (<code>Mac A ↔ Mac B</code>).</td>
+            <td><strong>Unbuilt / Unrun:</strong> Blocked behind <code>DEL-01</code>, <code>DEL-02</code>, and <code>DEL-04</code> implementation.</td>
+            <td><ex-badge tone="risk">Unbuilt (0/4 DEL accepted)</ex-badge></td>
+          </tr>
+          <tr>
+            <td><strong>Tier 5</strong><br>Living <code>verify-codex-router</code> Skill</td>
+            <td><code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code></td>
+            <td>A planned lasting cold-start M2 <code>workspace-collaboration</code> journey testing bilateral lifecycle, all 3 checkpoints across both revocation causes, bot single-home boundaries, and <code>DEL-04</code> <code>workspace_members</code> checks (<code>V3</code>&ndash;<code>V6</code> under settled <code>initiative/D116</code>).</td>
+            <td><strong>Needed / Planned:</strong> Zero cold-start M2 <code>workspace-collaboration</code> journeys exist in <code>verify-codex-router/SKILL.md</code> today.</td>
+            <td><ex-badge>Needed · Planned</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details open>
+      <summary>Mandatory PBT Discipline (12-Cell Checkpoint×Cause×Host Matrix, Applying-Time Race &amp; Exact Pre-/Post-Image Crash Separation)</summary>
+      <ul>
+        <li><strong>Pure Tier 2 generators &amp; structural compound rules (strictly in-memory, zero <code>assume()</code> starvation):</strong> Multi-org, multi-workspace graph generator evaluated against an <strong>independently written pure spec oracle (zero production helper imports)</strong> recording seeds and independently tabulated expected response, exact effects, and state at every step: (a) bilateral proposal approved by Workspace A only (stays <code>Proposed</code>) → approved by Workspace B (becomes <code>Active</code>, admitting DMs &amp; invited threads while internal projects/work logs stay private) → independent allowance withdrawal (collaboration kept <code>Active</code>) vs collaboration revocation (allowance kept active); (b) bot attempting access to unapproved <code>W2</code> vs active <code>W ↔ W2</code> vs immediately post-revocation <code>W2</code>; (c) human member starts a session in Workspace A and initiates a valid non-owner approval answer, then is removed via <code>RemoveWorkspaceMember</code> both BEFORE a fresh access attempt AND <strong>in-flight between admission and applying write</strong> (plus opposite order where answer commits before removal, and unaffected Workspace C positive control). Minimum <code>&gt;= 300</code> sequences with nonzero per-cell assertion floors across every compound race. Zero SQLite/DO/network faults are placed in Tier 2.</li>
+        <li><strong>Tier 3 independent per-cell floors (strictly separated from Tier 2, counting a scenario ONLY after its planned barrier and deciding assertion have run):</strong> Across <strong>BOTH</strong> <code>Tokio+SQLite</code> and persistent local <code>Workerd DO/SQLite</code> (recording which local <code>workerd</code> process owns the persistent DO store and explicitly reporting hosted-eviction limits separately):
+          (a) <strong>12 checkpoint × cause × host cells (<code>V1</code>):</strong> <code>&gt;= 3</code> assertion-bearing hits in EACH of <code>{direct_send_requests enqueue, workspace_drain fanout, mail_delivery_authority delivery} × {allowance_withdrawn_collab_active, collab_revoked_allowance_active} × {Tokio, Workerd}</code>, proving each guarded stage was reached after earlier stages succeeded with exact enqueue/no-enqueue, fanout/no-fanout, delivery/no-delivery evidence;
+          (b) <strong>Instrumented <code>O(1)</code> scaling cells (<code>V1</code>):</strong> exact invited-thread output across <code>100</code>, <code>1,000</code>, and <code>10,000</code> unshared threads PLUS <code>EXPLAIN QUERY PLAN</code> / examined-row-count assertions proving scanned rows stay bounded <code>O(1)</code> independent of unshared count;
+          (c) <strong>Workspace Bot cells (<code>V2</code>, <code>initiative/D112</code>):</strong> <code>&gt;= 3</code> hits per host across single-home valid, 0-home/2-home/external refusal, bilateral active vs revoked, and <code>workspace_bot</code> provenance;
+          (d) <strong>Membership &amp; applying-time cells (<code>V3</code>):</strong> <code>&gt;= 3</code> hits per host across fresh post-removal refusal (including own session), <strong>in-flight applying-time removal race</strong> (answer held post-admission → removal committed → applying write released → typed refusal with exact approval/ending/debt unchanged), opposite-order positive, unaffected-member positive, and authorized vs unauthorized Add/List/Remove across Person WS, CLI, and Specta types;
+          (e) <strong>Exact pre-/post-image crash cells (explicit valid <code>(check, operation family, host, owning writer, cut)</code> matrix — zero cross-family substitution):</strong> <code>&gt;= 3</code> assertion-bearing hits per host (<code>Tokio+SQLite</code> and persistent local <code>Workerd DO/SQLite</code>), actual owning writer process, and fault cut (<code>{mid_write_fault, pre_commit_SIGKILL, post_commit_reply_withheld_SIGKILL}</code>) for EVERY owned write family explicitly: <strong><code>V1</code></strong> → <em>(i)</em> <code>workspace_collaborations</code> <code>Proposed → Active → Revoked</code> mutation AND <em>(ii)</em> <code>workspace_shared_threads</code> index mutation; <strong><code>V2</code></strong> → <em>(iii)</em> <code>actor_workspace_bots</code> registration/binding AND <em>(iv)</em> internal bot-session write; <strong><code>V3</code></strong> → <em>(v)</em> <code>workspace_members</code> add AND <em>(vi)</em> <code>workspace_members</code> remove + applying-time revocation fence. At the <strong>pre-commit cut</strong>, the barrier stops explicitly <strong>after a dependent write and before commit</strong>, records independent OS exit evidence of the <strong>actual owning writer process</strong> (no orderly shutdown, no supervisor-only kill while writer survives), and runs the <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact <strong>pre-image</strong>; at the <strong>post-commit cut</strong>, the barrier stops at a durable commit barrier with reply withheld, records independent OS exit evidence of the <strong>actual owning writer process</strong>, and runs the <strong>first read-only same-root reopen BEFORE retry OR any state-advancing recovery</strong> asserting exact complete <strong>post-image</strong>, followed by single-effect idempotent retry convergence.</li>
+        <li><strong>Mandatory 9-predicate guard-removal mutation probes (red/restore controls):</strong> Independently remove in isolated scratch: <strong>(1–6)</strong> each of the 6 distinct checkpoint predicates independently — allowance guard AND collaboration guard separately at <code>direct_send_requests</code> enqueue, at <code>workspace_drain</code> fanout, and at <code>mail_delivery_authority</code> delivery (6 distinct mutants so omitting only allowance or only collaboration at any stage turns red!), <strong>(7)</strong> <code>actor_workspace_bots</code> single-home / bilateral check, <strong>(8)</strong> <code>workspace_members</code> admission-time gate, and <strong>(9)</strong> <code>workspace_members</code> applying-time gate (holding the admission gate intact so only the in-flight race catches it); confirm the corresponding Tier 3 check fails red with a concrete counterexample on BOTH hosts and restores green on revert.</li>
+      </ul>
+    </details>
+
+    <h2 id="coverage">Complete Rule-to-Check Traceability</h2>
+    <p>Every need (<code>N1</code>, <code>N2</code>, <code>N3</code>), rule (<code>R1</code>–<code>R5</code>), realization (<code>M1</code>–<code>M3</code>), and planned check (<code>V1</code>–<code>V3</code>) from <code>workspace-collaboration/design.ts</code> (<strong>5 exact local check-to-rule pairs, 0 extras</strong>) is traced below.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Rule, Need &amp; Realization</th>
+            <th scope="col">Planned Check &amp; Deliverable</th>
+            <th scope="col">Tiers</th>
+            <th scope="col">Adopted Reference / Independent Oracle</th>
+            <th scope="col">Passing Observation (Real Boundary)</th>
+            <th scope="col">Wrong Build That Must Fail (Red/Restore Control)</th>
+            <th scope="col">Status &amp; Unverified Limits</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>R1</strong> (serves <strong>N1</strong>; realized by <strong>M1</strong>; governed by <code>D1</code>, <code>approvals/D37</code>)<br>Bilateral <code>workspace_collaborations</code> (<code>Proposed → Active → Revoked</code>) requires both workspaces to approve and scopes default access to DMs and invited threads</td>
+            <td><strong>V1</strong> (<code>DEL-01</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Independent pure bilateral state-machine oracle (<code>Proposed → Active → Revoked</code>) + private-by-default isolation rule for internal projects and work logs + exact pre-/post-image crash oracle.</td>
+            <td>Proposal approved by only one workspace stays <code>Proposed</code> and refuses cross-workspace DMs and invited threads; once both workspaces approve, transitions to <code>Active</code> and admits cross-workspace DMs and invited threads (positive control with exact entity/message IDs) while internal projects and work logs remain strictly refused; revoking immediately blocks all cross-workspace access on both Tokio+SQLite and persistent local Workerd DO/SQLite, passing exact pre-image (pre-commit <code>SIGKILL</code>) and exact post-image (post-commit reply-withheld <code>SIGKILL</code>) first read-only reopen checks before retry.</td>
+            <td>Activate collaboration on unilateral approval, expose uninvited internal projects or work logs once <code>Active</code>, allow access after <code>Revoked</code>, or fail pre-/post-image crash cuts: <code>V1</code> fails red on both hosts and restores green on revert.</td>
+            <td><ex-badge tone="note">DEL-01 code merged (#508/#511); acceptance open</ex-badge> Bilateral collaboration code merged in PRs <code>#508</code>/<code>#511</code> (with live Session proof in <code>#513</code>); typed Demistify acceptance remains open pending <code>sessions/DEL-01</code> &amp; <code>sessions/DEL-16</code> acceptance.</td>
+          </tr>
+          <tr>
+            <td><strong>R2</strong> (serves <strong>N1</strong>; realized by <strong>M1</strong>; governed by <code>D1</code>, <code>sessions/D85</code>)<br><code>CentralObject</code> keeps an <code>O(1)</code> <code>workspace_shared_threads</code> index and enforces live collaboration at three checkpoints (<code>direct_send_requests</code> enqueue, <code>workspace_drain</code> notice fanout, <code>mail_delivery_authority</code> delivery)</td>
+            <td><strong>V1</strong> (<code>DEL-01</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td>Instrumented <code>O(1)</code> <code>workspace_shared_threads</code> index contract (exact invited output + <code>EXPLAIN QUERY PLAN</code> / examined-row counts across 100 / 1,000 / 10,000 unshared threads) + 12-cell <code>(3 checkpoints × 2 revocation causes × 2 hosts)</code> live-revocation oracle.</td>
+            <td>Shared-thread discovery returns exact invited threads across <code>100</code>, <code>1,000</code>, and <code>10,000</code> unshared threads while instrumented query plan / examined-row counts stay strictly bounded <code>O(1)</code> (not merely returned row count); all <strong>12 cells</strong> (<code>{direct_send_requests enqueue, workspace_drain fanout, mail_delivery_authority delivery} × {allowance withdrawn with collaboration held Active, collaboration revoked with allowance held active} × {Tokio, Workerd}</code>) prove the guarded stage was reached after earlier stages succeeded and produce exact no-enqueue / no-fanout / no-delivery evidence with zero cross-workspace leakage (paired with active-both positive controls).</td>
+            <td>Drop ANY ONE of the <strong>6 individual predicates</strong> (allowance OR collaboration separately at enqueue, drain fanout, or delivery authority) OR scan unshared workspace threads on discovery (caught by examined-row / query-plan instrumentation even if returned rows match): per-predicate mutation proof and <code>V1</code> fail red on both hosts and restore green on revert.</td>
+            <td><ex-badge tone="note">DEL-01 code merged (#508/#511); acceptance open</ex-badge> Three-checkpoint &amp; index code merged in PRs <code>#508</code>/<code>#511</code> (<code>#513</code> live Session proof); typed Demistify acceptance remains open pending <code>sessions/DEL-01</code> &amp; <code>sessions/DEL-16</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>R3</strong> (serves <strong>N2</strong>; realized by <strong>M2</strong>; governed by <code>D2</code>, <code>initiative/D26</code>, <code>initiative/D112</code>)<br><strong>Workspace Bot</strong> (<code>actor_workspace_bots</code>, renamed from <code>#514</code> <code>actor_switchboard_bots</code> in mig <code>0027</code>) binds each Pi/OSS-harness bot to strictly one home <code>workspace_id</code> with internal bot sessions (<code>origin_kind = workspace_bot</code>, nullable <code>machine_id</code>; reserving Switchboard Bot for future org-level unscoped mode)</td>
+            <td><strong>V2</strong> (<code>DEL-02</code>)</td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td><code>actor_workspace_bots</code> single-home identity schema + shared bilateral <code>W ↔ W2</code> boundary oracle + approval provenance contract + exact pre-/post-image crash oracle.</td>
+            <td>Single-home Workspace Bot registration succeeds and keeps bot sessions strictly internal; registering with 0 or 2 home workspaces or attempting to register an external webhook bot under <code>actor_workspace_bots</code> is refused; home workspace access and active bilateral <code>W ↔ W2</code> DMs/invited threads succeed while unapproved or revoked <code>W2</code> access is refused identically to <code>actor_machine_sessions</code>; runtime approval raised by a Workspace Bot records exact <code>origin_kind = workspace_bot</code>, <code>workspace_id NOT NULL</code>, and nullable <code>machine_id</code> on both hosts across exact pre-/post-image <code>SIGKILL</code> reopen checks.</td>
+            <td>Allow 0/2 home workspaces, admit an external webhook bot into <code>actor_workspace_bots</code>, bypass bilateral <code>W ↔ W2</code> checks for bots, omit <code>origin_kind = workspace_bot</code> / <code>workspace_id</code> provenance, or fail pre-/post-image crash cuts: <code>V2</code> fails red on both hosts and restores green on revert.</td>
+            <td><ex-badge tone="note">Merged #514 · Mig 0027 rename in flight</ex-badge> Built in <code>#514</code> (mig <code>0024</code>) and renamed to <code>actor_workspace_bots</code> in mig <code>0027</code> per <code>initiative/D112</code>; external bot grants deferred post-Approvals in <code>DEL-03</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>R4&ndash;R9</strong> (serves <strong>N3</strong>; realized by <strong>M3&ndash;M7</strong>; governed by <code>initiative/D17</code>, <code>initiative/D92</code>, <code>initiative/D106</code>, <code>initiative/D116</code> [closes <code>D28</code>], <code>D3</code>&ndash;<code>D5</code>)<br>Human <code>workspace_members</code>, paired Sign-in three-role grant matrix, Owner-witness migration, directory/approval/session/bot/collaboration/allowance enforcement, and production-history <code>0027&rarr;0028</code> cutover</td>
+            <td><a href="#del-04"><strong>V3&ndash;V6</strong> (<code>DEL-04</code>)</a></td>
+            <td>T1, T2, T3, T4, T5</td>
+            <td colspan="3">Superseded by the authoritative <code>DEL-04</code> dual-host verification matrix in <a href="#del-04"><strong>&sect;DEL-04 Verification Design (<code>V3</code>&ndash;<code>V6</code>)</strong></a> above (<code>D116</code> closed <code>D28</code>).</td>
+            <td><ex-badge tone="risk">Unbuilt (M2b DEL-04 · in design review)</ex-badge> Paired Sign-in issuer release required for production cutover.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="journeys">Tier 5 Living <code>verify-codex-router</code> Journey Mapping</h2>
+    <p>Mapped against <code>codex-router/.agents/skills/verify-codex-router/SKILL.md</code>. Unbuilt journeys are explicitly marked <strong>Needed · Planned</strong>.</p>
+
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Skill &amp; Journey</th>
+            <th scope="col">Entry / <code>--help</code> &amp; Readiness</th>
+            <th scope="col">Target &amp; Key Observations</th>
+            <th scope="col">Owned Cleanup</th>
+            <th scope="col">Current Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>verify-codex-router</code> · <strong>M2 <code>workspace-collaboration</code> cold-start journey</strong> <em>(needed / planned)</em></td>
+            <td><em>Needed:</em> self-describing cold-start script with <code>--help</code>; readiness via Central Tokio/Workerd health + Person WS &amp; enrolled Mac Router readiness checks</td>
+            <td>Drives bilateral workspace collaboration (<code>Proposed → Active → Revoked</code>), verifies all 3 checkpoints across BOTH revocation causes independently across <code>Mac A ↔ Mac B</code>, exercises Workspace Bot (<code>actor_workspace_bots</code>) single-home &amp; bilateral boundaries, and tests <code>workspace_members</code> Add/UpdateRole/Remove/Leave/JoinWorkspaceAsOwner (Person WS + CLI + Specta) with immediate <code>D92</code> revocation under settled <code>initiative/D116</code>.</td>
+            <td>Stops owned Central &amp; Router processes, removes temp SQLite/DO roots, verifies pre-existing production Router untouched (recording qualified executable path, <code>--router-root</code>, <strong>PID + process start time</strong> — never PID alone — paired with a <strong>same-PID / different-birth-time negative control</strong> where a mutated PID-only checker falsely reports unchanged identity and is failed by the negative-control harness while the healthy PID + start-time checker detects replacement), and writes evidence outside Git.</td>
+            <td><ex-badge>Needed · Planned (Lasting)</ex-badge></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="needed">What Must Still Be Built — Uplift Backlog</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Needed</th>
+            <th scope="col">Tier</th>
+            <th scope="col">Covers Rules / Checks</th>
+            <th scope="col">Lifetime</th>
+            <th scope="col">Owner / Target Repo</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Complete <code>DEL-01</code> (bilateral governance, <code>workspace_shared_threads</code> index, 3 checkpoints atop existing migration <code>0017</code> &amp; <code>workspace_collaboration_repository.rs</code>) and <code>DEL-02</code> mig <code>0027</code> rename to Workspace Bot (<code>actor_workspace_bots</code>, <code>origin_kind = workspace_bot</code> per <code>initiative/D112</code>; independent of <code>D28</code>)</td>
+            <td>Tier 1</td>
+            <td><code>R1</code>–<code>R3</code> · <code>V1</code>, <code>V2</code></td>
+            <td>Lasting</td>
+            <td>Central Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Implement M2b <code>DEL-04</code> under settled <code>initiative/D116</code> (migration <code>0028</code>, paired Sign-in three-role prerequisite + <code>JoinAnyWorkspace</code> Owner-witness migration, <code>WorkspaceMembershipRpc</code>, and full Person-facing enforcement per <a href="#del-04"><code>V3</code>&ndash;<code>V6</code></a>)</td>
+            <td>Tier 1&ndash;3</td>
+            <td><code>R4</code>&ndash;<code>R9</code> · <code>V3</code>&ndash;<code>V6</code></td>
+            <td>Lasting</td>
+            <td>Central Lead + Sign-in / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build pure Rust <code>hegeltest</code> multi-workspace / bilateral / bot / membership (admission + applying-time race) authorization model against an independent pure oracle</td>
+            <td>Tier 2</td>
+            <td><code>R1</code>–<code>R5</code> · <code>V1</code>–<code>V3</code></td>
+            <td>Lasting</td>
+            <td>Central Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Build dual-host (<code>Tokio+SQLite</code> &amp; persistent local <code>Workerd DO/SQLite</code>) Tier 3 per-cell <code>Hegel</code> suite covering all 12 checkpoint × revocation-cause × host cells, 6 per-predicate checkpoint mutants, instrumented <code>O(1)</code> query plans/examined-row counts, in-flight applying-time revocation + separate admission/applying mutants, and exact pre-/post-image <code>SIGKILL</code> reopen</td>
+            <td>Tier 3</td>
+            <td><code>R1</code>–<code>R5</code> · <code>V1</code>–<code>V3</code></td>
+            <td>Lasting</td>
+            <td>Central Lead / <code>codex-router</code></td>
+          </tr>
+          <tr>
+            <td>Execute local &amp; two-Mac (<code>Mac A ↔ Mac B</code>) staging isolation E2E and register lasting cold-start M2 <code>workspace-collaboration</code> journey in <code>verify-codex-router/SKILL.md</code></td>
+            <td>Tier 4 &amp; Tier 5</td>
+            <td><code>N1</code>–<code>N3</code>, <code>R1</code>–<code>R5</code> · <code>V1</code>–<code>V3</code></td>
+            <td>Lasting</td>
+            <td>Cross-Family Verifier + Central Lead / <code>codex-router</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="gaps">Honest Known Gaps &amp; Limits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Gap</th>
+            <th scope="col">Why It Stays Open</th>
+            <th scope="col">Owner / Who Closes It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>0 / 4</code> deliverables accepted (<code>DEL-01</code> #508/#511 &amp; <code>DEL-02</code> #514/mig 0027 code merged on <code>main</code>; typed acceptance open)</td>
+            <td>Typed Demistify acceptance for <code>DEL-01</code> and <code>DEL-02</code> remains open pending upstream receipts, and <code>DEL-04</code> (<code>R4</code>&ndash;<code>R9</code>, <code>V3</code>&ndash;<code>V6</code>) is in design review; local Workerd process kill also stays distinct from hosted Cloudflare DO eviction limits.</td>
+            <td>Central Lead</td>
+          </tr>
+          <tr>
+            <td>Paired Sign-in three-role issuer release, browser UI, and hosted Cloudflare cutover for <code>DEL-04</code></td>
+            <td><code>initiative/D116</code> settled the role model (closing <code>D28</code>), and local dual-host checks <code>V3</code>&ndash;<code>V6</code> verify Central with test-issued attachments; production activation separately requires Phase 1 Central deploy + Phase 2 Sign-in rollout (<code>D3</code>), <code>switchboard-ui</code> screens, and hosted migration <code>0028</code> + Owner adoption of pre-0028 workspaces.</td>
+            <td>Sign-in + Switchboard UI + Central Lead</td>
+          </tr>
+          <tr>
+            <td><code>DEL-03</code> external webhook bot grants (later design)</td>
+            <td>Current typed records cover <code>DEL-01</code> (<code>R1</code>&ndash;<code>R2</code>, <code>V1</code>), <code>DEL-02</code> (<code>R3</code>, <code>V2</code>), and <code>DEL-04</code> (<code>R4</code>&ndash;<code>R9</code>, <code>V3</code>&ndash;<code>V6</code>); external bot grants (<code>DEL-03</code>) are a separately scoped later deliverable requiring their own typed rules and checks once designed.</td>
+            <td>Central Lead</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

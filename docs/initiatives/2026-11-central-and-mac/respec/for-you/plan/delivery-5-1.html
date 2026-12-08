@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>5.1 · The message path's three hand-written lifecycles</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="../plan.html">The plan</a> · <a href="milestone-5.html">Milestone 5 · Lifecycles are state machines where it matters</a></p>
+<h1>5.1 · The message path's three hand-written lifecycles</h1>
+<ex-callout title="What it is" tone="tldr">
+<p>The outbox's recovery phase, the stored &quot;seen&quot; result, and the receipt frame retry, each onto your state machine library with no behaviour change.</p>
+</ex-callout>
+<p><strong>Stands:</strong> partly built. One built and checked; one built, unread; one not started.</p>
+<p><strong>Needs first:</strong> nothing. <strong>Needed by:</strong> <a href="delivery-5-4.html">5.4 The twelve stored lifecycles with more than one writer</a>.</p>
+<h2 id="steps">What will be done</h2>
+<ex-markdown id="steps-table" label="Every step and where it stands"><script type="text/markdown">
+| Step | State |
+| --- | --- |
+| Outbox recovery (pull request 427) | built; the checker says it holds |
+| Seen result | built, unread |
+| Receipt frame retry | not started |
+</script></ex-markdown>
+<h2 id="decisions">Decisions in this delivery</h2>
+<p>No decision of yours is inside this delivery.</p>
+<h2 id="design">Design</h2>
+<p><a href="../every-state-machine.html">Every state machine</a></p>
+</ex-document>
+</body>
+</html>

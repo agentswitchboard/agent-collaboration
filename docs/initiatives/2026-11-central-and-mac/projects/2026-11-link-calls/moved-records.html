@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The Mac and central can call each other</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a></p>
+    <h1>The Mac and central can call each other</h1>
+    <p>The Mac makes a typed call to central and answers one from central, and its run is registered after every welcome.</p>
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+    <h2 id="from-link-and-mac-core">From link-and-mac-core</h2>
+    <h3>U3 · K2 · Messages and thread posts wait in a Mac outbox and leave on the minute mark</h3>
+<p data-design-record="U3"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 197, 203): "yes i think flushing is an important piece of this"; "'in outbox' is fine"; "need succinct receipts for these things"; "sending thread should be batched in outbox"</p>
+<p>Messages and thread posts wait in a Mac outbox and are sent together on the minute mark. The agent is told "in outbox" and gets a short receipt.</p>
+    <h3>U10 · K3 · Central resends to a Router only when it reconnects</h3>
+<p data-design-record="U10"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 299): "a is fine, lets move on"</p>
+<p>Central resends to a Router only when that Router reconnects.</p>
+    <h3>U13 · K4 · A Mac is admitted by a token from sign-in and renews it on the open connection</h3>
+<p data-design-record="U13"></p>
+
+<p>As recorded on the requirements page of 19 November 2026 (owner record 145, 301): "Owner-approved fleet-access contract"</p>
+<p>A Mac is admitted to central by a token its sign-in issued, checked against a live enrollment, and can renew that token without dropping the connection.</p>
+    <h3>R21 · Central admits only an enrolled machine's token</h3>
+<p data-design-record="R21"></p>
+
+<p>Central admits a connection only with a machine token its sign-in issued for that machine, and only while that machine is enrolled. (<a href="#U13">U13</a>)</p>
+    <h3>R22 · The token is renewed on the open connection</h3>
+<p data-design-record="R22"></p>
+
+<p>A Router renews its token on the open connection before it lapses; a lapsed connection is refused at its next frame. (<a href="#U13">U13</a>)</p>
+    <h3>R23 · A Router reconnects on its own</h3>
+<p data-design-record="R23"></p>
+
+<p>A Router that loses its connection reconnects on its own and resumes sending and receiving without an operator. (<a href="#U3">U3</a>, <a href="#U10">U10</a>)</p>
+    <h3>V4 · The connection</h3>
+<p data-design-record="V4"></p>
+
+
+<div class="ex-table-scroll"><table><thead><tr><th scope="col">Given</th><th scope="col">Expect</th></tr></thead><tbody><tr><td>rule R21: Central admits only an enrolled machine's token</td><td>A forged token, another machine's token and a revoked machine are each refused</td></tr><tr><td>rule R22: The token is renewed on the open connection</td><td>A connection held past one token lifetime keeps working; one that fails to renew is refused</td></tr><tr><td>rule R23: A Router reconnects on its own</td><td>Cut the network for two minutes: sends made meanwhile arrive after it returns</td></tr></tbody></table></div>
+<p>The two cases about what the Mac stores (rules R24 and R25) moved on 28 November 2026 to the Mac cutover project's check V13.</p>
+    <h3 id="DEL-04">DEL-04 · K4 · One link driver, admitted and renewed</h3>
+<p><strong>Verified and accepted at main <code>80a012e8d</code> on 27 November 2026.</strong> The Verifier's report, with each case, its wrong build and the run ids: <a href="evidence/2026-11-27-del-04-verification.md">evidence/2026-11-27-del-04-verification.md</a>.</p>
+<p>One driver goes to main, chosen by the Mac Lead between the branch's and the one built on 22 November, with the other's missing parts ported in. Central's admission, renewal and typed closes merged on 22 November (<a href="../2026-11-central-foundation/index.html#DEL-03">machine login</a>).</p>
+    <h2 id="from-mac-side">From mac-side</h2>
+    <h2 id="driver">The link driver</h2>
+<p data-design-record="R45"></p>
+<p><a href="#DEL-13">no Mac program holds a connection to central</a></p>
+
+<p>One long-lived service. It owns the socket. The existing link client keeps what it is good at (one attempt at a time, the limit on waiting for a welcome, the heartbeat, the growing wait between attempts) and is <strong>extended</strong>, not left as it is: today it calls a link connected the moment it is welcomed, knows nothing of typed calls, and has only one kind of refusal. It gains: the welcome's time and deadline handed on; typed frames passed through by direction; a way for the driver to say how an attempt ended (try again, ended for good, a fault); and readiness that the driver sets only after registration.</p>
+<ex-mermaid id="driver-pic" label="The link's states as the rest of the Host sees them. What happens on each arrow is in the table below" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> NotEnrolled
+  NotEnrolled --> Connecting: a binding appears
+  Connecting --> Connected: welcomed, run registered
+  Connecting --> Connecting: not ready · wait or refresh, dial again
+  Connecting --> Fault: set-up wrong, or a fresh token refused twice
+  Fault --> Connecting: corrected, or after a long wait
+  Connected --> Connecting: lost, or closed as Expired
+  Connected --> EnrollmentEnded: closed as Revoked or Inactive
+  Connecting --> EnrollmentEnded: ended for good
+  EnrollmentEnded --> Connecting: a new binding
+</script></ex-mermaid>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td>Connected means three things</td><td>The socket is open, central welcomed it as this machine, and central has acknowledged this run's registration on this very connection. Registration is the one call allowed before "connected". Until then no new work that needs central is started; it is answered "central unavailable". Work already waiting on central, such as an approval an agent is waiting for, keeps waiting and is never decided locally</td></tr>
+<tr><td>Welcomed, not yet registered</td><td>A state of its own. The limit on waiting for a welcome starts when the Mac dials with a usable token, not while it is still getting one. Once welcomed the link runs its heartbeat and token renewal, and accepts exactly: the answer to this run's registration; an approval ending that came early, which the approval's gate answers "not ready"; and messages central sends at once after a welcome, which go to the inbox's owner and prove nothing about registration. Ordinary calls stay refused. Registration has one waiter and one time limit; if it is lost or times out the link stays not ready and tries the same run again on a new attempt, waiting longer each time. The wait between attempts starts over only when this attempt's registration is acknowledged</td></tr>
+<tr><td>At the dial, before any welcome</td><td>Refused as unauthorised: the token is missing, invalid or out of date; it does not say the enrollment ended. Get a newer token once and dial again; if getting it is refused for good the enrollment has ended; if a fresh token is refused again, that is a fault, shown as one, with a long wait, and it names a wrong organization as a possible cause. Central busy or stopping: wait and dial again. Address malformed: a fault, stop until corrected. Accepted and then closed at once as Revoked or Inactive, with no welcome: the enrollment has ended</td></tr>
+<tr><td>The token and the link's deadline</td><td>Two separate clocks, both in elapsed time: how long the token is usable (from sign-in), and how long this link is allowed (from central's welcome, and from each renewal central accepts). Before the link's deadline the driver takes a fresh lease and presents it on the open link; the deadline moves only when central's matching answer says so. A renewal that central refuses does not by itself end the enrollment (central confirmed its one refusal covers two cases): the link keeps its last confirmed deadline, and when that passes the gate closes and the driver dials again. A change of the wall clock gives no extra time and causes no burst of refreshes</td></tr>
+<tr><td>Final endings</td><td>Only two things end an enrollment: central closing the link as Revoked or Inactive, or sign-in refusing a refresh for good. The driver then stops dialling, reports which it was, marks that binding ended, and waits for a new one</td></tr>
+<tr><td>A call to central</td><td>Four endings, decided by what the Mac can actually know (next table). The link never sends a call a second time, never holds a call for a later connection, and never treats one call's refusal as an answer to another</td></tr>
+<tr><td>A call from central</td><td>Given to the one handler registered for that call for the current run, once per call: the link remembers which calls it has taken on this connection, also after their handler has finished, so the same call arriving twice runs nothing twice. Every part of the address central used must match (organization, machine, enrollment, run). A malformed frame or one in the wrong direction is a protocol error and closes the link. Handlers are in place before the run is registered; an approval's ending that arrives before the Mac has heard its registration acknowledged is answered "not ready" by the approval's own gate, and central offers it again. Handlers run apart from the socket's reader, a small bounded number at a time, each with a time limit, so a slow one cannot stop the heartbeat or a renewal. When the limit passes, the bound is reached, or the connection ends, no more calls are taken and work that has not yet had an effect is cancelled; a write to an agent that has already started is never undone and never repeated. Where the call has a "not ready, try again" answer it is given; otherwise the call is left unanswered and central settles it as answer lost. Unknown call or no handler: refused as unknown. Addressed to another machine, enrollment or run: refused as wrong target. If the connection is gone before the answer is written, the answer is dropped and never sent on a later connection; central sees "answer lost" and keeps what it owed. If the handler had already acted (for an approval: written to an agent), central offers again, and it is the approval's own one-write guard that answers then. The link never claims on a handler's behalf that something was or was not done</td></tr>
+<tr><td>One run, and whose life it has</td><td>A run belongs to the part of the Host that holds the waiting approvals; central allows one registered run per enrollment at a time. A dropped connection keeps the run and registers it again. If that part of the Host is replaced (it is, inside one process, when the Codex schema changes), its handlers are withdrawn and a new run is registered; central retires the old one and cancels what it was waiting for. A run that central says is retired is a failure to report, not something to quietly replace in a loop. The link is started and stopped with that part. There is one Router per Mac: nothing here orders two connections against each other. Whether the run is registered is decided by one gate that belongs to that part (<a href="../2026-11-mac-side/del-12-approval-core-on-the-mac.html#executors">DEL-12</a>): the link sends the one registration call of each connection and feeds every result to the gate, and "connected" is the gate's "ready", never a second judgement of the link's own. An agent's request that the approval part is holding while the link is not ready is that part's own waiting request, not a call: the link still stores nothing</td></tr>
+<tr><td>What is shown</td><td>Not enrolled; connecting; connected as which machine; a fault and what kind; enrollment ended and why. Never a token</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="call-endings">What the Mac can know about a call it made</h3>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">What happened, with no valid reply</th><th scope="col">The ending</th></tr></thead>
+<tbody>
+<tr><td>The call was refused before it was handed to the writer, or the writer can prove it never began this frame and now cannot</td><td>Not reached</td></tr>
+<tr><td>The connection closed before the write</td><td>Not reached only if the close won and withdrew that exact frame; otherwise answer lost</td></tr>
+<tr><td>The write failed after it began; or it succeeded and the connection then closed; or the connection was lost with no exact refusal</td><td>Answer lost: central may have received it and acted</td></tr>
+<tr><td>The time limit passed</td><td>Not reached if the frame was still untouched and is withdrawn; answer lost once the writer had it or if that cannot be told</td></tr>
+</tbody>
+</table>
+</div>
+<p>When in doubt the answer is "answer lost". A reply settles a call only if it arrives on that call's connection, in the right direction, with that call's number. An answer must also carry the same call name and target. A refusal carries only its reason, and settles its call from that alone. A reply that arrives twice or late settles nothing else.</p>
+    <h3 id="DEL-13">DEL-13 · The Mac's connection to central (first on the critical path)</h3>
+<p data-design-record="V13"></p>
+
+    <p>Found on 22 November: on main <strong>no Mac program holds a connection to central</strong>. The link client is a policy object with no socket, and only central's own tests use it. Nothing on the Mac holds the enrollment credential, registers a Router run, or lets central ask the Mac something and get a typed answer. Every message, session and approval between a Mac and central needs this first, and it was in no milestone's deliverables. This deliverable builds it: the Router holds the Mac's credential, dials, is welcomed, stays connected, comes back after a loss, stops and says so when central refuses it, makes typed calls to central and answers typed calls from central, and registers its run after each welcome. The frames for typed calls both ways are the Central Lead's, in the link protocol. It is <strong>proved against a real central</strong>, in tests and then on a real Mac against staging (V13); the second Mac follows where you scheduled it. <a href="../2026-11-mac-side/del-13-mac-connection.html">The design page</a> is written and goes to the Sign-in Lead for one review; one choice is yours (<a href="../2026-11-mac-side/index.html#D38">D38</a>).</p>
+    <ex-deliverables src="./deliverables.generated.json" label="Delivery progress"></ex-deliverables>
+  </ex-document>
+</body>
+</html>

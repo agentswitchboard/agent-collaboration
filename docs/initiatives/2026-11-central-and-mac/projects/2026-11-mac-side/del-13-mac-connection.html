@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Mac side: DEL-13, the Mac's connection to central</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="../2026-11-link-calls/moved-records.html#DEL-13">Back to the records</a></p>
+<h1>DEL-13 · The Mac's connection to central</h1>
+<p><strong>In one sentence:</strong> a Mac is enrolled once by a person, keeps its credential, and from then on its Router holds one connection to central over which each side can ask the other a typed question and get a typed answer; today none of this exists on the Mac.</p>
+<p>Written by the Mac Lead on 22 November 2026; fourth revision, the same day. Nothing here is built except the first slices of the enrollment client, which are in build. It carries out rule R45 and is checked by V13. Three readers have been through it: the Sign-in Lead reviewed the enrollment half against its server; the Central Lead read the link half against its protocol; an independent reviewer then failed the whole design on eight points, and was right; its one confirmation closed three and left five narrower points, which I applied myself and checked against its wording. All are taken below. Facts about today's code are from source readings of main at <code>bc7606e44</code> and of the other Leads' unmerged branches; I checked the decisive one myself (no Mac program depends on the link client). Names of crates and types are proposals.</p>
+
+<ex-callout title="Why this is first, and what it is not" tone="risk">
+<p><strong>First:</strong> no message, session or approval can pass between a Mac and central without it, and it was in no milestone's plan. The earlier journeys ran on test fixtures that supplied the machine's id and token.</p>
+<p><strong>What it delivers:</strong> a real enrollment, one authenticated connection, a registered Router run, and a bounded typed exchange in both directions, with the existing message frames passed through to their own owner. <strong>What it does not:</strong> it sends no message, creates no session and decides no approval. Those are their own deliverables and use this one. A test probe over the link is never counted as any of them.</p>
+</ex-callout>
+
+<h2 id="decided">What you already decided that governs it</h2>
+<ex-card id="c-oneid" title="One id per Mac" tone="decision" tag="Owner selected · 18 Nov" pick>
+<p>A Mac has one machine id. It is the first half of every session's name (<a href="index.html#D28">D28</a>).</p>
+</ex-card>
+<ex-card id="c-keychain" title="The credential is encrypted, with its key in the Keychain, behind an injected interface; never in plain text (updated for initiative/D110)" tone="decision" tag="Owner selected · 7 Nov · D110 4 Dec" pick>
+<p>"Only macOS with DI." The design you approved then says: the login code sees only a store interface; the Keychain (or VM mounted/KMS key) supplies the envelope key and the stored credential is encrypted; with no Keychain the credential stays in memory only; a Keychain that is locked, denied or damaged is an error with no fallback; "no plaintext credential is ever written". <strong>Updated per <code>initiative/D110</code> (2026-12-04):</strong> encrypted <code>machine_identity</code> (including <code>enrollment_sealed</code>) and universal <code>session_credentials</code> live exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (retiring the older encrypted file store and keeping <code>machine_local.sqlite</code> queues-only with ZERO auth secrets).</p>
+</ex-card>
+<ex-card id="c-central" title="No Router session without central; a lapsed enrollment stops sessions" tone="decision" tag="Owner selected · 21 and 22 Nov" pick>
+<p>"We have tied everything to central." and "Yes, it's fine, this is what we want. Central control for multi-system machines."</p>
+</ex-card>
+<ex-card id="c-clean" title="Clean start; one Mac runs one Router; the core first" tone="decision" tag="Owner selected · 22 Nov" pick>
+<p>Nothing old is read or kept. "Two routers racing on enrollment sounds really off the field." "Focus on what we need to have a central based approval system."</p>
+</ex-card>
+
+<h2 id="today">Today, and after</h2>
+<ex-mermaid id="today-pic" label="Today on main: the pieces exist on central's side only" data-width="canvas"><script type="text/plain">
+flowchart TB
+  host["Router Host on the Mac<br/>starts local services only"]
+  policy["Link client<br/>rules for dialling and waiting · no socket · used by no Mac program"]
+  tests["Central's own tests<br/>the only users of the link client"]
+  central["Central<br/>listens for a Mac that never dials"]
+  tests --> policy
+  tests --> central
+</script></ex-mermaid>
+<ex-mermaid id="after-pic" label="After: process, then the services in it, then the crate each lives in" data-width="canvas"><script type="text/plain">
+flowchart TB
+  person["A person, in a browser<br/>approves the Mac at sign-in"]
+  cli["PROCESS · codex-router command<br/>'enroll this Mac'"]
+  enroll["SERVICE · enrollment client<br/>crate: switchboard-machine-enrollment"]
+  store["Credential store<br/>encrypted, key in the Keychain"]
+  hostp["PROCESS · Router Host"]
+  link["SERVICE · link driver<br/>crate: switchboard-central-link"]
+  policy["Link client<br/>existing crate, extended"]
+  users["Its users in the Host<br/>sessions · approvals · inbox"]
+  signin["Sign-in<br/>device code, token, refresh"]
+  central["Central<br/>welcome, typed calls both ways"]
+  person --> signin
+  cli --> enroll
+  enroll --> signin
+  enroll --> store
+  hostp --> link
+  link --> enroll
+  link --> policy
+  link --> central
+  users --> link
+</script></ex-mermaid>
+
+<h2 id="seams">The seams, named</h2>
+<p>Each line between two parts: what crosses it, the contract, and who owns each side.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Seam</th><th scope="col">What crosses</th><th scope="col">Contract</th><th scope="col">Owner each side</th></tr></thead>
+<tbody>
+<tr><td>Mac to sign-in, over HTTPS</td><td>Start a device code (machine id, label, organization); poll; refresh. Back: a short access token, a refresh token, the enrollment id, central's address</td><td>Sign-in's device login. The poll's answer is one closed type on the Mac: pending, slow down, denied, expired, invalid (with sign-in's reason), unavailable (with how long to wait), or enrolled. An answer the Mac does not recognise is read as invalid, never as pending</td><td>Sign-in Lead (server) · Mac Lead (client)</td></tr>
+<tr><td>Enrollment client to the credential store</td><td>One enrollment binding: the refresh token (the only secret), and with it the organization, the sign-in it came from, the enrollment id and the machine id it was made for. The access token never: it stays in memory</td><td>An interface the enrollment crate declares: read; replace "version N with N+1" only if N is still what is stored; mark ended. The secret and its facts are never read from two different versions</td><td>Mac Lead, both sides</td></tr>
+<tr><td>Link driver to the enrollment client</td><td>"Give me a token that is good now", "give me one newer than the one that was just refused", and "central ended this enrollment"</td><td>A lease (the token, how long it is usable, which version of the binding it came from), or one of: not enrolled; enrollment ended, with why; sign-in unreachable for now; a fault in the store or the set-up, which is neither temporary nor an ending</td><td>Mac Lead, both sides</td></tr>
+<tr><td>Mac to central, one WebSocket</td><td>The bearer at the dial; welcome with central's time and the link's deadline; heartbeat; token renewal on the open link; typed calls each way; the three closes; and the existing message frames</td><td>Central's link protocol. Typed calls are one frame pair each way carrying a call's name, target and body; only registered calls can be sent. Closes: Revoked and Inactive are final, Expired means refresh and dial again</td><td>Central Lead (the protocol, and central's own handling of typed calls: its deliverable central-path DEL-16, which my fourth build step depends on) · Mac Lead (driver)</td></tr>
+<tr><td>The Host's users to the link driver</td><td>"Call central with this typed request"; "here is my handler for this call from central"; "tell me the link's state"; and, for the inbox's owner only, the existing message frames</td><td>A handle with: a typed call returning answered, refused, not reached, or answer lost; a registration of one handler per call from central, valid for one run; a state that can be watched</td><td>Mac Lead</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="enroll">Enrolling a Mac</h2>
+<p>Once per Mac, by a person at that Mac, and again only after an enrollment has ended.</p>
+<ex-mermaid id="enroll-pic" label="Enrolling: the Mac asks, a person approves in a browser, the Mac keeps what it is given" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant P as Person
+  participant M as Mac, enroll command
+  participant S as Sign-in
+  participant K as Credential store
+  M->>S: which client id do Routers use
+  M->>S: start a device code: machine id, label, organization
+  S-->>M: a code for the person, a link, 10 minutes, ask every 5 seconds
+  M-->>P: shows the code and the link
+  P->>S: signs in, chooses workspaces, approves
+  loop until decided or the code runs out
+    M->>S: is it decided
+    S-->>M: not yet · slow down · unavailable · denied · expired · invalid · approved
+  end
+  S-->>M: access token, refresh token, enrollment id
+  M->>K: keep the binding, version 1
+  M-->>P: this Mac is enrolled
+</script></ex-mermaid>
+<ul>
+<li><strong>The command only enrolls.</strong> It does not start or restart the Router, and it never refreshes a token. A running Host is told when the stored binding changes and dials.</li>
+<li><strong>The person gives the Mac one address: sign-in's.</strong> Everything else comes from it over TLS: which client id Routers use, and the address the Mac dials for central (the Sign-in Lead is adding that to its discovery answer, for both the Cloudflare pair and the self-hosted pair).</li>
+<li><strong>The organization is given to the command</strong> as its id, copied from sign-in's organization page. A Mac that is not enrolled cannot ask sign-in which organizations exist; that is deliberate.</li>
+<li><strong>Polling.</strong> The Mac waits the interval before its first poll; on "slow down" it adds five seconds for the rest of that attempt; it stops by its own clock when the code's ten minutes are up, whether or not sign-in said "expired", and starts no poll after that; on "unavailable" or a rate limit it waits as long as it was told, otherwise the current interval. All measured as elapsed time on the injected clock.</li>
+<li><strong>Final answers are never retried.</strong> Denied, expired and invalid end the attempt and say why. A new device login starts only when the person asks.</li>
+<li><strong>What the person sees:</strong> the link with the code in it, and the code on its own so it can be typed on another device. Nothing else from sign-in's answer.</li>
+<li><strong>Debug and installed Routers are separate Macs to central.</strong> Each has its own root, its own id and its own enrollment, and the label says which it is. A credential from one sign-in is never used with another.</li>
+</ul>
+
+<h2 id="refresh">Keeping the credential good</h2>
+<ul>
+<li><strong>One refresher.</strong> Sign-in replaces the refresh token on every refresh and gives no second chance to an old one. Only the Host refreshes, through one owner that lives above the connection and above the part of the Host that can be replaced; everyone who needs a token joins the refresh in flight or takes the newer one already stored. The enroll command never refreshes.</li>
+<li><strong>Stored changes are exact, across programs.</strong> The command and the Host are two programs. Every change to the stored binding is "replace version N with N+1, only if N is still there", and the store has to do that as one step even between two programs; an ordinary encrypted write is not that, so the adapter is checked for it. That makes local writes orderly; it does not by itself stop two refreshes, which is why there is one refresher. When the command installs a newly approved enrollment while the Host is publishing a refresh of the old one, the command does not report success with the old one: it installs against what is now stored, or reports that a replacement is in conflict.</li>
+<li><strong>The order.</strong> On a successful refresh the new binding is written, and only after that write has landed is the new access token given to anyone.</li>
+<li><strong>Sign-in replaced the token but the Mac could not write it.</strong> The old stored token is already spent. The Mac holds the new pair in memory and retries only the write, for a bounded time; it does not hand out the new access token meanwhile and does not refresh again with the spent one. If the write never lands, that is a local loss of the credential: reported as such, and a person enrolls the Mac again.</li>
+<li><strong>A lost answer, stated plainly.</strong> If sign-in replaced the token and its answer never reached the Mac, the next refresh is refused for good, the enrollment ends, and a person enrolls the Mac again. Accepted, and shown as "enrollment ended, enroll this Mac again".</li>
+<li><strong>Endings are exact.</strong> Central ends an enrollment, not a version of a token. A final close names the organization, machine and enrollment its connection was made with; the latest stored version of that same enrollment is marked ended, even if a refresh has moved it on since, and a different, newer enrollment is never touched. A refresh result belongs to the exact version it started from. Ending removes the secret; if even that fails, the binding is marked unusable, and both read as ended. After a restart a binding marked unusable is checked again before it is used.</li>
+<li><strong>When a person may enroll again.</strong> After an enrollment has ended, and also after a local loss of the credential. Where there is no Keychain at all the credential lives only in memory, as you approved; the command then says so, and does not report an enrollment the Host could pick up.</li>
+<li><strong>Sign-in's discovery answer</strong> (which client id, and where to dial) is read by the Host when it starts and again when a dial faults. It is kept in memory, not stored.</li>
+</ul>
+
+<h2 id="never">What the Mac never does with a credential</h2>
+<ul>
+<li>No token and no device code in a link, a query string, a process argument, an environment variable, a log, a trace attribute, an error or a crash report. The device code is secret too; only the person's code is shown.</li>
+<li>The refresh token only encrypted in the store, never in plain text, in a debug build either; the access token only in memory.</li>
+<li>No authorization header to sign-in's token call, and no fields beyond the contract's.</li>
+<li>What to trust comes from sign-in's answer, never from reading inside the access token.</li>
+<li>A token is sent only to the sign-in it came from and to the central address that sign-in vouches for, over TLS.</li>
+</ul>
+
+<h2 id="machine-id">Decided by you: where the Mac keeps its one id (updated for initiative/D110)</h2>
+<p>The Mac sends its machine id when it starts a device code, so the id exists before any credential does and must stay the same across re-enrollment. Originally placed in the core database (<a href="decision-machine-id-home.html">D38</a>), owner ruling <code>initiative/D110</code> (4 December 2026) places <code>machine_identity</code> (including <code>machine_id</code> and <code>enrollment_sealed</code>) together with universal <code>session_credentials</code> exclusively in dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> wrapped by the Keychain/VM AES-256-GCM envelope key, leaving <code>machine_local.sqlite</code> queues-only with ZERO auth secrets. The enroll command checks the id is in the form sign-in requires, and the Host and the command use the same create-or-read step, so enrolling can come before the Router's first start.</p>
+
+<h2 id="crates">Where the code lives, and what the build refuses</h2>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Crate</th><th scope="col">Holds</th><th scope="col">May depend on</th></tr></thead>
+<tbody>
+<tr><td><code>switchboard-machine-enrollment</code> (new)</td><td>The device-login client and the credential's life: the calls to sign-in, their answer types, the binding, the store interface, leases. Explicit state machines for an enrollment attempt and for the refresh owner</td><td>The identifier crate, the clock, the state machine library, the HTTP client the repository already uses. Not the Host, not the link, not the existing secret store</td></tr>
+<tr><td>A store adapter (new, thin)</td><td>The store interface carried out on dedicated <code>chmod 0600</code> <code>credentials.sqlite</code> (<code>initiative/D110</code>) via <code>DataKeyCustody</code> envelope encryption, with plain-file storage refused and zero secrets in <code>machine_local.sqlite</code></td><td>The enrollment crate's interface and <code>codex-router-secret-store</code></td></tr>
+<tr><td><code>switchboard-central-link</code> (new)</td><td>The driver: the socket, the read and write loops, shutdown, the table of calls in flight, handlers for calls from central, run registration, token renewal, the link's state. An explicit state machine for the link</td><td>The link client and link protocol crates, the typed-call contracts, the enrollment crate's lease interface, the clock, the state machine library, and for the socket itself the WebSocket library the Router already ships for its proxy and its agent connections</td></tr>
+<tr><td><code>central-link-client</code> (exists)</td><td>Extended as described above. Its existing message frames keep working for their own users</td><td>As today</td></tr>
+<tr><td>The Host</td><td>Starts and stops the driver with the part that holds approvals, hands its handle to whoever needs central, shows its state. No renewal, retry or approval logic</td><td>The crates above</td></tr>
+<tr><td>The command</td><td>"Enroll this Mac": calls the enrollment crate and prints the code and link</td><td>The enrollment crate and the adapter</td></tr>
+</tbody>
+</table>
+</div>
+<p>The build's dependency check refuses: either new crate depending on the Host, on a harness, or on the session controller; the enrollment crate depending on the link; any of central's server crates in the shipped Router. The existing secret types keyed by the retired installation identity are not used and not extended.</p>
+
+<h2 id="proof">How we will know it holds (V13)</h2>
+<p>Each row is a named test that fails at an assertion on the wrong build shown.</p>
+<div class="ex-table-scroll">
+<table>
+<thead><tr><th scope="col">Rule</th><th scope="col">What is done and seen</th><th scope="col">The wrong build it catches</th></tr></thead>
+<tbody>
+<tr><td>Enrollment</td><td>The real client against a scripted sign-in playing each answer in turn, and each order from "Keeping the credential good": two owners racing, a failed write after a rotation, a lost answer, a late completion after an ending. Everything the client emitted is searched for the exact secrets the server issued</td><td>Polls too fast; treats "unavailable" as final; hands out a token before it is stored; rotates twice from one version; leaks a secret</td></tr>
+<tr><td>Connected</td><td>New work is attempted while the link is only welcomed, with registration held, then refused, then timed out: each time it is refused at once and nothing is written to the wire. After registration is acknowledged on the matching attempt the same work goes through</td><td>Lets work through on the welcome alone, or on an acknowledgement from an earlier connection; holds work in a queue</td></tr>
+<tr><td>Time, on the driver</td><td>On the injected clock: the welcome withheld past its limit; two real heartbeats each left unanswered for its window; the wait between attempts growing across repeated registration failures and starting over only on an acknowledged registration; a limit and a valid reply due at the same instant</td><td>Counts a heartbeat it never sent; starts the wait over on a welcome; lets a late reply beat its limit</td></tr>
+<tr><td>At the dial</td><td>Unauthorised then success with a newer token; unauthorised twice; busy; malformed; accepted then closed as Revoked or Inactive before any welcome. The exact state, the number of dials and what happened to the stored binding are asserted</td><td>Stops for good on the first refusal; spins; calls a set-up fault "enrollment ended"</td></tr>
+<tr><td>The token</td><td>Renewal on the same socket carried across the old deadline, then a real call completes; a renewal refused; a renewal in flight when the link drops; the wall clock jumping</td><td>Dials again for an ordinary renewal; treats any renewal reply as success; extends the link from the wall clock</td></tr>
+<tr><td>Final endings</td><td>Each of the two endings: the exact reason, the binding marked ended, no dial across many clock ticks, a new dial only for a new binding</td><td>Dials after a final close; ends the enrollment on a refused renewal alone</td></tr>
+<tr><td>A call to central</td><td>The writer's custody forced on each side of a time limit and of a close; a typed refusal; a reply with the wrong name, target or number; frames observed across a reconnect</td><td>Reports "not reached" after a doubtful write; sends a withdrawn frame; sends a call twice</td></tr>
+<tr><td>A call from central</td><td>The same call sent twice; no handler; wrong target; a slow handler while the heartbeat and a renewal carry on; the connection dropped after the handler acted and before its answer. Central's side and the handler's own record are read separately</td><td>Runs a handler twice; sends an old answer on a new connection; lets a slow handler stall the link</td></tr>
+<tr><td>One run</td><td>The same run after a reconnect; a new run after the approval-holding part is replaced, with no old handler reachable</td><td>A new run on every dial; an old handler still answering</td></tr>
+<tr><td>Against the real central</td><td>The driver against central's real server running inside the test, in one test crate of its own (central's crates appear only in that test's build, which the dependency check asserts), for connect, register, renew and the three closes. The orders a real server cannot be made to produce use a scripted peer</td><td>Anything that only works against a fake</td></tr>
+<tr><td>On a real Mac</td><td>A debug Router enrolled by a person against staging, with the real encrypted store and no plain-file store: every state seen through the Router's status; still enrolled and connected after a restart; back after the network is cut and restored</td><td>Anything that only works in a test's own world</td></tr>
+</tbody>
+</table>
+</div>
+<p>No test waits on real time, none reads source text. A passing link test proves the link. One real message, one session and one approval ending at an agent are proved by their own deliverables, on top of this.</p>
+
+<h2 id="order">Build order</h2>
+<ex-trace id="del13-order" label="Types first; each step is one pull request with its own proof">
+<details open><summary>1 · The enrollment client (in build)</summary><p>Types, the attempt and refresh state machines, the HTTP client against a scripted sign-in, the command (not yet offered to users). Its plan is <code>plans/del-13a-enrollment-client-plan.md</code>, amended after the review.</p></details>
+<details open><summary>2 · The store adapter</summary><p>Thin, over the Router's encrypted store, plain files refused. Proved on a real Mac.</p></details>
+<details open><summary>3 · The link: dial, welcome, heartbeat, token, closes, state</summary><p>The link client extended; the driver against the real central in tests. Needs central's machine-login work on main (its pull request is in checks) and sign-in's discovery answer carrying the dial address.</p></details>
+<details open><summary>4 · Typed calls both ways, and run registration</summary><p>Needs central's own handling of typed calls (central-path DEL-16) and the registration call on main.</p></details>
+<details open><summary>5 · The Host starts it with the approval-holding part; status shows it</summary><p>Sessions, approvals and the inbox plug in after this, each in its own deliverable.</p></details>
+<details><summary>6 · A real Mac against staging</summary><p>A verifier's journey, with a person approving the Mac. The second Mac follows where you scheduled it.</p></details>
+</ex-trace>
+
+<h2 id="unchecked">What is not settled or not checked</h2>
+<ul>
+<li>Where the machine id is kept: <a href="decision-machine-id-home.html">your choice</a>.</li>
+<li>Sign-in's device login, its discovery answer with the dial address, and central's link changes are on branches, not on main. Their Leads send me the heads; this page follows them.</li>
+<li>Central will split its one renewal refusal into two typed reasons after its machine-login work merges; until then the Mac's rule above is what keeps a refused renewal from ending an enrollment.</li>
+<li>Sign-in's answer also carries two ids naming central that nothing on the Mac reads. The Sign-in Lead is asking the Central Lead what they are for; if nothing reads them they are removed. The Mac neither sends nor checks them.</li>
+<li><strong>Which WebSocket library the link uses: my call, for you to overrule.</strong> AGENTS.md says the proxy and the agent connections use the WebSocket library directly and that HTTP clients use the repository's HTTP client. Dialling through the HTTP client would need an adapter that brings a second, older copy of the WebSocket library into the shipped Router (the builder checked the lockfile). So the link uses the one already shipped, directly, as a fourth connection of that kind. The enrollment client's plain HTTPS calls use the HTTP client as the rule says.</li>
+<li>None of the link half is built. The independent review read source and ran nothing.</li>
+</ul>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Work Log — Central &amp; Mac Initiative (4 December 2026)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="../navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="2026-12-04-initiative-worklog-full-account.html"><strong>Full Work-Trail Account (all 127 rows unabridged)</strong></a> &middot; <a href="../decisions-2026-12-04-owner-review.html"><strong>Owner Decision Page (5 Decisions, Diagrams &amp; Tables)</strong></a> &middot; <a href="2026-12-02-initiative-worklog.html">Prior View (2 Dec)</a> &middot; <a href="../index.html">Initiative Overview</a> &middot; <a href="../milestones.html">Milestones</a></p>
+
+    <h1>Work Log &mdash; Central &amp; Mac Initiative (All System Work)</h1>
+    <p><strong>Date:</strong> 4 December 2026 &middot; <strong>Source:</strong> Central Switchboard project <code>Central &amp; Mac</code> (<code>01a22d5b-789d-7e50-847c-b70986cde086</code>) &middot; <strong>Cutoff:</strong> <strong>127 contiguous rows</strong> from <code>01a236a4-f529</code> (immediately after the 2 Dec 06:48 EST cutoff <code>01a23695-03c2</code>) through <code>01a24116-119c</code> (4 Dec 2026, <strong>07:56 EST</strong>), supplemented with exact git SHAs &amp; UI-thread posts explicitly noted where not yet mirrored to the project trail.</p>
+
+    <ex-callout title="System outcome &amp; exact limits at cutoff (07:56 EST)" tone="note" icon="shield-check">
+      <p><strong>Done:</strong> <strong>100% of M2 backend code deliverables</strong> plus <code>approvals/DEL-14</code> merged on <code>agent-collaboration</code> <code>main</code> (<code>0a049403d</code>, 19 PRs merged since 2 Dec across sequential migrations <code>0018&ndash;0026</code>); <code>switchboard#37</code> refresh-resilience deployed live to prod <code>switchboard-auth</code>; <code>staging/DEL-03</code> accepted on both live pairs (<code>a02</code> Tokio &amp; <code>a03</code> Cloudflare); and <code>DEL-UI-3</code> + <code>DEL-UI-4</code> + PR <code>#47</code> merged on <code>switchboard</code> <code>main</code> (<code>6c49270</code>). <strong>Limits:</strong> prod Central, prod Web UI, and Homebrew <code>v0.1.179</code> remain undeployed (prod Router untouched); <code>approvals/DEL-12</code> is in final review; live two-Mac wakes on real sessions still wait on Decision 1 (session registration); migration <code>0025</code> requires a fresh-store Central cutover; and M3/M4 TUI design is mid-reset.</p>
+    </ex-callout>
+
+    <ex-mermaid id="system-map-2026-12-04" data-width="canvas" label="Whole-system status across all streams at 07:56 EST (4 Dec 2026)"><script type="text/plain">
+flowchart LR
+  subgraph prod["Live Production (Untouched Except Auth #37)"]
+    prodAuth["switchboard-auth<br/>PR #37 LIVE<br/>220+ clean rotations"]
+    prodUi["Web UI (auth.getagentswitchboard.com)<br/>Held for owner go"]
+    prodRouter["Sunbook &amp; Sunclaw Routers<br/>Untouched (v0.1.178)"]
+  end
+  subgraph mainCode["Merged on main (Ready for Staging / Release)"]
+    m2["agent-collaboration main (0a049403d)<br/>100% M2 + Approvals DEL-14<br/>19 PRs, migs 0001-0026"]
+    uiMain["switchboard main (6c49270)<br/>DEL-UI-3 + DEL-UI-4 + #44 + #47<br/>+ 3-Pillar PBT/Verification"]
+  end
+  subgraph active["In Flight &amp; Staging"]
+    del12["Lane 2: approvals/DEL-12<br/>Mac approval core (e2ccaee6d)<br/>Final Sol review"]
+    staging["Staging a02 Tokio + a03 Cloudflare<br/>DEL-03 accepted; wakes ran at mig 0022<br/>Fresh 0001-0026 cutover next"]
+    m3["M3/M4 TUI &amp; Stream (b6c5a046)<br/>Mid-reset toward Rex / QUIC<br/>3 stale pages moved to tmp/"]
+  end
+  m2 --> staging
+  del12 -. "next merge (0 migs)" .-> m2
+  uiMain -. "Decision 5" .-> prodUi
+  staging -. "Decision 1 &amp; 5 -> v0.1.179" .-> prodRouter
+  class prodAuth,m2,uiMain slot6
+  class del12,staging slot1
+  class prodUi,prodRouter slot2
+  class m3 slot4
+    </script></ex-mermaid>
+
+    <ex-section id="decide" title="For you to decide" tone="question" icon="user"></ex-section>
+    <ex-section id="done-next" title="What's done / what's next" tone="note"></ex-section>
+    <ex-section id="changed-why" title="What changed and why" tone="decision"></ex-section>
+    <ex-section id="verified-missed" title="What was verified, and what was missed" tone="note" icon="test-tube"></ex-section>
+
+    <!-- ==================== 1. FOR YOU TO DECIDE ==================== -->
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-04-owner-review.html#d1">How should shipping Routers register live sessions so Wakes &amp; Schedules work?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks live two-Mac wake &amp; schedule firing</ex-badge>
+      </div>
+      <p>Public session start currently refuses with <code>authenticationRequired</code> because production registration is held behind <code>Approvals A5/R14</code> and Antigravity is not wired into the registrar yet. The Initiative Lead recommends wiring through Approvals intake right after <code>DEL-12</code> (zero temporary door); an owner-socket temporary door is the alternative.</p>
+      <p><a href="../decisions-2026-12-04-owner-review.html#d1">Decision 1 diagrams &amp; tables</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23d6f-93d1-7ea3-b9a6-d2abe05ce1f4">Row 105 (preflight proof)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23d9d-6662-7190-bdd5-895b067b61ae">Row 107</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-04-owner-review.html#d5">Today's rollout order: Prod Web UI (<code>6c49270</code>), E2E Tier 2, &amp; M2 Staging / <code>v0.1.179</code> Release</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks prod Web UI deploy, fresh staging cutover &amp; Homebrew v0.1.179</ex-badge>
+      </div>
+      <p>Prod Web UI, prod Central, and prod Mac Routers are all untouched. Scheduled for our 9:15&ndash;9:30 EST check-in; the Initiative Lead recommends deploying merged <code>switchboard</code> <code>main</code> (<code>6c49270</code>) + E2E Tier 1+2, and letting <code>approvals/DEL-12</code> land before running the fresh-store staging cutover (<code>0001&ndash;0026</code>) and tagging <code>v0.1.179</code>.</p>
+      <p><a href="../decisions-2026-12-04-owner-review.html#d5">Decision 5 topology &amp; status table</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a24052-2dca-7400-880e-73a27642b11d">Row 121 (M2 code complete)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-04-owner-review.html#d2">Who holds authority to change a running session's model, mode, or effort (<code>sessions/D76</code>)?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="note">Other work proceeds meanwhile</ex-badge>
+      </div>
+      <p>Migration <code>0025</code> dropped legacy <code>access_actor_identities</code>; <code>provider_settings_control</code> stays closed until you pick Human Owner only (recommended) vs. Creator/Approver Agent Session via live Session proof.</p>
+      <p><a href="../decisions-2026-12-04-owner-review.html#d2">Decision 2 diagrams &amp; matrix</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23f2d-61a4-7b60-9d1d-083a18e95a45">Row 116 (#513 merge)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-04-owner-review.html#d3">Should external bot identity &amp; grant tables stay in later <code>workspace-collaboration/DEL-03</code>?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="note">Other work proceeds meanwhile</ex-badge>
+      </div>
+      <p><code>approvals/DEL-14</code> (<code>#516</code>, mig <code>0026</code>) merged all existing runtime/governance/<code>RecordOwnerDecision</code> paths and deferred external bot grants (no connector design exists yet). The Initiative Lead recommends keeping them in <code>DEL-03</code>.</p>
+      <p><a href="../decisions-2026-12-04-owner-review.html#d3">Decision 3 schema &amp; matrix</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23ffb-24a0-7862-83c8-ded0036f94d4">Row 120 (#516 merge)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="../decisions-2026-12-04-owner-review.html#d4">M3 Mac storage layout: amend <code>mac-cutover/R24</code> to allow 5 SQLite DBs + zstd segments (<code>D32</code>)?</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks M3 session-stream coding start</ex-badge>
+      </div>
+      <p>Your 2 Dec <code>D32</code> pick (dedicated 5th SQLite file + sealed zstd segments) conflicts with <code>mac-cutover/R24</code>'s literal 4-DB cap. The Initiative Lead and M3/M4 Design Lead recommend amending <code>R24</code> to 5 DBs + segments.</p>
+      <p><a href="../decisions-2026-12-04-owner-review.html#d4">Decision 4 diagrams &amp; file table</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23da2-97d9-78b0-9442-2597e933ee75">Row 108 (Sol 6.2 recheck)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="decide">
+      <h4><a href="2026-12-04-initiative-worklog-full-account.html#entry-01a2410d-d6ea-77f3-a587-77334f2af83b">M3/M4 TUI mental-model convergence &amp; session handoff check (<code>b6c5a046</code>)</a></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="risk">Blocks M3/M4 TUI &amp; stream design signoff</ex-badge>
+      </div>
+      <p>At 07:30 EST you reset <code>b6c5a046</code> toward Rex/Claude-Code feel and fast QUIC/UDP latency and asked whether to continue in that session or hand off cleanly after removing old cruft. Three stale proposal pages have been moved to <code>tmp/</code>; mental-model alignment with you is still open.</p>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#entry-01a2410d-d6ea-77f3-a587-77334f2af83b">Row 125 (07:30 ET reset)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a2410d-dfd5-7410-a094-c0ea9d9993d2">Row 126 (cruft cleanup)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a24116-119c-71e0-8fbe-f9931fcc410e">Row 127 (OpenCode proof)</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 2. WHAT'S DONE / WHAT'S NEXT ==================== -->
+
+    <ex-section-item section="done-next" id="m2-release-path">
+      <h4>M2 Backend &amp; Approvals (<code>agent-collaboration</code>): 100% of M2 code merged; path to <code>v0.1.179</code> release</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">19 PRs merged (#499&ndash;#518)</ex-badge>
+        <ex-badge tone="done">Migrations 0001&ndash;0026 gap-free</ex-badge>
+        <ex-badge tone="note">1 PR in final review (DEL-12)</ex-badge>
+        <ex-badge tone="question">v0.1.179 held</ex-badge>
+      </div>
+      <p>All six M2 projects (<code>sessions</code>, <code>board-tools</code>, <code>wakes</code> + <code>D99</code> keep-warm, <code>schedules-and-runs</code>, <code>workspace-collaboration</code>, and <code>notices</code>) plus M3's <code>approvals/DEL-14</code> are merged on <code>main</code> at <code>0a049403d</code> with zero stand-ins, 11/11 Hosted CI green, and independent cross-family reviews. Lane 2 is completing final Sol review on <code>approvals/DEL-12</code> (Mac approval core, <code>e2ccaee6d</code>, 0 migrations); Lanes 1 and 3 are on clean standby.</p>
+      <ex-flow id="flow-m2-to-release" cols="4" data-width="canvas">
+        <ex-card id="step-m2-merged" title="1. M2 + DEL-14 Merged" tone="done" icon="git-branch">
+          <p><strong>Done on <code>main</code> (<code>0a049403d</code>):</strong> Wakes (<code>#509</code>, <code>#512</code>, <code>#517</code>), Sessions (<code>#510</code>, <code>#513</code>), Board Tools (<code>#506</code>), Collab (<code>#508</code>, <code>#511</code>, <code>#514</code>), Schedules (<code>#515</code>), Approvals DEL-14 (<code>#516</code>), Notices O2 (<code>#518</code>).</p>
+        </ex-card>
+        <ex-card id="step-del12" title="2. Approvals DEL-12" tone="planned" icon="code">
+          <p><strong>In final review (Lane 2):</strong> Mac approval custody, ACP handover/renumbering, &amp; Host wiring (<code>e2ccaee6d</code>, 0 migrations).</p>
+        </ex-card>
+        <ex-card id="step-fresh-staging" title="3. Fresh Staging Cutover" tone="planned" icon="test-tube">
+          <p><strong>Next (needs owner go):</strong> Deploy <code>0001&ndash;0026</code> to clean <code>a02</code> Tokio + <code>a03</code> Cloudflare (fresh store required for mig <code>0025</code>) + two-Mac proof.</p>
+        </ex-card>
+        <ex-card id="step-prod-release" title="4. Prod &amp; v0.1.179 Tag" tone="question" icon="rocket">
+          <p><strong>Owner-gated:</strong> Prod Central cutover, push <code>v0.1.179</code> Homebrew tag, and owner-authorized Router swap.</p>
+        </ex-card>
+        <ex-arrow from="step-m2-merged" to="step-del12" label="same release cut"></ex-arrow>
+        <ex-arrow from="step-del12" to="step-fresh-staging" label="merge gate"></ex-arrow>
+        <ex-arrow from="step-fresh-staging" to="step-prod-release" label="staging pass + owner go"></ex-arrow>
+      </ex-flow>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#trace-m2-delivery">M2 merge Trace</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a24052-2dca-7400-880e-73a27642b11d">Row 121 (#518 &amp; M2 complete)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23ffb-24a0-7862-83c8-ded0036f94d4">Row 120 (#516 DEL-14)</a> &middot; Related: <a href="#ver-m2-prs">M2 verification row</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next" id="staging-progress">
+      <h4>Live Multi-Mac Staging (<code>a02</code> Tokio + <code>a03</code> Cloudflare): <code>staging/DEL-03</code> accepted; wakes proof ran at <code>d842ffb6a</code></h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">staging/DEL-03 accepted</ex-badge>
+        <ex-badge tone="done">a02 &amp; a03 proven at mig 0022</ex-badge>
+        <ex-badge tone="question">Post-0026 fresh cutover next</ex-badge>
+      </div>
+      <p>Merged <code>switchboard#39</code> (<code>switchboard-pair</code>), <code>#41</code> (staging Turnstile-off), and <code>#45</code> (<code>D17</code> Tailscale Serve staging entry), proving both <code>a02</code> and <code>a03</code> end-to-end across two Macs with zero owner hot path (<code>staging/DEL-03</code> accepted). Then deployed <code>d842ffb6a</code> (migs <code>1&ndash;22</code>) live on both pairs, verified exact DM/reconnect behavior, and caught the two real wakes gaps (<code>D99</code> keep-warm now closed in <code>#517</code>; live session registration open in Decision 1).</p>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#trace-staging-d17-and-wakes">Staging Trace</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23b17-dd62-7680-bc89-d0ad60cedd7e">Row 71 (DEL-03 accepted)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23d9d-6662-7190-bdd5-895b067b61ae">Row 107 (d842ffb6a live receipts)</a> &middot; Related: <a href="#ver-staging-wakes">Staging verification rows</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next" id="prod-auth-and-ui">
+      <h4>Production Auth Fix (<code>#37</code> Live) &amp; Switchboard Web UI (<code>6c49270</code>) + E2E CI Audit</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">Prod auth #37 deployed</ex-badge>
+        <ex-badge tone="done">UI DEL-UI-3, DEL-UI-4 &amp; #47 merged</ex-badge>
+        <ex-badge tone="question">Prod Web UI held</ex-badge>
+      </div>
+      <p>Owner Priority #1 (<code>switchboard#37</code> refresh-token skew tolerance, atomic rotation, 3600s TTL) is merged and <strong>deployed live to production <code>switchboard-auth</code></strong> (Sunbook prod Router has rotated cleanly 220+ consecutive times with zero <code>refreshRefused</code>). On Web UI, <code>DEL-UI-4</code> (<code>#38</code>), <code>DEL-UI-3</code> Request Bar/Composer (<code>#42</code>), Wrangler deploy helper (<code>#44</code>), and PR <code>#47</code> P2 fixes are all merged onto <code>switchboard</code> <code>main</code> at <code>6c49270</code> (held for prod deploy). Bad DAG PR <code>#48</code> was closed, Claude Opus 5.5 delivered the 32 KB <code>E2E (host)</code> speedup audit, and UI Lead started Step 1 CI optimization (<code>&le; 5</code> containers; external-to-trail UI post <code>01a24102-e386</code>).</p>
+      <ex-flow id="flow-auth-ui-ci" cols="3" data-width="canvas">
+        <ex-card id="ui-step-auth" title="1. Prod Auth #37 (LIVE)" tone="done" icon="shield-check">
+          <p><strong>Deployed live:</strong> <code>switchboard-auth</code> skew/rotation fix live since 2 Dec; 220+ clean Sunbook rotations, zero <code>refreshRefused</code>.</p>
+        </ex-card>
+        <ex-card id="ui-step-web" title="2. Web UI main (6c49270)" tone="done" icon="code">
+          <p><strong>Merged, held for deploy:</strong> <code>DEL-UI-4</code> (<code>#38</code>), <code>DEL-UI-3</code> (<code>#42</code>), deploy helper (<code>#44</code>), and P2 fixes (<code>#47</code>) await Decision 5.</p>
+        </ex-card>
+        <ex-card id="ui-step-ci" title="3. E2E CI Audit (Step 1)" tone="planned" icon="test-tube">
+          <p><strong>In progress:</strong> Bad DAG <code>#48</code> closed; Opus 5.5 32 KB audit done; Step 1 PR (<code>&le; 5</code> containers) underway.</p>
+        </ex-card>
+        <ex-arrow from="ui-step-auth" to="ui-step-web" label="prod auth green"></ex-arrow>
+        <ex-arrow from="ui-step-web" to="ui-step-ci" label="parallel CI speedup"></ex-arrow>
+      </ex-flow>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23759-5f96-74d2-af41-e01414568cd9">Row 12 (Prod #37 live)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a2376a-6a95-7630-896d-bbaacd93cf06">Row 14 (DEL-UI-4)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23b9a-904b-7da1-9ded-f3ad63e6254a">Row 78 (DEL-UI-3 #42)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23877-0563-70d0-94a6-485d735ffb37">Row 33 (#44 deploy helper)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next" id="verification-standard">
+      <h4>Verification &amp; Testing Standard (3 Pillars)</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">All 3 pillars delivered</ex-badge>
+      </div>
+      <p>Adopted the 3-pillar Verification Standard on 2 Dec, audited all 18 active projects (M0&ndash;M4), merged Pillar 2 review standards (<code>switchboard#43</code>, <code>agent-collaboration#501</code>), merged Switchboard Hegel stateful machine-refresh PBT (<code>switchboard#40</code>), and merged Turmoil renewal/eviction network-fault simulations (<code>agent-collaboration#505</code>).</p>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23713-9488-78a3-9ca3-1bec8a9859b8">Row 7 (3 Pillars adopted)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a237cc-6335-7b73-9d07-32b32436ef8c">Row 20 (18-project audit)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23b43-1abf-7901-94b6-b8e69a9612fb">Row 72 (#40 PBT merged)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next" id="m3-m4-design">
+      <h4>M3/M4 Session-Stream &amp; TUI Design (<code>b6c5a046</code>): review done, mid-reset on Rex/QUIC architecture</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">Sol 6.2 design review &amp; recheck</ex-badge>
+        <ex-badge tone="risk">Mid-reset after 07:30 ET owner correction</ex-badge>
+      </div>
+      <p>Published design pages behind Vercel owner sign-in, completed independent Sol 6.2 design review (12 findings) + recheck, and proved OpenCode client page-vs-live-events divergence headlessly (<code>01a24116</code>). Following your 3 Dec evening and 4 Dec 07:30 ET resets ("feel like Rex / Claude Code, fast QUIC latency, remove old cruft"), <code>b6c5a046</code> moved 3 stale proposal HTML pages to <code>tmp/2026-12-04-removed-from-design-docs/</code> and is aligning mental models before resuming spec work.</p>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#trace-m3-m4-design-reset">M3/M4 Design Trace</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23c67-b5b0-7491-916f-a8ada96d805c">Row 93 (Vercel publish)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a2410d-dfd5-7410-a094-c0ea9d9993d2">Row 126 (cruft moved)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a24116-119c-71e0-8fbe-f9931fcc410e">Row 127 (OpenCode proof)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="done-next" id="repo-hygiene">
+      <h4>Worktree Cleanup &amp; Disk Headroom</h4>
+      <div class="ex-badge-row">
+        <ex-badge tone="done">74 GiB free</ex-badge>
+      </div>
+      <p>Sol 6.2 Operator safely pruned merged worktrees, and five confirmed-idle <code>cargo clean</code> sweeps reclaimed 133 GiB (zero <code>rm</code> on directories, zero prod Router impact; 74 GiB free at cutoff).</p>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23a4c-bd04-7712-af48-89140515731e">Row 55 (worktree cleanup)</a></p>
+    </ex-section-item>
+
+    <!-- ==================== 3. WHAT CHANGED AND WHY ==================== -->
+
+    <ex-section-item section="changed-why" id="chg-migration-consolidation">
+      <h4>Consolidated M2 delivery into one-deliverable-one-PR &amp; strict sequential migration train (<code>0022&rarr;0026</code>)</h4>
+      <ex-flow id="flow-pr-consolidation" cols="2" data-width="canvas">
+        <ex-card id="pr-before" title="Before: Many micro-PR slices" tone="note" icon="git-branch">
+          <p><strong>Previous state:</strong> M2 planned across 8+ small micro-PRs per deliverable with repeated CI overhead and migration-number contention.</p>
+        </ex-card>
+        <ex-card id="pr-after" title="After: 1 Deliverable = 1 PR &amp; sequential train" tone="done" icon="shield-check">
+          <p><strong>Completed:</strong> Consolidated each remaining deliverable into one cohesive PR and merged migrations strictly sequentially (<code>0022 #511 &rarr; 0023 #515 &rarr; 0024 #514 &rarr; 0025 #513 &rarr; 0026 #516</code>), keeping non-migration PRs (<code>#517</code>, <code>#518</code>, <code>DEL-12</code>) zero-migration.</p>
+        </ex-card>
+        <ex-arrow from="pr-before" to="pr-after" label="Owner directive"></ex-arrow>
+      </ex-flow>
+      <p><strong>Who &amp; authority:</strong> Owner directed ("we dont need 8 prs") and Initiative Lead enforced across all three M2 lanes. <strong>Cost:</strong> Larger review diffs per PR, mitigated by cross-family Sol/Gemini verifier+reviewer pairs. <strong>Depends on it:</strong> Clean, gap-free Central schema <code>0001&ndash;0026</code> ready for fresh staging cutover.</p>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23ec4-0626-76e3-a86d-d1d1fc77186e">Row 111 (0023)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23ef2-bf66-7f90-9e47-e65523f29882">Row 112 (0024)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23f2d-61a4-7b60-9d1d-083a18e95a45">Row 116 (0025)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23ffb-24a0-7862-83c8-ded0036f94d4">Row 120 (0026)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why" id="chg-d17-staging">
+      <h4>Staging sign-in widened to Tailscale Serve (<code>staging/D17</code>) &amp; Turnstile disabled on staging only (<code>#41</code>, <code>#45</code>)</h4>
+      <ex-flow id="flow-d17" cols="2" data-width="canvas">
+        <ex-card id="d17-before" title="Before: a02 blocked by anti-bot gate" tone="note" icon="lock">
+          <p><strong>Previous state:</strong> Automated Chrome hit Turnstile / Google anti-bot refusal on <code>*.ts.net</code>, blocking <code>staging/DEL-03</code> without human sign-in.</p>
+        </ex-card>
+        <ex-card id="d17-after" title="After: 2-label *.ts.net staging entry (production fails closed)" tone="decision" icon="shield-check">
+          <p><strong>Owner settled &amp; shipped:</strong> <code>#41</code> disabled Turnstile on staging hosts only; <code>#45</code> admitted <code>https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net</code> with per-run secret and 5-layer defense while production fails closed at parse.</p>
+        </ex-card>
+        <ex-arrow from="d17-before" to="d17-after" label="Owner settled D17"></ex-arrow>
+      </ex-flow>
+      <p><strong>Who &amp; authority:</strong> Owner settled via <code>decisions-2026-12-02-owner-review.html</code> and 2 Dec Turnstile ruling. <strong>Cost:</strong> Widens staging-only verification issuer to private tailnet hosts (reopen if Tailscale Funnel ever exposes a staging host publicly). <strong>Depends on it:</strong> Unattended two-Mac staging verification on <code>a02</code> and <code>a03</code>.</p>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23717-7c2f-7182-af56-95adf5778231">Row 9 (Turnstile ruling)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a239f1-3a13-7ae1-853d-b8c5e8f624cf">Row 48 (D17 settled)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23ade-2dfe-7241-9a4b-f5fdee5ffbf9">Row 61 (#45 merged)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why" id="chg-keep-warm-gap">
+      <h4>Staging preflight exposed unwired <code>D99</code> Keep-Warm; closed immediately via PR <code>#517</code></h4>
+      <p><strong>What changed:</strong> During <code>d842ffb6a</code> live staging preflight, Staging Lead (<code>01a23a2f</code>) verified <code>KeepWarmService</code> was called only by test-support and unit tests — zero shipping callers. Initiative Lead commissioned Lane 1 to wire <code>D99</code> end-to-end across Central RPC (Tokio + Workerd), <code>/mcp/coordination</code>, CLI, and Mac <code>provider_cache_warm</code> runtime with zero new migrations, merged at <code>72feebfa5</code> (<code>#517</code>). <strong>Authority:</strong> Settled <code>wakes/D99</code> design; no new owner door crossed. <strong>Cost:</strong> One additional PR + 8 review rounds; closes Staging Blocker B permanently.</p>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23d6f-93d1-7ea3-b9a6-d2abe05ce1f4">Row 105 (gap found)</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23fca-2690-7e90-958b-acc59d871c3c">Row 119 (#517 merged)</a></p>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why" id="chg-agent-decisions-and-assumptions">
+      <h4>Agent decisions, scoped deferrals, &amp; open relied-on assumptions at cutoff</h4>
+      <ex-flow id="flow-open-assumptions" cols="3" data-width="canvas">
+        <ex-card id="asm-reg" title="Live Session Registration" tone="risk" icon="lock">
+          <p><strong>Open assumption:</strong> Live wakes/schedules need Approvals A5/R14 intake or a scoped pre-A5 door + Antigravity registrar wiring &rarr; <strong>Decision 1</strong>.</p>
+        </ex-card>
+        <ex-card id="asm-d76-cutover" title="Mig 0025 &amp; D76 Authority" tone="question" icon="database">
+          <p><strong>Open assumptions:</strong> Fresh-store Central cutover (no legacy actor migration) + <code>provider_settings_control</code> held closed &rarr; <strong>Decisions 2 &amp; 5</strong>.</p>
+        </ex-card>
+        <ex-card id="asm-deferrals" title="Scoped Deferrals" tone="note" icon="git-branch">
+          <p><strong>Agent calls:</strong> External bot grants held out of <code>#516</code> for <code>DEL-03</code> (<strong>Decision 3</strong>); <code>R38</code> restart wording updated by M3/M4 Lead (now under 4 Dec reset).</p>
+        </ex-card>
+      </ex-flow>
+      <ul>
+        <li><strong>External bot grants deferred out of <code>approvals/DEL-14</code> (<code>#516</code>):</strong> Initiative Lead directed Lane 3 to ship all non-blocked <code>R45</code>/<code>R46</code>/<code>R47</code> rules in migration <code>0026</code> and queue <a href="../decisions-2026-12-04-owner-review.html#d3">Decision 3</a>; <code>V12</code>'s external-bot sub-case waits on your ruling (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23ffb-24a0-7862-83c8-ded0036f94d4">Row 120</a>).</li>
+        <li><strong><code>R38</code> durable restart wording amended by M3/M4 Lead (<code>b6c5a046</code>):</strong> Aligned durable restart vs. Stage 2a memory watch after Sol 6.2 recheck; now subject to the 4 Dec TUI reset (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23da2-b7f5-7273-98dc-c5cfc53fb1a8">Row 109</a>).</li>
+        <li><strong>Relied-on open assumptions:</strong> Live session registration (<a href="../decisions-2026-12-04-owner-review.html#d1">Decision 1</a>, <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23d6f-93d1-7ea3-b9a6-d2abe05ce1f4">Row 105</a>), <code>sessions/D76</code> authority (<a href="../decisions-2026-12-04-owner-review.html#d2">Decision 2</a>), and fresh-store Central cutover for migration <code>0025</code> (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23f2d-61a4-7b60-9d1d-083a18e95a45">Row 116</a>).</li>
+      </ul>
+    </ex-section-item>
+
+    <ex-section-item section="changed-why" id="chg-misses-and-corrections">
+      <h4>Material corrections &amp; recorded misses across the window</h4>
+      <ex-flow id="flow-misses-fixed" cols="4" data-width="canvas">
+        <ex-card id="miss-pr41" title="PR #41 E2E Regression" tone="done" icon="test-tube">
+          <p><strong>Caught &amp; fixed pre-merge:</strong> <code>people-passkey-sign-in</code> failed (<code>pendingAtClose 1</code>); Staging Lead fixed before merging <code>#41</code> (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23851-d91c-7a93-bbd4-d0f17c688b45">Row 28</a>).</p>
+        </ex-card>
+        <ex-card id="miss-d11" title="D11 Staging Comparison" tone="done" icon="shield-check">
+          <p><strong>Corrected before acceptance:</strong> Staging Lead explicitly corrected Row 68's first comparison in Row 69 before accepting D17 Phase 2 (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23b13-d2a7-7f13-b6cf-24e3a6385abd">Row 69</a>).</p>
+        </ex-card>
+        <ex-card id="miss-m3" title="M3/M4 Lead: 4 Misses" tone="risk" icon="user">
+          <p><strong>Reset underway:</strong> Zero early trace rows (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23b6b-efbc-7240-b93c-6c4797a0b0bb">Row 75</a>), stale checkout (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23b81-54b4-7de3-b1f0-a8c4f6f0d14f">Row 77</a>), unverified facts (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23f68-d8fc-72f2-b2c8-e49f72b571bb">Row 118</a>), &amp; missed translation/hop errors (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a24108-a6bc-7973-ba79-569e09d1a8a2">Row 123</a>) &rarr; 3 stale pages moved to <code>tmp/</code> (<a href="2026-12-04-initiative-worklog-full-account.html#entry-01a2410d-dfd5-7410-a094-c0ea9d9993d2">Row 126</a>).</p>
+        </ex-card>
+        <ex-card id="miss-outages" title="Roster &amp; GH 502 Outages" tone="done" icon="server">
+          <p><strong>Cleared cleanly:</strong> Routed cross-family reviews onto Sol 6.2 + Gemini 4 Neon during Claude quota/org blocks; cleared GH Actions 502 on <code>#515</code> with full 11/11 rerun.</p>
+        </ex-card>
+      </ex-flow>
+    </ex-section-item>
+
+    <!-- ==================== 4. WHAT WAS VERIFIED, AND WHAT WAS MISSED ==================== -->
+
+    <ex-section-item section="verified-missed" id="ver-table-item">
+      <h4>Verification &amp; coverage ledger across all system streams</h4>
+      <div class="ex-table-scroll" data-width="canvas" data-layout="verification">
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Claim</th>
+              <th>Result and limit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr id="ver-prod-auth">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">Prod <code>switchboard-auth</code> refresh-token hardening (<code>#37</code>)</th>
+              <td>
+                <p><strong>Target:</strong> Live production <code>switchboard-auth</code> deployment at <code>switchboard</code> <code>1162c9df</code>.</p>
+                <p><strong>Result:</strong> Merged &amp; deployed live 2 Dec 10:21 EST; Sunbook prod Router completed 220+ consecutive clean rotations with zero <code>refreshRefused</code>.</p>
+                <p><strong>Limit:</strong> Covers auth refresh resilience only; prod Web UI (<code>DEL-UI-3/4</code>) and prod Central remain undeployed. <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23759-5f96-74d2-af41-e01414568cd9">Row 12</a></p>
+              </td>
+            </tr>
+            <tr id="ver-staging-del03">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">Two-Mac staging sign-in &amp; <code>staging/DEL-03</code> acceptance (<code>a02</code> + <code>a03</code>)</th>
+              <td>
+                <p><strong>Target:</strong> Deployed <code>a02</code> Sunclaw Tokio &amp; <code>a03</code> Cloudflare Workers at <code>switchboard</code> <code>57897750</code> (PR <code>#45</code>).</p>
+                <p><strong>Result:</strong> Independent Verifiers passed <code>a02</code> B1&ndash;B7 and <code>a03</code> V9 passkey with zero owner hot path; Lead accepted D17 Phase 2 and Initiative Lead accepted <code>staging/DEL-03</code>.</p>
+                <p><strong>Limit:</strong> Proves sign-in &amp; link foundation at pre-<code>0023</code> Central; post-<code>0026</code> fresh-store cutover not yet run. <a href="2026-12-04-initiative-worklog-full-account.html#trace-staging-d17-and-wakes">Staging Trace</a></p>
+              </td>
+            </tr>
+            <tr id="ver-staging-wakes">
+              <td><ex-badge>Observed</ex-badge></td>
+              <th scope="row">Live two-Mac Wakes staging run at <code>d842ffb6a</code> (migs <code>1&ndash;22</code>)</th>
+              <td>
+                <p><strong>Target:</strong> Deployed <code>a02</code> Tokio (ledger <code>1&ndash;22</code> verified) &amp; <code>a03</code> Workers + two debug Mac Routers at <code>d842ffb6a</code>.</p>
+                <p><strong>Result:</strong> 10/10 manifest checks observed by independent Gemini Neon Verifier (<code>ac426223</code>): clean reconnect across Central restart, exact DM SHA-256 match, clean fail-closed refusals; uncovered 2 real product blocks (<code>D99</code> Keep-Warm unwired; public start held by A5/R14).</p>
+                <p><strong>Limit:</strong> Did not fire a live wake from a registered public session (blocked by A5/R14) and predates PRs <code>#515</code>, <code>#514</code>, <code>#513</code>, <code>#517</code>, <code>#516</code>, <code>#518</code>. <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23d9d-6662-7190-bdd5-895b067b61ae">Row 107</a></p>
+              </td>
+            </tr>
+            <tr id="ver-m2-prs">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">M2 backend delivery + <code>approvals/DEL-14</code> (PRs <code>#499&ndash;#518</code>, migs <code>0018&ndash;0026</code>)</th>
+              <td>
+                <p><strong>Target:</strong> <code>agent-collaboration</code> <code>main</code> through <code>0a049403d</code> (<code>#509</code> Wakes, <code>#510</code> Sessions Mac, <code>#511</code> Collab DEL-01, <code>#512</code> Persisted Proof, <code>#515</code> Schedules <code>0023</code>, <code>#514</code> Bots <code>0024</code>, <code>#513</code> Sessions DEL-03 <code>0025</code>, <code>#517</code> D99 Keep-Warm, <code>#516</code> Approvals DEL-14 <code>0026</code>, <code>#518</code> Notices O2).</p>
+                <p><strong>Result:</strong> Every PR passed 11/11 Hosted CI (Tokio + both Workerd conformance shards, 4 Rust partitions, SQLx 0.9.0, 104-package cycle ratchet, local E2E) and independent cross-family Sol/Gemini verification &amp; review <code>CLEAN</code>/<code>CLEAR</code> (including OS <code>SIGKILL</code> WAL proofs in <code>#518</code> and 320-sequence Hegel / 1,200+ crate tests).</p>
+                <p><strong>Limit:</strong> Local &amp; CI dual-host proof only; live two-Mac staging re-proof at <code>0a049403d</code> (<code>0001&ndash;0026</code>) has not run yet. <a href="2026-12-04-initiative-worklog-full-account.html#trace-m2-delivery">M2 merge Trace</a></p>
+              </td>
+            </tr>
+            <tr id="ver-ui-and-pbt">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">Switchboard Web UI (<code>#38</code>, <code>#42</code>, <code>#44</code>, <code>#47</code>) &amp; Verification Uplift (<code>#40</code>, <code>#43</code>, <code>#501</code>, <code>#505</code>)</th>
+              <td>
+                <p><strong>Target:</strong> <code>switchboard</code> <code>main</code> at <code>6c49270</code> &amp; <code>agent-collaboration</code> <code>#501</code>/<code>#505</code>.</p>
+                <p><strong>Result:</strong> All PRs passed full hosted CI, Hegel machine-refresh PBT (<code>#40</code>), Turmoil renewal/eviction simulations (<code>#505</code>), and independent cross-family review; Opus 5.5 audited 700 E2E tests + 1,550 fuzz cases (73.4 worker-min profile).</p>
+                <p><strong>Limit:</strong> <code>switchboard</code> <code>6c49270</code> is not deployed to prod <code>auth.getagentswitchboard.com</code> yet; E2E speedup PR is in progress. <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23b43-1abf-7901-94b6-b8e69a9612fb">Row 72</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23b9a-904b-7da1-9ded-f3ad63e6254a">Row 78</a></p>
+              </td>
+            </tr>
+            <tr id="ver-m3-opencode">
+              <td><ex-badge tone="done">Passed</ex-badge></td>
+              <th scope="row">M3/M4 OpenCode client page-vs-live-events divergence proof</th>
+              <td>
+                <p><strong>Target:</strong> Vendored OpenCode client data layer + real server page builder + prototype shim (ran by helper <code>translation-agreement</code>, 4 Dec ~08:10 ET).</p>
+                <p><strong>Result:</strong> Control clean (0 diffs); stock OpenCode plain content 0 diffs in 41 deliveries, optional data 4 diffs (page has fields event path drops); prototype shim 4 diffs (cost 0 / zero tokens invented on events, absent on page).</p>
+                <p><strong>Limit:</strong> Synthetic sequences (40 &amp; 48 steps) run headless by subagent, not live network QUIC or real interactive user sessions. <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a24116-119c-71e0-8fbe-f9931fcc410e">Row 127</a></p>
+              </td>
+            </tr>
+            <tr id="ver-del12-inflight">
+              <td><ex-badge>Observed</ex-badge></td>
+              <th scope="row"><code>approvals/DEL-12</code> (Mac approval core, Lane 2)</th>
+              <td>
+                <p><strong>Target:</strong> Unmerged branch <code>feat/approvals-del12-mac-approval-core</code> @ <code>e2ccaee6d</code> (Issues 3&ndash;5 coded).</p>
+                <p><strong>Result:</strong> Active in final Sol review &amp; re-verification; no PR opened or 11/11 Hosted CI recorded yet.</p>
+                <p><strong>Limit:</strong> External-to-trail observation (not merged; Issue 6 live staging run remains post-merge).</p>
+              </td>
+            </tr>
+            <tr id="ver-post-0026-staging">
+              <td><ex-badge>Not run</ex-badge></td>
+              <th scope="row">Fresh-store two-Mac staging cutover at <code>0a049403d</code> (migs <code>0001&ndash;0026</code>) &amp; <code>v0.1.179</code> release</th>
+              <td>
+                <p><strong>Target:</strong> Deployed <code>a02</code> + <code>a03</code> fresh Central stores, prod Central, prod Web UI, and Homebrew <code>v0.1.179</code>.</p>
+                <p><strong>Result:</strong> Not run — held pending owner decisions at 9:15&ndash;9:30 EST (and optional <code>approvals/DEL-12</code> merge).</p>
+                <p><strong>Limit:</strong> Until executed, post-<code>0022</code> live deployed behavior (Schedules, Bots, mig <code>0025</code> Session Proof, Keep-Warm, DEL-14, Notices) is unproven on live staging/prod. <a href="../decisions-2026-12-04-owner-review.html#d5">Decision 5</a></p>
+              </td>
+            </tr>
+            <tr id="ver-external-grants">
+              <td><ex-badge tone="question">Held</ex-badge></td>
+              <th scope="row"><code>approvals/DEL-14</code> external-bot grant isolation sub-case &amp; <code>sessions/D76</code></th>
+              <td>
+                <p><strong>Target:</strong> <code>external_bot_workspace_grants</code> (<code>V12</code> leg) and <code>provider_settings_control</code> (<code>D76</code>).</p>
+                <p><strong>Result:</strong> Held explicitly pending owner authority on Decisions 2 &amp; 3.</p>
+                <p><strong>Limit:</strong> Neither external-bot grants nor post-<code>0025</code> settings mutations are active on <code>main</code>. <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23f2d-61a4-7b60-9d1d-083a18e95a45">Row 116</a> &middot; <a href="2026-12-04-initiative-worklog-full-account.html#entry-01a23ffb-24a0-7862-83c8-ded0036f94d4">Row 120</a></p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p><a href="2026-12-04-initiative-worklog-full-account.html#group-verified-missed">Full verification &amp; proof rows in the unabridged account (all 127 rows)</a></p>
+    </ex-section-item>
+  </ex-document>
+</body>
+</html>

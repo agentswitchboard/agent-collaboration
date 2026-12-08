@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Specification · Portable Session Move (DEL-21 · D111 + D114)</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Central and the Mac</a> &rsaquo; <a href="overview.html">Sessions in central</a> &rsaquo; <strong>Specification (DEL-21)</strong></p>
+    <h1>Specification — Portable Session Move (<code>DEL-21</code> · <code>D111</code> + <code>D114</code> Option B)</h1>
+    <p class="lead"><strong>One Central session identity moves cleanly between machines of the same user and workspace; Central confirms F9, revalidates continuous standing, and fences Mac A atomically while Mac A retires only the exact committed generation locally.</strong></p>
+
+    <ex-callout tone="note" title="Four-document set, settled rulings &amp; open owner choice D87">
+      <p><a href="portable-session-move-requirements.html">Requirements (<code>U16</code>)</a> &middot; <strong>Specification</strong> (this page) &middot; <a href="portable-session-move-program.html">Program design</a> &middot; <a href="portable-session-move-verification.html#del-21">Verification design</a> &middot; <a href="overview.html">Sessions overview</a>. Governed by settled owner rulings <a href="../../decisions.html#D111-source"><code>initiative/D111</code></a> and <a href="../../decisions.html#D114-source"><code>initiative/D114</code></a>. Open owner choice <a href="portable-session-move-program.html#D87"><code>D87</code></a> settles how <code>owner_person_id</code> maps to device enrollment while keeping recovery authorizer, session owner, and destination owner strictly distinct.</p>
+    </ex-callout>
+
+    <h2 id="entities">1. Core Domain Entities</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Entity</th>
+            <th scope="col">Owning Truth</th>
+            <th scope="col">Key &amp; Invariants</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>SessionOwnerIdentity</strong> (<code>actor_machine_sessions.owner_person_id</code>)</td>
+            <td>Central (per-org DB)</td>
+            <td>Immutable <code>PersonId</code> strictly distinct from Option A&rsquo;s <code>authorized_by_person_id</code> (recovery authorizer). Under recommended <code>D87</code> option (personal-Mac M2 enrollment model), populated from <code>(launch_enrollment_id, launch_machine_id) &rarr; login_machine_approvals.approved_by_person_id</code> with strict pre-commit validation (no empty or wrong-machine rows). Never changes across moves.</td>
+          </tr>
+          <tr>
+            <td><strong>LiveMoveAuthorization</strong> (<code>actor_session_live_move_authorizations</code>)</td>
+            <td>Central (per-org DB)</td>
+            <td>UUIDv7 <code>authorization_id</code> PK; <code>UNIQUE (operation_id)</code>; pins <code>central_session_id</code>, <code>owner_person_id</code>, <code>organization_revision</code>, <code>owner_person_revision</code>, <code>source_machine_id</code>, <code>source_enrollment_id</code>, <code>target_machine_id</code>, <code>target_enrollment_id</code>, <code>target_agent_session_id</code>, <code>expected_attachment_generation</code>, normalized <code>ttl_seconds</code> (1&ndash;600), <code>valid_until_ms</code>, and Rust-validated <code>state</code> (<code>issued | consumed</code>). Stores zero secrets.</td>
+          </tr>
+          <tr>
+            <td><strong>ProviderSessionAdoption &amp; MacSessionCustody</strong> (<code>credentials.sqlite</code> + <code>provider-operations.sqlite</code> + <code>SessionMcpTokenRegistry</code>)</td>
+            <td>Target / Source Mac Router Host</td>
+            <td>Target Mac B reserves both stores pre-claim, seals fresh <code>SessionSecret</code> via existing v1 <code>SessionSecretContext</code> strictly into <code>chmod 0600 credentials.sqlite</code>, upserts generation-scoped <code>provider_session_records</code> (<code>attachment_generation</code>, zero secrets) with restart reconciliation, and activates the bound Hop 1 MCP token on the harness. Source Mac A compare-and-deletes only the retired generation and revokes only its exact <code>SessionMcpTokenLease</code> without calling <code>EndFleetSessionRpc</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="comparison">2. Option A (Owner Recovery) vs Option B (Live Machine Move Primitives)</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Dimension</th>
+            <th scope="col">Option A &middot; Owner Recovery (<code>D111</code>)</th>
+            <th scope="col">Option B &middot; Live Machine Move (<code>D114</code>)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>When used</strong></td>
+            <td>Dead VM, wiped Keychain, revoked source enrollment, or Owner-driven recovery.</td>
+            <td>Both Mac A and Mac B are live and enrolled for the same user &amp; workspace (operator/orchestrator primitives, zero Owner clicks).</td>
+          </tr>
+          <tr>
+            <td><strong>Allowed source session state</strong></td>
+            <td><code>SessionState::Active</code> OR <code>SessionState::Detached</code> (never <code>Ended</code>); works even after source enrollment is revoked.</td>
+            <td>Strictly <code>SessionState::Active</code> on caller&rsquo;s current attachment (<code>Detached</code>/<code>Ended</code> refused; forces Option A).</td>
+          </tr>
+          <tr>
+            <td><strong>Authorization caller &amp; proof</strong></td>
+            <td>Signed-in Org Owner over Person WS (<code>AuthorizeSessionReattachmentRpc</code>) + fresh 900s 2FA + live org/person floors (distinct from <code>owner_person_id</code>).</td>
+            <td>Healthy source Mac A over Machine WS (<code>AuthorizeLiveSessionMoveRpc</code>) + live <code>PresentedSessionSecret</code> (refusing <code>MissingSecret</code>/<code>InvalidSecret</code>) + atomic F9 <code>Unconfirmed &rarr; Confirmed</code> in the same transaction.</td>
+          </tr>
+          <tr>
+            <td><strong>Continuous standing across issue &rarr; claim</strong></td>
+            <td>Org + recovery authorizer floor revisions must remain unchanged at claim time; destination owner must match <code>session.owner_person_id</code>; target machine allowed for workspace.</td>
+            <td><strong>Continuous standing</strong> required for org floor, owner person floor (revisions), AND both source &amp; target workspace allowances (<code>change_request_id</code> witnesses, catching withdraw-then-restore and revoke-then-reinstate); point-in-time <code>Current</code> source &amp; target enrollments and matching owner checked at issue &amp; claim.</td>
+          </tr>
+          <tr>
+            <td><strong>Mac B claim, verify &amp; readiness RPCs</strong></td>
+            <td><code>ReattachSessionRpc</code> returning fresh secret + authoritative <code>workspace_id</code>/<code>agent_program</code> &rarr; pre-activation <code>VerifyAttachmentCurrentRpc</code> &rarr; local activation &rarr; post-activation <code>SignalSessionReadyRpc</code> (redriving mail, S4a wakes, &amp; approval notices; S4b preserves settled <code>RetryDue</code>/<code>Missed</code> policy).</td>
+            <td>Same <code>ReattachSessionRpc</code> &rarr; <code>VerifyAttachmentCurrentRpc</code> &rarr; activate &rarr; <code>SignalSessionReadyRpc</code> sequence (same-connection redelivery of mail, S4a wakes, &amp; approval notices; S4b preserves settled <code>RetryDue</code>/<code>Missed</code> policy), plus exact-history <code>VerifyAttachmentRetiredRpc</code> before Mac A local retirement.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="rules">3. Binding Rules (<code>R51</code>&ndash;<code>R56</code>)</h2>
+    <p data-design-record="R51"></p>
+    <p data-design-record="R52"></p>
+    <p data-design-record="R53"></p>
+    <p data-design-record="R54"></p>
+    <p data-design-record="R55"></p>
+    <p data-design-record="R56"></p>
+  </ex-document>
+</body>
+</html>

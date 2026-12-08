@@ -1,0 +1,8 @@
+# Predictions before the round-six fixture
+
+- INFERRED. The missing PageUp paint is a client navigation/layout continuation rather than a lack of delivered rows. Changing successful page reply delay or returning a different valid cursor can change when work completes, but likely cannot reliably execute a missed scroll movement.
+- INFERRED. An unrelated event can trigger a render but should not supply the requested scroll amount. A plugin dispatching the stock scroll command after local page publication may work, yet risks double motion or overriding a subsequent End/view switch. A renderer-level correction can target row identity but relies on internal layout shape.
+- INFERRED. A previously cached B window should paint in under 100 ms after an already-running TUI route switch on a quiet host. Its data must be explicitly marked cached until the current authority cut is validated. Cold process boot is a different timing.
+- INFERRED. Unchanged B can validate without replacing its page. Five new messages and bounded live suffix can update in place. Revert/compaction or record incarnation mismatch must use a coherent local reset and may move a deleted anchor. A false current label before reducer publication is a counterexample.
+- INFERRED. A stored window does not confer action authority. During validation, the shim should reject or retain draft input under explicit policy; Escape must not identify a turn by a stale cached status.
+- INFERRED. Cost is per retained covered window plus metadata/index/storage overhead, not per device's entire history. Quantify the fixture and a defined 50 KiB body budget.

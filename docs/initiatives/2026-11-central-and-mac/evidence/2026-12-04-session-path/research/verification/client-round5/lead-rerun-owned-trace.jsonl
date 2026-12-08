@@ -1,0 +1,59 @@
+{"t":2,"at":1796443233869.3,"kind":"launch","scenario":"one-phone-owned","pid":3202}
+{"t":305,"at":1796443234171.4,"kind":"request","method":"GET","path":"/api/fs/list","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1327,"at":1796443235193.4,"kind":"tui-log","level":"info","message":"event stream connecting"}
+{"t":1332,"at":1796443235199,"kind":"tui-log","level":"info","message":"event stream connected"}
+{"t":1343,"at":1796443235209.9,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1344,"at":1796443235210.4,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1345,"at":1796443235212,"kind":"request","method":"GET","path":"/api/session/active","query":""}
+{"t":1345,"at":1796443235212.1,"kind":"request","method":"GET","path":"/api/location","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1345,"at":1796443235212.1,"kind":"request","method":"GET","path":"/api/vcs","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1345,"at":1796443235212.1,"kind":"request","method":"GET","path":"/api/project","query":""}
+{"t":1345,"at":1796443235212.1,"kind":"request","method":"GET","path":"/api/info","query":""}
+{"t":1345,"at":1796443235212.1,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1357,"at":1796443235223.4,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1362,"at":1796443235229.3,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/inbox","query":""}
+{"t":1363,"at":1796443235229.4,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001","query":""}
+{"t":1363,"at":1796443235229.4,"kind":"request","method":"GET","path":"/api/session","query":"?limit=200&order=desc&parentID=ses_probeA0001"}
+{"t":1363,"at":1796443235229.5,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/permission","query":""}
+{"t":1363,"at":1796443235229.5,"kind":"request","method":"GET","path":"/api/session/ses_probeA0001/form","query":""}
+{"t":1363,"at":1796443235229.5,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1401,"at":1796443235268.3,"kind":"request","method":"GET","path":"/api/location","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1402,"at":1796443235268.6,"kind":"request","method":"POST","path":"/api/rpc/opencode.goal/get","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd","body":"{\"input\":{\"sessionID\":\"ses_probeA0001\"}}"}
+{"t":1402,"at":1796443235269.1,"kind":"request","method":"GET","path":"/api/plugin","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.4,"kind":"request","method":"GET","path":"/api/config","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.4,"kind":"request","method":"GET","path":"/api/agent","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.4,"kind":"request","method":"GET","path":"/api/command","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.4,"kind":"request","method":"GET","path":"/api/integration","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.5,"kind":"request","method":"GET","path":"/api/mcp","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.5,"kind":"request","method":"GET","path":"/api/mcp/resource","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.5,"kind":"request","method":"GET","path":"/api/model","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.5,"kind":"request","method":"GET","path":"/api/provider","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.5,"kind":"request","method":"GET","path":"/api/reference","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.5,"kind":"request","method":"GET","path":"/api/skill","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.5,"kind":"request","method":"GET","path":"/api/shell","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1403,"at":1796443235269.5,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":1416,"at":1796443235283.1,"kind":"mark","name":"script-start"}
+{"t":1423,"at":1796443235290.3,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1424,"at":1796443235290.4,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1428,"at":1796443235295.3,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1428,"at":1796443235295.3,"kind":"tui-log","level":"info","message":"plugin reconciliation started"}
+{"t":1429,"at":1796443235296.3,"kind":"tui-log","level":"info","message":"plugin reconciliation completed"}
+{"t":1491,"at":1796443235357.9,"kind":"keys-sent","keys":["PageUp"]}
+{"t":1491,"at":1575.563917,"kind":"pre-dispatch-input","codes":[27,91,53,126],"key":"PageUpOrWheel"}
+{"t":1530,"at":1796443235397,"kind":"keys-sent","keys":["PageUp"]}
+{"t":1530,"at":1614.389667,"kind":"pre-dispatch-input","codes":[27,91,53,126],"key":"PageUpOrWheel"}
+{"t":1531,"at":1796443235398,"kind":"viewport-wire","detail":{"kind":"older-enter","atMono":1615.224083,"sessionID":"ses_probeA0001","trial":1,"mode":"owned"}}
+{"t":1914,"at":1796443235780.8,"kind":"keys-sent","keys":["End"]}
+{"t":1914,"at":1998.30275,"kind":"pre-dispatch-input","codes":[27,91,52,126],"key":"End"}
+{"t":1914,"at":1796443235781.3,"kind":"viewport-wire","detail":{"kind":"intent","atMono":1998.610875,"sessionID":"ses_probeA0001","source":"owned-keymap","cancel":true,"trial":1}}
+{"t":1915,"at":1796443235781.4,"kind":"viewport-wire","detail":{"kind":"intent-result","atMono":1998.629583,"trial":1,"rejected":true,"afterBody":false}}
+{"t":1915,"at":1796443235782,"kind":"viewport-wire","detail":{"kind":"older-error","atMono":1999.284208,"trial":1,"reason":"tail-intent","responseAt":1999.282}}
+{"t":1915,"at":1796443235782.3,"kind":"request","method":"GET","path":"/api/form","query":"?location%5Bdirectory%5D=%2FUsers%2Fshravansunder%2Fcode%2Fprojects%2Fcodex-router.design-central-and-mac%2Ftmp%2F2026-12-04-experiments%2Fsol-client%2Fround5%2Fnative%2Fruns%2Fone-phone-owned-lead%2Ftmp%2Fagentswitchboard-tui-9nbBrB%2Fcwd"}
+{"t":2046,"at":1796443235912.8,"kind":"viewport-wire","detail":{"kind":"far-ready","atMono":2130.083625,"trial":1,"elapsed":514.9074159999998}}
+{"t":2284,"at":1796443236151.1,"kind":"capture","label":"r001-after"}
+{"t":2285,"at":1796443236151.9,"kind":"viewport-capture","trial":1,"label":"after","view":"tail-A","live":1,"widget":false,"rowsA":20,"rowsB":0}
+{"t":2285,"at":1796443236152,"kind":"viewport-case","trial":1,"gap":140,"actualGap":null,"bodyAge":null,"mode":"owned","parked":false,"live":1,"outcome":"tail-intent","rows":20,"requestsAfterPageEntry":["GET /api/form"],"sameView":true,"repairs":0,"marker":1}
+{"t":2285,"at":1796443236152,"kind":"viewport-confirmed","form":"one","profileName":"phone","modeName":"owned","samples":[{"trial":1,"gap":140,"actualGap":null,"bodyAge":null,"mode":"owned","parked":false,"live":1,"outcome":"tail-intent","rows":20,"requestsAfterPageEntry":["GET /api/form"],"sameView":true,"repairs":0,"marker":1}],"liveEvents":1}
+{"t":2285,"at":1796443236152,"kind":"mark","name":"script-done","requests":29}
+{"t":2343,"at":1796443236209.4,"kind":"request","method":"GET","path":"/api/experimental/migration/v1","query":""}
+{"t":2586,"at":1796443236452.6,"kind":"tui-exit"}

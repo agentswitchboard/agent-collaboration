@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Project · A message reaches any session, and the sender is told</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-document id="content">
+<p><a href="design-review-2026-11-25.html">The initiative: all eight projects</a> · <a href="recut-2026-11-25.html">Every deliverable, row by row</a> · <a href="../index.html">Your decisions</a></p>
+<h1>Project · A message reaches any session, and the sender is told</h1>
+<p>Number 2 in the initiative "Central and the Mac". Written by the Lead, 25 November 2026.</p>
+<p><strong>What it achieves:</strong> Your table of 19 November holds for every harness, and the sender reads what happened, including "not seen". <strong>What you check:</strong> The journey of your First message design on staging, for Claude, Cursor and Codex, idle and running, with the sender's reading in each case.</p>
+<ex-mermaid id="messages-pic" label="When done: the same path for every harness, and the sender is told"><script type="text/plain">
+flowchart TB
+  ma["Sender"] --> mb["Central"] --> mc["The Mac's inbox"] --> md["The session"]
+  md -->|"idle"| me["begins a turn"]
+  md -->|"running"| mf["steered, after<br/>the next tool call"]
+  md -.->|"delivered · seen · not seen · refused"| ma
+</script></ex-mermaid>
+<h2 id="exists">What exists today</h2>
+<p>A Claude session receives a message on staging, idle and running, on one Mac and across two. A Codex recipient is answered "not open". The receipt has delivered, seen and refused; "not seen" does not exist on the wire.</p>
+<p>Every deliverable of this project, with what is on main and what is missing, is on <a href="recut-2026-11-25.html">the row-by-row page</a>.</p>
+<h2 id="decided">Already decided by you</h2>
+<ul>
+<li>Idle begins a turn; running is steered; no queue (19 and 24 November).</li>
+<li>A steer never interrupts; it is added after the next tool call (25 November).</li>
+</ul>
+<h2 id="questions">Questions to settle before this project starts</h2>
+<p>Each becomes a typed decision, with a picture, before any piece of this project is built.</p>
+<ol>
+<li>The message is written into the session and counts as seen, but in three runs the agent never opened it. Is "seen" still the right word?</li>
+<li>For Cursor mid-turn you said refuse and say why. What should the sender read?</li>
+<li>Under your rule of no magic in a state transition: a steer that arrives just after the turn ended is turned into a new turn by the Claude adapter today. Should the harness refuse it and let the caller send a prompt?</li>
+</ol>
+<p><strong>Kept short on purpose.</strong> This project is numbered 2; its design is written when the number-1 projects it stands on are far enough along.</p>
+</ex-document>
+</body>
+</html>

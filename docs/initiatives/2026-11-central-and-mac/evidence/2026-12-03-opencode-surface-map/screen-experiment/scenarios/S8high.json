@@ -1,0 +1,228 @@
+{
+  "messages": [
+    {
+      "id": "msg_0001_user",
+      "type": "user",
+      "text": "Run the example checks on src/example.ts",
+      "time": {
+        "created": "$T-120000"
+      }
+    }
+  ],
+  "shellOutput": {
+    "sh_exp0001": {
+      "output": "line 1 from shell output\nline 2 from shell output\n",
+      "cursor": 50,
+      "size": 50,
+      "truncated": false
+    }
+  },
+  "steps": [
+    {
+      "event": {
+        "type": "session.execution.started",
+        "data": {}
+      }
+    },
+    {
+      "event": {
+        "type": "session.step.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "agent": "fixture",
+          "model": {
+            "id": "fixture",
+            "providerID": "fixture"
+          },
+          "started": "$T"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.delta",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "delta": "Running a long command."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.text.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "ordinal": 0,
+          "text": "Running a long command."
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.input.started",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_long",
+          "name": "shell"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.called",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_long",
+          "input": {
+            "command": "sleep 5 && echo done",
+            "description": "Long command"
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "1-running"
+    },
+    {
+      "event": {
+        "type": "session.tool.progress",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_long",
+          "metadata": {
+            "output": "partial line from progress",
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "capture": "2-progress-output-key"
+    },
+    {
+      "event": {
+        "type": "session.tool.progress",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_long",
+          "metadata": {
+            "shellID": "sh_exp0001",
+            "status": "running"
+          }
+        }
+      }
+    },
+    {
+      "capture": "3-progress-shellID",
+      "delay": 2500
+    },
+    {
+      "event": {
+        "type": "shell.created",
+        "location": "$LOCATION",
+        "data": {
+          "info": {
+            "id": "sh_exp0001",
+            "status": "running",
+            "command": "sleep 5 && echo done",
+            "cwd": "$DIR",
+            "shell": "/bin/zsh",
+            "file": "$DIR/.shell-output.log",
+            "metadata": {},
+            "time": {
+              "started": "$T"
+            }
+          }
+        }
+      }
+    },
+    {
+      "capture": "4-after-shell-created",
+      "delay": 2500
+    },
+    {
+      "event": {
+        "type": "shell.exited",
+        "location": "$LOCATION",
+        "data": {
+          "id": "sh_exp0001",
+          "exit": 0,
+          "status": "exited"
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.tool.success",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "id": "call_shell_long",
+          "content": [
+            {
+              "type": "text",
+              "text": "done from final content"
+            }
+          ],
+          "metadata": {
+            "shellID": "sh_exp0001",
+            "status": "exited",
+            "exit": 0,
+            "truncated": false
+          },
+          "executed": false
+        }
+      }
+    },
+    {
+      "capture": "5-success-with-shellID",
+      "delay": 1500
+    },
+    {
+      "event": {
+        "type": "session.step.ended",
+        "data": {
+          "assistantMessageID": "msg_0002_asst",
+          "finish": "stop",
+          "cost": 0,
+          "tokens": {
+            "input": 2500,
+            "output": 500,
+            "reasoning": 100,
+            "cache": {
+              "read": 1000,
+              "write": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": {
+        "type": "session.execution.succeeded",
+        "data": {}
+      }
+    },
+    {
+      "capture": "6-end",
+      "delay": 1500
+    }
+  ],
+  "name": "S8high",
+  "sessionID": "ses_exp0001",
+  "config": {
+    "session": {
+      "verbosity": "high"
+    }
+  }
+}

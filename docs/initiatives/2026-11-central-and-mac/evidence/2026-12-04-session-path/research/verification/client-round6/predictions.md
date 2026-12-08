@@ -1,0 +1,7 @@
+# Predictions before reading round-six source, reports, or upstream metadata
+
+- INFERRED — The pinned data probes can become one command with explicit semantic failure checks, but exit codes alone will incorrectly turn deliberate faults into passes. Some native-only claims and design constraints will still need a distinct receipt or a visible coverage gap.
+- INFERRED — The public SDK and plugin interfaces are more likely to survive than internal scheduling and viewport assumptions. A newer source may move packages or depend on different build tooling before any behavioral comparison can run.
+- INFERRED — A stock End fix could turn the deliberately parked baseline into a pass at the user level. The gate must name that as a changed assumption and permit retiring the workaround after verification, rather than hide the change or require the old fault forever.
+- INFERRED — Several guarantees need a small set of shared seams: store publication identity, event application identity, and semantic viewport intent. Exposing those as supported interfaces would retire much of the runtime-, widget-, and scheduler-specific proof.
+- INFERRED — Tracking upstream automatically will make upgrades more frequent but cannot eliminate upgrade choices. A pin plus candidate-run gate should be cheaper and more honest for the person than implicitly assuming unchanged behavior from a moving upstream head.

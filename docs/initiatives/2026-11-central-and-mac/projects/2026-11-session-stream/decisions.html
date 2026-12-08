@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session stream · Decisions for your review</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>Session stream · Decisions for your review</h1>
+<p>The four options answered at 19:56 are now under You decided; their records keep your selected options.</p>
+<ex-section id="open-decisions" title="For you to decide" holds="needs-owner"></ex-section>
+<ex-section id="settled-decisions" title="You decided" holds="settled"></ex-section>
+<ex-section id="owner-linked" title="You decided · also recorded elsewhere" tone="note" icon="user"></ex-section>
+<ex-section id="agent-decided" title="Decided without you" holds="decided-by-agent"></ex-section>
+<ex-section id="agent-linked" title="Decided without you · also recorded elsewhere" tone="note" icon="robot"></ex-section>
+<ex-section-item record="D33">
+  <ex-choice>
+    <template data-record-body><p>Each command needs a durable receipt so a retry cannot run it twice. You chose an event in the session's log. The Lead's design from that: flushed before "received", not a message, not searchable; no separate receipts store is needed. What was weighed is on the <a href="m4-driving.html#yours-receipt">M4 page</a>, with the <a href="m4-driving.html#yours-receipt-test">kill-model counts</a> (a model, not product timing).</p></template>
+    <ex-option data-option="event-in-the-log"><template slot="summary">**Gain:** One save, one writer, on the stream devices already read.
+
+**Cost:** As weighed on 5 Dec: refusals and senders become history and searchable. The design from your choice keeps receipts out of messages and search.</template></ex-option>
+    <ex-option data-option="private-rows-in-the-log-file"><template slot="summary">**Gain:** One save without exposing receipts in history or search.
+
+**Cost:** The command shares the log writer; the file holds a second kind of data.</template></ex-option>
+    <ex-option data-option="session-store-apart-from-the-log"><template slot="summary">**Gain:** The model let the log writer keep going; the receipt and history each have one home.
+
+**Cost:** Recovery consults two files joined by request ID and must resolve disagreement. See the evidence link for the recommendation history.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D35">
+  <ex-choice>
+    <template data-record-body><p>This concerns prompts still waiting when the Router restarts, not a turn already underway.</p></template>
+    <ex-option data-option="kept-and-paused"><template slot="summary">**Gain:** Keeps the prompt without running it unreviewed.
+
+**Cost:** You must act after restart.</template></ex-option>
+    <ex-option data-option="dropped-and-told"><template slot="summary">**Gain:** Simplest recovery.
+
+**Cost:** You must type it again; the Router tells you it dropped it.</template></ex-option>
+    <ex-option data-option="runs-by-itself"><template slot="summary">**Gain:** No extra action.
+
+**Cost:** A stale prompt can run after restart.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D37">
+  <ex-choice>
+    <template data-record-body><p>Initiative <a href="../../decisions.html">D47</a> covers a turn ending, not deliberately stopping it. The unchanged TUI parks the queue after interrupt.</p></template>
+    <ex-option data-option="wait-until-you-send"><template slot="summary">**Gain:** Nothing else runs after you stop unless you send it.
+
+**Cost:** You resume the queue yourself.</template></ex-option>
+    <ex-option data-option="next-one-runs"><template slot="summary">**Gain:** The queue keeps moving without you.
+
+**Cost:** A queued prompt can run right after you deliberately stopped the agent.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D42">
+  <ex-choice>
+    <template data-record-body><p><a href="../2026-11-harness-contract/index.html#D85">Harness-contract D85</a> records that you want the actions; this decision is when. <a href="m4-driving.html#yours-actions">M4 scope</a> is otherwise unchanged.</p></template>
+    <ex-option data-option="later-tui-actions-stub"><template slot="summary">**Gain:** M4 stays prompt, steer, queue, stop and approvals; Gateway DEL-12 remains later.
+
+**Cost:** Until then M4 refuses these actions with a notice.</template></ex-option>
+    <ex-option data-option="in-m4"><template slot="summary">**Gain:** The TUI offers fork and rename by the end of M4; rewind was moved later (<a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">gateway D28</a>).
+
+**Cost:** Two more commands (fork and rename) need design, implementation and proof through the Router and link.</template></ex-option>
+  </ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D44">
+<ex-choice>
+<ex-option data-option="your-mac-makes-it"><template slot="summary">Would have needed a persistent client outbox.</template></ex-option>
+<ex-option data-option="the-router-makes-it"><template slot="summary">The Mac still makes a separate send ID for correlation; no outbox in M4.</template></ex-option>
+</ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D43">
+<p><a href="../../handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-WORKSPACE-TICKET-SEAM.md">Original decision source</a></p>
+</ex-section-item>
+
+<ex-section-item record="D41">
+<ex-choice>
+<ex-option data-option="a-target-in-normal-running"><template slot="summary">A disk stall can exceed the target. Confirmed work is still durable.</template></ex-option>
+<ex-option data-option="a-hard-limit"><template slot="summary">Would require stopping or controlling production of new data during a stall.</template></ex-option>
+</ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D40">
+<ex-choice>
+<ex-option data-option="force-when-an-event-waits"><template slot="summary">A lasting event does not wait for the periodic tick just because the queue was empty.</template></ex-option>
+<ex-option data-option="only-on-the-tick"><template slot="summary">Fewer flushes, with more waiting for lasting events.</template></ex-option>
+</ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D38">
+<ex-choice>
+<ex-option data-option="ordinary-save"><template slot="summary">Does not make survival of a power cut a condition for confirmation.</template></ex-option>
+<ex-option data-option="forced-save-in-batches"><template slot="summary">Confirmation comes only after the batch succeeds.</template></ex-option>
+</ex-choice>
+</ex-section-item>
+
+<ex-section-item section="owner-linked">
+<h4><a href="specification.html#D31">D31 · Which text can be searched</a></h4>
+<p>Search covers what the person typed, the agent's replies, and what each tool was asked to do.</p>
+<p><strong>Your words: </strong><a href="m3-whole.html#yours">This makes sense to me.</a></p></ex-section-item>
+
+<ex-section-item section="owner-linked">
+<h4><a href="specification.html#D28">D28 · Whether a lasting event is saved before readers see it</a></h4>
+<p>A lasting event reaches readers after it is saved. His reason: live text already streams.</p>
+<p><strong>Your words: </strong><a href="m3-whole.html#yours">After is fine, as we have streaming already.</a></p></ex-section-item>
+
+<ex-section-item record="D45">
+<ex-choice><template data-record-body><p><a href="../../handoffs/m3-m4-lead-notes/owner-words.md">Design source for D45</a></p></template>
+<ex-option data-option="waits-shown-as-not-sent"><template slot="summary">A candidate only if the client kept a prompt locally.</template></ex-option>
+<ex-option data-option="sends-by-itself-within-a-window"><template slot="summary">Could replay a prompt into a session that has moved on.</template></ex-option>
+<ex-option data-option="not-applicable"><template slot="summary">There is no local outbox under D44.</template></ex-option>
+</ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D39">
+<ex-choice><template data-record-body><p><a href="design-decisions.ts">Design source for D39</a></p></template>
+<ex-option data-option="confirmed-after-forced-batch"><template slot="summary">A number already given to a reader cannot disappear and be reused.</template></ex-option>
+<ex-option data-option="shown-after-ordinary-save-forced-later"><template slot="summary">A power cut could remove a numbered event a reader had already seen.</template></ex-option>
+</ex-choice>
+</ex-section-item>
+
+<ex-section-item record="D36">
+<ex-choice><template data-record-body><p><a href="m4-driving.html#yours-enter">Design source for D36</a></p></template>
+<ex-option data-option="three-distinct-verbs"><template slot="summary">A specific start or steer names the state it needs; auto acts on current state.</template></ex-option>
+<ex-option data-option="one-verb"><template slot="summary">Combines explicit intent and automatic admission.</template></ex-option>
+</ex-choice>
+</ex-section-item>
+
+<ex-section-item section="agent-linked">
+<h4><a href="specification.html#D29">D29 · How streaming text reaches a reader</a></h4>
+<p><strong>6 December revision:</strong> the original entry is dated 2 December.</p><p>Additions are sent live, at most about ten times a second, and the text so far is also saved in the log's in-progress row at intervals (R37, R46) (this replaces the 'never saved' part of the option chosen on 2 Dec).</p>
+</ex-section-item>
+
+<p>Earlier decisions remain on their source pages: <a href="specification.html#decisions">Specification</a>, <a href="program-design.html#decisions">Program design</a> and the <a href="earlier-work.html">earlier work index</a>.</p>
+</ex-document>
+</body>
+</html>

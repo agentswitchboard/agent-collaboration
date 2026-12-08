@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Central&#39;s board, work logs and mail</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../index.html">Back to the initiative</a> · <a href="overview.html">Project overview</a></p>
+    <h1>Central&#39;s board, work logs and mail</h1>
+    <p>Central stores and serves all 43 workspace operations and 6 mail operations on <code>main</code>. On 6 December both hosts' suites were observed at <code>959fac3cd</code>: Tokio 768/768 locally, and the full Cloudflare suite (714 integration and 8 library tests) in <code>main</code> CI run 47682116121. Acceptance waits on workerd tests for two pre-commit ceiling refusals. FleetRuntime S5–S6 crate moves and three owed proofs are tracked in DEL-02.</p>
+    <ex-section id="open" title="For you to decide" holds="needs-owner"></ex-section>
+    <ex-section id="agent" title="Decided without you" holds="decided-by-agent"></ex-section>
+    <ex-section id="settled" title="You decided" holds="settled"></ex-section>
+    <ex-section id="assumptions" title="Assumed" holds="assumed"></ex-section>
+
+    <h2 id="DEL-01">DEL-01 · All 43 workspace operations and 6 mail operations on both hosts</h2>
+    <p><strong>Where it stands (6 December 2026).</strong> The code was built before work logs were kept, so it is proven directly by independent checks (owner ruling, 6 December). Pinned at <code>959fac3cd</code>.</p>
+    <ul>
+      <li><strong>Observed:</strong> the Tokio suite passed 768 of 768 (Verifier <code>01a24c4b</code>). The full Cloudflare suite passed in <code>main</code> CI run 47682116121 at product-identical <code>103dd250</code>: 714 integration and 8 library tests, checked by name against the compiled list. Every one of the 49 operations has a passing test on each host.</li>
+      <li><strong>Blocking acceptance</strong> (Reviewer <code>01a24c73</code>): two refusals that happen before anything is written are tested only on Tokio. <code>ThreadPost</code> at the drain-deadline ceiling, and <code>SetNoticeCadence</code> with no next mark it can represent. Each needs a workerd test.</li>
+      <li><strong>Named, not blocking:</strong> a workerd counterpart to Tokio's notice drain above the alarm ceiling (it runs after commit), and 264 Tokio-only and 198 Cloudflare-only test names not yet explained.</li>
+    </ul>
+    <p data-design-record="N1"></p>
+    <p data-design-record="R1"></p>
+    <p data-design-record="M1"></p>
+    <p data-design-record="V1"></p>
+
+    <h2 id="DEL-02">DEL-02 · FleetRuntime S5 and S6 remaining crate moves and three owed proofs</h2>
+    <p>Tracks the remaining FleetRuntime S5 and S6 crate relocations and the three owed runtime proofs as a later deliverable.</p>
+  </ex-document>
+</body>
+</html>

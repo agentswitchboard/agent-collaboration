@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For your review: Session, Gateway and their milestones</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>For your review: Session, Gateway and their milestones</h1>
+<ex-callout title="Rewritten on 6 December" tone="changed">
+<p>You found this page hard to read. <a href="review-2026-12-06.html">The rewritten page</a> is organised by your four goals, with a chart for each, the libraries compared, and every decision drawn with its options. This page is kept as the record the design partner agreed to line by line.</p>
+</ex-callout>
+<p>From the M3 and M4 design Lead, 5 December 2026, written while you were away. You asked for a full design for the two projects and the milestones, vetted by a Sol at its highest effort, with the two of us agreed before you see it. This page is the way in: what there is to read, the answer to your transport question, and the decisions that are yours.</p>
+
+<ex-mermaid id="d-pages" label="Three pages, and what each answers. Read them in this order"><script type="text/plain">
+flowchart TB
+  g["1 · GATEWAY<br/>how the device and the machine talk:<br/>the link's contract, one-to-many, the transport results"]
+  s["2 · SESSION<br/>what a session is, what the Router saves and when,<br/>what happens to a request"]
+  m["3 · THE MILESTONES<br/>what a person can do at the end of each,<br/>and what must be designed now"]
+  g --> s --> m
+  class g,s,m slot2
+</script></ex-mermaid>
+<ex-markdown id="t-pages" label="The pages"><script type="text/markdown">
+| Page | Open |
+|---|---|
+| Gateway: the design proposal | [gateway-design-proposal.html](../2026-11-daemon-gateway-tui/gateway-design-proposal.html) |
+| Session: the design proposal | [session-design-proposal.html](session-design-proposal.html) |
+| The milestones | [milestone-design-proposal.html](milestone-design-proposal.html) |
+</script></ex-markdown>
+
+<h2 id="answer">Your transport question, answered as far as the evidence goes</h2>
+<p>You asked whether quiche with tokio-quiche and BBR v2 makes the queuing work on Linux and on a Mac, and what we have to add.</p>
+<ex-mermaid id="d-answer" label="Four parts of the answer, each from tests on simulated links. Green: worked in those tests. Amber: a candidate of ours helped. Rose: fell short, and small groups of packets did not fix it"><script type="text/plain">
+flowchart TB
+  a1["ORDERING · worked in a probe<br/>quiche re-ranked eligible stream work<br/>that was not yet in packets"]
+  a2["PACING ON LINUX · the stock wrapper gives the kernel send times<br/>largest group reaching the link, pacing on against off:<br/>9 against 51 on the phone link, 4 to 6 against 57 on the worse link"]
+  a3["MAC · a raw-quiche loop reduced large groups<br/>the pinned stock wrapper does not enforce quiche's release times on a Mac.<br/>On the phone test link the largest group reaching the link fell<br/>from 52 packets to 4 to 14 with the loops we tested"]
+  a4["HISTORY ON A LOSSY LINK · quiche fell short in the earlier trials<br/>at a 64 KiB limit, under 120 s on the Mac and 125 s on Fly, stock quiche finished<br/>6 of 10 runs on the Mac and 0 of 2 on Linux with pacing on;<br/>quinn finished 10 of 10 and 1 of 1. The cause is not known.<br/>Later, stock quiche at 256 KiB finished 6 of 6 worse-link histories<br/>on the Mac and 4 of 4 on Fly loopback within 240 seconds"]
+  a1 --- a2 --- a3 --- a4
+  class a1,a2 slot6
+  class a3 slot2
+  class a4 slot5
+</script></ex-mermaid>
+<ex-mermaid id="c-worse" label="The earlier stock trials, at a 64 KiB limit. Share of runs that delivered all the history before each run's cut-off (120 s on the Mac, 125 s on Linux) on the worse link (128 KiB/s, 230 ms each way, 14% loss in bursts). On the Mac, quinn and stock quiche had ten runs and each loop of our own five. On Linux, quinn one run and stock quiche two"><script type="text/plain">
+xychart-beta
+  title "Worse link: percent of runs that finished history"
+  x-axis ["Mac quinn", "Mac stock", "own: Tokio", "own: early", "own: Mach", "Linux quinn", "Linux stock"]
+  y-axis "percent" 0 --> 100
+  bar "percent" [100, 60, 0, 20, 20, 100, 0]
+</script></ex-mermaid>
+<p>Three cautions. The worse link is my invention, not a day you named. On the phone link, in the same runs, stock quiche showed the first fresh text after a switch sooner than quinn (251 against 330 ms) and had the better slow end for live text (748 against 878 ms); those are what a TUI feels first, and none of the timings met the test's own standard for comparison. And nobody yet knows why quiche delivers history more slowly there. Later rounds changed three things. With the cut-off raised to 240 s, every new quiche run on the worse link finished, in 75 to 164 s where quinn took 56 to 59 s; this does not reclassify the earlier misses. The stock quiche wrapper was the fastest quiche arm for history and showed the first fresh text before quinn on all three seeds; the relaxed-loss arm was first on two. And the quinn history references used quinn's experimental BBR, not its default Cubic. In the matched comparison on the Mac (six seeds), all six worse-link histories finished under the longer cut-off with quinn's BBR, with quinn's Cubic and with stock quiche at 256 KiB; the history medians were 53, 148 and 80 s, while stock quiche's median for first fresh text beat BBR's. No timing qualified and no earlier miss was reclassified. These are emulated links, not acceptance targets. A further run took away the link rate that quinn's arm had been told: on the emulated links, quinn with our measured-rate policy finished history sooner, while stock quiche showed fresh text sooner at the median and kept the live tail shorter. These runs left production timing open. The later Fly loopback run at 256 KiB finished 4 of 4 under 240 s. With the link's rate told, quinn with BBR finished history earlier on all four seeds and reached first fresh text earlier on three. No pair of cells passed the timer check together. With one high-loss gate in quiche's controller made insensitive, quiche had finished 6 of 6 in 48 to 59 s; that gate sits behind a hidden switch that is not a shipping option. These timings describe; none met the standard for ranking. The detail is in section 7.4 of the Gateway page, and what building on quinn would mean is in 7.5. The detail and the other charts are in section 7 of the Gateway page.</p>
+
+<h2 id="decisions">What is yours to decide</h2>
+<ex-markdown id="t-decisions" label="Each decision, where it is drawn, and where the partner and I stand. Two of these block the first milestone and are marked; the rest do not"><script type="text/markdown">
+| Decision | Where | The partner | Me |
+|---|---|---|---|
+| **Which library carries the link** | Gateway, sections 7.4, 7.5 and 9 | quinn with its BBR stays provisional. Stock quiche at a 256 KiB limit is the comparator for interaction on the Mac and a viable candidate for completion on Linux | Keep quinn with BBR as the reference, and carry stock quiche at 256 KiB into the comparison on the agreed path |
+| **The bar**: which paths must work, and what delays | Gateway, section 9 | Needed before judging whether performance is acceptable; scoped timings can be reported without it | Needed; until then the test links are guesses |
+| **An item bigger than the credit** (your D22 allows 384 KiB; blocks M3 stage 2) | Gateway, 5.2 and section 9 | Stage by bytes, or reserve room for a whole frame, or revise D22; each has a cost | Stage by bytes |
+| **Where a request's receipt is kept** | Session, section 6 | Private rows in the session's own database, provisionally, for requests about a session's content | The same. I had recommended the history; the partner broke that |
+| **Is a lasting fact saved before readers see it** (your open D28) | Session, section 8 | Saved first before a fact is confirmed, with live text kept separate; subject to your D28 | Saved first |
+| **When the store cannot be written** | Session, section 8 | Two questions, not one switch | A running agent's work may still be shown, marked unsaved; no new request is accepted without a save |
+| **After a crash, a device had shown more than was saved** | Session, sections 3 and 8 | One saved record for everyone; a device's extra text only as unconfirmed | The saved text is the record; extra text may stay only if marked unconfirmed |
+| **Typing in M3** | Milestones, section 1 | Drafting yes, sending no: watch only, as the map has it | No. I had recommended one prompt; the partner argued me out of it |
+| **The agreed path for M3** (blocks M3 stage 2) | Milestones, section 5 | M3 must prove one library on one path | Mac to Mac is the smallest proof; Mac to a Fly Linux machine proves what you will run. Yours |
+| **Does M4's kept history start from what M3 held** | Milestones, section 3 | Must be chosen, not assumed | No preference yet |
+| **Where the hardening steps go** | Milestones, section 5 | Proposals only; the Initiative Lead owns the map | The same |
+| **No direct route** | Gateway, section 2 | Not designed; say so | Not designed; say so |
+</script></ex-markdown>
+
+<h2 id="vetting">How it was vetted</h2>
+<ex-markdown id="t-vetting" label="Every page was attacked by the design partner before this. The first drafts did not survive"><script type="text/markdown">
+| Page | First draft | Second draft |
+|---|---|---|
+| Gateway | "Revise; I do not concur as written." It had absolute claims (at once, cannot slow another), no contract for the link, a wrong timer row, and a counterexample to its own isolation claim | "Not yet": it still said pacing was ruled out, and compared the four options unfairly. Corrected over two more passes. **The partner now concurs** (round 14) |
+| Session | "Revise; I do not concur as written." It said "no record found" was safe to send again, and that two requests were safe on one device | "Not yet": the receipt drawing still allowed a resend that could repeat. Corrected over two more passes. **The partner now concurs** (round 14) |
+| Milestones | "Revise; I do not concur as written." It had M3 as one step with a prompt in it; the map has two stages and no prompt submission; drafts may stay local | "Not yet": it claimed every transport works on a good path, and it silently discarded M3's history at M4. Corrected. **The partner now concurs** (round 13) |
+</script></ex-markdown>
+<p>The table above distinguishes our shared recommendations from choices still open. For example, I recommend staging by bytes; the partner has not chosen among the three large-frame options. Where I started somewhere else, the table says so. The partner's findings, in full: round 9 (Gateway), round 10 (Session and milestones), round 11 (the second drafts) and rounds 12 to 16 (line-by-line rechecks), under <code>tmp/2026-12-05-partner/sol/</code> in the design worktree. I checked each decisive finding against its source before changing a page.</p>
+<p>The evening's additions went through the same loop: the Gateway page's sections 7.4 and 7.5, the changes to its section 9, and this page's cautions and tables. Partner rounds 23 to 34 each returned replacement sentences, which were applied as written, and in round 35 the partner concurred on both pages as they now stand. It also reproduced the Linux run 3 figures from the raw files. Concurring on the wording is not a verdict on which library ships: its position and mine are in the table of decisions above.</p>
+
+<h2 id="ran">What was run while you were away</h2>
+<ex-markdown id="t-ran" label="Experiments, and what they cost"><script type="text/markdown">
+| What | Result | Where |
+|---|---|---|
+| Linux on Fly, run 1: stock tokio-quiche, pacing on and off | The kernel is given send times; clumps 9 against 51; history finished | `tmp/2026-12-05-partner/sol/round8/LEAD-RESULT-LINUX-RUN1.md` |
+| Linux on Fly, run 2: the worse link, with quinn beside it | With pacing on, stock quiche finished 0 of 2 worse-link runs; the largest groups reaching the link were 4 to 6 packets. quinn finished 1 of 1, in 54.4 s | `tmp/2026-12-05-partner/sol/round8/LEAD-RESULT-LINUX-RUN2.md` |
+| The Mac: a loop on a kqueue timer, and controls on the worse link | Worse link: quinn 5 of 5, stock quiche 3 of 5, our loop on kqueue 1 of 5. Compared with waking early, the kqueue loop used about 35% of the recorded sender CPU on the phone link and 54% on the worse link, without finishing history more often. Recomputed by me; in the Gateway page's 7.1 | `tmp/2026-12-04-experiments/sol-holdback/round12/LEAD-CHECK.md` |
+| The Mac: the loss-gate diagnostic | Worse link, same binary, only quiche's loss threshold changed: default 0 of 2 finished, gate insensitive 2 of 2 (53 and 56 s; quinn 56 s). Verdict by its own rule: inconclusive. In one phone cell, default-threshold quiche under a 256 KiB limit took 24.8 s; quinn took 25.6 s. Neither met the standard for comparing times | `tmp/2026-12-04-experiments/sol-holdback/round13/LEAD-CHECK.md` |
+| The Mac: the repeat of the loss-gate diagnostic and the sweep of the hand-over limit | Worse link at 256 KiB: gate insensitive 6 of 6, default 1 of 6; whether the gate was what acted is not measured. Phone link: the median of the three paired 256 against 64 KiB history-time ratios was 0.59, and live text's slow end rose on all three seeds. Recomputed by me; my reading checked by the partner | `tmp/2026-12-04-experiments/sol-holdback/round14/LEAD-CHECK.md` |
+| The ACK check from the reviewer's note you brought | In the worse-link pair of default and insensitive gate, the device took 1.27 ms at the slow end from processing a packet to building its ACK, in both arms; no wire timing. The daemon's own figure was 36 ms against 6 ms | `tmp/2026-12-04-experiments/sol-holdback/round15/LEAD-CHECK.md` |
+| The driver control from the same note, and its repeat | Not waiting for quiche's release times finished the worse link 3 of 3 against 1 of 3, then on new seeds the large gain did not repeat. On the phone link, first fresh text was earlier without the wait than with quinn on each seed in both rounds | `.../round16/LEAD-CHECK.md`, `.../round17/LEAD-CHECK.md` |
+| quinn: priority probe and focus cells (a second partner, on the spare Mac) | In the probe with fairness on, raising a queued stream did not move its entry; demoting the stream in the way, or ranking a fresh stream before its first write, changed the byte order, which is not proven delay. quinn with Cubic finished the worse link 0 of 18, on an overloaded machine | `tmp/2026-12-05-quinn/lead/LEAD-CHECK-ROUND-1.md` |
+| noq (a third partner) | The iroh authors' hard fork of quinn, with a BBR v3 and several paths per connection. A second path was validated on loopback; the test of cutting one path passed its timer check, but its relay failed the signing check. No verdict for shipping | `tmp/2026-12-05-noq/sol/FINDINGS.md` |
+| The controller under quinn (round 18, this Mac, six seeds a link) | Worse-link history medians 53, 148 and 80 s for quinn with BBR, quinn with Cubic and stock quiche at 256 KiB; each finished 6 of 6 under the longer cut-off. Stock quiche's median for first fresh text beat BBR's. None of 48 qualified for timing | `tmp/2026-12-04-experiments/sol-holdback/round18/LEAD-CHECK.md` |
+| The rate hint (round 19, this Mac) | With the rate measured instead of told, quinn with BBR finished history sooner (worse link 42 against 56 s) and its live slow end rose (3.8 against 1.7 s) with about 1,214 relay drops against zero. None of 54 qualified for timing | `tmp/2026-12-04-experiments/sol-holdback/round19/LEAD-CHECK.md` |
+| quinn socket cells (the second partner, spare Mac) | Two devices on one queue: a daemon-wide history limit removed the drops and slowed history. A cap per session plus rotation brought service from about 10 to 1 down to 1 to 1. 3 of 18 intermediate switches showed their text before the next click. None of 31 qualified for timing | `tmp/2026-12-05-quinn/lead/LEAD-CHECK-ROUND-3.md` |
+| Linux on Fly, run 3: the worse link, three arms, four seeds, two VMs | Stock quiche at 256 KiB, quinn with BBR and quinn with Cubic each finished 4 of 4 under 240 s; median history 110, 55 and 145 s; median first fresh text 1.51, 0.76 and 2.16 s. Reproduced by the partner from the raw files | `tmp/2026-12-05-lead-kept/fly-run3/LEAD-RESULT.md` |
+| Fly | Four throwaway VMs in your personal org across three runs, about 50 minutes of machine time in all. Every app destroyed; none is listed | `tmp/2026-12-05-lead-kept/fly-run3/receipts-a/after.txt` |
+</script></ex-markdown>
+
+<h2 id="not-done">What is not done</h2>
+<ex-markdown id="t-not-done" label="So nothing here is mistaken for finished"><script type="text/markdown">
+| Not done | Why |
+|---|---|
+| No typed record is changed | You said review first. Each page ends with the record changes it would need |
+| Nothing is integrated with the rest of the initiative | You said after your review |
+| Runs that meet the standard for comparing times, and a supported remedy for the worse link | The repeat and the sweep ran, on a busy Mac. A reviewer's note you brought (ACK timing, recovery deadlines, the driver control) is being worked through now |
+| The older explainer page, "quiche explained" | Not updated; section 7 of the Gateway page replaces its results |
+| Real conditions: a real phone, the real Router, two machines | Not available to me; listed on each page |
+</script></ex-markdown>
+</ex-document>
+</body>
+</html>

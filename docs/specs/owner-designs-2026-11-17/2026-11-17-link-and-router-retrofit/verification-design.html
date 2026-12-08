@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR 3 · the link · Verification Design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<h1>PR 3 · the link · Verification Design</h1>
+<p>Lead A, 2026-11-18. How PR 3 (the Router-to-central link, both directions) is shown to work. It takes over FleetRuntime's R6 (network faults; record 342: the link is PR 3). It governs the PR 3 Verifier, a GPT-6.2 Sol high seat pinned per piece, and the final review, a GPT-6.2 Sol xhigh seat.</p>
+<p>Governing design:</p>
+<ul>
+<li><code>seam.html</code> (draft 4, section 0);</li>
+<li><code>2026-11-17-design-central-to-router-delivery.html</code> (including its "Decided since" table);</li>
+<li><code>2026-11-18-design-one-machine-identity.html</code>.</li>
+</ul>
+<p>Owner rules: "remove old and make sure you craft new tests that test behaviours with testing and Hegel and turmoil"; the Turmoil clock counts as the one injected clock (11-18); no wall-clock tests.</p>
+
+<h2 id="table">What is proven, where, and what must fail</h2>
+<div class="ex-table-scroll" data-width="canvas"><table>
+<thead><tr><th>Behaviour</th><th>Proof</th><th>Target</th><th>Must fail when</th></tr></thead>
+<tbody>
+<tr><td><strong>V1 · Outbox custody</strong> (the outbox table is the only truth)</td><td>The Hegel driver model with store faults: each named fault site × phase must fire; heal, then every accepted write is answered or ended by id within 4 marks; the named regressions (lone Sent row, failed claim, failed answer write, failed return, timed-out return on a healthy socket)</td><td>collaboration-runtime, real SQLite and MemoryOutbox (shared contract suite)</td><td>Any of the seeded custody bugs (idle Sent not treated as due, store error treated as a lost link, a reducer list kept apart from the DB)</td></tr>
+<tr><td><strong>V2 · Deadlines on the Mac</strong></td><td>Both outbox kinds end at 15 minutes (not sent or not confirmed). The claim never takes a row past its deadline. The offline deadline timer tells the agent with the link down. Restarting past the deadline never sends</td><td>Router driver tests on the injected clock</td><td>A row sent after 15 minutes; a never-left row reported as not confirmed; nothing told while offline</td></tr>
+<tr><td><strong>V3 · Identity</strong></td><td>One v7 <code>MachineId</code> from the Router database; a v4 is refused at decode; the link presents only it; central's <code>machines</code> is keyed by it; no installation or peer field anywhere in the wire, DTOs or fixtures (verified by contract decode tests, with old fields rejected)</td><td>workspace-ids, link codec, both hosts</td><td>A v4 decodes; an installationId field is accepted; the peer file is read</td></tr>
+<tr><td><strong>V4 · Admission and renewal</strong></td><td>Sign-in token plus live enrollment at connect and at renewal; a revoked or expired machine gets Refused and then the socket closes; on each request the machine is active, the workspace is allowed and the workspace is active; a rehydrated connection re-verifies</td><td>Both hosts' integration suites (Tokio and workerd)</td><td>Any write admitted after revocation, expiry, or for a disallowed or archived workspace, on either host</td></tr>
+<tr><td><strong>V5 · Central → Router delivery</strong></td><td>Pushed at once if connected; on Welcome, every queued message still inside its window is pushed, oldest first, in pages of 250; never pushed after <code>delivery_window_ends_at</code>; the Ack is sent when the inbox insert commits; a repeat push is never handed to the session twice; lost Acks are re-sent on every Welcome for 24 h; repeats are no-ops; an Ack for another machine's message is ignored</td><td>Hegel over Deliver/Ack/repeat/reconnect/clock; both hosts' link handlers</td><td>A double handoff; a delivery past the window; an Ack before the insert commits; an Ack settling another machine's message</td></tr>
+<tr><td><strong>V6 · The 15-minute cancel and outcomes</strong></td><td>The cancel is a due item on the 5-minute grid; the sender is told once (<code>DeliveryOutcome</code>, matched by <code>sender_request_id</code>); a late Accepted becomes DeliveredAfterAll; notices and outcomes are dropped at 24 h; wakes get one retry, then a skip that's visible in health</td><td>The engine's Hegel model (direct_message and wake reducers) on both hosts</td><td>A cancel before its mark; two outcomes for one message; an outcome without a sender request id</td></tr>
+<tr><td><strong>V7 · Status</strong></td><td><code>request_status</code>: the local row, else central's request log; any read failure answers StatusUnavailable, never NotFound; an insert whose commit is unknown answers Uncertain. <code>message_status</code>: sender-scoped (another session gets NotFound, the same as an unknown id)</td><td>Router and central tests</td><td>NotFound returned on a storage error; another session's message status leaks</td></tr>
+<tr><td><strong>V8 · Network faults (R6, from FleetRuntime)</strong></td><td>Turmoil (section below)</td><td>Native simulation</td><td>See below</td></tr>
+<tr><td><strong>V9 · The schema namespace slice</strong></td><td>Every table prefixed per the mapping; a fresh-schema proof on both hosts; no old table name left in SQL, fixtures or <code>.sqlx</code></td><td>Both hosts, the verification package</td><td>Any unprefixed table</td></tr>
+<tr><td><strong>V10 · Live journey</strong></td><td>On the debug Router: a signed out-of-process Tokio central (<code>central serve</code> on the workspace host plus link), a debug Router enrolled once B3's token source lands, a message both ways between two sessions, an outage across the 15-minute mark, and a reconnect. Shared with PR 4's O3 window</td><td>Debug Router only (owner rule); never production</td><td>Any step's observed state differs from the design</td></tr>
+</tbody></table></div>
+
+<h2 id="turmoil">Turmoil (V8)</h2>
+<ul>
+<li><strong>Topology:</strong> one or more simulated Routers (the real driver over <code>MemoryOutbox</code>) and central on a simulated network and clock. Central is either the scripted central (deterministic) or the real in-process Tokio central (real request log and replay). The harness lives in <code>collaboration-link-test-support</code>, dev-only.</li>
+<li><strong>Clock:</strong> Turmoil's simulated time is the one injected clock (owner 11-18). The real Tokio central's SQLite runs on real threads, so tests using it assert outcomes bounded by marks, never fixed timelines.</li>
+<li><strong>Faults from a seed:</strong> partitions, latency, loss, and a Router restart (driver rebuilt over the same store). A central restart is a separate case, using the real central's reopen.</li>
+<li><strong>Oracle:</strong> duplicate frames from an authorized resend are ALLOWED input. Must hold:
+  <ul>
+  <li>each accepted write is applied at central exactly once, and answered or ended by id within N marks after healing;</li>
+  <li>inbox custody: each delivered message is stored once and handed to the session once;</li>
+  <li>no write is sent past its deadline;</li>
+  <li>the same seed gives the same timeline (scripted central only).</li>
+  </ul></li>
+<li><strong>Wrong builds that must fail:</strong> no replay check at central; no inbox de-duplication; the claim ignoring the deadline; a store error treated as a lost link.</li>
+<li><strong>When FleetRuntime (PR 2) lands:</strong> this suite must stay green on the merged tree. That's PR 2's only obligation for R6.</li>
+</ul>
+
+<h2 id="gates">Gates for every piece</h2>
+<p>fmt; clippy with and without <code>--all-features</code>; wasm clippy; the architecture checks and ratchet; deny; file size; the per-package nextest for each touched crate; the Worker suite; <code>pnpm --dir verification</code> check, lint and test (fnm v26.13.0). Each handback pins a commit with exact commands, counts and exit codes. A fresh Sol high Verifier re-runs them, and a fresh Sol xhigh reviewer reviews the whole PR at the end.</p>
+</ex-document>
+</body>
+</html>

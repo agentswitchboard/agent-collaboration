@@ -1,0 +1,835 @@
+run	phase	request	method	path	query	status	ms_from_launch	source
+warm-default-suffix-LZHuDV	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	469	local fixture
+warm-default-suffix-LZHuDV	first-paint	2	GET	/api/event		200	1487	local fixture
+warm-default-suffix-LZHuDV	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1501	local fixture
+warm-default-suffix-LZHuDV	first-paint	4	GET	/api/session/ses_probeA0001/inbox		200	1517	local fixture
+warm-default-suffix-LZHuDV	first-paint	5	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1517	local fixture
+warm-default-suffix-LZHuDV	first-paint	6	GET	/api/session/ses_probeA0001		200	1518	local fixture
+warm-default-suffix-LZHuDV	first-paint	7	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	1518	local fixture
+warm-default-suffix-LZHuDV	first-paint	8	GET	/api/session/ses_probeA0001/permission		200	1518	local fixture
+warm-default-suffix-LZHuDV	first-paint	9	GET	/api/session/ses_probeA0001/form		200	1518	local fixture
+warm-default-suffix-LZHuDV	first-paint	10	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	1538	local fixture
+warm-default-suffix-LZHuDV	first-paint	11	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	1541	local fixture
+warm-default-suffix-LZHuDV	first-paint	12	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1555	local fixture
+warm-default-suffix-LZHuDV	first-paint	13	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	1555	local fixture
+warm-default-suffix-LZHuDV	first-paint	14	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	1555	local fixture
+warm-default-suffix-LZHuDV	first-paint	15	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	16	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	17	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	18	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	19	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	20	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	21	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	22	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	23	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	24	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	25	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1556	local fixture
+warm-default-suffix-LZHuDV	first-paint	26	GET	/api/session/active		200	1561	local fixture
+warm-default-suffix-LZHuDV	first-paint	27	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	1561	local fixture
+warm-default-suffix-LZHuDV	first-paint	28	GET	/api/project		200	1561	local fixture
+warm-default-suffix-LZHuDV	first-paint	29	GET	/api/info		200	1561	local fixture
+warm-default-suffix-LZHuDV	first-paint	30	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1561	local fixture
+warm-default-suffix-LZHuDV	first-paint	31	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	1561	local fixture
+warm-default-suffix-LZHuDV	first-paint	32	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1561	local fixture
+warm-default-suffix-LZHuDV	offline-after-paint	33	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	1818	local fixture
+warm-default-suffix-LZHuDV	after-authority	34	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	2066	local fixture
+warm-default-suffix-LZHuDV	after-authority	35	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	2066	local fixture
+warm-known-suffix-qjqFcQ	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	364	local fixture
+warm-known-suffix-qjqFcQ	first-paint	2	GET	/api/event		200	378	local fixture
+warm-known-suffix-qjqFcQ	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	394	local fixture
+warm-known-suffix-qjqFcQ	first-paint	4	GET	/api/session/active		200	399	local fixture
+warm-known-suffix-qjqFcQ	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	399	local fixture
+warm-known-suffix-qjqFcQ	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	399	local fixture
+warm-known-suffix-qjqFcQ	first-paint	7	GET	/api/project		200	399	local fixture
+warm-known-suffix-qjqFcQ	first-paint	8	GET	/api/info		200	399	local fixture
+warm-known-suffix-qjqFcQ	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	399	local fixture
+warm-known-suffix-qjqFcQ	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	412	local fixture
+warm-known-suffix-qjqFcQ	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	412	local fixture
+warm-known-suffix-qjqFcQ	first-paint	12	GET	/api/session/ses_probeA0001		200	413	local fixture
+warm-known-suffix-qjqFcQ	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	413	local fixture
+warm-known-suffix-qjqFcQ	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	413	local fixture
+warm-known-suffix-qjqFcQ	first-paint	15	GET	/api/session/ses_probeA0001/form		200	413	local fixture
+warm-known-suffix-qjqFcQ	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	434	local fixture
+warm-known-suffix-qjqFcQ	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	437	local fixture
+warm-known-suffix-qjqFcQ	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	456	local fixture
+warm-known-suffix-qjqFcQ	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+warm-known-suffix-qjqFcQ	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	714	local fixture
+warm-known-suffix-qjqFcQ	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	943	local fixture
+warm-known-suffix-qjqFcQ	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	963	local fixture
+old-known-suffix-IJjIH1	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	372	local fixture
+old-known-suffix-IJjIH1	first-paint	2	GET	/api/event		200	387	local fixture
+old-known-suffix-IJjIH1	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	401	local fixture
+old-known-suffix-IJjIH1	first-paint	4	GET	/api/session/active		200	406	local fixture
+old-known-suffix-IJjIH1	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	406	local fixture
+old-known-suffix-IJjIH1	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	406	local fixture
+old-known-suffix-IJjIH1	first-paint	7	GET	/api/project		200	406	local fixture
+old-known-suffix-IJjIH1	first-paint	8	GET	/api/info		200	406	local fixture
+old-known-suffix-IJjIH1	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	406	local fixture
+old-known-suffix-IJjIH1	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	420	local fixture
+old-known-suffix-IJjIH1	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	420	local fixture
+old-known-suffix-IJjIH1	first-paint	12	GET	/api/session/ses_probeA0001		200	421	local fixture
+old-known-suffix-IJjIH1	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	421	local fixture
+old-known-suffix-IJjIH1	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	421	local fixture
+old-known-suffix-IJjIH1	first-paint	15	GET	/api/session/ses_probeA0001/form		200	421	local fixture
+old-known-suffix-IJjIH1	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	442	local fixture
+old-known-suffix-IJjIH1	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	450	local fixture
+old-known-suffix-IJjIH1	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	463	local fixture
+old-known-suffix-IJjIH1	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+old-known-suffix-IJjIH1	offline-after-paint	31	GET	/api/session/ses_probeB0001		200	555	local fixture
+old-known-suffix-IJjIH1	offline-after-paint	32	GET	/api/session	limit=200&order=desc&parentID=ses_probeB0001	200	555	local fixture
+old-known-suffix-IJjIH1	offline-after-paint	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	558	local fixture
+old-known-suffix-IJjIH1	offline-after-paint	34	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	733	local fixture
+old-known-suffix-IJjIH1	offline-after-paint	35	GET	/api/session/ses_probeB0001/message	limit=20&order=desc	200	857	local fixture
+old-known-suffix-IJjIH1	offline-after-paint	36	GET	/api/session/ses_probeB0001/inbox		200	858	local fixture
+old-known-suffix-IJjIH1	offline-after-paint	37	GET	/api/session/ses_probeB0001/permission		200	858	local fixture
+old-known-suffix-IJjIH1	offline-after-paint	38	GET	/api/session/ses_probeB0001/form		200	858	local fixture
+old-known-suffix-IJjIH1	after-authority	39	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	974	local fixture
+old-known-suffix-IJjIH1	after-authority	40	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1060	local fixture
+cold-known-suffix-Lo37WL	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	366	local fixture
+cold-known-suffix-Lo37WL	first-paint	2	GET	/api/event		200	382	local fixture
+cold-known-suffix-Lo37WL	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	393	local fixture
+cold-known-suffix-Lo37WL	first-paint	4	GET	/api/session/active		200	397	local fixture
+cold-known-suffix-Lo37WL	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	397	local fixture
+cold-known-suffix-Lo37WL	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	397	local fixture
+cold-known-suffix-Lo37WL	first-paint	7	GET	/api/project		200	397	local fixture
+cold-known-suffix-Lo37WL	first-paint	8	GET	/api/info		200	398	local fixture
+cold-known-suffix-Lo37WL	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	398	local fixture
+cold-known-suffix-Lo37WL	first-paint	10	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	424	local fixture
+cold-known-suffix-Lo37WL	first-paint	11	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	430	local fixture
+cold-known-suffix-Lo37WL	first-paint	12	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	13	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	14	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	15	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	16	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	17	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	18	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	19	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	20	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	21	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	22	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	first-paint	23	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	431	local fixture
+cold-known-suffix-Lo37WL	offline-after-paint	24	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	935	local fixture
+cold-known-suffix-Lo37WL	offline-after-paint	25	GET	/api/experimental/migration/v1		200	1396	local fixture
+cold-known-suffix-Lo37WL	offline-after-paint	26	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1936	local fixture
+cold-known-suffix-Lo37WL	after-authority	27	GET	/api/session/ses_probeA0001/inbox		200	3003	local fixture
+cold-known-suffix-Lo37WL	after-authority	28	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	3003	local fixture
+cold-known-suffix-Lo37WL	after-authority	29	GET	/api/session/ses_probeA0001		200	3003	local fixture
+cold-known-suffix-Lo37WL	after-authority	30	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	3004	local fixture
+cold-known-suffix-Lo37WL	after-authority	31	GET	/api/session/ses_probeA0001/permission		200	3004	local fixture
+cold-known-suffix-Lo37WL	after-authority	32	GET	/api/session/ses_probeA0001/form		200	3004	local fixture
+cold-known-suffix-Lo37WL	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	3008	local fixture
+cold-known-suffix-Lo37WL	after-authority	34	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	3020	local fixture
+cold-known-suffix-Lo37WL	after-authority	35	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	3024	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	364	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	2	GET	/api/event		200	380	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	396	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	4	GET	/api/session/active		200	402	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	402	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	402	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	7	GET	/api/project		200	402	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	8	GET	/api/info		200	402	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	402	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	10	GET	/api/session/ses_probeA0001		200	403	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	11	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	12	GET	/api/session/ses_probeA0001/inbox		200	436	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	13	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	437	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	14	GET	/api/session/ses_probeA0001		200	437	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	15	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	437	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	16	GET	/api/session/ses_probeA0001/permission		200	437	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	17	GET	/api/session/ses_probeA0001/form		200	437	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	18	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	440	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	19	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	447	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	20	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	473	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	21	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	22	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	23	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	24	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	25	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	26	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	27	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	28	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	29	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	30	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	first-paint	31	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	487	local fixture
+stale-controls-known-suffix-KjlV4Z	offline-after-paint	32	POST	/api/session/ses_probeA0001/permission/per_fixture/reply		400	746	local fixture
+stale-controls-known-suffix-KjlV4Z	offline-after-paint	33	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	758	local fixture
+stale-controls-known-suffix-KjlV4Z	after-authority	34	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	817	local fixture
+stale-controls-known-suffix-KjlV4Z	after-authority	35	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	994	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	385	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	2	GET	/api/event		200	399	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	414	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	4	GET	/api/session/active		200	420	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	420	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	420	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	7	GET	/api/project		200	420	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	8	GET	/api/info		200	420	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	420	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	10	GET	/api/session/ses_probeA0001		200	421	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	11	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	12	GET	/api/session/ses_probeA0001/inbox		200	450	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	13	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	450	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	14	GET	/api/session/ses_probeA0001		200	451	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	15	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	451	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	16	GET	/api/session/ses_probeA0001/permission		200	451	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	17	GET	/api/session/ses_probeA0001/form		200	451	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	18	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	454	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	19	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	460	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	20	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	467	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	21	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	22	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	23	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	24	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	25	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	26	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	27	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	28	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	29	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	30	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	first-paint	31	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	476	local fixture
+stale-run-known-suffix-87xk5Y	offline-after-paint	32	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	545	local fixture
+stale-run-known-suffix-87xk5Y	offline-after-paint	33	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	669	local fixture
+stale-run-known-suffix-87xk5Y	offline-after-paint	34	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	670	local fixture
+stale-run-known-suffix-87xk5Y	offline-after-paint	35	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	670	local fixture
+stale-run-known-suffix-87xk5Y	offline-after-paint	36	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	746	local fixture
+stale-run-known-suffix-87xk5Y	after-authority	37	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	981	local fixture
+tail-known-suffix-dixEyL	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	361	local fixture
+tail-known-suffix-dixEyL	first-paint	2	GET	/api/event		200	377	local fixture
+tail-known-suffix-dixEyL	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	389	local fixture
+tail-known-suffix-dixEyL	first-paint	4	GET	/api/session/active		200	394	local fixture
+tail-known-suffix-dixEyL	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	394	local fixture
+tail-known-suffix-dixEyL	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	395	local fixture
+tail-known-suffix-dixEyL	first-paint	7	GET	/api/project		200	395	local fixture
+tail-known-suffix-dixEyL	first-paint	8	GET	/api/info		200	395	local fixture
+tail-known-suffix-dixEyL	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	395	local fixture
+tail-known-suffix-dixEyL	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	407	local fixture
+tail-known-suffix-dixEyL	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	407	local fixture
+tail-known-suffix-dixEyL	first-paint	12	GET	/api/session/ses_probeA0001		200	407	local fixture
+tail-known-suffix-dixEyL	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	407	local fixture
+tail-known-suffix-dixEyL	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	408	local fixture
+tail-known-suffix-dixEyL	first-paint	15	GET	/api/session/ses_probeA0001/form		200	408	local fixture
+tail-known-suffix-dixEyL	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	430	local fixture
+tail-known-suffix-dixEyL	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	433	local fixture
+tail-known-suffix-dixEyL	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	451	local fixture
+tail-known-suffix-dixEyL	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	452	local fixture
+tail-known-suffix-dixEyL	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	721	local fixture
+tail-known-suffix-dixEyL	offline-after-paint	32	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	957	local fixture
+tail-known-suffix-dixEyL	after-authority	33	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1029	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	352	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	2	GET	/api/event		200	366	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	379	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	4	GET	/api/session/active		200	384	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	384	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	385	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	7	GET	/api/project		200	385	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	8	GET	/api/info		200	385	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	385	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	396	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	396	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	12	GET	/api/session/ses_probeA0001		200	397	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	397	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	397	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	15	GET	/api/session/ses_probeA0001/form		200	397	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	417	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	423	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	436	local fixture
+warm-known-revert-keep-gfNsgH	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	689	local fixture
+warm-known-revert-keep-gfNsgH	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	929	local fixture
+warm-known-revert-keep-gfNsgH	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	941	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	352	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	2	GET	/api/event		200	367	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	382	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	4	GET	/api/session/active		200	388	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	388	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	388	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	7	GET	/api/project		200	388	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	8	GET	/api/info		200	388	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	388	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	401	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	401	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	12	GET	/api/session/ses_probeA0001		200	401	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	401	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	402	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	15	GET	/api/session/ses_probeA0001/form		200	402	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	422	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	429	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	443	local fixture
+warm-known-revert-anchor-3FCFEa	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	444	local fixture
+warm-known-revert-anchor-3FCFEa	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	711	local fixture
+warm-known-revert-anchor-3FCFEa	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	940	local fixture
+warm-known-revert-anchor-3FCFEa	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	949	local fixture
+resized-known-suffix-DR6fyj	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	363	local fixture
+resized-known-suffix-DR6fyj	first-paint	2	GET	/api/event		200	377	local fixture
+resized-known-suffix-DR6fyj	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	392	local fixture
+resized-known-suffix-DR6fyj	first-paint	4	GET	/api/session/active		200	397	local fixture
+resized-known-suffix-DR6fyj	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	397	local fixture
+resized-known-suffix-DR6fyj	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	397	local fixture
+resized-known-suffix-DR6fyj	first-paint	7	GET	/api/project		200	397	local fixture
+resized-known-suffix-DR6fyj	first-paint	8	GET	/api/info		200	397	local fixture
+resized-known-suffix-DR6fyj	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	397	local fixture
+resized-known-suffix-DR6fyj	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	409	local fixture
+resized-known-suffix-DR6fyj	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	409	local fixture
+resized-known-suffix-DR6fyj	first-paint	12	GET	/api/session/ses_probeA0001		200	410	local fixture
+resized-known-suffix-DR6fyj	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	410	local fixture
+resized-known-suffix-DR6fyj	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	410	local fixture
+resized-known-suffix-DR6fyj	first-paint	15	GET	/api/session/ses_probeA0001/form		200	410	local fixture
+resized-known-suffix-DR6fyj	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	430	local fixture
+resized-known-suffix-DR6fyj	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	433	local fixture
+resized-known-suffix-DR6fyj	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	450	local fixture
+resized-known-suffix-DR6fyj	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	451	local fixture
+resized-known-suffix-DR6fyj	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	451	local fixture
+resized-known-suffix-DR6fyj	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	451	local fixture
+resized-known-suffix-DR6fyj	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	717	local fixture
+resized-known-suffix-DR6fyj	offline-after-paint	32	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	955	local fixture
+resized-known-suffix-DR6fyj	after-authority	33	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1215	local fixture
+resized-known-suffix-DR6fyj	after-authority	34	GET	/api/experimental/migration/v1		200	1394	local fixture
+draft-known-suffix-jjRwYI	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	376	local fixture
+draft-known-suffix-jjRwYI	first-paint	2	GET	/api/event		200	394	local fixture
+draft-known-suffix-jjRwYI	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	412	local fixture
+draft-known-suffix-jjRwYI	first-paint	4	GET	/api/session/active		200	418	local fixture
+draft-known-suffix-jjRwYI	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	418	local fixture
+draft-known-suffix-jjRwYI	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	418	local fixture
+draft-known-suffix-jjRwYI	first-paint	7	GET	/api/project		200	418	local fixture
+draft-known-suffix-jjRwYI	first-paint	8	GET	/api/info		200	418	local fixture
+draft-known-suffix-jjRwYI	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	418	local fixture
+draft-known-suffix-jjRwYI	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	430	local fixture
+draft-known-suffix-jjRwYI	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	431	local fixture
+draft-known-suffix-jjRwYI	first-paint	12	GET	/api/session/ses_probeA0001		200	431	local fixture
+draft-known-suffix-jjRwYI	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	431	local fixture
+draft-known-suffix-jjRwYI	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	431	local fixture
+draft-known-suffix-jjRwYI	first-paint	15	GET	/api/session/ses_probeA0001/form		200	431	local fixture
+draft-known-suffix-jjRwYI	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	453	local fixture
+draft-known-suffix-jjRwYI	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	456	local fixture
+draft-known-suffix-jjRwYI	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	473	local fixture
+draft-known-suffix-jjRwYI	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	474	local fixture
+draft-known-suffix-jjRwYI	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	717	local fixture
+draft-known-suffix-jjRwYI	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	975	local fixture
+draft-known-suffix-jjRwYI	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	979	local fixture
+held-known-suffix-Sb06Jl	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	369	local fixture
+held-known-suffix-Sb06Jl	first-paint	2	GET	/api/event		200	383	local fixture
+held-known-suffix-Sb06Jl	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	397	local fixture
+held-known-suffix-Sb06Jl	first-paint	4	GET	/api/session/active		200	402	local fixture
+held-known-suffix-Sb06Jl	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	402	local fixture
+held-known-suffix-Sb06Jl	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	402	local fixture
+held-known-suffix-Sb06Jl	first-paint	7	GET	/api/project		200	402	local fixture
+held-known-suffix-Sb06Jl	first-paint	8	GET	/api/info		200	402	local fixture
+held-known-suffix-Sb06Jl	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	402	local fixture
+held-known-suffix-Sb06Jl	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	413	local fixture
+held-known-suffix-Sb06Jl	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	413	local fixture
+held-known-suffix-Sb06Jl	first-paint	12	GET	/api/session/ses_probeA0001		200	414	local fixture
+held-known-suffix-Sb06Jl	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	414	local fixture
+held-known-suffix-Sb06Jl	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	414	local fixture
+held-known-suffix-Sb06Jl	first-paint	15	GET	/api/session/ses_probeA0001/form		200	414	local fixture
+held-known-suffix-Sb06Jl	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	437	local fixture
+held-known-suffix-Sb06Jl	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	440	local fixture
+held-known-suffix-Sb06Jl	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+held-known-suffix-Sb06Jl	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	713	local fixture
+held-known-suffix-Sb06Jl	offline-after-paint	32	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	962	local fixture
+held-known-suffix-Sb06Jl	offline-after-paint	33	GET	/api/experimental/migration/v1		200	1400	local fixture
+held-known-suffix-Sb06Jl	offline-after-paint	34	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1963	local fixture
+held-known-suffix-Sb06Jl	after-authority	35	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	3447	local fixture
+older-known-suffix-Bdznv8	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	406	local fixture
+older-known-suffix-Bdznv8	first-paint	2	GET	/api/event		200	423	local fixture
+older-known-suffix-Bdznv8	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	438	local fixture
+older-known-suffix-Bdznv8	first-paint	4	GET	/api/session/active		200	444	local fixture
+older-known-suffix-Bdznv8	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	445	local fixture
+older-known-suffix-Bdznv8	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	445	local fixture
+older-known-suffix-Bdznv8	first-paint	7	GET	/api/project		200	445	local fixture
+older-known-suffix-Bdznv8	first-paint	8	GET	/api/info		200	445	local fixture
+older-known-suffix-Bdznv8	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	445	local fixture
+older-known-suffix-Bdznv8	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	458	local fixture
+older-known-suffix-Bdznv8	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	458	local fixture
+older-known-suffix-Bdznv8	first-paint	12	GET	/api/session/ses_probeA0001		200	459	local fixture
+older-known-suffix-Bdznv8	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	459	local fixture
+older-known-suffix-Bdznv8	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	459	local fixture
+older-known-suffix-Bdznv8	first-paint	15	GET	/api/session/ses_probeA0001/form		200	459	local fixture
+older-known-suffix-Bdznv8	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	483	local fixture
+older-known-suffix-Bdznv8	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	486	local fixture
+older-known-suffix-Bdznv8	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	504	local fixture
+older-known-suffix-Bdznv8	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	504	local fixture
+older-known-suffix-Bdznv8	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	504	local fixture
+older-known-suffix-Bdznv8	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	504	local fixture
+older-known-suffix-Bdznv8	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	505	local fixture
+older-known-suffix-Bdznv8	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	771	local fixture
+older-known-suffix-Bdznv8	offline-after-paint	32	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1011	local fixture
+older-known-suffix-Bdznv8	offline-after-paint	33	GET	/api/session/ses_probeA0001/message	limit=20&cursor=history%2F0	200	1098	local fixture
+older-known-suffix-Bdznv8	offline-after-paint	34	GET	/api/session/ses_probeA0001/message	limit=20&cursor=history%2F1	200	1161	local fixture
+older-known-suffix-Bdznv8	after-authority	35	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1268	local fixture
+older-known-suffix-Bdznv8	after-authority	36	GET	/api/experimental/migration/v1		200	1441	local fixture
+older-stream-known-suffix-niHjCA	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	372	local fixture
+older-stream-known-suffix-niHjCA	first-paint	2	GET	/api/event		200	392	local fixture
+older-stream-known-suffix-niHjCA	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	406	local fixture
+older-stream-known-suffix-niHjCA	first-paint	4	GET	/api/session/active		200	411	local fixture
+older-stream-known-suffix-niHjCA	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	411	local fixture
+older-stream-known-suffix-niHjCA	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	411	local fixture
+older-stream-known-suffix-niHjCA	first-paint	7	GET	/api/project		200	411	local fixture
+older-stream-known-suffix-niHjCA	first-paint	8	GET	/api/info		200	411	local fixture
+older-stream-known-suffix-niHjCA	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	411	local fixture
+older-stream-known-suffix-niHjCA	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	424	local fixture
+older-stream-known-suffix-niHjCA	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	425	local fixture
+older-stream-known-suffix-niHjCA	first-paint	12	GET	/api/session/ses_probeA0001		200	425	local fixture
+older-stream-known-suffix-niHjCA	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	425	local fixture
+older-stream-known-suffix-niHjCA	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	425	local fixture
+older-stream-known-suffix-niHjCA	first-paint	15	GET	/api/session/ses_probeA0001/form		200	425	local fixture
+older-stream-known-suffix-niHjCA	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	448	local fixture
+older-stream-known-suffix-niHjCA	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	451	local fixture
+older-stream-known-suffix-niHjCA	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	472	local fixture
+older-stream-known-suffix-niHjCA	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	472	local fixture
+older-stream-known-suffix-niHjCA	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	472	local fixture
+older-stream-known-suffix-niHjCA	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	472	local fixture
+older-stream-known-suffix-niHjCA	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	472	local fixture
+older-stream-known-suffix-niHjCA	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	472	local fixture
+older-stream-known-suffix-niHjCA	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	472	local fixture
+older-stream-known-suffix-niHjCA	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	472	local fixture
+older-stream-known-suffix-niHjCA	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	473	local fixture
+older-stream-known-suffix-niHjCA	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	473	local fixture
+older-stream-known-suffix-niHjCA	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	473	local fixture
+older-stream-known-suffix-niHjCA	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	473	local fixture
+older-stream-known-suffix-niHjCA	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	473	local fixture
+older-stream-known-suffix-niHjCA	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	741	local fixture
+older-stream-known-suffix-niHjCA	offline-after-paint	32	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	979	local fixture
+older-stream-known-suffix-niHjCA	offline-after-paint	33	GET	/api/session/ses_probeA0001/message	limit=20&cursor=history%2F0	200	1092	local fixture
+older-stream-known-suffix-niHjCA	offline-after-paint	34	GET	/api/session/ses_probeA0001/message	limit=20&cursor=history%2F1	200	1161	local fixture
+older-stream-known-suffix-niHjCA	after-authority	35	GET	/api/experimental/migration/v1		200	1409	local fixture
+warm-default-suffix-FaQH5U	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	380	local fixture
+warm-default-suffix-FaQH5U	first-paint	2	GET	/api/event		200	1396	local fixture
+warm-default-suffix-FaQH5U	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1409	local fixture
+warm-default-suffix-FaQH5U	first-paint	4	GET	/api/session/active		200	1414	local fixture
+warm-default-suffix-FaQH5U	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	1414	local fixture
+warm-default-suffix-FaQH5U	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	1414	local fixture
+warm-default-suffix-FaQH5U	first-paint	7	GET	/api/project		200	1414	local fixture
+warm-default-suffix-FaQH5U	first-paint	8	GET	/api/info		200	1414	local fixture
+warm-default-suffix-FaQH5U	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1414	local fixture
+warm-default-suffix-FaQH5U	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	1427	local fixture
+warm-default-suffix-FaQH5U	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1427	local fixture
+warm-default-suffix-FaQH5U	first-paint	12	GET	/api/session/ses_probeA0001		200	1428	local fixture
+warm-default-suffix-FaQH5U	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	1428	local fixture
+warm-default-suffix-FaQH5U	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	1428	local fixture
+warm-default-suffix-FaQH5U	first-paint	15	GET	/api/session/ses_probeA0001/form		200	1428	local fixture
+warm-default-suffix-FaQH5U	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	1450	local fixture
+warm-default-suffix-FaQH5U	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	1453	local fixture
+warm-default-suffix-FaQH5U	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1465	local fixture
+warm-default-suffix-FaQH5U	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1466	local fixture
+warm-default-suffix-FaQH5U	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	1723	local fixture
+warm-default-suffix-FaQH5U	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1966	local fixture
+warm-default-suffix-FaQH5U	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1971	local fixture
+warm-known-suffix-hMyhRp	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	385	local fixture
+warm-known-suffix-hMyhRp	first-paint	2	GET	/api/event		200	405	local fixture
+warm-known-suffix-hMyhRp	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	421	local fixture
+warm-known-suffix-hMyhRp	first-paint	4	GET	/api/session/active		200	427	local fixture
+warm-known-suffix-hMyhRp	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	427	local fixture
+warm-known-suffix-hMyhRp	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	427	local fixture
+warm-known-suffix-hMyhRp	first-paint	7	GET	/api/project		200	427	local fixture
+warm-known-suffix-hMyhRp	first-paint	8	GET	/api/info		200	427	local fixture
+warm-known-suffix-hMyhRp	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	428	local fixture
+warm-known-suffix-hMyhRp	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	440	local fixture
+warm-known-suffix-hMyhRp	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	440	local fixture
+warm-known-suffix-hMyhRp	first-paint	12	GET	/api/session/ses_probeA0001		200	441	local fixture
+warm-known-suffix-hMyhRp	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	441	local fixture
+warm-known-suffix-hMyhRp	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	441	local fixture
+warm-known-suffix-hMyhRp	first-paint	15	GET	/api/session/ses_probeA0001/form		200	441	local fixture
+warm-known-suffix-hMyhRp	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	464	local fixture
+warm-known-suffix-hMyhRp	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	467	local fixture
+warm-known-suffix-hMyhRp	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+warm-known-suffix-hMyhRp	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	489	local fixture
+warm-known-suffix-hMyhRp	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	489	local fixture
+warm-known-suffix-hMyhRp	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	756	local fixture
+warm-known-suffix-hMyhRp	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	987	local fixture
+warm-known-suffix-hMyhRp	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	994	local fixture
+old-known-suffix-IAYDp0	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	464	local fixture
+old-known-suffix-IAYDp0	first-paint	2	GET	/api/event		200	481	local fixture
+old-known-suffix-IAYDp0	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	493	local fixture
+old-known-suffix-IAYDp0	first-paint	4	GET	/api/session/active		200	497	local fixture
+old-known-suffix-IAYDp0	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	497	local fixture
+old-known-suffix-IAYDp0	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	497	local fixture
+old-known-suffix-IAYDp0	first-paint	7	GET	/api/project		200	498	local fixture
+old-known-suffix-IAYDp0	first-paint	8	GET	/api/info		200	498	local fixture
+old-known-suffix-IAYDp0	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	498	local fixture
+old-known-suffix-IAYDp0	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	512	local fixture
+old-known-suffix-IAYDp0	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	512	local fixture
+old-known-suffix-IAYDp0	first-paint	12	GET	/api/session/ses_probeA0001		200	512	local fixture
+old-known-suffix-IAYDp0	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	512	local fixture
+old-known-suffix-IAYDp0	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	513	local fixture
+old-known-suffix-IAYDp0	first-paint	15	GET	/api/session/ses_probeA0001/form		200	513	local fixture
+old-known-suffix-IAYDp0	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	534	local fixture
+old-known-suffix-IAYDp0	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	541	local fixture
+old-known-suffix-IAYDp0	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	556	local fixture
+old-known-suffix-IAYDp0	first-paint	31	GET	/api/session/ses_probeB0001		200	572	local fixture
+old-known-suffix-IAYDp0	first-paint	32	GET	/api/session	limit=200&order=desc&parentID=ses_probeB0001	200	572	local fixture
+old-known-suffix-IAYDp0	offline-after-paint	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	576	local fixture
+old-known-suffix-IAYDp0	offline-after-paint	34	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	815	local fixture
+old-known-suffix-IAYDp0	offline-after-paint	35	GET	/api/session/ses_probeB0001/message	limit=20&order=desc	200	945	local fixture
+old-known-suffix-IAYDp0	offline-after-paint	36	GET	/api/session/ses_probeB0001/inbox		200	946	local fixture
+old-known-suffix-IAYDp0	offline-after-paint	37	GET	/api/session/ses_probeB0001/permission		200	946	local fixture
+old-known-suffix-IAYDp0	offline-after-paint	38	GET	/api/session/ses_probeB0001/form		200	946	local fixture
+old-known-suffix-IAYDp0	after-authority	39	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1073	local fixture
+old-known-suffix-IAYDp0	after-authority	40	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1076	local fixture
+cold-default-suffix-Z7meCu	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	373	local fixture
+cold-default-suffix-Z7meCu	first-paint	2	GET	/api/event		200	1392	local fixture
+cold-default-suffix-Z7meCu	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1405	local fixture
+cold-default-suffix-Z7meCu	first-paint	4	GET	/api/session/active		200	1410	local fixture
+cold-default-suffix-Z7meCu	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	1410	local fixture
+cold-default-suffix-Z7meCu	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	1410	local fixture
+cold-default-suffix-Z7meCu	first-paint	7	GET	/api/project		200	1410	local fixture
+cold-default-suffix-Z7meCu	first-paint	8	GET	/api/info		200	1410	local fixture
+cold-default-suffix-Z7meCu	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1410	local fixture
+cold-default-suffix-Z7meCu	first-paint	10	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	1438	local fixture
+cold-default-suffix-Z7meCu	first-paint	11	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1444	local fixture
+cold-default-suffix-Z7meCu	first-paint	12	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	1445	local fixture
+cold-default-suffix-Z7meCu	first-paint	13	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	1445	local fixture
+cold-default-suffix-Z7meCu	first-paint	14	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	1445	local fixture
+cold-default-suffix-Z7meCu	first-paint	15	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	1445	local fixture
+cold-default-suffix-Z7meCu	first-paint	16	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	1446	local fixture
+cold-default-suffix-Z7meCu	first-paint	17	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	1446	local fixture
+cold-default-suffix-Z7meCu	first-paint	18	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	1446	local fixture
+cold-default-suffix-Z7meCu	first-paint	19	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	1446	local fixture
+cold-default-suffix-Z7meCu	first-paint	20	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	1446	local fixture
+cold-default-suffix-Z7meCu	first-paint	21	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	1446	local fixture
+cold-default-suffix-Z7meCu	first-paint	22	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	1446	local fixture
+cold-default-suffix-Z7meCu	first-paint	23	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1446	local fixture
+cold-default-suffix-Z7meCu	offline-after-paint	24	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1950	local fixture
+cold-default-suffix-Z7meCu	offline-after-paint	25	GET	/api/experimental/migration/v1		200	2408	local fixture
+cold-default-suffix-Z7meCu	offline-after-paint	26	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	2950	local fixture
+cold-default-suffix-Z7meCu	after-authority	27	GET	/api/session/ses_probeA0001/inbox		200	4027	local fixture
+cold-default-suffix-Z7meCu	after-authority	28	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	4027	local fixture
+cold-default-suffix-Z7meCu	after-authority	29	GET	/api/session/ses_probeA0001		200	4028	local fixture
+cold-default-suffix-Z7meCu	after-authority	30	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	4028	local fixture
+cold-default-suffix-Z7meCu	after-authority	31	GET	/api/session/ses_probeA0001/permission		200	4028	local fixture
+cold-default-suffix-Z7meCu	after-authority	32	GET	/api/session/ses_probeA0001/form		200	4028	local fixture
+cold-default-suffix-Z7meCu	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	4032	local fixture
+cold-default-suffix-Z7meCu	after-authority	34	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	4043	local fixture
+cold-default-suffix-Z7meCu	after-authority	35	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	4047	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	409	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	2	GET	/api/event		200	426	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	447	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	4	GET	/api/session/active		200	453	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	453	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	453	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	7	GET	/api/project		200	453	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	8	GET	/api/info		200	453	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	453	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	10	GET	/api/session/ses_probeA0001		200	454	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	11	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	491	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	12	GET	/api/session/ses_probeA0001/inbox		200	498	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	13	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	504	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	14	GET	/api/session/ses_probeA0001		200	508	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	15	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	509	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	16	GET	/api/session/ses_probeA0001/permission		200	511	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	17	GET	/api/session/ses_probeA0001/form		200	512	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	18	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	517	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	19	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	534	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	20	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	550	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	21	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	22	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	23	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	24	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	25	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	26	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	27	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	28	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	29	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	30	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	first-paint	31	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	562	local fixture
+stale-controls-known-suffix-P8mDny	offline-after-paint	32	POST	/api/session/ses_probeA0001/permission/per_fixture/reply		400	794	local fixture
+stale-controls-known-suffix-P8mDny	offline-after-paint	33	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	931	local fixture
+stale-controls-known-suffix-P8mDny	after-authority	34	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	1013	local fixture
+stale-controls-known-suffix-P8mDny	after-authority	35	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1069	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	472	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	2	GET	/api/event		200	509	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	531	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	4	GET	/api/session/active		200	537	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	537	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	537	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	7	GET	/api/project		200	538	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	8	GET	/api/info		200	539	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	539	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	10	GET	/api/session/ses_probeA0001		200	540	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	11	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	578	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	12	GET	/api/session/ses_probeA0001/inbox		200	579	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	13	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	579	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	14	GET	/api/session/ses_probeA0001		200	580	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	15	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	580	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	16	GET	/api/session/ses_probeA0001/permission		200	580	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	17	GET	/api/session/ses_probeA0001/form		200	580	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	18	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	583	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	19	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	600	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	20	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	604	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	21	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	22	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	23	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	24	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	25	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	26	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	27	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	28	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	29	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	30	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	first-paint	31	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	614	local fixture
+stale-run-known-suffix-hl5dgT	offline-after-paint	32	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	686	local fixture
+stale-run-known-suffix-hl5dgT	offline-after-paint	33	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	809	local fixture
+stale-run-known-suffix-hl5dgT	offline-after-paint	34	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	809	local fixture
+stale-run-known-suffix-hl5dgT	offline-after-paint	35	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	809	local fixture
+stale-run-known-suffix-hl5dgT	offline-after-paint	36	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	886	local fixture
+stale-run-known-suffix-hl5dgT	after-authority	37	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1122	local fixture
+cold-known-suffix-AwgEwz	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	421	local fixture
+cold-known-suffix-AwgEwz	first-paint	2	GET	/api/event		200	439	local fixture
+cold-known-suffix-AwgEwz	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	457	local fixture
+cold-known-suffix-AwgEwz	first-paint	4	GET	/api/session/active		200	462	local fixture
+cold-known-suffix-AwgEwz	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	462	local fixture
+cold-known-suffix-AwgEwz	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	463	local fixture
+cold-known-suffix-AwgEwz	first-paint	7	GET	/api/project		200	463	local fixture
+cold-known-suffix-AwgEwz	first-paint	8	GET	/api/info		200	463	local fixture
+cold-known-suffix-AwgEwz	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	463	local fixture
+cold-known-suffix-AwgEwz	first-paint	10	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	506	local fixture
+cold-known-suffix-AwgEwz	first-paint	11	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	512	local fixture
+cold-known-suffix-AwgEwz	first-paint	12	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	513	local fixture
+cold-known-suffix-AwgEwz	first-paint	13	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	513	local fixture
+cold-known-suffix-AwgEwz	first-paint	14	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	513	local fixture
+cold-known-suffix-AwgEwz	first-paint	15	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	first-paint	16	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	first-paint	17	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	first-paint	18	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	first-paint	19	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	first-paint	20	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	first-paint	21	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	first-paint	22	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	first-paint	23	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+cold-known-suffix-AwgEwz	offline-after-paint	24	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1018	local fixture
+cold-known-suffix-AwgEwz	offline-after-paint	25	GET	/api/experimental/migration/v1		200	1460	local fixture
+cold-known-suffix-AwgEwz	offline-after-paint	26	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	2020	local fixture
+cold-known-suffix-AwgEwz	after-authority	27	GET	/api/session/ses_probeA0001/inbox		200	3109	local fixture
+cold-known-suffix-AwgEwz	after-authority	28	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	3109	local fixture
+cold-known-suffix-AwgEwz	after-authority	29	GET	/api/session/ses_probeA0001		200	3109	local fixture
+cold-known-suffix-AwgEwz	after-authority	30	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	3110	local fixture
+cold-known-suffix-AwgEwz	after-authority	31	GET	/api/session/ses_probeA0001/permission		200	3110	local fixture
+cold-known-suffix-AwgEwz	after-authority	32	GET	/api/session/ses_probeA0001/form		200	3110	local fixture
+cold-known-suffix-AwgEwz	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	3115	local fixture
+cold-known-suffix-AwgEwz	after-authority	34	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	3131	local fixture
+cold-known-suffix-AwgEwz	after-authority	35	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	3137	local fixture
+auto-known-suffix-CiWjkf	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	459	local fixture
+auto-known-suffix-CiWjkf	first-paint	2	GET	/api/event		200	477	local fixture
+auto-known-suffix-CiWjkf	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	514	local fixture
+auto-known-suffix-CiWjkf	first-paint	4	GET	/api/session/active		200	529	local fixture
+auto-known-suffix-CiWjkf	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	529	local fixture
+auto-known-suffix-CiWjkf	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	529	local fixture
+auto-known-suffix-CiWjkf	first-paint	7	GET	/api/project		200	529	local fixture
+auto-known-suffix-CiWjkf	first-paint	8	GET	/api/info		200	530	local fixture
+auto-known-suffix-CiWjkf	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	530	local fixture
+auto-known-suffix-CiWjkf	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	569	local fixture
+auto-known-suffix-CiWjkf	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	570	local fixture
+auto-known-suffix-CiWjkf	first-paint	12	GET	/api/session/ses_probeA0001		200	570	local fixture
+auto-known-suffix-CiWjkf	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	570	local fixture
+auto-known-suffix-CiWjkf	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	570	local fixture
+auto-known-suffix-CiWjkf	first-paint	15	GET	/api/session/ses_probeA0001/form		200	571	local fixture
+auto-known-suffix-CiWjkf	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	606	local fixture
+auto-known-suffix-CiWjkf	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	614	local fixture
+auto-known-suffix-CiWjkf	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	656	local fixture
+auto-known-suffix-CiWjkf	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	969	local fixture
+auto-known-suffix-CiWjkf	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1020	local fixture
+auto-known-suffix-CiWjkf	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1164	local fixture
+auto-known-suffix-65p4Va	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	441	local fixture
+auto-known-suffix-65p4Va	first-paint	2	GET	/api/event		200	462	local fixture
+auto-known-suffix-65p4Va	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	479	local fixture
+auto-known-suffix-65p4Va	first-paint	4	GET	/api/session/active		200	488	local fixture
+auto-known-suffix-65p4Va	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+auto-known-suffix-65p4Va	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+auto-known-suffix-65p4Va	first-paint	7	GET	/api/project		200	488	local fixture
+auto-known-suffix-65p4Va	first-paint	8	GET	/api/info		200	488	local fixture
+auto-known-suffix-65p4Va	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	488	local fixture
+auto-known-suffix-65p4Va	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	505	local fixture
+auto-known-suffix-65p4Va	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	505	local fixture
+auto-known-suffix-65p4Va	first-paint	12	GET	/api/session/ses_probeA0001		200	506	local fixture
+auto-known-suffix-65p4Va	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	506	local fixture
+auto-known-suffix-65p4Va	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	506	local fixture
+auto-known-suffix-65p4Va	first-paint	15	GET	/api/session/ses_probeA0001/form		200	506	local fixture
+auto-known-suffix-65p4Va	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	531	local fixture
+auto-known-suffix-65p4Va	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	534	local fixture
+auto-known-suffix-65p4Va	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	561	local fixture
+auto-known-suffix-65p4Va	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	565	local fixture
+auto-known-suffix-65p4Va	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	566	local fixture
+auto-known-suffix-65p4Va	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	887	local fixture
+auto-known-suffix-65p4Va	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	939	local fixture
+auto-known-suffix-65p4Va	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1073	local fixture
+auto-default-suffix-EukMaR	first-paint	1	GET	/api/fs/list	location%5Bdirectory%5D=%3Cisolated+fixture+cwd%3E	200	428	local fixture
+auto-default-suffix-EukMaR	first-paint	2	GET	/api/event		200	1451	local fixture
+auto-default-suffix-EukMaR	first-paint	3	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1467	local fixture
+auto-default-suffix-EukMaR	first-paint	4	GET	/api/session/active		200	1473	local fixture
+auto-default-suffix-EukMaR	first-paint	5	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	1473	local fixture
+auto-default-suffix-EukMaR	first-paint	6	GET	/api/vcs	location%5Bdirectory%5D=%2Fsynthetic	200	1473	local fixture
+auto-default-suffix-EukMaR	first-paint	7	GET	/api/project		200	1473	local fixture
+auto-default-suffix-EukMaR	first-paint	8	GET	/api/info		200	1473	local fixture
+auto-default-suffix-EukMaR	first-paint	9	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1473	local fixture
+auto-default-suffix-EukMaR	first-paint	10	GET	/api/session/ses_probeA0001/inbox		200	1487	local fixture
+auto-default-suffix-EukMaR	first-paint	11	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1487	local fixture
+auto-default-suffix-EukMaR	first-paint	12	GET	/api/session/ses_probeA0001		200	1487	local fixture
+auto-default-suffix-EukMaR	first-paint	13	GET	/api/session	limit=200&order=desc&parentID=ses_probeA0001	200	1488	local fixture
+auto-default-suffix-EukMaR	first-paint	14	GET	/api/session/ses_probeA0001/permission		200	1488	local fixture
+auto-default-suffix-EukMaR	first-paint	15	GET	/api/session/ses_probeA0001/form		200	1488	local fixture
+auto-default-suffix-EukMaR	first-paint	16	GET	/api/location	location%5Bdirectory%5D=%2Fsynthetic	200	1510	local fixture
+auto-default-suffix-EukMaR	first-paint	17	POST	/api/rpc/opencode.goal/get	location%5Bdirectory%5D=%2Fsynthetic	404	1513	local fixture
+auto-default-suffix-EukMaR	first-paint	18	GET	/api/plugin	location%5Bdirectory%5D=%2Fsynthetic	200	1527	local fixture
+auto-default-suffix-EukMaR	first-paint	19	GET	/api/config	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	20	GET	/api/agent	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	21	GET	/api/command	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	22	GET	/api/integration	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	23	GET	/api/mcp	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	24	GET	/api/mcp/resource	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	25	GET	/api/model	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	26	GET	/api/provider	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	27	GET	/api/reference	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	28	GET	/api/skill	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	29	GET	/api/shell	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	first-paint	30	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	1528	local fixture
+auto-default-suffix-EukMaR	offline-after-paint	31	POST	/api/session/ses_probeA0001/interrupt	resume=true	400	1811	local fixture
+auto-default-suffix-EukMaR	after-authority	32	GET	/api/session/ses_probeA0001/message	limit=20&order=desc	200	1868	local fixture
+auto-default-suffix-EukMaR	after-authority	33	GET	/api/form	location%5Bdirectory%5D=%2Fsynthetic	200	2034	local fixture

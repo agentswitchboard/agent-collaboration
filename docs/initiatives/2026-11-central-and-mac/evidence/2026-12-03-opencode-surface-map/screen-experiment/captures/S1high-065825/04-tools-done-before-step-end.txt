@@ -1,0 +1,45 @@
+ ⠙ Experiment S1high             +
+  ┃  Exit code: 2
+  ┃                                                                                                 Experiment S1high
+
+  ┃                                                                                                 ▼ Todo
+  ┃  ← Patched src/example.ts                                                                       [✓] Write the example module
+  ┃                                                                                                 [•] Run the example checks
+  ┃    1   export function greet() {                                                                [ ] Summarise the result
+  ┃    2 -   return "hi"
+  ┃    2 +   return "hello"
+  ┃    3   }
+  ┃
+
+  ┃
+  ┃  # Created src/example-two.ts
+  ┃
+  ┃    1 + export const two = 2
+  ┃
+
+     → Explored: 1 read, 2 searches, 1 fetch
+     → Read src/example.ts:1-40
+     ↳ Loaded src/AGENTS.md
+     ✱ Grep "greet" in src (3 matches)
+     ✱ Glob "src/**/*.ts" (2 matches)
+     % WebFetch https://example.com/docs
+
+  ┃
+  ┃  # Todos
+  ┃
+  ┃  [✓] Write the example module
+  ┃  [•] Run the example checks
+  ┃  [ ] Summarise the result                                                                         ⬖ Getting started                ✕
+  ┃
+                                                                                                        OpenCode includes free models so
+     ✓ Explore Subagent — Explore the example module                                                    you can start immediately.
+
+     ✓ custom_probe [target=src/example.ts, depth=2]                                                    Connect from 75+ providers to
+                                                                                                        use other models, including
+  ┃                                                                                                     Claude, GPT, Gemini etc
+  ┃
+  ┃                                                                                                     Connect provider        /connect
+  ┃  Fixture · Fixture model In-process fixture
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                      shift+tab agents  ctrl+p commands    /…/tmp/agentswitchboard-tui-rrrCnH/cwd
+

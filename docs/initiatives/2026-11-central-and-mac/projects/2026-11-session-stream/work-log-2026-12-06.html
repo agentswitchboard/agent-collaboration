@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M3/M4 design · Work log · 6 December 2026</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<h1>M3/M4 design · 6 December work log</h1>
+<p>Through <strong>22:15 ET on 6 December 2026</strong> (latest dated Lead entry: 22:13 ET). The final independent recheck says “M3: plan now / M4: plan with named waits.” That is not product acceptance, and the last three corrections were not reviewed.</p>
+<p><a href="../../handoffs/m3-m4-lead-notes/TODO.md">Full dated account</a> · <a href="../../handoffs/m3-m4-lead-notes/owner-words.md">Your recorded words</a>. Times below are ET. Later entries govern where the account changed.</p>
+
+<ex-section id="decide" title="For you to decide" tone="question" icon="user"></ex-section>
+<ex-section id="done-next" title="What's done / what's next" tone="note"></ex-section>
+<ex-section id="changes" title="What changed and why" tone="decision"></ex-section>
+<ex-section id="verified" title="What was verified, and what was missed" tone="note" icon="test-tube"></ex-section>
+
+<ex-section-item section="decide">
+<h4>What still needs your answer</h4>
+<ul>
+<li><a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html">Gateway D22–D27 · TUI command families</a>.</li>
+<li><a href="m4-driving.html#D46">Stream D46 · If the disk cannot write, is a stop still sent once?</a> This is your choice, not a Lead ruling.</li>
+<li><a href="m3-m4-deliverables.html#yours-homes">Your yes on the five proposed homes</a>; D33 removed the separate receipt-store proposal.</li>
+<li><strong>M3 handover:</strong> “merge ok,” permission for the M3 Lead and implementers to make local commits, and the base for gateway work in the TUI’s repository. The proposed base is <code>origin/phase-2b/fixture-transport</code>; branch-base approval remains yours via the Initiative Lead. <a href="../../handoffs/m3-milestone-lead/QUESTIONS.md">Recorded handover questions</a>.</li>
+<li><strong>Before any push:</strong> whether to rewrite the first design commit’s history. It holds a credential reference in two other Leads’ notes.</li>
+</ul>
+</ex-section-item>
+<ex-section-item section="decide">
+<h4>Decided without you — yours to overrule</h4>
+<ul>
+<li><a href="m3-part-1-sessions-and-storage.html#D47">Stream D47</a> · The Lead set text and metadata cuts under the item limit. Cuts affect what is kept and can be searched; the owner’s D22 did not pick these cuts.</li>
+<li><a href="../2026-11-daemon-gateway-tui/design.ts">Gateway R50</a> · The Lead proposed what fits a large prompt: the TUI and agent must accept it, and memory, disk and queue room have to fit; a long upload asks for confirmation. This proposal is not your D18 answer and is not a verified limit.</li>
+<li><a href="decisions.html#D39">Stream D39</a> · A successful flush batch is what confirms a numbered event.</li>
+<li><a href="decisions.html#D36">Stream D36</a> · Start, steer and auto remain distinct Router verbs. Your D20 says which one Enter uses.</li>
+<li><a href="../2026-11-daemon-gateway-tui/decisions.html#D21">Gateway D21</a> · A required refresh need not keep your scroll position; the TUI tells you when to retry the jump.</li>
+</ul>
+</ex-section-item>
+
+<ex-section-item section="done-next">
+<h4>M3 plans can start; M4 plans have named waits</h4>
+<p><strong>20:40</strong> · You handed M3 delivery to the Milestone Lead. <strong>21:03</strong> · “After you are fully done, you can hand over to the Initiative Lead and the M3 Lead, so we conserve your tokens and do not wake. Take your time. I’ll go to sleep.” <a href="../../handoffs/m3-m4-lead-notes/owner-words.md">Your recorded direction</a>.</p>
+<p>The final reviewer verdict is about planning, not acceptance or permission to merge. M3’s independent plans can proceed; the Initiative Lead still owns the D43/M2b prerequisite. M4 has the named owner and contract waits below, and changes after the last recheck have not been reviewed. <a href="../../handoffs/m3-milestone-lead/README.md">M3 handover</a> · <a href="delivery-overview.html">Checked delivery snapshot</a>.</p>
+</ex-section-item>
+
+<ex-section-item section="changes">
+<h4>07:10–13:29 · What you decided about the link and milestone cut</h4>
+<p><strong>07:10</strong> · “Let’s settle on that and then move forward.” <a href="../2026-11-daemon-gateway-tui/requirements.html#D2">Tokio-quiche (D2)</a>. <strong>07:25</strong> · “When you scroll up in a TUI we kind of want the history there, right?” That history is foreground; M3 is Mac to Mac on your network. <a href="../2026-11-daemon-gateway-tui/design-decisions.ts">Gateway D7 record</a>.</p>
+<p><strong>10:05</strong> · “So no credits.” <a href="../2026-11-daemon-gateway-tui/requirements.html#D4">D4</a>. <strong>10:10</strong> · “A mix is what we want, I think.” <a href="../2026-11-daemon-gateway-tui/requirements.html#D5">D5: push live text; pull history by page</a>. <strong>10:15</strong> · “A state machine, testable with Hegel.” <a href="../2026-11-daemon-gateway-tui/requirements.html#D6">D6</a>.</p>
+<p><strong>11:28</strong> · “1 second seems very long.” <a href="../2026-11-daemon-gateway-tui/requirements.html#D8-answer">D8’s recorded words</a> do not approve the proposed numbers. <strong>13:29</strong> · “Yes, I allow it.” <a href="../../decisions.html#initiative/D127">D127: full reading, storage and search in M3; driving and approvals in one M4</a>. The Lead’s earlier thin M3 was wrong; later homes proposed at 13:37 were not part of that yes.</p>
+</ex-section-item>
+<ex-section-item section="changes">
+<h4>17:20–19:09 · What you decided about saving and measurement</h4>
+<p><strong>About 17:20</strong> · “This makes sense to me” about indexing messages plus what the tool was asked to do (<a href="specification.html#D31">D31</a>). “After is fine, as we have streaming already” (<a href="specification.html#D28">D28: save before showing lasting events</a>). “Every 100 ms, batched, and 100 ms of data is fine to lose” (<a href="design-decisions.ts">D38 record</a>).</p>
+<p><strong>17:25</strong> · “I’m open to figuring out realistic numbers, but I do want to think of them as p90 and p99.” <a href="../2026-11-daemon-gateway-tui/decisions.html#D19">D19: form settled, values open</a>. <strong>19:09</strong> · “Sounds good; pros and cons?” The Lead recorded flush when a lasting event is waiting, revisitable. “Target.” The 100 ms is a normal-running target, not a hard promise. <a href="design-decisions.ts">D40 and D41 records</a>.</p>
+</ex-section-item>
+<ex-section-item section="changes">
+<h4>19:18–19:47 · What you ruled out and approved</h4>
+<p><strong>19:28</strong> · “Ah, OK, so then let’s not do that.” This withdrew 19:18’s lossless-harness-log request: no raw capture or replay layer, and <a href="specification.html#D22">D22’s limits</a> still apply.</p>
+<p><strong>19:37</strong> · “Yes to 1; it does look like it aligns,” recorded by the Initiative Lead. Workspace membership and named read/drive permissions apply from day one; a Central-signed person-and-machine ticket is checked locally, and search must not hint at hidden sessions. <a href="design-decisions.ts">D43 record</a> · <a href="../../handoffs/m3-m4-lead-notes/FROM-INITIATIVE-LEAD-WORKSPACE-TICKET-SEAM.md">Approval note</a>.</p>
+<p><strong>19:47</strong> · “Yes, makes sense” to keeping the Router as message-ID owner and the Mac as send-ID owner, with no M4 outbox. <a href="design-decisions.ts">D44/D45 records</a>. This supersedes the 19:24 proposal and the 19:40 analysis of it. The notes say D45 drops away; the record retains it as not applicable, not as another open choice.</p>
+</ex-section-item>
+<ex-section-item section="changes">
+<h4>What the Lead changed and why</h4>
+<p><strong>10:49–11:44</strong> · <a href="../2026-11-daemon-gateway-tui/specification.html#D11">Gateway D11</a>: the Router answers bounded page reads; a daemon copy would introduce another source of session truth. <a href="../2026-11-daemon-gateway-tui/program-design.html#D3">D3</a>: stock tokio-quiche, BBR v2, public interfaces only; no fork. <a href="../2026-11-daemon-gateway-tui/program-design.html#D13">D13</a> and <a href="../2026-11-daemon-gateway-tui/program-design.html#D14">D14</a>: separate control and request streams; one shared class table, not an extra traffic arbiter.</p>
+<p><strong>10:56</strong> · Gateway <a href="../2026-11-daemon-gateway-tui/program-design.html#D15">D15</a> keeps windows fixed and bounds history; <a href="../2026-11-daemon-gateway-tui/program-design.html#D16">D16</a> keeps link rules in testable state machines; <a href="../2026-11-daemon-gateway-tui/verification.html#D17">D17</a> uses a stand-in for simulated-network tests. Stock sockets still need their own checks.</p>
+<p><strong>14:04–17:15</strong> · The Lead’s early unconditional Enter could steer a turn the screen never showed; success at the timeout and stop sampled late were also wrong. <a href="design-decisions.ts">Stream D36</a> keeps start, steer and auto separate. <a href="../2026-11-daemon-gateway-tui/decisions.html#D20">Gateway D20</a> asks which behavior the TUI offers; the native-key exactness option was dropped. Unknown stays unknown; naming a turn in a script is not a proven end-to-end stop. <a href="../2026-11-daemon-gateway-tui/design-decisions.ts">Gateway D21</a>: do not hold a required refresh to preserve scroll; explain a lost jump and let the reader retry.</p>
+<p><strong>17:40–18:13</strong> · The Lead first said ordinary save then show, even if a cut could remove an event a reader saw. Sol corrected that: <a href="design-decisions.ts">D39</a> means only a successful forced batch confirms a numbered event; an issued number cannot vanish or be reused. Draft text streams separately. Replace first as a reference, Append for growth in M3, with product checks still owed. The Lead also corrected “396 schedules” to <strong>198 schedules, 396 kills</strong>, and replaced a cached 1.48 check with a pinned 1.49 check. <a href="../../handoffs/m3-m4-lead-notes/TODO.md">Corrections and reasons</a>.</p>
+</ex-section-item>
+
+<ex-section-item section="changes">
+<h4>19:56–20:04 · Answers on receipts, queues and the TUI</h4>
+<p><strong>19:56</strong> · You selected “An event in the session’s log” (<a href="decisions.html#D33">D33</a>), “Kept, and paused until you act” (<a href="decisions.html#D35">D35</a>), “They wait until you send” (<a href="decisions.html#D37">D37</a>), and “In M4” for session actions (<a href="decisions.html#D42">D42</a>). You explained at <strong>19:57</strong>: “TUI commands: I need to actually use the TUI, so it needs to be functional.” The later rewind decision below narrows that M4 scope.</p>
+<p><strong>20:02</strong> · You chose sending large prompts in pieces in M4 (<a href="../2026-11-daemon-gateway-tui/decisions.html#D18">D18</a>), and keeping the p90/p99 placeholders until the first measured two-Mac run, then setting the values (<a href="../2026-11-daemon-gateway-tui/decisions.html#D19">D19</a>). <strong>20:03</strong> · “Enter is steer, or send; queueing is its own key” (<a href="../2026-11-daemon-gateway-tui/decisions.html#D20">D20</a>). <strong>20:04</strong> · The prompt limit “should be based on a heuristic or relation, not some arbitrary 20 MiB” (<a href="../2026-11-daemon-gateway-tui/decisions.html#D18">D18’s recorded direction</a>).</p>
+</ex-section-item>
+<ex-section-item section="changes">
+<h4>20:40–20:46 · Handover, rewind, the daemon home and commits</h4>
+<p><strong>20:40</strong> · “OK, the M3 Lead should take over now. It’s ready for real work.” <a href="../../handoffs/m3-milestone-lead/README.md">Recorded M3 handover</a>. <strong>20:41</strong> · “Rewind is less important than fork and rename and others, so you can push that to a later milestone.” <a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#D28">Gateway D28</a> narrows <a href="decisions.html#D42">Stream D42</a>: rename and fork stay in M4; rewind is later, with no milestone named by you.</p>
+<p><strong>About 20:42</strong> · “Commit, of course you can do this; I give you permission.” The Lead recorded two local design-branch commits by <strong>20:46</strong>: <code>37dc6d1e0</code> and <code>3876ba796</code>. This is not permission to push or permission for the M3 branch to merge or commit. <a href="../../handoffs/m3-m4-lead-notes/owner-words.md">Recorded permission</a>.</p>
+<p><strong>20:46</strong> · “In the TUI’s repository. I think this is what I initiated with the prior TUI code and PRs.” <a href="../2026-11-daemon-gateway-tui/program-design.html#D12">Gateway D12</a> settles where the daemon and shared link code live; it no longer holds Gateway DEL-02 or DEL-03.</p>
+</ex-section-item>
+<ex-section-item section="changes">
+<h4>20:12–20:54 · What the Lead designed from those answers</h4>
+<p><strong>20:12–20:21</strong> · Receipts are log events under <a href="decisions.html#D33">D33</a>, not items in history or search; the separate receipts store falls away. Rename and fork stay in M4 where the agent supports them; unsupported actions must refuse with a reason. <a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html#three">Session-action design</a> · <a href="design-decisions.ts">D46 emergency stop ruling</a>.</p>
+<p><strong>20:46–20:54</strong> · Gateway <a href="../2026-11-daemon-gateway-tui/design.ts">R50</a> defines begin, pieces and finalize with proven agent limits, reserved memory/disk and queue room, and confirmation before a long upload. Stream <a href="design.ts">R78</a> keeps the full body separately and puts metadata and a reference in the item. The mechanism is a Lead design; agent limits and product proof are still owed.</p>
+</ex-section-item>
+<ex-section-item section="changes">
+<h4>What the Lead got wrong</h4>
+<p><strong>20:46</strong> · The first commit picked up two other Leads’ notes holding a credential reference. The second commit removed them from the current tree. The reference remains in local history; nothing was pushed.</p>
+<p><strong>21:19–21:52</strong> · The reviewer found M4 work in M3’s records. The Lead moved receipts, queues, large bodies and their proof back to M4; M3 keeps only the reserved seams. The Lead had also settled the disk-dead stop himself; <a href="m4-driving.html#D46">D46</a> is now open for you. The earlier search rule could index a queued prompt. The correction indexes a user message only when the turn takes it and gives it a place, never merely on receipt or while it waits. <a href="design.ts">Stream R35, R36 and R78</a>.</p>
+</ex-section-item>
+
+<ex-section-item section="changes">
+<h4>22:06 · Last Lead edits: applied after review, not reviewed</h4>
+<p><strong>AB1:</strong> the Router writes “not admitted” by request ID before returning the final result. <strong>AB2:</strong> a stop that may have been sent without a record is never reported as “not admitted.” <strong>AB3:</strong> Gateway uses the Router’s full recorded-state list; the rebuilt queue check includes settings and part order. These were applied after round 9 and are <strong>unreviewed</strong>. <a href="design.ts">Stream R62 and V29</a> · <a href="../2026-11-daemon-gateway-tui/design.ts">Gateway R43</a>.</p>
+</ex-section-item>
+
+<ex-section-item section="verified">
+<h4>Review and test record</h4>
+<div class="ex-table-scroll" data-width="canvas" data-layout="verification">
+<table>
+<thead><tr><th scope="col">Status</th><th scope="col">Claim</th><th scope="col">Result and limit</th></tr></thead>
+<tbody>
+<tr><td><ex-badge tone="question">Blocked</ex-badge></td><th scope="row">Independent Sol reviewer · passes 1–3</th><td><p><strong>11:44</strong> · “Blocked”: the Gateway/Router contracts conflicted. <strong>15:20</strong> · “Blocked”: save-vs-show and strength were still mixed; delivery edges and proof gaps remained. <strong>16:12</strong> · “Blocked for build readiness; materially improved and converging.” Owner reading was provisional, after wording fixes.</p></td></tr>
+<tr><td><ex-badge tone="question">Blocked</ex-badge></td><th scope="row">Independent Sol reviewer · passes 4–6</th><td><p><strong>17:06</strong> · “Blocked for build; converging; owner can read now.” <strong>18:13</strong> · “Blocked for full planning readiness, converging; the owner’s reading can continue.” <strong>19:40</strong> · “Blocked for whole-design readiness; converging,” but ready for provisional reading and decision discussion. All seven round-5 findings closed; R6-01 gate ownership/proof and R6-02 search/read proof remained.</p></td></tr>
+<tr><td><ex-badge>Observed</ex-badge></td><th scope="row">Partner Sol · rounds 60–67</th><td><p><strong>12:54–15:30</strong> · R60 “not yet”, R61 “much improved” but “not yet”; R62 supplied a candidate read contract. R63 recommended separate receipts, corrected Enter, timeout and stop claims; R64 said a store observation is not applied or intent; R65 earned scoped follow only, not page join, Enter or Escape; R66 earned no new gate; R67 left page/receiver proof open and wildcard paste unsound.</p></td></tr>
+<tr><td><ex-badge>Observed</ex-badge></td><th scope="row">Partner Sol · rounds 68–74</th><td><p><strong>15:43–19:40</strong> · R68 earned the nonce receiver in named scripts, not native Enter; R69 earned gesture-to-named-stop only. R70 still held combined refresh; R71 called it buildable as a pinned candidate with A32 open. R72 corrected flush authority; R73’s journal model passed 198 double-kill schedules, 396 kills, not a power cut. R74’s client outbox was conditional design, then declined at 19:47.</p></td></tr>
+<tr><td><ex-badge>Observed</ex-badge></td><th scope="row">Gemini rechecks</th><td><p><strong>12:54, 14:04, 14:22, 15:20, 16:30, 18:54</strong> · “Not yet”: first clarity and conflicting pages; then M4 sources, stale statuses and missing owner asks; then one short text pass, including separating Lead design from your decisions. The Lead recorded the corrections at <strong>18:59</strong>; this is not a new Gemini acceptance.</p></td></tr>
+<tr><td><ex-badge>Observed</ex-badge></td><th scope="row">TUI probes · rounds 1–9</th><td><p><strong>13:43–15:20</strong> · page/live races and store reports exposed false acknowledgement; key hooks were real, but Enter could bind to the wrong keypress, and an old answer could regress the store. <strong>15:39–16:50</strong> · handshake, nonce, named Escape, group release and exact store witness became pinned script candidates. Round 9’s combined case was <strong>30/30</strong>; wrong release or clearing the group failed. These are unchanged-client scripts, not the compiled app or real Router.</p></td></tr>
+<tr><td><ex-badge>Observed</ex-badge></td><th scope="row">Stock link · Sol rounds 22–24</th><td><p><strong>13:26</strong> · round 22 report existed but the Lead had not read it in that entry. <strong>17:06</strong> · round 23 ran 250/250 matrix cells; 1 MiB with local read-stop was 6/6 at count level. <strong>17:37</strong> · round 24 upheld the long-lived reserve rule once renewal settles. No instantaneous room, latency bound, or two-Mac result follows.</p></td></tr>
+<tr><td><ex-badge>Observed</ex-badge></td><th scope="row">Partner Sol · rounds 75–76</th><td><p><strong>20:12</strong> · Receipts as log events were judged sound with privacy and stop conditions; no agent we drive had proven rewind. <strong>20:46</strong> · Large-prompt limits must be checked against the agent and the resources on the path, not one guessed cap. These were design and source checks, not product or two-Mac proof.</p></td></tr>
+<tr><td><ex-badge tone="question">Blocked</ex-badge></td><th scope="row">Independent Sol reviewer · pass 7</th><td><p><strong>21:19</strong> · “M3: plan now, with named waits / M4: plan with named waits; full build plan not yet.” The report says “M3 independent plans proceed. M4 outlines only pending corrections. Whole-mode blocked: findings and partial coverage.” It found the M3/M4 scope bleed, queued-prompt search, and D46 authority errors.</p></td></tr>
+<tr><td><ex-badge>Reviewed</ex-badge></td><th scope="row">Independent Sol reviewer · pass 8</th><td><p><strong>21:52</strong> · “M3: plan now / M4: plan with named waits.” Correction recheck, not acceptance: M3 scope and D46 authority corrected; some receipt, recovery and size conditions still partial, D43/M2b remains with the Initiative Lead.</p></td></tr>
+<tr><td><ex-badge>Reviewed</ex-badge></td><th scope="row">Independent Sol reviewer · pass 9</th><td><p><strong>By 22:06</strong> · “M3: plan now / M4: plan with named waits.” The scoped recheck closed the projection/receipt payload and bounded-size findings, and left recovery partly closed. AB1–AB3 were applied afterward and were not in this review.</p></td></tr>
+<tr><td><ex-badge tone="question">Not ready</ex-badge></td><th scope="row">Gemini · page recheck 7</th><td><p><strong>21:19</strong> · “ready to close: no.” It found wording that put Lead proposals in the owner’s mouth and open/closed text that contradicted the records. Its fixes were applied in round 26; no new Gemini acceptance is claimed.</p></td></tr>
+<tr><td><ex-badge>Not run</ex-badge></td><th scope="row">Product proof</th><td><p>Real power cuts, the compiled TUI and a true reconnect through the Router, two-Mac latency values, and the remaining search/read and stop-gate checks are unverified. A passed model or source review does not settle any of them.</p></td></tr>
+</tbody>
+</table>
+</div>
+<p><a href="../../handoffs/m3-m4-lead-notes/TODO.md">Full verification account, receipts named by time and round</a>.</p>
+</ex-section-item>
+</ex-document>
+</body>
+</html>

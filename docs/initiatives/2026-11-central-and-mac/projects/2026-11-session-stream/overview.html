@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>The session stream</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <link rel="stylesheet" href="../../overview-layout.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+<h1>The session stream</h1>
+<p><a href="decisions.html#open-decisions">Decisions for your review</a></p>
+<p><a href="delivery-overview.html">Deliverable overview</a></p>
+<p><a href="work-log-2026-12-06.html">6 December · M3/M4 work log</a></p>
+<h2 id="current-design">Current M3/M4 design</h2>
+<p>Start with the M3 overview, then read the four parts in order. M4 and the delivery breakdown follow. These eight pages are the current design under review.</p>
+<ol>
+  <li><a href="m3-whole.html">M3, whole</a></li>
+  <li><a href="m3-part-1-sessions-and-storage.html">Part 1 · Sessions and storage</a></li>
+  <li><a href="../2026-11-daemon-gateway-tui/m3-part-2-the-link.html">Part 2 · The gateway–daemon link</a></li>
+  <li><a href="../2026-11-daemon-gateway-tui/m3-part-3-shim-and-plugins.html">Part 3 · The shim and plugins</a></li>
+  <li><a href="m3-part-4-fit-and-milestones.html">Part 4 · Fit and milestones</a></li>
+  <li><a href="m4-driving.html">M4 · Driving from the TUI</a></li>
+  <li><a href="m3-m4-deliverables.html">M3/M4 · Deliverables</a></li>
+  <li><a href="../2026-11-daemon-gateway-tui/m4-tui-commands.html">M4 · Every TUI command</a></li>
+</ol>
+<h2 id="standard-design-pages">Standard design pages</h2>
+<p>Use these pages for the project's typed records. Where older explanation differs, start with the current design above.</p>
+<ul>
+  <li><a href="requirements.html">Requirements</a></li>
+  <li><a href="specification.html">Specification</a></li>
+  <li><a href="program-design.html">Program design</a></li>
+  <li><a href="verification.html">Verification design</a></li>
+</ul>
+<p><a href="earlier-work.html">Earlier work</a> holds the previous designs, investigations and review notes at their original addresses.</p>
+<ex-project-overview src="./project-overview.generated.json">
+  <a slot="decision-history" href="index.html#decisions">Earlier session-stream decisions</a>
+</ex-project-overview>
+<p>Decision sources: <a href="specification.html#decisions">Specification choices</a> · <a href="program-design.html#decisions">Structure decision</a> · <a href="index.html#decisions">Earlier session-stream decisions</a>.</p>
+<details>
+<summary>Earlier project overview (before 6 December, superseded)</summary>
+<section aria-labelledby="earlier-overview">
+<h2 id="earlier-overview">Earlier project overview</h2>
+
+    <p><a href="../../index.html">Central and the Mac</a></p>
+    <p><strong>Milestones:</strong> <a href="../../milestones.html#M3">M3 · Sessions Stream &amp; TUI MVP</a> · <a href="../../milestones.html#M4">M4 · TUI Full Driving &amp; Kept History</a> · <a href="../../milestones.html">All milestones</a></p>
+    <p><strong>Design pages:</strong> <a href="m3-stage-1-design.html"><strong>M3 Stage 1 Design</strong></a> · <a href="requirements.html">Requirements</a> · <a href="specification.html">Specification</a> · <a href="program-design.html">Program Design</a> · <a href="verification.html">Verification Design</a> · <a href="where-we-are-going.html">Roadmap</a></p>
+    
+    <ex-callout id="superseded-2026-12-06" title="Older than the current design" tone="risk">
+      <p>Written before 6 December. The current M3 and M4 design is on seven pages, starting at <a href="m3-whole.html">M3, whole</a>. Where this page differs, those pages win.</p>
+    </ex-callout>
+    <p>Every session the Router runs is one typed, numbered stream that the Router saves as it happens and any client reads by number, live or later.</p>
+    <ex-callout title="M3 Stage 1 design (superseded)" tone="note">
+      <p><a href="m3-stage-1-design.html"><strong>M3 Stage 1: real session data for the TUI</strong></a> was this project's M3 design as of 1 December. It is superseded by the seven current pages, starting at <a href="m3-whole.html">M3, whole</a>; nothing here waits on your sign-off.</p>
+    </ex-callout>
+    <h2 id="work">Work in this project</h2>
+    <ex-mermaid id="stream-work" data-width="canvas" label="This project's deliverables and what each waits on, updated 1 December 2026"><script type="text/plain">
+flowchart LR
+  session_stream_DEL_11["DEL-11 · A · The typed item<br/>paused"]
+  session_stream_DEL_12["DEL-12 · B · Each agent fills the item,<br/>and memory keeps every item<br/>waits on another deliverable"]
+  session_stream_DEL_13["DEL-13 · C · The kept view<br/>waits on another deliverable"]
+  session_stream_DEL_14["DEL-14 · D · A client watches a real<br/>session through the read slice<br/>waits on another deliverable"]
+  mac_cutover_DEL_11(["Mac cutover · DEL-11<br/>being built"])
+  sessions_DEL_03(["Sessions · DEL-03<br/>waits on another deliverable"])
+  approvals_DEL_08(["Approvals · DEL-08<br/>waits on another deliverable"])
+  session_stream_DEL_11 --> session_stream_DEL_12
+  session_stream_DEL_11 --> session_stream_DEL_13
+  session_stream_DEL_12 --> session_stream_DEL_14
+  mac_cutover_DEL_11 --> session_stream_DEL_14
+  sessions_DEL_03 --> session_stream_DEL_14
+  approvals_DEL_08 --> session_stream_DEL_14
+  class session_stream_DEL_11 slot4
+  class session_stream_DEL_12,session_stream_DEL_13,session_stream_DEL_14,sessions_DEL_03,approvals_DEL_08 slot5
+  class mac_cutover_DEL_11 slot3
+</script></ex-mermaid>
+    <p>Click a box to see that deliverable beside the picture. An arrow means "must be accepted before". Rounded boxes belong to other projects.</p>
+    <!-- deliverable-details:start · drawn from deliverables.generated.json by deliverable-cards.mjs on 1 December 2026; regenerate, do not edit by hand -->
+    <p><ex-badge tone="decision">paused</ex-badge> <ex-badge tone="risk">waits on another deliverable</ex-badge> <ex-badge tone="note">being built</ex-badge></p>
+    <details id="deliverable-details"><summary>The same details as a list</summary>
+    <ul>
+      <li>DEL-11 · The typed item: what a client reads about a turn, a tool call and its result · paused · <a href="where-we-are-going.html#DEL-11">Open deliverable</a></li>
+      <li>DEL-12 · Each agent fills the item, and memory keeps every item at its place · waits on another deliverable · <a href="where-we-are-going.html#DEL-12">Open deliverable</a></li>
+      <li>DEL-13 · The kept view: a session can be read after a restart, without the agent · waits on another deliverable · <a href="where-we-are-going.html#DEL-13">Open deliverable</a></li>
+      <li>DEL-14 · A client watches a real session through the read slice · waits on another deliverable · <a href="where-we-are-going.html#DEL-14">Open deliverable</a></li>
+      <li>The Mac cutover · DEL-11 · The read slice: inspect, load and watch a session through types-only crates · being built · <a href="../2026-11-mac-cutover/index.html#DEL-11">Open deliverable</a></li>
+      <li>Sessions in central · DEL-03 · The switch to live-session admission · waits on another deliverable · <a href="../2026-11-sessions/index.html#DEL-03">Open deliverable</a></li>
+      <li>Approvals · DEL-08 · The whole system accepted, on each host · waits on another deliverable · <a href="../2026-11-approvals/index.html#DEL-08">Open deliverable</a></li>
+    </ul>
+    <ex-grid cols="1">
+    <ex-card id="session_stream_DEL_11" title="DEL-11 · The typed item: what a client reads about a turn, a tool call and its result" tone="decision">
+      <p><strong>Where it stands:</strong> paused (D20 &amp; D22 decided 1 Dec; awaiting owner Stage 1 sign-off &amp; acceptance line (Round 3 review clean)).</p>
+      <p><strong>Waits on:</strong> nothing.</p>
+      <p><strong>Holds up:</strong> DEL-12 · Each agent fills the item, and memory keeps every item at its place; DEL-13 · The kept view: a session can be read after a restart, without the agent.</p>
+      <p><strong>Work:</strong> 3 of 6 done.</p>
+      <ul>
+        <li>Done: Item types with the body split by owner</li>
+        <li>Done: Tool action and tool state types</li>
+        <li>Open: Fallback by the version a client asked for</li>
+        <li>Done: Written examples for the first-day cases</li>
+        <li>Open: Cut text carries its full size, and a cut diff keeps its size, before version 1 is published (R32)</li>
+        <li>Open: The item joins the read slice export at one revision</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 2 passed.</p>
+      <p><a href="where-we-are-going.html#DEL-11"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="session_stream_DEL_12" title="DEL-12 · Each agent fills the item, and memory keeps every item at its place" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-11 · The typed item: what a client reads about a turn, a tool call and its result (paused).</p>
+      <p><strong>Holds up:</strong> DEL-14 · A client watches a real session through the read slice.</p>
+      <p><strong>Work:</strong> 0 of 6 done.</p>
+      <ul>
+        <li>Open: A reading position separate from the fixed place (R31)</li>
+        <li>Open: Every item cut to the size limits and fitting one frame (R32)</li>
+        <li>Open: ACP adapter carries tool input output change and files</li>
+        <li>Open: Item ids from the agent where safe</li>
+        <li>Open: Memory keeps each item at its first place under its group</li>
+        <li>Open: A real turn on the debug Router read through the types</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 5 passed.</p>
+      <p><a href="where-we-are-going.html#DEL-12"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="session_stream_DEL_13" title="DEL-13 · The kept view: a session can be read after a restart, without the agent" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-11 · The typed item: what a client reads about a turn, a tool call and its result (paused).</p>
+      <p><strong>Work:</strong> 0 of 6 done.</p>
+      <ul>
+        <li>Open: Tables approved by the owner</li>
+        <li>Open: One writer off the path of a turn</li>
+        <li>Open: A view is whole or in doubt and says so, with a lasting incomplete answer to every fresh watch (moved from DEL-14)</li>
+        <li>Open: Nothing lets go of a kept view yet: D23 waits for log shipping (DEL-17)</li>
+        <li>Open: A load keeps a whole view</li>
+        <li>Open: Kill and loss cases proven</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="where-we-are-going.html#DEL-13"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="session_stream_DEL_14" title="DEL-14 · A client watches a real session through the read slice" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p><strong>Waits on:</strong> DEL-12 · Each agent fills the item, and memory keeps every item at its place (waits on another deliverable); The Mac cutover · DEL-11 · The read slice: inspect, load and watch a session through types-only crates (being built); Sessions in central · DEL-03 · The switch to live-session admission (waits on another deliverable); Approvals · DEL-08 · The whole system accepted, on each host (waits on another deliverable).</p>
+      <p><strong>Holds up:</strong> The Mac cutover · DEL-15 · The read slice serving: serve inspect, load and watch on /mcp/session after M2 admission.</p>
+      <p><strong>Work:</strong> 0 of 3 done.</p>
+      <ul>
+        <li>Open: Watch serves the kept view then live changes</li>
+        <li>Open: Endings continue start again and stop</li>
+        <li>Open: Direct watcher proves a real live turn through switchboard-session-ports (HTTP /mcp/session serving runs in mac-cutover/DEL-15; live TUI + daemon journey runs in daemon-gateway-tui/DEL-02)</li>
+      </ul>
+      <p><strong>Checks:</strong> 0 of 1 passed.</p>
+      <p><a href="where-we-are-going.html#DEL-14"><strong>Open deliverable</strong></a></p>
+    </ex-card>
+    <ex-card id="mac_cutover_DEL_11" title="The Mac cutover · DEL-11 · The read slice: inspect, load and watch a session through types-only crates" tone="note">
+      <p><strong>Where it stands:</strong> being built.</p>
+      <p>This one belongs to another project: <a href="../2026-11-mac-cutover/overview.html"><strong>The Mac cutover</strong></a>.</p>
+    </ex-card>
+    <ex-card id="sessions_DEL_03" title="Sessions in central · DEL-03 · The switch to live-session admission" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p>This one belongs to another project: <a href="../2026-11-sessions/overview.html"><strong>Sessions in central</strong></a>.</p>
+    </ex-card>
+    <ex-card id="approvals_DEL_08" title="Approvals · DEL-08 · The whole system accepted, on each host" tone="risk">
+      <p><strong>Where it stands:</strong> waits on another deliverable.</p>
+      <p>This one belongs to another project: <a href="../2026-11-approvals/overview.html"><strong>Approvals</strong></a>.</p>
+    </ex-card>
+    </ex-grid>
+    </details>
+    <!-- deliverable-details:end -->
+</section>
+</details>
+</ex-document>
+</body>
+</html>

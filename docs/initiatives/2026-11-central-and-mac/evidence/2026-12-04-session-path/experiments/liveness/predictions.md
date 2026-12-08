@@ -1,0 +1,6 @@
+# Predictions before Round 6 measurements
+
+1. **INFERRED.** The roughly one-second slow and five-second down goals cannot both be truthful statements about reachability on every route. Application progress can support “waiting” quickly while work is owed. Transport silence plus a deliberate probe can support “not responding,” with a risk of confusing a fade or queue with a cut.
+2. **INFERRED.** Quinn’s default idle loss is too late for five seconds. A short negotiated idle timeout plus keepalive can meet the deadline on a continuous cut but closes recoverable connections when the healthy tail exceeds the configured horizon. A timer based only on a smoothed RTT will fail around RTT inflation and live paths that are quiet by design.
+3. **INFERRED.** Central and machine reachability must be observed independently. Successful traffic can disprove a broad offline label. A sleeping machine, dead host and filtered route can produce the same local silence. A separately routed, scoped response can show that the original path is suspect without claiming that a radio interface is healthy.
+4. **INFERRED.** Existing useful traffic should avoid much keepalive overhead. Periodic packets during idle create wake opportunities, and actual device energy cannot be inferred from packet counts alone.

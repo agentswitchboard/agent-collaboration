@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session control and delegates: one owner per session</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.json"></ex-nav>
+<ex-document id="content">
+<h1>One owner per session</h1>
+<p>Program design, consolidated revision of 20 November 2026. This page is normative for how session state is owned, decided and published. It replaces the concurrency shape in <a href="program-design.html#restore-path">What happens on a restore</a>. The requirements and the specification's obligations (R30–R41, U14–U16) still stand; the specification's R33 stages table carries the answers defined here. Review history: four independent design reviews in <code>codex-router.feat-sessions/tmp/d1/design-review-owner/</code>. Evidence: <code>…/tmp/d1/inventory-concurrency/report.md</code>.</p>
+
+<ex-callout title="Step back: what we assumed, what we found, what changes" tone="tldr">
+<p><strong>Assumed.</strong> Every PR 291 fix round shared one premise: several concurrent tasks may each decide a session's fate (restore attempt, Live, close, input admission, Idle), and a pure reducer plus generation fences and acknowledgements keeps them consistent.</p>
+<p><strong>Found.</strong> The inventory at <code>b3cbfd931</code> marks every lifecycle decision as <em>split</em>: four post-start deciders for a restore, five gates for input admission, two sources of Idle. All 15 serious review findings across five rounds trace to shared writers, split decisions, a dropped generation, or a wait with no deadline. The reducers are correct; the ownership isn't. This is a break in the model, and the premise was mine.</p>
+<p><strong>Changes.</strong> Each provider session gets one owner: a single task that decides its lifecycle, attempts, input admission and setting state, one event at a time. Everything else sends commands, carries out effects, or reads snapshots. Every wait is a deadline on the injected clock. No stored column or table is added.</p>
+</ex-callout>
+
+<section id="today">
+<h2>Today, and the target</h2>
+<ex-mermaid id="today-pic" label="Today"><script type="text/plain">
+flowchart LR
+  CLI["CLI / MCP"] --> SUP["Host supervisor"]
+  FIFO["Host FIFO worker"] --> CELL[("Shared session cell table")]
+  SUP --> CELL
+  CONN["ACP connection loop"] --> CELL
+  REST["Restore / close workers"] --> CELL
+  SINK["Host event sink"] --> CELL
+  TOOLS["Tool registry"] --> CELL
+  ACT["Per-run actor"] --> SINK
+  SINK --> HUB["Event hub: Idle, history"]
+  SUP -. "activation ack" .-> CONN
+</script></ex-mermaid>
+<ex-mermaid id="target-pic" label="Target"><script type="text/plain">
+flowchart LR
+  CLI["CLI / MCP, FIFO, cache warm"] -->|"commands"| OWN["Session owner<br/>(one task per provider session)"]
+  CLK["router_clock"] -->|"deadlines"| OWN
+  OWN -->|"authorizations, wire requests"| WIRE["ACP transport<br/>(ordered writer, routes by run)"]
+  WIRE -->|"results stamped (incarnation, run)"| OWN
+  OWN -->|"writes"| LANE[("Session store lane")]
+  LANE -->|"results"| OWN
+  OWN -->|"committed batches"| HUB["Event hub inbox"]
+  OWN -->|"SessionSnapshot"| CLI
+</script></ex-mermaid>
+</section>
+
+<section id="structure">
+<h2>Crates, modules and seams</h2>
+<p>The workspace's enforced layering stays (<code>crate_layers.rs</code>): <code>state-machine-core</code> → <code>provider-session-machines</code> → <code>acp-client-runtime</code> → <code>codex-router-host</code>, with <code>collaboration-runtime</code> beside the Host. <code>collaboration-runtime</code> never imports ACP port types; the Host adapts.</p>
+<ex-markdown id="jobs-table" label="Modules"><script type="text/markdown">
+| Module | Job | Changes when |
+| --- | --- | --- |
+| `provider-session-machines::session_owner` | decides everything about one session: (state, event) → (state, effects). Pure, no tokio. | the session rules change |
+| reducers inside it (lifecycle, queue, turn, setting, tool ownership) | one rule set each. Private children: `pub(in crate::session_owner)`. | that rule changes |
+| `acp-client-runtime::session_owner_task` | runs one owner: mailbox, its timers on `router_clock`, effect execution through ports | effect scheduling changes |
+| `acp-client-runtime::acp_transport` | ACP process, framing, SDK correlation, one ordered output writer, routes by run, authorization slots. No session decisions. | the ACP protocol or SDK changes |
+| `acp-client-runtime::callback_router` | connection-scoped: maps a callback to a run and turn, or ambiguous, retired, never-observed | provider callback shapes change |
+| `codex-router-host::session_owner_registry` | one owner per endpoint and session id; incarnations; settling an owner's callers on failure | owner lifetime rules change |
+| `codex-router-host::session_store_lane` | one ordered lane per session key for operation and saved-setup rows, with handover barriers | storage ordering changes |
+| Host operation supervisor | operation-id reservation, binding-wide admission, operation custody and retention, delivery evidence (`AttemptEvidenceSink`) | the operation contract changes |
+| Host FIFO | payload custody, early-cancel settlement, the public queue view projected from owner facts | the queue's public fields change |
+| `collaboration-runtime` event hub and operation store | history, epoch, subscribers, per-session inbox; durable rows | the history or storage contract changes |
+</script></ex-markdown>
+<p><strong>The four ports.</strong> A port is the one place where the owner reaches outside itself. The owner only talks to the interface; the Host plugs in the real thing at startup, and tests plug in a stand-in.</p>
+<ex-mermaid id="ports-pic" label="Ports: the owner's only ways out" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph Owner["Session owner task (pure decisions + effect runner)"]
+    O["session_owner"]
+  end
+  O -->|"load, resume, close, set,<br/>prompt, steer, cancel"| WP["WirePort"]
+  O -->|"marks, final results,<br/>saved setup"| SP["StorePort"]
+  O -->|"committed batches"| PP["PublicationPort"]
+  O -->|"deadlines"| CK["Clock"]
+  WP --> WR["real: ACP transport<br/>(ordered writer, authorization slots)"]
+  WP -.-> WT["test: scripted agent<br/>(reply, refuse, silent, late)"]
+  SP --> SR["real: session store lane → SQLite"]
+  SP -.-> ST["test: in-memory store<br/>(hold, fail)"]
+  PP --> PR["real: hub inbox → subscribers"]
+  PP -.-> PT["test: recorder<br/>(refuse, fail)"]
+  CK --> CR["real: router_clock"]
+  CK -.-> CT["test: manual clock"]
+  WR -->|"results stamped (incarnation, run)"| O
+  SR -->|"write results"| O
+  PR -->|"applied / refused facts"| O
+</script></ex-mermaid>
+<p><strong>Ports</strong>, defined from the owner task's side and wired by the Host at startup, each with a stand-in that leaves production unchanged:</p>
+<ul>
+<li><code>WirePort</code>: ACP requests and authorizations; results come back as events. Stand-in: a scripted agent that replies, refuses, stays silent, or replies late.</li>
+<li><code>StorePort</code>: offers to the session store lane. Stand-in: an in-memory lane that can be held or failed.</li>
+<li><code>PublicationPort</code>: offers to the hub inbox; it never waits for an apply. Stand-in: a recorder that can refuse or fail.</li>
+<li><code>Clock</code>: the existing <code>router_clock</code>. Nothing else in these crates reads time.</li>
+</ul>
+<p>Wire types are parsed into owner events in <code>acp_transport</code>, and rows into domain records in the store. No wire or storage type appears in a <code>session_owner</code> signature. Readers never hold session state: status, inspect, CLI, MCP, the FIFO view, the cache warmer and a delegate's last live outcome all read the owner's <code>SessionSnapshot</code> (a <code>watch</code>). The shared <code>SessionCellTable</code> is deleted, and the reducers' state can't be reached from outside <code>session_owner</code>, so a second writer is a compile error.</p>
+</section>
+
+<section id="lifecycle">
+<h2>T1 · The owner's own lifecycle</h2>
+<ex-callout title="In plain words" tone="tldr">
+<p><strong>This isn't about delegates.</strong> "Owner" here means a piece of Router code, not a parent session or a person. Every session (Claude, Cursor or Codex, delegate or not) has exactly one <strong>owner</strong>: a small background task inside the Router that makes every decision about that session. Delegates are a separate, later piece of work (deliverable c). This table is about the owner itself: when it's created, how long it lives, and what happens if it crashes.</p>
+<ul>
+<li><strong>Created on first use.</strong> The first command for a session (start, reopen, or a message to a closed session) creates its owner. A registry makes sure there's never a second owner for the same session.</li>
+<li><strong>Lives as long as the Router does.</strong> If the session's connection drops or its turn ends, the owner stays, remembering "not loaded" and its last report, ready for the next command.</li>
+<li><strong>A new session gets its id from the harness.</strong> Until the harness replies to "create", the owner is filed under the request id. Then it's re-filed under the session id the harness gave.</li>
+<li><strong>What it is, exactly (your questions of 21 November).</strong> It is one tokio task per harness session, with one mailbox. Inside it is a pure state machine: a command or a result comes in, the machine moves to its next state and names the effects to run. So it is always in a state. It is not the interface to the harness: that is the ACP connection and its ordered writer (T2). The owner sits between the Router's callers and that connection, one per session, and decides; the connection sends.</li>
+<li><strong>It is built not to crash.</strong> The workspace's lint rules refuse <code>unwrap</code>, <code>expect</code>, <code>panic</code>, unchecked indexing, <code>unreachable</code> and <code>todo</code> at compile time. I searched on 21 November: the state machine's crate has none outside its tests, and the task's file has none. An event the machine doesn't expect is refused with a typed answer, never a panic, and the generated tests feed it random events to check that. A failure in something it asked for (the harness, the store, a timer) comes back as an event, not as a crash.</li>
+<li><strong>The row below about an owner failing is a safety net, not a normal path.</strong> It covers what the rules above can't: a bug in a library the task calls, or the task being stopped. It exists so that even then no caller hangs and nothing is sent twice.</li>
+<li><strong>The name: HarnessSessionController</strong> (you, 21 November: "controller is good"). "Owner" reads as you, or as a parent session. The rename touches every <code>session_owner</code> file and type, so it is one mechanical commit in the pull request that moves these machines into their own crate, right after pull request 291 merges, not inside 291's review. Until that commit, the code and the rest of this page still say "owner"; it is the same thing.</li>
+<li><strong>Its jobs</strong>, all for one harness session: keep the session's run state (not loaded, loading, live, closing); reopen it (load or resume) through its phases; take each input and place it (start a turn, steer the running one, or queue it), then allow exactly one send; change settings and track what the harness confirmed; cancel a turn and wait for the harness to confirm; close; decide which turn a tool callback belongs to; publish what is now true to readers; and time every one of those waits. Tables T1 to T8 are these jobs, one each.</li>
+<li><strong>Not its jobs:</strong> admitting and recording an operation for the whole harness (the Host, T9); writing to the database (the store lane, T5); putting bytes on the wire (the ACP connection, T2); anything about delegates.</li>
+<li><strong>What is specific to one harness is injected through a trait.</strong> The controller's state machine names no harness: I searched its code for "Claude" and "Cursor" on 21 November and found none. The differences sit behind one trait, <code>ProviderBehavior</code>, with one implementation per harness in <code>acp-provider-adapters</code> (<code>claude_behavior</code>, <code>cursor_behavior</code>, <code>standard_behavior</code>), handed to the runtime as <code>Arc&lt;dyn ProviderBehavior&gt;</code>. It answers: how this harness signs in; which mode is its "auto"; where its model list comes from and how to read it; how to turn its updates into facts; how to prepare a prompt and a compact; what extra fields a new session needs; whether a setting's confirmation can be reused; which path a permission request names; and whether its "invalid params" on a reopen means "session not found" (Cursor). The effects the controller asks for (send, store, time) go out through ports it doesn't implement itself.</li>
+<li><strong>If an owner crashes, nobody is left hanging.</strong> The registry answers everyone who was waiting on it. Inputs that hadn't been sent are reported "not sent". Inputs that may have reached the harness are reported "may have been applied; check status", so nothing gets sent twice. Then a fresh owner takes over, and it gets a new <strong>incarnation</strong> number so the old owner's late results are ignored.</li>
+</ul>
+</ex-callout>
+<ex-mermaid id="t1-pic" label="One owner per session id" data-width="canvas"><script type="text/plain">
+flowchart LR
+  CMD["First command for a session id"] --> REG["Owner registry<br/>insert-if-absent"]
+  REG --> OWN["Session owner<br/>(incarnation 1)"]
+  OWN -->|"run ends / connection lost"| OWN
+  OWN -->|"owner task fails"| SET["Registry settles its callers:<br/>untaken → not sent<br/>taken → may have applied"]
+  SET --> OWN2["Fresh owner<br/>(incarnation 2), after the lane's handover barrier"]
+</script></ex-mermaid>
+<ex-markdown id="t1" label="Owner lifecycle"><script type="text/markdown">
+| Event | Outcome |
+| --- | --- |
+| First command for an id (create, load, resume, cold prompt) | Registry insert-if-absent creates the owner with a new **incarnation** (UUIDv7). Exactly one owner per endpoint and id. |
+| Create before a provider id exists | Owner keyed by the create's operation id. On the create reply the registry adopts the provider id with insert-if-absent; if already owned, the create fails "this session id is already in use". The run becomes runnable only after adoption. |
+| Run ends, connection ends | The owner stays, holding NotLoaded and its last report. The connection sends `ConnectionLost{connection_epoch}` to each owner with a run on it; each retires those runs locally. |
+| Owner task fails | The registry revokes **every untaken authorization** of that incarnation through the slot (T2) and settles those inputs known unsent. Taken ones settle potentially applied, with their operation id, so callers check status rather than send again. A command that never reached the owner settles known unsent. An input whose dispatch mark the lane accepted, but which has no authorization in the slot (the owner died before it handled the mark result), settles known unsent too. For it, the registry enqueues the known-unsent terminal write in the lane **after the mark and before the handover barrier**, using the lane's accepted-mark record and the slot's evidence, with no extra read. A pending create settles unknown with its operation id. Routes and wire correlations stay with the transport until they settle. The registry entry moves to a new incarnation by compare-and-swap. Nothing is evicted while an effect it tracks is unsettled. |
+| A result for an old incarnation | Recorded and ignored. Its wire correlation and fence settle at the transport. |
+</script></ex-markdown>
+<p>Kept outside the owner: Host operation-id reservation and binding-wide admission, delivery evidence custody, durable saved setup, delegate relations (central, D8) and parent aggregation, connection-wide process, auth and SDK routing.</p>
+</section>
+
+<section id="dispatch">
+<h2>T2 · Authorize, enqueue, revoke</h2>
+<ex-mermaid id="t2-pic" label="One input, one send, one run" data-width="canvas"><script type="text/plain">
+sequenceDiagram
+  participant C as Caller
+  participant O as Session owner
+  participant L as Store lane
+  participant T as Transport (ordered writer)
+  C->>O: prompt P
+  O->>L: dispatch mark for P
+  L-->>O: mark saved
+  O->>T: authorization (run R, input P, seq)
+  alt transport takes it first
+    T->>T: take = enqueue frame (send wins)
+    Note over O,T: P is potentially applied until the harness answers
+  else close or cancel reaches the owner first, or the deadline fires
+    O->>T: revoke (same identity)
+    T-->>O: revoked: P known unsent, mark undone
+  end
+</script></ex-mermaid>
+<p>An authorization's identity is <code>(incarnation, run, input_id, authorization_seq)</code>, never reused. Each run's route has one slot with an entry per input. Take and revoke are the same atomic operation and compare the whole identity. <strong>The take is the enqueue</strong> onto the connection's single ordered output writer. A close for run R goes through the same writer and marks R closing at enqueue, so later takes for R fail.</p>
+<ex-markdown id="t2" label="Dispatch"><script type="text/markdown">
+| Step | Outcome |
+| --- | --- |
+| Owner places input P (start, steer or queue) | The owner emits a stamped placement result. The Host records the matching delivery evidence: Dispatching for start or steer, RouterQueued for queue. Queue intake stays in memory. Only after the evidence write succeeds does the owner continue. If it fails or misses L, P is known unsent. |
+| Owner admits input P to run R | Offers the durable dispatch mark to the lane (T5). Nothing else happens until the mark is reported. |
+| The mark is refused before any write because a conflicting request is **still in flight** (T9): a "new session" request on the same harness, or another request for this session that is still running or whose write is still held | **The head of the line waits; nothing is lost.** P goes back to the waiting state a line already has while a restore loads, with the same place and the same input. Its deadline is disarmed. No settlement, no send, no second "queued" answer, and the inputs behind it stay where they are. When the conflicting request ends, the owner tries the mark again as a new attempt. Cancel, close and retirement work on a waiting head as they do today. A late answer from an older attempt can't reopen it or act on a replacement. The wait ends when that request does, so it is bounded by that request's own limits. Added on 21 November. |
+| The mark is refused because an earlier request's **outcome is unknown** and needs `operation reconcile` | **Unchanged: the queued input ends not sent**, with the reason, as the approved rule says (V22: "the entry ends not sent"). Waiting wouldn't help: an unknown outcome doesn't clear by itself. If both kinds of conflict are present, this one decides. On 21 November I first ruled that this case should wait too, copying main; the builder stopped before changing the three tests that hold this rule, and I withdrew that ruling. |
+| Mark reported | The owner issues the authorization and arms the **enqueue deadline** (L). The authorization names its target: `NewTurn` (a prompt) or `ExistingTurn{turn}` (a steer or cancel). For `NewTurn` only, `begin_turn(run, turn)` first registers the new turn as Provisional in the callback router (T3). An `ExistingTurn` changes no membership. |
+| Transport take checks the target | Inside the same atomic step as the enqueue, the take checks the run, the full identity, and for `ExistingTurn` that the route's current turn **is** that turn. If the turn ended, or another turn started on the same run, the take fails, and the input is known unsent: "the turn you steered had already ended; send again". |
+| Transport takes the entry (frame enqueued) | Send wins. P is potentially applied until evidence arrives. A `NewTurn`'s turn becomes Eligible. The steer-result deadline (L) starts for a steer. An ordinary prompt turn has no deadline and is cancellable. |
+| Close or cancel reaches the owner first, or the enqueue deadline fires | Owner revokes with the exact identity. If the revoke wins, P is known unsent and the mark is unmarked durably. Only a `NewTurn` authorization's own provisional turn is removed; a running turn that a steer targeted is untouched. P answers "cancelled before sending", "the session closed first; send again", or "the Router couldn't send in time; send again". If the take already won, P stays potentially applied. |
+| Steer or Auto while no turn is running | The owner knows the run is idle, so it issues a `NewTurn` authorization (a prompt), not a steer. An explicit steer is sent as an ordinary prompt, once, and answers as one. Telling the caller "no turn was running; sent as a new prompt" needs a summary field the answer doesn't have yet; it comes with summary and differences (11c). Changed on 20 November by the Mac Lead: pull request 291 keeps today's answer format, and its review found the sentence was built and never shown. |
+| An `ExistingTurn` take gets a correlated `startedNewTurn` reply (the provider ended its turn and started a new one with this input) | The input was **applied**, with outcome Started. The owner records the provider's observed new turn and registers it as Eligible in the callback router from that observation. No second send and no replacement authorization. |
+| Steer gets a definite `promptRequired` | After the durable unmark, the owner may issue **one** replacement authorization on the same run for a prompt. Never after an unknown result, never on another run. |
+| P waited on run A, B replaced A | P settles known unsent: "the session was restored again; send again if still needed". |
+</script></ex-markdown>
+<p>I2: an input is applied at most once, and only on the run it was admitted to. The FIFO and the connection have no admission policy of their own.</p>
+</section>
+
+<section id="callbacks">
+<h2>T3 · Callbacks that name only a tool</h2>
+<p>The connection-scoped callback router keeps today's collision policy. Its index has one writer (the router), which owners and the transport update by synchronous calls in effect order: <code>begin_turn</code> (Provisional) before the authorization is issued; Eligible inside a successful take; removal on revoke; <code>end_turn(run, turn)</code> and <code>retire(run)</code>, which remove and retire observations, before the owner commits them. Tombstones and collision evidence last for the connection's life, including a replay observation over an older tombstone.</p>
+<ex-markdown id="t3" label="Callback resolution"><script type="text/markdown">
+| Resolution | When | Then |
+| --- | --- | --- |
+| `Exact{run, turn}` | the id was observed on exactly one live turn | routed to that owner, carrying the expected turn into its check and into any projection or approval effect |
+| `ExactIdle{run, item}` | same-run continuation of an existing item, as pinned today | routed; the owner checks the run and the item |
+| `Ambiguous` | observed on more than one session, including retired owners | refused and recorded |
+| `Retired` | observed only on retired runs or turns | refused and recorded |
+| `NeverObserved` | not seen | fallback only if exactly one **Eligible** turn on the connection exists; otherwise refused |
+</script></ex-markdown>
+<p>Replay keeps today's restricted ambiguity and the earlier-unanswered warning (R33 stages). RPC reply correlation never supplies missing notification identity.</p>
+</section>
+
+<section id="restore">
+<h2>T4 · Restore: phases, commit and result</h2>
+<ex-mermaid id="t4-pic" label="Restore phases" data-width="canvas"><script type="text/plain">
+stateDiagram-v2
+  [*] --> AwaitingReply: load or resume sent (30 s)
+  AwaitingReply --> Preparing: harness replied OK (replay buffered, nothing published)
+  AwaitingReply --> Retired: error or no reply
+  Preparing --> Live: route, mode, fast-off, Host setup done → COMMIT, then one batch to the hub
+  Preparing --> Retired: a prerequisite failed or timed out
+  AwaitingReply --> Retired: close won
+  Preparing --> Retired: close won
+  Live --> [*]: usable; RestoreResult to every waiting operation
+  Retired --> [*]: plain answer + next step; nothing published for this attempt
+</script></ex-mermaid>
+<ex-markdown id="t4" label="Restore"><script type="text/markdown">
+| Phase | What happens | Ends with |
+| --- | --- | --- |
+| `Loading{AwaitingReply}` | load or resume on the wire, 30 s. Replay events are buffered in the owner, tagged with the attempt. Nothing is published. | reply → Preparing. Error or silence → attempt retired locally, nothing published. |
+| `Loading{Preparing}` | bounded prerequisites: provisional SDK route, mode reapply (30 s, R31), fast-off reapply (as today), Host setup prepare (L) | all done → commit. A prerequisite fails or times out → retired, nothing published. A setting outcome never fails the restore (R31): no answer commits with the setting unconfirmed; a saved mode that isn't offered, a refusal, or a different confirmed value each commit as usable, with that observation and its difference (notOffered, refused, reportedOther or fellBack). |
+| Close wins before commit | attempt retired | no activation, no history change for it |
+| **Commit `Live(run)`** | the only point the run becomes usable | one ordered batch to the hub (T6): `ReplayBoundary` for a load or `HistoryUnavailable` for a resume, the buffered replay, capabilities, settings, `Idle{run}`. Authorizations for the run can be issued from here. |
+</script></ex-markdown>
+<p>The owner builds one immutable <code>RestoreResult</code>:</p>
+<ul>
+<li>its phase: preflight or attempted;</li>
+<li>its outcome: Restored, or a failure, each with its own next step;</li>
+<li>the local disposition and the remote effect;</li>
+<li>each observed setting, with its certainty and cause (including fast-off).</li>
+</ul>
+<p>The failure variants are <code>Lost</code>, <code>Refused{code, safe_detail}</code>, <code>ProviderError{code}</code>, <code>Disconnected</code>, <code>NoAnswer</code> and <code>LocalPrerequisite{stage}</code>.</p>
+<p>Each operation owns what it <em>asked</em>. The Host composes the settled answer with the pure <code>diff_settings(asked, observed)</code> (causes notOffered, refused, noAnswer, unconfirmed, reportedOther, fellBack), and the CLI and MCP project that same answer. Every operation admitted while attempt X is loading, including one that joins a FIFO load underway, is registered with the owner as depending on X and receives its <code>RestoreResult</code>. A cold send answers <code>{restore, send}</code>. An attempted restore failure is terminal for that input; only a genuine preflight failure stays holdable where delivery allows it.</p>
+</section>
+
+<section id="store-lane">
+<h2>T5 · The session store lane</h2>
+<p>The Host owns one ordered lane per session key, which outlives owner incarnations. The store itself is unchanged: one <code>SqliteConnection</code> behind the Host's async mutex.</p>
+<ex-markdown id="t5" label="Store lane"><script type="text/markdown">
+| Event | Outcome |
+| --- | --- |
+| Owner offers a write (mark, unmark, terminal, saved setup) | **Accepted** when enqueued in the lane. Accepted work runs in order, one at a time; it's the only writer of that session's rows. |
+| Owner replaced | The registry inserts a **handover barrier** in the lane's order. Accepted work ahead of it, from the old incarnation, runs and settles. An old-incarnation offer arriving after the barrier is rejected. The new owner's first read, for example a restore's saved-setup read, queues behind the barrier. |
+| Caller wait exceeds L (mutex, execution and commit together) | The caller gets an honest bounded failure ("the store didn't respond in time"), while the lane keeps the write. Its late completion is recorded in the lane and matched to its offer. No provider wait is ever held under the store guard. |
+| Store genuinely unavailable | bounded, truthful failure; session B depends only on store availability, never on session A's provider |
+| Terminal write misses L | The answer is still returned: "observed X; the saved result isn't available and may differ." No extra store read on that path. |
+| Settings | Saved-setup writes are offered only for the application current when its confirmation arrives. A late confirmation for an older application releases its own fence and writes nothing. The restore's saved-setup read is ordered behind every earlier accepted setup write. |
+| Restart | Today's contract: rows seed uncertainty. `wait` answers OutputUnavailable for a reopened terminal row, and Pending for a non-terminal one. `show` gives the snapshot. Only a close row already marked Unknown gets T7's recovery rule; a close row that was Admitted with effect None isn't promoted. |
+</script></ex-markdown>
+<p>Setting applications are keyed by <code>(run, application_id)</code>. A sent write holds its fence until its correlated reply or the connection ends, beyond the operation's answer. An observation for the same run and the same current application may advance last-confirmed even after its deadline; older replies only release their own fences. An earlier unknown stays unknown when a retry is refused without new evidence. Unresolved explicit writes hold input. A restore mode mismatch never does. A waiting explicit setting can be cancelled until its authorization is taken.</p>
+</section>
+
+<section id="hub">
+<h2>T6 · Publication: apply, gap, rebase</h2>
+<ex-mermaid id="t6-pic" label="Publishing never blocks the session" data-width="canvas"><script type="text/plain">
+flowchart LR
+  O["Owner commits"] -->|"batch (incarnation, seq)"| I["Hub inbox<br/>(bounded, per session)"]
+  I -->|"apply in order"| H["Hub history + subscribers"]
+  I -.->|"full / closed / slow"| D["Owner snapshot: Degraded"]
+  D -->|"rebase after L"| R["Rebase: current state as baseline,<br/>skip the gap, subscribers resync"]
+  R --> H
+  O --> S["Owner snapshot<br/>(status works even if the hub stalls)"]
+</script></ex-mermaid>
+<p>The hub owns a bounded per-session inbox that outlives any owner. Each batch carries <code>(incarnation, sequence)</code>. Only one owner produces per session, so the inbox order is commit order.</p>
+<ex-markdown id="t6" label="Publication"><script type="text/markdown">
+| Event | Outcome |
+| --- | --- |
+| Batch offered and accepted | The hub applies contiguous sequences in order. A delayed batch for run A is applied before run B's; history shows A's Idle tagged A, then `Closed{A}`. |
+| Batch refused (inbox full or closed), or not applied within L | The owner marks its snapshot `publication: Degraded{since, reason}` and arms a **rebase** (L), independent of any new business event. The run's lifecycle doesn't change. |
+| Rebase fires, or capacity returns | The owner offers `Rebase{incarnation, baseline: SessionSnapshot, history: Available or Unavailable}`. The hub replaces its projection with the baseline, advances the epoch and sequence over the gap, and notifies subscribers. They resync to the current committed state, not a stale projection. |
+| New incarnation | Its first batch is always a `Rebase`; displaced, unapplied batches from the old incarnation are discarded. |
+| Hub applies the latest sequence of the current incarnation | `publication: Current`. A late apply of an older batch can't clear Degraded. |
+</script></ex-markdown>
+<p>The settled answer is immutable and includes only what was known at settlement. Degradation found later shows in status, which comes from the owner's snapshot, so it works while the hub is stalled. The cache warmer and a delegate's last live outcome read the snapshot's live facts, so a lost history batch doesn't hide them. Facts carry live or replay origin.</p>
+</section>
+
+<section id="close">
+<h2>T7 · Close: local disposition and remote effect</h2>
+<p>A close records the local disposition and the remote effect separately. A cancel of a running turn is its own effect and is never implied by the close sentence. The answers are in the specification's <a href="specification.html#R33-stages">R33 stages</a>.</p>
+<ex-markdown id="t7" label="Close outcomes"><script type="text/markdown">
+| Case | Local | Remote effect (stored) | Answer |
+| --- | --- | --- | --- |
+| Harness confirms | NotLoaded | applied, confirmed | "closed" |
+| Harness has no close capability | NotLoaded | none | "closed by the Router; this harness has no close, so it wasn't told" |
+| Running turn didn't stop within the drain budget; close RPC not sent | NotLoaded | none (known unsent) | "the close wasn't sent because the running turn didn't stop in time; the Router released the session locally, and the harness may still be running that turn" |
+| Close couldn't be enqueued: the ordered writer was full or stopped | NotLoaded | none (known unsent) | "the Router couldn't send the close; it released the session locally (the harness wasn't told), and you can restore it" |
+| Definite refusal from Live | Live | none, confirmed | "the close was refused; the session is still open" |
+| Definite refusal while still Loading | NotLoaded | none, confirmed | "the close was refused while the session was loading; the Router released it locally, and you can restore it" |
+| Sent, then disconnect, indeterminate error, or no reply in 30 s | NotLoaded | Unknown | "the close may or may not have reached the harness; the Router released the session locally, and you can restore it" |
+</script></ex-markdown>
+<p>Only an ACP error that is a definite refusal with known no effect is stored as none/confirmed. <strong>Recovery rule:</strong> while this Host serves, a deliberate same-id restore is admitted once the owner has retired that exact run. After a restart, once no earlier local incarnation can exist, any close row with effect Unknown counts as an incomplete-evidence close: terminal, reconciled NotReconcilable, left non-terminal after the mark, or legacy. A deliberate restore is admitted and says "an earlier close may have reached the harness; restoring anyway". Startup, live admission and reopened-store admission share this rule, using the existing kind, stage and effect columns. An uncertain prompt row keeps blocking <strong>inside the Host lifetime it was written in</strong>, until exact evidence arrives or someone runs a deliberate operation reconcile. Every refusal names that operation. A row a person or agent has reconciled (effect Unknown, marked not reconcilable) no longer blocks; its effect still reads Unknown. <strong>A Host restart ends the hold</strong> (see the correction below). The **binding permit** enforces this live: the Host records binding-wide uncertainty, in memory, the moment the lane accepts an offer carrying effect Unknown. It stays recorded even if that terminal write fails. Every dispatch-mark offer on the binding checks the record at acceptance; a refused offer settles its input known unsent, and no authorization is issued for it. On an Unknown prompt outcome, the owner offers the terminal write first and retires its affected queued inputs as known unsent; it doesn't advance the queue in the same transition. When the store is reopened inside the same lifetime, uncertainty is seeded from the rows of the current binding generation. Setting uncertainty is **owner-local and not stored**. Explicit settings don't go through operation admission and have no operation kind. Their unknown-outcome hold (T5) lasts only for that run and connection. After a restart, a restore reapplies the saved setup (which changes only on a confirmed write, R35), so there's nothing to block on. No durable setting kind is added.</p>
+<ex-callout title="Corrected on 20 November 2026: a Host restart ends an unknown outcome's hold" tone="changed">
+<p>This page used to say an uncertain prompt row keeps blocking after a restart, and that uncertainty is seeded from rows after a restart. That was wrong, and it was my error: I called it the existing contract without reading it.</p>
+<p><strong>What the code does,</strong> on main and on pull request 291 alike: the query that finds blocking rows keeps only rows whose binding generation equals the current one (<code>provider_uncertain_operations.rs</code>, lines 44–48). A Host start makes a new generation, so no earlier row blocks a new lifetime. Main's own tests assert this.</p>
+<p><strong>Why that's sound:</strong> the harness process the uncertain work ran in ended with the old lifetime. The record stays "ended, effect unknown", readable by its operation id, and is never rewritten to look settled. After a restart the session answers as any unloaded session does: load it or resume it.</p>
+<p>Tests for both halves are at commit <code>8bc4dd296</code>; a build that carries the hold across a restart fails them.</p>
+</ex-callout>
+</section>
+
+<section id="waits">
+<h2>T8 · Every wait</h2>
+<ex-markdown id="t8" label="Waits"><script type="text/markdown">
+| Wait | Starts | Budget (router_clock) | On expiry |
+| --- | --- | --- | --- |
+| Host reservation and admission | command received | L | "Router busy; send again", known unsent |
+| Mode order and saved-setup read | admission | L, behind the lane | preflight failure, known unsent |
+| Owner mailbox | send | none (`try_send`) | "session busy; send again" |
+| Wire load or resume | request sent | 30 s | attempt retired; remote effect unknown |
+| Mode and fast-off reapply | after reply | 30 s (R31) | committed with the setting unconfirmed |
+| Host setup prepare | after reply | L | attempt retired, nothing published |
+| Dispatch mark | admission | L | P is known unsent, and no authorization is ever issued for it. The lane orders a known-unsent terminal write **after** the mark, so a mark that commits late can't leave the row at MayHaveDispatched/Unknown. That holds across an owner handover too (the barrier, T5). If the cleanup write also fails, the answer says the saved state may still show the input as possibly sent. |
+| Authorization to enqueue | authorization issued | L | revoke; known unsent if the revoke wins (T2) |
+| Steer result | enqueue | L | "steer outcome unknown" |
+| Prompt turn | enqueue | none; cancellable | none |
+| Cancel confirmation (the harness ends the turn after a cancel) | cancel sent | 30 s | the cancel is **unconfirmed**. The turn is marked "the harness didn't stop it", and the operation ends with an unknown outcome. Input for that session stays held for the rest of this Host lifetime, and the answer gives the whole recovery: "the harness didn't stop the turn, so its outcome is unknown; close the session, then check it and run operation reconcile for (the operation)". Until 20 November the sentence was only "close the session to recover", which named a first step that doesn't finish the recovery; the review of pull request 291 found it. Close is itself bounded (T7), and it releases the run. It doesn't release the hold: a load or a send after it is refused with "an earlier prompt's outcome is unknown; check the session, then run operation reconcile for (the operation)". After that reconcile, load and send are admitted. The Router doesn't close the session or retire the connection on its own, since that would end other sessions. Observed on real Claude on 20 November (see the verification page). |
+| Close, including turn drain | close admitted | 30 s | T7 |
+| Store calls, end to end | offer | L | honest bounded failure; the lane keeps the write (T5) |
+| Publication apply | offer | L | Degraded, then rebase (T6) |
+</script></ex-markdown>
+<p>L is one local budget, 10 s to start, on <code>router_clock</code>. It replaces the two 10-second wall-clock waits in the code today. Deadlines are the owner's own timers, so a full mailbox can't delay them. Executors return results on a per-owner channel sized by the owner's cap on in-flight effects. The values are confirmed by a real observation that a second session keeps progressing while session A is stalled at each shared seam (R32).</p>
+</section>
+
+<section id="t9">
+<h2>T9 · The Host's handling of one operation (added 21 November)</h2>
+<ex-callout title="Why this section exists" tone="changed">
+<p>The first version of this page gave the session owner an explicit state machine and left the Host's admission and settlement around it as "kept: operation custody, outside the session". That was a design error of mine. It is a state machine too, with several pieces of code reading and writing its state, and it had no written model and no generated tests. Six reviews of pull request 291 found its faults one at a time by reading. This section is the model, written from the code and checked by the reviewer before the fixes were built on it.</p>
+</ex-callout>
+<p><strong>Three separate facts about one operation.</strong> The code used to keep two and guess the third.</p>
+<ex-mermaid id="t9-facts" label="Three facts, kept apart" data-width="canvas"><script type="text/plain">
+flowchart LR
+  subgraph facts["One operation"]
+    a["1. The caller's answer<br/>(what we told them)"]
+    r["2. The stored record<br/>(what the database says)"]
+    c["3. Custody<br/>(is work still held that<br/>can change the record?)"]
+  end
+  rec["operation reconcile"] -->|"may write only when"| c
+  adm["Admission of the next request"] -->|"is blocked while"| c
+  shut["Shutdown"] -->|"waits for"| c
+  clean["Record clean-up"] -->|"never removes while"| c
+  wait["operation wait, show"] -->|"read"| a
+  wait -->|"read"| r
+  class c slot2
+</script></ex-mermaid>
+<ex-markdown id="t9-states" label="States of one operation in the Host"><script type="text/markdown">
+| State | Stored record | Custody | Notes |
+| --- | --- | --- | --- |
+| Reserved | none yet | held | Counts as in flight for the kinds marked before hand-over (create, load, resume, close). A queued input is reserved with no record until its first send. |
+| Admitted | Admitted, effect none | held | Not yet marked. Nothing may reach the owner or the harness. |
+| Marked | May have dispatched, effect unknown | held | The record says "possibly sent", never "sent". For a prompt the owner's lane writes this mark, later than admission. |
+| With the owner | as marked | held | Only after a mark acknowledged strictly before its deadline. |
+| Answered, write still held | whatever has landed so far | **held** | The caller has an answer; the write that ends the record hasn't finished. This is the state the code didn't have. |
+| Ended | terminal | ended | Custody ends only when the last write has landed, failed for certain, or been released at shutdown. Never because an answer was given, or a task ended, or a deadline passed. |
+| Dropped | none, or cleaned up | ended | A reservation that was refused or lost its admission. |
+</script></ex-markdown>
+<p><strong>Who takes part.</strong> Four kinds, and each had been missed once.</p>
+<ex-markdown id="t9-parts" label="Participants"><script type="text/markdown">
+| Kind | Who | Rule |
+| --- | --- | --- |
+| Readers | admission of the next request, `operation reconcile`, shutdown's drain, record clean-up, the result window | All ask one question, "is custody held?", from one place. None may ask "has it answered?" instead. |
+| Writers of the record | the Host (admission, mark for create, load, resume and close, terminal, clean-up after a late mark) and the session owner's store lane (mark, undo and terminal for prompts, steers and queued inputs; one late repair) | Two writers, one store lock. The Host's view of "in flight" must follow both: a mark or an undo is registered with admission before its write and its result is applied before the next decision. |
+| Custodians | a tracked Host task, or the lane's ticket for an accepted write | From the moment custody is held, something that outlives the caller owns its end. A caller's request being dropped (a closed ACP connection, a cancelled call) must not be able to strand it. |
+| Authorizers of the effect | the session owner's placement or dispatch decision, the exact mark attempt it allows, the transport's take (T2) | A mark carries the kind of request and the attempt. A late receipt for an attempt that was undone can't mark its replacement. |
+</script></ex-markdown>
+<p><strong>Admission: one step, decided by what the request is.</strong> The check for a conflicting request and the reservation happen together. Whichever of two conflicting requests reserves first wins; the other is refused, with a healthy store.</p>
+<ex-markdown id="t9-matrix" label="Conflict rule for an independent request"><script type="text/markdown">
+| Already in flight | New request | Decision |
+| --- | --- | --- |
+| harness-wide (a "new session" request) | harness-wide | refused |
+| harness-wide | for any session on that harness | refused |
+| for session A | for session A | refused |
+| for session A | for session B | admitted |
+| for session A | harness-wide | **admitted**: a new session isn't blocked by one session's turn |
+</script></ex-markdown>
+<p><strong>Two kinds of hold, kept apart</strong> (corrected on 21 November, review round 8; the first version of this section had one, and the builder showed it could deadlock a queued message against a prompt that hadn't reached the session yet).</p>
+<ex-markdown id="t9-holds" label="Two holds and who reads them"><script type="text/markdown">
+| Hold | Who has it | What it stops |
+| --- | --- | --- |
+| **Admission hold** | A request that asked to "start a turn now or be refused", from the moment it reserves until its custody ends | A second such request for the same session being admitted |
+| **Dispatch hold** | Anything that is or may be on the wire: a request already marked "possibly sent" with custody held; a create, load, resume or close from the moment it reserves | A send at the store lane (a queued head waits; a start is answered "not sent"), and an independent request at admission |
+</script></ex-markdown>
+<ex-markdown id="t9-readers" label="What can stop each kind of request"><script type="text/markdown">
+| Who is asking | What can stop it |
+| --- | --- |
+| An independent request at admission (load, resume, new session, or a "start now or refuse" prompt) | an admission hold or a dispatch hold in its scope (the conflict rule above) |
+| A send at the store lane | a dispatch hold only |
+| A request the session's owner places (automatic send, steer, queue) at admission | nothing; the owner decides where it goes |
+</script></ex-markdown>
+<ex-markdown id="t9-class" label="What kind of request is it"><script type="text/markdown">
+| Request | Kind | What happens |
+| --- | --- | --- |
+| A prompt whose caller asked to start a turn now or be refused: the direct prompt through MCP, the CLI, the application, the Router's ACP socket or the app-server socket; compact; a cache-warm prompt | independent | Checked at admission against the conflict rule. If this session's own turn is running, the owner's refusal (the state and the next steps) is the answer, not the Host's |
+| An automatic send in every form (API, mail, evidenced delivery) | placed by the owner | Admitted without an admission check. The owner starts a turn with it, steers the running turn, or queues it. Two automatic sends that both see the session idle are both admitted: one starts the turn and the other joins it (approved rule V24) |
+| A queue request, or a send that ends up queued | joins the session's own line | When its turn comes it is checked at the store lane, and waits or ends not sent as T2 says |
+| A steer on a turn proven to be running | joins that turn | Not checked |
+| A steer, or an automatic send, that finds no running turn | becomes an ordinary prompt (T2) | Checked at the store lane when it goes to send. If something is in the way it is answered "not sent" with the reason at once; it does not wait in line, because its caller is waiting for an answer |
+| A turn the harness starts in answer to an authorized steer | a result of that steer | No new admission |
+| Cancel | stops what it names | Never blocked; never blocks the input it names |
+| Close | stops what is running | Skips requests in flight; with an unconfirmed cancel of its own foreground turn it may proceed |
+</script></ex-markdown>
+<p><strong>Three deliberate differences from main</strong>, stated so nobody reads them as accidents. Main's close could be blocked by an unknown outcome on the session; here close must be able to stop what's running. Main sent a steer to the harness even when no turn was running; here an idle steer becomes an ordinary prompt (T2). Main refused a second prompt for a session at admission whatever its kind; here a second automatic send is admitted and the owner places it, as the approved design says (V24).</p>
+<p><strong>Evidence is handed over before custody is released.</strong> If an operation's work ends but its stored record still blocks others (a mark that landed late and whose clean-up failed; any unknown outcome), the lasting blocker is installed from the actual record before the in-memory one stops blocking. A refusal in the gap is allowed; a missed blocker is not.</p>
+<p><strong>A late repair has to prove which record it is repairing.</strong> When a harness confirms a cancel after the Router had already recorded the turn's outcome as unknown, the lane may improve that record. It does so only under the store lock, only for the original operation the Host still holds in memory, and only with the owner's turn matching. If that entry is gone, the repair is skipped and the record stays "unknown" for <code>operation reconcile</code>. Whoever takes the store lock first, reconcile or the repair, goes first; a repair after a reconcile may still improve the record, and never changes the answer reconcile already gave.</p>
+<p><strong>Scope.</strong> These rules are for operations on external harnesses (Claude, Cursor). Codex records share the table and keep their own recorder; the application chooses between them by reading the record, as on main.</p>
+</section>
+
+<section>
+<h2 id="invariants">Invariants, and where each is enforced</h2>
+<ex-markdown id="inv-table" label="Invariants"><script type="text/markdown">
+| # | Invariant | Enforced and observed at |
+| --- | --- | --- |
+| I1 | At most one Live run per session id | owner reducer (pure assertion, property test) |
+| I2 | An input is applied at most once, only on its admitted run | transport slot and ordered writer (T2) |
+| I3 | No pending work outlives its deadline | owner: armed pending work and the matching expiry transition (pure); end to end: owner task and Host |
+| I4 | Observers see only committed facts, in commit order | hub inbox sequence and rebase (T6) |
+| I5 | After a local retirement, the Router eventually admits a deliberate restore: at once when nothing is uncertain, after a deliberate operation reconcile when a prompt's outcome is unknown, and always after a Host restart. Whether the harness still has the session is the harness's answer, not this invariant's | Host admission and store reopen (T7) |
+| I6 | One owner per endpoint and session id | registry |
+| I7 | A late result never changes current state, except an exact own-fence release and a same-application current observation | owner reducer (pure) |
+| I8 | A sent setting write keeps its fence until its correlated reply or the connection ends | owner (pure part); connection send, correlation and teardown |
+| I9 | Last-confirmed is never shown as current | snapshot type; CLI and MCP rendering |
+| I10 | `operation reconcile` never ends or rewrites the record of an operation whose custody is held (T9) | Host: the custody question and reconcile's write under one store lock; generated test over event orders |
+| I11 | Two conflicting independent requests are never both admitted; the first to reserve wins (T9's rule, by kind of request) | Host: check and reservation in one step; pure rule tested cell by cell; generated test |
+| I12 | An operation reaches the owner only after its mark is acknowledged strictly before the deadline; a prompt reaches the harness only after the lane's matching mark and the owner's authorization | Host hand-over; lane and T2 |
+| I13 | A stored record never claims more than happened. After a store fault it may claim less certainty, never a false "sent" or "not sent" | Host finish and clean-up; lane |
+| I14 | An answer a caller has been given stays true: a later write never contradicts it | Host result slot; generated test |
+| I15 | Shutdown returns only after every custody has ended or its one budget has expired; expiry is a failed drain | Host drain |
+| I16 | An operation with custody held is never evicted, cleaned up or replaced by a reuse of its id; a wrong operation, attempt or Host generation can't end it | Host index and lane ticket |
+| I17 | The Host's view of "in flight" follows both writers: once a mark is durable, the next admission decision sees it; the same for an undo | lane and Host admission (T9) |
+| I18 | Custody always has a custodian that outlives the caller | Host: tracked task installed with the reservation; lane ticket |
+| I19 | A write to a record after its custody ended either proves it is the original operation under the store lock, or is refused | lane late repair (T9) |
+</script></ex-markdown>
+</section>
+
+<section id="implicit">
+<h2>Hidden state machines, and what happens to each</h2>
+<ex-markdown id="implicit-table" label="Implicit machines"><script type="text/markdown">
+| Hidden machine today | Where | After |
+| --- | --- | --- |
+| Close admission: Closing until the command is sent | close guard, `provider_client_operations` | owner `Closing{from}` state; guard deleted |
+| Provisional restore decision: a dropped oneshot means Failed | relay, `provider_connection_task` | `Loading{Preparing}` with its deadline; relay deleted |
+| Restore worker phases: reset, wire, mode | `provider_session_restore` | T4 phases; the reset goes into the commit batch |
+| Sink consumer chain: Closed applied before a newer run | `provider_session_event_sink` | the hub inbox's per-session order (T6); chain deleted |
+| Per-id mode-order lease | `provider_session_mode_order` | owner serializes setting applications; lease deleted |
+| FIFO line worker, door reserve and permit, shared restore driver | `provider_acp_message_fifo` | owner queue state; FIFO keeps payload custody, early-cancel settlement and the view |
+| Per-target delivery lock | `provider_acp_delivery_route` | owner decides holdability and returns typed evidence; evidence custody stays in the Host |
+| Session actor's idle and running loop | `provider_session_actor` | owner turn state; a stream reader stays as an executor |
+| Setting reply Drop records Lost | `admitted_setting_reply` | application keyed by (run, application) (T5). The fast-off enqueue ahead of input is a separate restore step (T4). |
+| Cache-warm cell written by both the sink and the timer | `provider_cache_warm` | warmer only, reading owner facts; its run-tagged request is admitted by the owner only if that run is Live and Idle |
+| Host retained admission, live result, reservation `Notify` | operation supervisor | **made explicit in T9** (21 November). First written here as "kept: operation custody, outside the session", with no model. It is a state machine with two writers and several readers, and it now has its states, its one custody question, its conflict rule and invariants I10 to I19 |
+</script></ex-markdown>
+<p>Each mechanism is deleted only once the effect it still serves has its home in T1–T8. The FIFO's view (position, preview, waiting or started) is latest-view data from the snapshot. The Host gets each run-tagged terminal outcome as its own result, not through a coalescing watch. Queue limits and the list, cancel and wait outcomes carry forward unchanged. These are already explicit and stay: the lifecycle, queue line, queued entry, turn, setting, operation record, uncertainty cell, cache warm and tool ownership reducers. Native Codex keeps its own thread route, activity and cancellation. Its readback feeds the same answer transform, using the Schema Lead's types.</p>
+</section>
+
+<section id="order">
+<h2>Build order</h2>
+<ol>
+<li><strong>Revise step 1 in place</strong> (<code>89eaf2346</code>) to T1–T8. The pure owner uses closed event and effect enums with each table's identities. The property test runs over bounded active attempts: healthy stable states stay stable, and valid recovery refusals stay valid. The 15 historical orderings are named cases. No runtime wiring yet.</li>
+<li><strong>Build steps 2–4 together:</strong> the owner task and transport slot, admission, the store lane, and the hub inbox. Their seam tests cover the held writer, a held store write across replacement, a refused terminal batch with no later command, and close or reopen.</li>
+<li><strong>One cutover commit</strong> switches every writer to the owner and deletes the old writers and the cell table. No commit has two active writers.</li>
+<li>Full gate, live runs (Claude on Haiku, Cursor on Grok, Codex on Luna), independent review.</li>
+</ol>
+</section>
+
+<section id="tradeoffs">
+<h2>What it costs, and what I considered</h2>
+<ex-markdown id="tradeoff-table" label="Options"><script type="text/markdown">
+| Option | Gain | Cost |
+| --- | --- | --- |
+| **One owner per session (chosen)** | Removes the race class by construction. Deletes coordination code. Matches your "event reducer" and "one async core" rules. | Days, not hours, and a large diff in PR 291. The Central Lead's Mac deletion goes first on main. |
+| Keep patching orderings | Small fixes. | Five rounds show it doesn't converge. |
+| A shared reducer with tickets (withdrawn draft) | Smaller change. | Same premise. The inventory found it leaves the queued event, the wire hand-off and several waits outside its decision. |
+| Ship PR 291 now with P2s logged | Fast. | Sessions can strand, or send input to the wrong attempt. |
+</script></ex-markdown>
+<p><strong>What would make me reconsider:</strong> if the revised step 1 shows a decision that truly needs state from two sessions at once, beyond the connection-scoped callback router.</p>
+</section>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FleetRuntime · Program Design</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content"></ex-nav>
+<ex-document id="content">
+<h1>FleetRuntime · Program Design (PR 2)</h1>
+<p>Lead A, 2026-11-18. This is the structural How for <code>requirements.html</code> and <code>specification.html</code> in this folder. It governs the PR 2 builders. Anything a builder needs that this page doesn't settle is a question for Lead A, never a builder's call.</p>
+<p><small>Sources:</small></p>
+<ul>
+<li><small>The owner decision record, read to the end of each topic.</small></li>
+<li><small>The source evidence at <code>feat/fleet-runtime</code> 10047c148 against PR 1 at 3741e0274: <code>codex-router.verify-fleet-runtime/tmp/2026-11-18-fleetruntime-evidence.md</code>.</small></li>
+<li><small>The independent extra-high review: <code>codex-router/tmp/2026-11-18-design-review-xhigh.md</code>, finding 3 and section D.</small></li>
+<li><small>The design page <code>2026-11-17-design-pr1-pr2-ripout-fleetruntime.html</code>, sections 4-5, which this page supersedes where they differ.</small></li>
+</ul>
+
+<ex-callout title="Owner rules this design is bound by" tone="decision" icon="database">
+<ul>
+<li>"a new runtime called fleet runtime and that is what the rest of the crates do"</li>
+<li>"proper dependency injection because the runtime has to be not tied to Tokio or Cloudflare durable objects"; Tokio sync types are fine</li>
+<li>"separate crates for separate jobs allowed, draw boundaries clearly"</li>
+<li>"we move the tests, add more tests with hegel and turmoil"</li>
+<li>Identity (11-18): one <code>MachineId</code> (UUIDv7); the address is <code>(machineId, sessionId)</code>; no installation id, no peer id, no service id</li>
+</ul>
+</ex-callout>
+
+<ex-callout title="Revision 2 (2026-11-18): governs where it differs from sections 1-8" tone="decision" icon="database">
+<p>These answer the second extra-high review (<code>codex-router/tmp/2026-11-18-fr-design-review.md</code>). The design deliverable is <strong>PR 1 + PR 2</strong> (owner record 343): PR 1's pinned removal map (<code>docs/wip/2026-11-17-central-rip-out-item9-removed-tests.md</code> at 3741e0274) is part of this design's proof.</p>
+</ex-callout>
+
+<h2 id="rev3">00 · Revision 3 (2026-11-18): corrections from the third review (<code>tmp/2026-11-18-fr-design-review-r2.md</code>); governs where it differs</h2>
+<ul>
+<li><strong>Central open and migration execution (S2):</strong> stay exactly where they run today. Native: <code>ObjectStorage</code> via <code>SqliteObjectStore::open_and_migrate</code>, which owns ordered publication. Cloudflare: the central object migrates before the stamp lookup and cold callback, and before runtime construction on an uncached open; the workspace object opens its own schema. S2 moves only the <em>registry</em> (the migration files byte-identical, plus the migrator) into <code>fleet-storage-schema</code>, and the hosts call it from their existing open paths. Application-owned open is decided at S6. Revision 2's "applied by the application" is withdrawn for S2.</li>
+<li><strong>Completion runs after EVERY execute result:</strong> reads, refusals and errors included. A warm Show with a missing physical alarm must rearm it (the host suites prove this on both hosts). Revision 2's "reads: no completion" is withdrawn.</li>
+<li><strong>The workspace-write order, completed from the source:</strong>
+  <ul>
+  <li>Admission comes first, then the brief central identity turn (which may create the actor), released.</li>
+  <li><em>New</em> Created/Updated/Removed answers preset the durable drain through a fresh central turn before the workspace batch.</li>
+  <li>The <em>replay branch</em> (an existing answer) drains and enriches, with no new preset or batch.</li>
+  <li><code>execute</code> releases the workspace turn <em>before</em> the outer wrapper awaits completion.</li>
+  <li><code>CreateWorkspace</code> is a central-only ledger path under one central turn.</li>
+  <li>Mail takes its central turn after admission, repairs alarm publication on exact replay, and completes outside that turn.</li>
+  </ul></li>
+<li><strong>Typed outcomes are today's types:</strong> the outcome names in revision 2 describe the existing <code>BatchOutcome</code>, <code>StoreFailure::AnswerLost</code> and <code>BatchOutcome::Applied { publication: AlarmPublication::Failed, .. }</code>. No new type is added. The existing Conflict versus CentralUnavailable mapping is kept. Real Cloudflare alarm writes are inside the storage transaction, so a publication error aborts the batch. Native commits first, then publishes, and schedules its own retry.</li>
+<li><strong>Writer corrections:</strong>
+  <ul>
+  <li><strong>Queued-notice edits and cancellation</strong> are applied by <code>commit_workspace_drain</code> in the same central batch as the window edits and the guarded drain-cursor advance, whether a request or the engine invokes the drain. The engine's <em>window</em> unit applies only notice insertion and window deletion.</li>
+  <li><strong>Timer disable</strong> also deletes the timer's <code>central_work_attempts</code> rows in the same mail batch. Mail gets those statements from the engine through <code>EngineAttemptControl::attempt_cleanup_statements(subject)</code>.</li>
+  <li><strong><code>set_notice_cadence</code></strong> is an access-owned <em>planner</em>: it returns the guarded actor statement, and mail applies it in mail's own batch with the window deadline, the retained answer and the alarm update, atomically as today.</li>
+  <li><strong>Workspace request-log statements</strong> are planned by the runtime and composed by the request gate with the rule-owned business and change statements.</li>
+  </ul></li>
+<li><strong>Contracts vocabulary:</strong> the attempt-control values <code>EngineSubject</code>, <code>SubjectVersion</code>, <code>ObservedControl</code> and <code>AttemptGuard</code> move into <code>fleet-contracts</code> with <code>ControlGate</code>, <code>FailureOutcome</code> and <code>LegacyUnitOutcome</code>, so contracts never import the engine.
+  <ul>
+  <li>Timer rows keep <code>agent_automation::TimingRule</code>, a leaf edge (revision 2's <code>automation-rules</code> doesn't exist; withdrawn), and <code>central_mail_time::supported</code> moves into contracts with the row codecs.</li>
+  <li>Calls are generic, not erased. The application builds a transient <code>Engine</code> per call borrowing the runtime and features, as today's wrapper does. No stored cross-references.</li>
+  <li><code>OrganizationStamp</code> keeps today's cold-alarm behaviour: an unprovisioned store clears the alarm.</li>
+  </ul></li>
+<li><strong>Graph additions:</strong> host → <code>fleet-storage-schema</code>; the workspace-store adapters (native and Cloudflare <code>WorkspaceStoreObject</code>) → ports and schema; runtime and contracts → <code>fleet-identity-protocol</code> (leaf). The test graph includes the workerd <code>test-support</code> build, and the release graph is checked separately.</li>
+<li><strong>PR 3's trusted admission context:</strong>
+  <ul>
+  <li>The link's admitted connection is organization-bound and expiring, re-verified at renewal with the sign-in keys and a live enrollment read. That's Lead entry 351, which corrects the Lead C2 note at 186. The admission choice itself is the owner's page selection at 145.</li>
+  <li>The connection supplies <code>machine_id</code> and the enrollment.</li>
+  <li>On every request, access checks the machine is active, the workspace is in <code>machines.allowed_workspaces</code> (from storage), and the workspace is active.</li>
+  <li>Expiry and revocation: the connection's effective expiry, plus renewal re-verification. A rehydrated connection re-verifies.</li>
+  </ul></li>
+<li><strong>Table namespaces</strong> (owner 233: "all talbes hsoudl ahve namespace"): a dedicated in-place schema slice in PR 3, after the identity cutover, since PR 3 already rewrites the schema with a fresh-schema proof. Each table takes its owning concern's prefix. Central:
+  <ul>
+  <li><code>access_actor_identities</code></li>
+  <li><code>login_machines</code>, <code>login_machine_approvals</code></li>
+  <li><code>directory_workspaces</code></li>
+  <li><code>runtime_request_log</code></li>
+  <li><code>mail_messages</code>, <code>mail_workspace_drains</code>, <code>mail_notification_windows</code>, <code>mail_notification_window_items</code></li>
+  <li><code>automation_wakes</code>, <code>automation_schedules</code></li>
+  <li><code>signin_organization_identity</code>, <code>signin_change_records</code>, <code>signin_authorization_floors</code>, <code>signin_person_authorization_floors</code></li>
+  <li><code>admin_used_requests</code></li>
+  <li><code>engine_work_attempts</code></li>
+  </ul>
+  Workspace store: every table takes <code>workspace_</code>. PR 2 stays byte-identical. Whichever lands second rebases.</li>
+<li><strong>Proof:</strong>
+  <ul>
+  <li>R4's criterion is the case MAPPING only. The identical-name-list rule is withdrawn, because a legitimate package move would fail it.</li>
+  <li>Two schema baselines: PR 1-schema before the PR 3 merge, PR 3-schema after it.</li>
+  <li>R5: the native stateful Hegel test is preserved exactly; the workerd realization is designed at S6.</li>
+  <li>R6 moves to PR 3. The specification's R6 is amended, and "no frame is handled twice" becomes "duplicate frames are allowed input; effects and inbox custody are idempotent". PR 3 owes a written Verification Design for its link proof (a gap Lead A owns).</li>
+  <li>Verifiers run on GPT-6.2 Sol <strong>high</strong> (owner 375).</li>
+  </ul></li>
+</ul>
+
+<h2 id="rev2">0 · Revision 2: the bindings the first draft left open</h2>
+<h3 id="rev2-entry">0.1 · Who dispatches, and how the hook is wired</h3>
+<ul>
+<li><strong>The request and alarm entry points belong to <code>fleet-application</code>, not the runtime.</strong> <code>fleet_application::OrganizationApp</code> holds <code>Arc&lt;FleetRuntime&gt;</code> and every feature by value. Its <code>handle_request</code> and <code>handle_alarm</code> call admission (<code>fleet-workspace-access</code>), the runtime's primitives (turns, request log, batch) and the feature. The runtime never imports access or any feature: that edge was the cycle the review found.</li>
+<li><strong>The hook is borrowed per call, as today, not installed once.</strong> <code>FleetRuntime::after_event(&amp;self, hook: &amp;impl EventCompletionHook)</code> stays generic, with no <code>dyn</code>. The application passes a short-lived adapter that borrows the engine. Nothing holds a back-reference, so there's no runtime → hook → engine → runtime cycle. Section 3's "installed once" is withdrawn.</li>
+<li><strong>Shared result types live in contracts:</strong> <code>LegacyUnitOutcome</code>, <code>ControlGate</code> and <code>FailureOutcome</code> move from the engine into <code>fleet-contracts</code>, so <code>DueWorkSource</code> and <code>EngineAttemptControl</code> can name them without contracts importing the engine.</li>
+<li><strong><code>organization_is_provisioned</code> comes from sign-in, not mail.</strong> Sign-in owns the stamp, so <code>DueWorkSource</code> loses that method and a separate contracts trait, <code>OrganizationStamp</code>, is implemented by <code>fleet-signin</code>.</li>
+<li><strong>Person verification and the floor policy move to <code>fleet-signin</code>:</strong> <code>PersonRequestInput</code>, <code>VerifiedPersonRequest</code>, <code>PersonRequestVerifier</code> and <code>floor_delivery</code>. So sign-in never imports admin, and admin keeps only proof-reuse writes (<code>organization_used_requests</code>).</li>
+<li><strong>Statement helpers:</strong> <code>guarded_statements::{any, text}</code> move into <code>fleet-runtime-ports</code>, next to the stored-value readers. Timer rows depend on <code>automation-rules</code> (the pure crate where wake types already moved per record C-R1), which is an allowed leaf edge.</li>
+</ul>
+<h3 id="rev2-paths">0.2 · Paths: today's order is the design (this is a move)</h3>
+<p>Section 5's drawing is withdrawn as a sequence. The governing order is today's, moved unchanged, per path:</p>
+<ul>
+<li><strong>Workspace write:</strong>
+  <ol>
+  <li>A brief organization turn for identity, released.</li>
+  <li>The workspace turn, taken for writes only.</li>
+  <li>The durable drain preset, through a fresh central turn, <em>before</em> the workspace batch.</li>
+  <li>The workspace batch, carrying its own answer with its effects.</li>
+  <li>The drain, which may take a central turn while the workspace turn is held.</li>
+  <li>Completion, awaited before the reply. A failed completion alarm keeps the request's own answer.</li>
+  </ol>
+  Source: core <code>workspace_request_gate.rs:147-190,270-315</code>; <code>workspace_drain.rs:18-28,147-163,195-208</code>.</li>
+<li><strong>Engine-origin drains</strong> try-take the workspace turn and skip a busy workspace. The due-window unit try-takes the central turn (<code>engine/alarm_source.rs:365-386</code>).</li>
+<li><strong>Central-only requests (mail):</strong> today's order in <code>central_mail_requests.rs:17-28,78-98,181-202</code>.</li>
+<li><strong>Reads:</strong> no turn beyond today's, and no completion.</li>
+<li><strong>The cold alarm, per host:</strong> today's paths, <code>workspace_alarm_owner.rs</code> (Tokio) and <code>workspace_central_object.rs:373-389</code> (Cloudflare).</li>
+</ul>
+<p>A slice may not reorder turns. Any reorder is a design change, and goes to Lead A.</p>
+<p><strong>Commit outcomes are typed, not "failed means nothing":</strong></p>
+<ul>
+<li><code>RolledBack</code> (a proven guard miss or rollback);</li>
+<li><code>AnswerLost</code> (it may have committed: the SQLx commit error, or workerd after apply);</li>
+<li><code>CommittedPublicationFailed</code> (rows applied, alarm publication failed: native);</li>
+<li>the Cloudflare publication failure and rollback as today.</li>
+</ul>
+<p>Each keeps today's handling. Section 5's "a failed central batch means nothing committed" is withdrawn, and so is the claim that a read error "changes nothing" for the completion event: the failed operation and its completion are bounded separately.</p>
+<h3 id="rev2-writers">0.3 · Writers, by operation</h3>
+<div class="ex-table-scroll" data-width="canvas"><table>
+<thead><tr><th>Table</th><th>Operation → planner (who applies it)</th></tr></thead>
+<tbody>
+<tr><td><code>wakes</code>, <code>automations</code></td><td>Create → mail. <strong>Disable → mail</strong>, guarded on state = active, as today. Fire, evaluated-through, next due, finish → engine, guarded. A disable racing a due fire keeps today's guarded result. Section 2's "engine is the only writer after creation" is corrected to <em>"except disable"</em></td></tr>
+<tr><td><code>messages</code></td><td>Direct and notice inserts → mail. Wake and automation message inserts → engine (timer effects). Queued-notice edits and queued → cancelled for notices → mail (statements applied by the engine's window unit, as today). Direct-message lifecycle (delivered, failed, cancelled at 15 min, delivered after all) → engine's <code>direct_message</code> reducer, which joins in PR 3. The notice 24 h drop and the Ack path also join in PR 3</td></tr>
+<tr><td><code>actor_identities</code></td><td>Insert and lookup → access. <code>notice_cadence</code> update → mail calls an access-owned operation, <code>set_notice_cadence</code>; access stays the only planner of that table</td></tr>
+<tr><td>Workspace tables</td><td>Planned by <code>workspace-rules</code> through <code>fleet-workspace-requests</code>; applied by the workspace store. <code>changes</code>: appended by requests, decoded by access, read by mail for draining</td></tr>
+</tbody></table></div>
+<h3 id="rev2-identity">0.4 · Identity and admission: where the cutover lives</h3>
+<ul>
+<li><strong>PR 2 changes no identity and no schema bytes.</strong> Every stage stays byte-identical, and the PR 1 database reopen check holds at each one.</li>
+<li><strong>PR 3's identity cutover owns the whole joint change:</strong>
+  <ul>
+  <li><code>machines</code> keyed by <code>machine_id</code>;</li>
+  <li><code>machine_credentials</code> dropped;</li>
+  <li>workspace admission switched from the <code>machine_credentials</code> join to the link's admitted connection (sign-in token plus live enrollment check, record 186; the connection's <code>machine_id</code> and workspace allowance);</li>
+  <li>the one <code>SessionRef { machine_id, session_id }</code> in caller context, stored actor/target JSON, DTOs and fixtures;</li>
+  <li>replacement negatives on both hosts (expiry and revocation, wrong machine, wrong organization, workspace allowance) against the real replacement authority, with a fresh-schema proof.</li>
+  </ul>
+  Section 2's "machine_credentials removal at S6" is withdrawn. Whichever of PR 2 and PR 3 lands second rebases onto the other.</li>
+<li><strong>The sign-in authority's origin/config input</strong> (<code>sign_in_verification.rs:34-44</code>, <code>machine_login_plans.rs:89-97</code>) is a different fact from a Router's identity. It's renamed for what it is (the authority origin), never "installation", and never conflated with an enrolled Router.</li>
+</ul>
+<h3 id="rev2-proof">0.5 · Proof boundaries</h3>
+<ul>
+<li><strong>R6 (Turmoil) is PR 3's,</strong> not PR 2's: the specification's R6 is moved to the PR 3 link proof (record 342: the link is PR 3). PR 2 must only leave PR 3's Turmoil suite green when merged.</li>
+<li><strong>Preservation is a mapping, not a name list:</strong> before/main → PR 1 (the pinned removal map, including its six Lead-ruled exceptions, cited as Lead calls under record 355 and 372) → each PR 2 slice. Each case keeps its selector, ignores, isolation, observation seam and assertions. #305's gated clock moves stay as they are.</li>
+<li><strong>Hegel:</strong> the native stateful test (Tokio <code>organization_signin/engine_stateful.rs</code>) is preserved exactly. A workerd realization is added at S6, with a named observation point (real rows, the physical alarm, replies). Until then the both-host claim is unproven and labelled so.</li>
+<li><strong>Ports keep today's bounds:</strong> <code>CentralStore: Send + Sync + 'static</code>, <code>WorkspaceStores: Clone + Send + Sync + 'static</code>, futures <code>+ Send</code>. Cloudflare meets them with <code>SendFuture</code>. Section 3's "single-threaded on wasm" is withdrawn.</li>
+<li><strong>Who applies the migrations:</strong> the central registry is applied at central open by the application; the workspace registry at workspace-store open, by the native host and by Cloudflare's <code>WorkspaceStoreObject</code>. Both call <code>fleet-storage-schema</code>'s migrator, so there's no second copy.</li>
+</ul>
+
+<h2 id="model">1 · The model</h2>
+<p>Central runs one <strong>FleetRuntime per organization</strong>. On Cloudflare that's one Durable Object; on Tokio, one in-process object. The runtime owns everything that happens <em>around</em> a feature call:</p>
+<ul>
+<li>turns (one at a time per organization, and per workspace);</li>
+<li>the request log (replaying a request by its id);</li>
+<li>time and ids;</li>
+<li>the central store batch;</li>
+<li>alarm publication;</li>
+<li>observation.</li>
+</ul>
+<p><strong>Features</strong> (engine, mail, requests, directory, sign-in, machine login, admin) are separate crates. Each plans statements and decisions for its own job, and none of them names a host. <strong>Hosts</strong> only implement the ports and own the physical things: the socket, the physical alarm, process or Durable Object lifecycle, and shutdown. <code>fleet-application</code> composes runtime and features for one organization, and both hosts call the same <code>FleetRuntime::open</code>.</p>
+<p>Lifetimes, which earlier pages blurred:</p>
+<ul>
+<li><strong>Organization:</strong> logical and permanent.</li>
+<li><strong>Runtime instance:</strong> one per host activation. A Durable Object rehydration or a Tokio process start makes a new instance over the same stores.</li>
+<li><strong>Turn:</strong> one request or alarm drive.</li>
+</ul>
+<p>No runtime state survives an activation except what is in the stores.</p>
+
+<h2 id="dag">2 · Crates and the dependency graph</h2>
+<ex-mermaid id="dag-map" data-width="canvas" label="Final crate graph (normal edges point down)"><script type="text/plain">
+flowchart TB
+  tok["collaboration-central-tokio<br/>(host: ports + entrypoints)"]
+  cf["collaboration-central-cloudflare<br/>(host: ports + entrypoints)"]
+  app["fleet-application<br/>composition per org; sign-in HTTP router"]
+  subgraph feat["Feature crates"]
+    req["fleet-workspace-requests"]
+    dir["fleet-workspace-directory"]
+    mail["fleet-mail"]
+    eng["fleet-engine"]
+    sig["fleet-signin"]
+    ml["fleet-machine-login"]
+    adm["fleet-admin"]
+  end
+  acc["fleet-workspace-access"]
+  rt["fleet-runtime"]
+  schema["fleet-storage-schema"]
+  sqlx["fleet-store-sqlx (native only)"]
+  con["fleet-contracts"]
+  ports["fleet-runtime-ports"]
+  leaf["leaf: central-storage, central-engine-model,<br/>state-machine-core, workspace-ids, workspace-model, workspace-rules"]
+  tok --> app
+  cf --> app
+  tok --> sqlx
+  app --> feat
+  app --> rt
+  app --> schema
+  ml --> sig
+  adm --> sig
+  feat --> acc
+  feat --> rt
+  feat --> con
+  acc --> rt
+  acc --> con
+  rt --> con
+  con --> ports
+  sqlx --> ports
+  schema --> leaf
+  ports --> leaf
+</script></ex-mermaid>
+<ul>
+<li><strong>The one exception to "features meet only through contracts":</strong> <code>fleet-machine-login</code> and <code>fleet-admin</code> depend directly on <code>fleet-signin</code>, downward. Both need the live sign-in authority, and a trait would only re-export it.</li>
+<li><strong>No feature depends on another feature otherwise.</strong> Cross-feature calls go through the traits in section 4.</li>
+<li><strong>Wasm:</strong> everything except <code>fleet-store-sqlx</code> and the Tokio host compiles for wasm32. Nothing under <code>fleet-application</code> uses Tokio beyond <code>sync</code>, and nothing uses <code>worker</code>.</li>
+<li><strong><code>collaboration-central-core</code> is deleted at S6.</strong> Until then it is the interim composition point (section 6). It may depend on any fleet crate; no fleet crate may depend on it.</li>
+</ul>
+
+<div class="ex-table-scroll" data-width="canvas"><table>
+<thead><tr><th>Crate</th><th>Its one job</th><th>Owns (state and code)</th></tr></thead>
+<tbody>
+<tr><td><code>fleet-runtime-ports</code></td><td>The traits a host implements, and the leaf values they carry</td><td><code>CentralStore</code>, <code>WorkspaceStores</code>, <code>Clock</code>, <code>IdSource</code>, <code>SyncTime</code>, <code>Observer&lt;O&gt;</code>, <code>IssuerKeySource</code>, Ed25519/ES256 verification; <strong>the generic stored-value readers and the corruption constructor</strong> (moved here from runtime so the row codecs can sit in contracts without a cycle; this supersedes Lead A's chat call 6); <code>EngineTime</code> re-exported</td></tr>
+<tr><td><code>fleet-contracts</code></td><td>Types and traits shared by two or more features</td><td><code>CentralObservation</code>; the closed refusal enums; the cross-feature traits in section 4; the shared row codecs for <code>messages</code>, <code>wakes</code> and <code>automations</code> (both mail and engine write them)</td></tr>
+<tr><td><code>fleet-runtime</code></td><td>FleetRuntime: what surrounds every feature call</td><td><code>FleetRuntime::open</code>; organization and workspace turns (a runtime-owned <code>TurnGuard</code>); the request log (central and workspace instances); due-batch state and the alarm decision and retry policy; <code>after_event</code>; observation; ids and time; test-only fault state behind the non-default <code>test-support</code> feature</td></tr>
+<tr><td><code>fleet-storage-schema</code></td><td>The single owner of central's and the workspace's SQL schema</td><td>The migrator; every migration (byte-identical move); the test-only probe migration behind <code>test-support</code></td></tr>
+<tr><td><code>fleet-store-sqlx</code></td><td>The stock-SQLx batch executor, native only</td><td>The batch executor, with its guard and transaction behaviour, moved unchanged out of the Tokio host. It returns the batch result plus the alarm change, and does NOT implement <code>CentralStore</code> itself: natively, <code>CentralStore</code> is implemented by the Tokio host's <code>ObjectStorage</code> over this executor, which owns ordered physical publication (corrected after the S2 verification). Used by the Tokio host and by test support</td></tr>
+<tr><td><code>fleet-workspace-access</code></td><td>Who may act in a workspace, and reading its rows</td><td>Admission; actor identity (<code>actor_identities</code>); workspace row codecs; decoding <code>StoredChange</code></td></tr>
+<tr><td><code>fleet-workspace-requests</code></td><td>Applying workspace writes and reads</td><td>The request gate and dispatch to <code>workspace-rules</code>; the change append. Calls <code>WorkspaceDrain</code></td></tr>
+<tr><td><code>fleet-workspace-directory</code></td><td>The organization's workspace list</td><td>The <code>workspaces</code> table; implements <code>DirectoryAdmin</code></td></tr>
+<tr><td><code>fleet-mail</code></td><td>Messages, notices, timers and draining</td><td><code>messages</code> inserts and queue reads; <code>notification_windows</code> and its items; <code>workspace_drains</code>; creating and disabling wakes and automations. Implements <code>WorkspaceDrain</code> and <code>DueWorkSource</code></td></tr>
+<tr><td><code>fleet-engine</code></td><td>Timed work, retries, and every state machine after creation</td><td>The reducers (<code>direct_message</code>, wake, automation timers); <code>central_work_attempts</code>; the due batch; the query registry; engine admin (implements <code>EngineAdmin</code> and <code>EngineAttemptControl</code>). <strong>The engine is the only writer of wake, automation and message state transitions after a row is created</strong></td></tr>
+<tr><td><code>fleet-signin</code></td><td>The organization's sign-in authority</td><td>Verifier and key cache; the stamp (<code>organization_identity</code>); provisioning; <code>organization_change_records</code>; both authorization floor tables</td></tr>
+<tr><td><code>fleet-machine-login</code></td><td>Registering machines</td><td><code>machines</code>, keyed by <code>machine_id</code> (the Router's UUIDv7; owner 11-18); <code>machine_approvals</code>; device-login decisions</td></tr>
+<tr><td><code>fleet-admin</code></td><td>Organization administration</td><td><code>organization_used_requests</code> (proof reuse); admin plans, using <code>DirectoryAdmin</code> and <code>EngineAdmin</code></td></tr>
+<tr><td><code>fleet-application</code></td><td>Composition for one organization</td><td>Builds the runtime and every feature; implements <code>EventCompletionHook</code> by calling the engine; the sign-in HTTP router (moved from core, because it dispatches to admin and login)</td></tr>
+<tr><td>Hosts</td><td>Port implementations and entrypoints only</td><td>The physical alarm and native driver; process and Durable Object lifecycle; sockets; shutdown. No retry policy and no feature logic</td></tr>
+<tr><td><code>fleet-runtime-test-support</code></td><td>Dev-only shared test harness</td><td>Fixtures composing the real runtime over <code>fleet-store-sqlx</code>; it depends on runtime's <code>test-support</code> feature. Only ever a dev-dependency</td></tr>
+</tbody></table></div>
+<p><strong>Removed by the identity decision and the record:</strong> the <code>machine_credentials</code> table (record lines 186 and 332: removed from 0001 in place; it is still present at 10047c148 and must go); <code>machines.installation_id</code>; every "installation", "peer" and "service id" name.</p>
+
+<h2 id="ports">3 · The ports (frozen signatures)</h2>
+<p>The signatures are as they stand at 10047c148, in <code>crates/fleet-runtime-ports/src/{central_store,workspace_stores,time_and_ids,issuer_key_source,signature_crypto,central_observer}.rs</code>. They are frozen by this page, and changing one needs Lead A.</p>
+<ul>
+<li><strong><code>CentralStore</code></strong>: <code>run_batch</code> (one atomic batch of guarded statements), <code>read</code>, <code>published_alarm</code>. Implemented natively by the Tokio host's <code>ObjectStorage</code> (over <code>fleet-store-sqlx</code>'s executor), and by the Durable Object storage adapter on Cloudflare. It is <code>Send + Sync</code> on native; on wasm, single-threaded per the Durable Object.</li>
+<li><strong><code>WorkspaceStores</code></strong>: <code>call_workspace(workspace, call)</code>. The one way to reach a workspace store. A partially committed cross-store call is the caller's to reconcile through the request log; the store never retries.</li>
+<li><strong><code>Clock</code> / <code>IdSource</code></strong>: ONE injected clock per runtime instance, created by the host and passed down. <code>IdSource</code> mints UUIDv7 from that clock. Nothing reads system time.</li>
+<li><strong><code>Observer&lt;CentralObservation&gt;</code></strong>: installed once at <code>open</code>. The live path moves from the closure to this trait at S2 (S1 verifier item A2).</li>
+<li><strong><code>IssuerKeySource</code></strong> and <strong>signature verification</strong>: implemented by hosts (fetch and crypto); used only by <code>fleet-signin</code>.</li>
+</ul>
+<p>Errors are closed enums at every port; a host maps its own errors into them. Construction order:</p>
+<ol>
+<li>The host builds the ports.</li>
+<li>The host calls <code>fleet_application::open(ports, organization)</code>.</li>
+<li>That opens the schema (<code>fleet-storage-schema</code>), builds <code>FleetRuntime</code>, builds the features, and installs the <code>EventCompletionHook</code> once.</li>
+</ol>
+
+<h2 id="traits">4 · Cross-feature traits (in fleet-contracts)</h2>
+<div class="ex-table-scroll" data-width="canvas"><table>
+<thead><tr><th>Trait</th><th>Caller → implementer</th><th>Today's methods it replaces (evidence)</th></tr></thead>
+<tbody>
+<tr><td><code>EventCompletionHook</code></td><td>runtime → engine (installed by the application)</td><td>Exists: <code>fleet-contracts/src/event_completion.rs:26-31</code>. Installed ONCE at open, not passed per call</td></tr>
+<tr><td><code>WorkspaceDrain</code></td><td>requests → mail</td><td><code>preset_workspace_drain(workspace, now)</code>, <code>drain_after_request(workspace)</code> (<code>workspace_drain.rs:18-28,48-100</code>)</td></tr>
+<tr><td><code>DueWorkSource</code></td><td>engine → mail</td><td><code>plan_due_windows</code>, <code>drain_due_workspaces</code>, <code>organization_is_provisioned</code> (today on <code>EngineHost</code>, <code>engine_wiring.rs:34-44</code>)</td></tr>
+<tr><td><code>EngineAttemptControl</code></td><td>mail → engine</td><td><code>control_gate</code>, <code>observe_engine_store_down</code>, <code>record_failure_naming</code></td></tr>
+<tr><td><code>AlarmRecompute</code></td><td>mail, sign-in, application → engine</td><td><code>alarm_update() -&gt; AlarmUpdate</code> (<code>engine/query_registry.rs:166</code>)</td></tr>
+<tr><td><code>WorkspaceDirectory</code> (was DirectoryAdmin)</td><td>admin and requests → directory</td><td><code>read_by_id</code>, <code>read_by_name</code>, <code>plan_guarded_insert</code> (returns statements), <code>workspace_view</code>. The authenticated <code>prepare_workspace_create</code> (person verification, intent digest, audit record, ledger) belongs to fleet-admin at S5, composing sign-in, this trait and the request log in one batch, as today</td></tr>
+<tr><td><code>EngineAdmin</code></td><td>admin → engine</td><td>health, retired page, retry, discard (<code>organization_engine_admin_plans.rs:79,102,188,243</code>)</td></tr>
+</tbody></table></div>
+<p>Each trait is introduced in the slice that splits its two sides. Its method signatures are today's, moved unchanged, except that <code>&amp;WorkspaceRuntime</code> receivers become <code>&amp;self</code> on the implementer.</p>
+
+<h2 id="paths">5 · Call paths</h2>
+<ex-mermaid id="request-path" data-width="canvas" label="A request, on either host"><script type="text/plain">
+sequenceDiagram
+  participant H as Host entrypoint
+  participant R as FleetRuntime
+  participant A as workspace-access
+  participant F as Feature (requests / mail / …)
+  participant S as Stores (ports)
+  participant E as Engine (via EventCompletionHook)
+  H->>R: request (link frame or HTTP)
+  R->>A: admit caller (machine + session; revocation)
+  R->>R: take the turn (org, then workspace)
+  R->>R: request log: replay if seen (same caller + digest)
+  R->>F: plan
+  F->>S: workspace atomics (WorkspaceStores)
+  R->>S: central batch + request log + alarm publication (one batch)
+  R-->>H: reply
+  R->>E: after_event (due work, next alarm)
+</script></ex-mermaid>
+<ul>
+<li><strong>The alarm path:</strong> the host's physical alarm fires, the host calls the runtime's alarm entry, the runtime takes the organization turn, and the engine runs the due batch (30 s floor, 50 s look-ahead, 250 cap; owner) and publishes the next alarm. The retry and next-mark policy lives in the runtime. The host only sleeps until the published time and calls in.</li>
+<li><strong>Failure rules:</strong>
+  <ul>
+  <li>A read error answers the caller with a closed error and changes nothing.</li>
+  <li>A failed central batch means nothing committed. The reply says so, and the request log has no entry.</li>
+  <li>A workspace call committed with no central batch afterwards (a crash in between) is reconciled on replay of the same request id (record: replay by id within 24 h).</li>
+  <li>A failed wake or alarm drive records in <code>central_work_attempts</code> and keeps its next 5-minute mark. Clock and ids come from the one injected clock.</li>
+  </ul></li>
+<li><strong>Host obligations</strong> (these never move into the runtime): the physical alarm; the native alarm driver and its shutdown; Durable Object hibernation and rehydration; sockets.</li>
+</ul>
+
+<h2 id="interim">6 · The interim composition and its removal</h2>
+<p>Until S6, <code>collaboration-central-core</code>'s <code>WorkspaceRuntime</code> stays as a thin wrapper that composes the moved crates, so both hosts keep compiling and every suite keeps running. It owns no logic: each slice moves logic out of it. <strong>Removal criterion (S6):</strong> both hosts call <code>fleet_application::open</code>, core has no source files left, and core is deleted from the workspace.</p>
+
+<h2 id="moves">7 · The slices and what moves</h2>
+<div class="ex-table-scroll" data-width="canvas"><table>
+<thead><tr><th>Slice</th><th>Moves</th><th>State</th></tr></thead>
+<tbody>
+<tr><td>S1</td><td>ports and contracts (built and verified; fixes applied at 04bab59ac)</td><td>Done; S1 fixes awaiting re-verification</td></tr>
+<tr><td>S2</td><td>runtime (turns, request log, due-batch state, alarm decision and retry policy, observer wiring); <code>fleet-store-sqlx</code>; <code>fleet-storage-schema</code>; the stored-value readers into ports</td><td>WIP at 10047c148; paused</td></tr>
+<tr><td>S3</td><td>workspace-access</td><td>Partly moved</td></tr>
+<tr><td>S4</td><td>requests, directory and mail (with <code>WorkspaceDrain</code> and <code>DueWorkSource</code>)</td><td>Not started</td></tr>
+<tr><td>S4b</td><td>engine and sign-in (with <code>EngineAttemptControl</code> and <code>AlarmRecompute</code>)</td><td>Not started</td></tr>
+<tr><td>S5</td><td>machine-login and admin (<code>DirectoryAdmin</code>, <code>EngineAdmin</code>)</td><td>Not started</td></tr>
+<tr><td>S6</td><td>application; hosts become port implementations; core deleted; the <code>machine_credentials</code> removal</td><td>Not started</td></tr>
+</tbody></table></div>
+<p><strong>The test-move rule:</strong></p>
+<ul>
+<li>Every colocated <code>*_test.rs</code> moves with its code, with the same name and the same assertions.</li>
+<li>The hosts' real-path suites (<code>workspace_requests/</code>, <code>organization_signin/</code>) stay in the hosts.</li>
+<li>Each slice's handback carries a before-and-after test-name list per package, and the Verifier regenerates it.</li>
+<li>A test may be deleted only with its code, and only for a reason listed in the PR 1 removal map.</li>
+</ul>
+<p><strong>Convergence:</strong></p>
+<ul>
+<li>PR 2 stacks on PR 1 and merges PR 1 in whenever PR 1 moves.</li>
+<li>PR 3's identity cutover edits the same migrations and <code>machines</code>. Whichever lands second rebases onto the other, with no semantic change.</li>
+<li>The migration moves to <code>fleet-storage-schema</code> keep the files byte-identical, so PR 3's in-place edits carry over unchanged.</li>
+</ul>
+
+<h2 id="identity">8 · Identity at the PR 3 join</h2>
+<p><code>machines</code> is keyed by <code>machine_id</code>, a <code>workspace_ids::MachineId</code> (UUIDv7 only). It's owned by <code>fleet-machine-login</code>. Admission (<code>fleet-workspace-access</code>) checks the caller's <code>machine_id</code> against the connection's. The single address type, <code>SessionRef { machine_id, session_id }</code>, comes from <code>workspace-ids</code>. PR 2 adds no identity of its own.</p>
+</ex-document>
+</body>
+</html>

@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Session history in the Router</title>
+<link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+<script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+<ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+<ex-document id="content">
+<p><a href="index.html">Sessions project</a> · <a href="../../overview.html">Project overview</a> · <a href="../../work-logs/worklog-2026-11-26.html">Work log, 26 November</a></p>
+<h1>Session history in the Router: how it works today, and what a designed one needs</h1>
+<p>Written by the Lead on 26 November 2026, after you said the restored-history decision "seems really off" and asked to dig in. Every line about today's code is from main at <code>e4708e909</code> and was opened by me unless it says "helper's reading". Nothing here is decided.</p>
+
+<ex-callout title="The answer in five lines" tone="decision">
+<ul>
+<li><strong>You asked for this history</strong> on 24 September, as part of the Codex TUI façade. You retired the façade on 21 November. The history code is still on main.</li>
+<li><strong>It is a rebuild-and-hold, not a streaming system.</strong> On a load the Router collects the agent's whole replay, rebuilds it in one pass, and holds it in memory. Nothing is saved, paged or pruned.</li>
+<li><strong>It covers Claude Code and Cursor only.</strong> Codex keeps its own history and the Router passes Codex's own protocol through.</li>
+<li><strong>T3 Code and Orca each designed a saved journal</strong> with a write order, cursors and pages. We have none of that.</li>
+<li><strong>You want history.</strong> So the work is to design it. The first decision is <a href="#first-decision">where the saved copy lives, if there is one</a>; a new table is yours to approve.</li>
+</ul>
+</ex-callout>
+
+<h2 id="origin">Where it came from</h2>
+<p>The history was built for one feature: opening a Claude or Cursor session inside the Codex terminal, with its past conversation. That feature is retired; its history code was never removed or re-purposed.</p>
+<ex-mermaid id="origin-pic" label="From your words to today"><script type="text/plain">
+flowchart TB
+  w["24 Sep · your words<br/>Later Codex TUI façade: interact with a<br/>Router-owned session, app-server responses,<br/>live tool events, approvals, history"]
+  d["26 Sep · the design written from them<br/>history comes from the agent&apos;s load replay<br/>Router keeps no transcript store of its own"]
+  b["Built from that design<br/>in-memory history for Claude and Cursor,<br/>read by the façade and the ACP interface"]
+  r["21 Nov · your decision D7<br/>the façade, the ACP interface and both<br/>bridge commands are retired"]
+  t["Today<br/>the history code is still on main<br/>its two main readers are retired code"]
+  w --> d --> b --> r --> t
+  class w,r slot4
+  class d,b slot6
+  class t slot5
+</script></ex-mermaid>
+<p>Purple is your words, green is what was built from them, red is where it stands. The September sources are need U4 in <code>docs/specs/2026-09-26-router-session-protocol/requirements.md</code> and rules R24, R25 and R27 in its specification. D7 is in the harness-contract records.</p>
+
+<h2 id="owners">Who owns a conversation's past, per agent</h2>
+<p>We are not the harness. Each agent saves its own conversation. The Router is the agent's <em>client</em>: it holds the connection, so it is the one the agent replays to.</p>
+<ex-mermaid id="owners-pic" label="Where a session&apos;s past lives"><script type="text/plain">
+flowchart TB
+  cx["Codex<br/>owns its threads, turns,<br/>items and ids, in its own files"]
+  cc["Claude Code and Cursor<br/>each owns its own<br/>saved session"]
+  pass["Router: Codex&apos;s own protocol,<br/>passed through unchanged"]
+  live["Router, in memory: live state<br/>is a turn running,<br/>what is pending, settings"]
+  past["Router, in memory: rebuilt past<br/>items grouped into turns<br/>with ids the Router makes up"]
+  cx --> pass
+  cc -- "live updates" --> live
+  cc -- "load: the whole<br/>conversation again" --> past
+  pass --> cxui["Codex&apos;s own terminal"]
+  live --> ctrl["The Router&apos;s own work<br/>steer, interrupt,<br/>approvals, notices"]
+  past --> readers["Readers of the past<br/>events observe and listen: in use<br/>Codex TUI façade, ACP interface:<br/>RETIRED, still in code"]
+  class cx,cc,pass,live,cxui,ctrl slot6
+  class past slot5
+  class readers slot4
+</script></ex-mermaid>
+<ex-markdown id="owners-table" label="The same thing as a table, one row per agent"><script type="text/markdown">
+| Agent | Who saves the conversation | How the Router gets the past | Whose turn and item ids | Kept? |
+| --- | --- | --- | --- | --- |
+| **Codex** | Codex, in its own files | It does not. Codex's own protocol is passed through; the sessions list reads Codex's catalogue read-only | Codex's own | No |
+| **Claude Code** (through the ACP bridge) | Claude Code | `session/load`: the agent sends the whole conversation back, update by update. `session/resume`: no past | Live turns: the Router's. Past turns: made up at each rebuild | Yes |
+| **Cursor** (ACP) | Cursor | The same two calls | The same | Yes |
+| **Claude through Anthropic's SDK** | (planned) | Not built. How it would give history back is not known | — | — |
+| **Antigravity** (ACP) | (planned) | Not built. Not checked | — | — |
+</script></ex-markdown>
+<p>The ACP protocol's own words for the two calls: load is "Stream the entire conversation history back to the client"; resume is "without replaying the message history". Which agents offer resume was not checked per agent.</p>
+
+<h2 id="load">What happens on a load today</h2>
+<p>This is the part you asked about: is it streaming, is it async, how is it parsed, is it efficient.</p>
+<ex-mermaid id="load-pic" label="A load of a Claude or Cursor session, today"><script type="text/plain">
+sequenceDiagram
+  participant C as Caller
+  participant R as Router
+  participant A as Agent
+  C->>R: load this session
+  R->>A: session/load
+  A-->>R: the whole conversation, one update at a time
+  Note over R: every update waits in a queue with no size limit
+  A-->>R: load finished
+  Note over R: one pass over the queue, decode each update, build items, start a new turn at each user message
+  R-->>C: loaded
+  Note over R: the rebuilt history is published as one batch, a moment after the answer
+  R-->>C: history, then live events
+</script></ex-mermaid>
+<ex-markdown id="load-answers" label="Your questions, answered from the code"><script type="text/markdown">
+| Your question | Today | Where |
+| --- | --- | --- |
+| Is it streaming? | **No.** The agent streams; the Router does not pass it on as it arrives. It collects everything, rebuilds once, publishes once | `owner_session_replay.rs` 14–36; `session_owner_execution.rs` 250 |
+| Is it async? | The transport is (Tokio). The rebuild itself is one synchronous loop over the queue. The kept history sits behind one async lock per session | `owner_session_replay.rs` 29; `provider_session_event_hub.rs` 37 |
+| How is it parsed? | Each update is decoded into a typed value. An unknown kind is kept as an "unknown" item. A known kind that fails to decode is **dropped** with a log line | `owner_session_replay.rs` 37–58 |
+| Is it efficient? | No. A cold load costs the whole conversation every time, however long. While a message streams, each chunk copies the whole text so far. Each reader gets a full copy of everything kept | `provider_item_projection.rs` 304–314; `provider_session_event_hub.rs` 92–100 |
+| Where is it stored? | In memory: two sorted maps per session (events by number, items by id keeping the newest version). Nothing on disk | `provider_session_event_hub.rs` 42–55 |
+| How is it maintained? | It is emptied and rebuilt on each load, emptied on a resume, emptied when the Router rejects its own state, and lost on a Host restart | `provider_session_event_hub_inbox.rs` 366, 433 |
+| How is it pruned? | It is not. There is no cap on the kept maps. The one limit is per item: a single item over 1 MiB makes the whole history "unavailable" | `provider_item_projection.rs` 306, 317 |
+</script></ex-markdown>
+
+<h2 id="states">The states, and what a reader is told</h2>
+<p>The Router keeps one state per loaded session. It is live state: it says what the session is doing now, and the Router needs it to refuse a steer or route an approval.</p>
+<ex-mermaid id="state-pic" label="A session's state in the Router"><script type="text/plain">
+stateDiagram-v2
+  state "Unloaded<br/>known, no agent attached" as Unloaded
+  state "Idle<br/>loaded, no turn" as Idle
+  state "Running<br/>a turn is in progress" as Running
+  state "Requires action<br/>an approval or question waits" as Requires
+  state "Authentication required<br/>the agent refused for sign-in" as Auth
+  state "Closed" as Closed
+  [*] --> Unloaded
+  Unloaded --> Idle: load or resume
+  Idle --> Running: turn started
+  Running --> Idle: turn ended
+  Running --> Requires: request arrives
+  Requires --> Running: last request resolved
+  Running --> Unloaded: turn lost
+  Idle --> Auth: agent reports it
+  Idle --> Closed: closed
+  Idle --> Unloaded: unloaded
+</script></ex-mermaid>
+<ex-markdown id="reader-rules" label="What a reader holds, and when it must start again"><script type="text/markdown">
+- **A position** is two numbers: an epoch (which rebuild of the history this is) and a sequence (order inside it). Neither survives a Host restart.
+- **Attaching** returns a copy of everything kept, then a live feed with room for 256 events.
+- **Start again** is told to a reader when the history is rebuilt or emptied, or when the reader falls more than 256 events behind. It then takes the whole copy again. There is no "give me what I missed".
+</script></ex-markdown>
+
+<h2 id="events">The events, and who makes each</h2>
+<ex-markdown id="events-table" label="The twelve events of the Router's session model"><script type="text/markdown">
+| Event | Made from live work | Made in a rebuild of the past |
+| --- | --- | --- |
+| Turn started, turn ended | The Router, when it actually hands a prompt to the agent and when the prompt settles | Guessed: a new turn starts at each user message that follows agent output. The id is new each time; the stop reason is the fixed text "replayed" |
+| Input accepted | The Router, on a confirmed steer | Never |
+| Item started, updated, completed | Decoded from the agent's updates. Tool items use the agent's tool id; others get a Router id | The same decoding. Ids the Router makes are new each rebuild |
+| Interaction requested, resolved | Approvals and questions (the reader for them exists; a helper found no live producer of "requested" in this structure, which I have not checked) | Never: a past request is not reopened |
+| State changed, capabilities changed, settings changed | The Router's own facts about the session | Restated after the rebuild |
+| Start again | The Router, when a reader's position is no longer good | At every rebuild |
+</script></ex-markdown>
+
+<h2 id="api">The API: how a caller reaches it</h2>
+<ex-markdown id="api-table" label="Every way in, today"><script type="text/markdown">
+| Call | Who uses it | What it gives |
+| --- | --- | --- |
+| `conversation_load` (tool and command line) | Agents, the Lead | Starts the agent on a saved session **with** the replay and the rebuild |
+| `conversation_resume` | Agents | Starts the agent on a saved session **without** the past. History is marked unavailable |
+| `events_observe` (tool), `events observe` and `events listen` (command line) | Agents | A bounded read: up to 256 events or 262,144 bytes per call, then continue from a sequence and epoch. A changed epoch ends it with "start again" |
+| The Codex TUI façade (app-server-shaped sockets) | Codex's terminal | Past and live items drawn as Codex's own. **Retired by D7**, code present |
+| The ACP interface | An ACP client | Past replayed as ACP updates, then live. **Retired by D7**, code present |
+| Inside the Router | Its own control code | The live state, to watch for "turn started" for an input |
+</script></ex-markdown>
+<p>The two terminal programs we keep (the sessions list and the quota screen) do not read this history at all. Whether the sessions list still launches a Codex terminal onto the retired façade was not traced.</p>
+
+<h2 id="turns">Why the Router has turns</h2>
+<ex-markdown id="turns-table" label="Two different needs under one word"><script type="text/markdown">
+| | Live turns | Past turns |
+| --- | --- | --- |
+| What they are | The Router handed a prompt to the agent and is waiting for it to settle | A grouping of replayed items |
+| Who needs them | The Router itself: a steer and an interrupt name the running turn; an approval belongs to a turn; a notice is delivered into the running turn | Only a reader that wants to draw the conversation in turns |
+| Where the id comes from | The Router, once, when the turn starts | Made up again at every rebuild |
+| Is it sound? | Yes | No: nothing else can refer to a past turn, because its id will not be the same next time |
+</script></ex-markdown>
+<p>ACP itself has no turn on the wire: a prompt is a request and its answer. So for Claude and Cursor the Router has to mark live turns itself. Codex has real turn ids of its own.</p>
+
+<h2 id="weak">What is weak, in one list</h2>
+<ex-markdown id="weak-table" label="Each weakness with what it causes"><script type="text/markdown">
+| Weakness | What it causes |
+| --- | --- |
+| Nothing is saved | The past is gone at a Host restart and at every unload. It can only come back from the agent |
+| Rebuilt whole at every load | Cost grows with the conversation. A reader waits for all of it |
+| Collected in a queue with no limit | Memory grows with the conversation during a load |
+| No cap and no pruning of what is kept | Memory grows for as long as a session stays loaded |
+| Past ids change at every rebuild | A reader cannot keep its place across a reload; nothing can point at a past turn or item |
+| A known update that fails to decode is dropped | A history with a hole and nothing to say so. This is what the question I put to you this morning was really about; the Router makes the hole |
+| One item over 1 MiB | The whole history becomes unavailable |
+| The load answers before the history is published | A caller told "loaded" can look and find nothing yet (case 2 on the D60 page) |
+| A late update from an earlier, unanswered load can land in the current load's replay | Updates in the wrong history. On main today |
+| Codex is outside it | There is no one model of a session's past across agents |
+</script></ex-markdown>
+
+<h2 id="others">How T3 Code and Orca do it</h2>
+<p>Both are helper's readings of the source in our local checkouts; I opened two anchors in each and they held. Neither was run.</p>
+<ex-mermaid id="others-pic" label="The shape both of them share"><script type="text/plain">
+flowchart TB
+  ag["The agent<br/>keeps its own conversation<br/>and is resumed by a saved handle"]
+  ad["Adapter<br/>one per agent kind<br/>turns agent traffic into the app&apos;s events"]
+  j["A saved journal in SQLite<br/>append-only, numbered per session"]
+  p["In-memory picture<br/>built from the journal"]
+  u["Readers<br/>a page, then a live tail from a cursor"]
+  ag -- "live traffic" --> ad
+  ad -- "1 · commit the event" --> j
+  j -- "2 · then apply it" --> p
+  p -- "3 · then publish" --> u
+  j -- "reopen: read the journal,<br/>no agent needed" --> p
+  class ag,ad slot6
+  class j slot3
+  class p,u slot2
+</script></ex-mermaid>
+<ex-markdown id="others-table" label="The same questions asked of all three"><script type="text/markdown">
+| Question | T3 Code | Orca | The Router today |
+| --- | --- | --- | --- |
+| Who saves the displayed history? | Itself, in its own SQLite (events plus read tables for messages and turn items) | Itself, in its own SQLite journal (rows keyed by session, epoch, sequence) | Nobody. Memory only |
+| Write order | Event and read tables in one transaction, then publish | Commit the row, apply it in memory, then publish | Publish from memory |
+| Ids of past turns and items | Its own, saved; the agent's ids kept beside them | Its own, saved; the agent's handle kept in the session record | Made up at each rebuild |
+| Reopening after a restart | Reads its own tables. No agent needed to look | Reads its journal in pages of 128 rows. No agent needed to look | Asks the agent to replay everything |
+| What it does with an ACP load replay | **Filters it out.** The replay never becomes its history | Imports it only for the chat's own conversation and only where the adapter says the identity is usable | Rebuilds its whole history from it |
+| Reading | A snapshot at a sequence, then events after it; catch-up is bounded (128 events, 1 MiB) or a fresh snapshot | Pages (40 by default, 200 at most) with before, after and tail; a subscription catches up from a cursor or is reset | A full copy, then a 256-event feed; fall behind and start over |
+| Continuing the agent | Resumes by a saved handle, or starts fresh and hands the context over | Resumes by a saved handle; checks the agent's own history for turns it missed | Load or resume |
+| Pruning of the saved copy | Not found in the helper's report | Not found in the helper's report | Nothing to prune |
+</script></ex-markdown>
+
+<h2 id="seat">Our seat is different in one way</h2>
+<p>T3 Code and Orca are the screen and the agent's client in one program, and they start every conversation they show. The Router is the agent's client but not the screen, and its sessions are started by agents as well as by people.</p>
+<ex-mermaid id="seat-pic" label="Who sits where"><script type="text/plain">
+flowchart TB
+  subgraph theirs["T3 Code, Orca"]
+    t1["One program:<br/>the screen and the agent&apos;s client<br/>with its own journal"] --> t2["Agent"]
+  end
+  subgraph ours["Switchboard"]
+    o1["Readers<br/>the Phase 2 terminal client,<br/>agents through tools"] --> o2["Router<br/>the agent&apos;s only client"]
+    o2 --> o3["Agent"]
+  end
+  class t1,o2 slot3
+  class t2,o3 slot6
+  class o1 slot2
+</script></ex-mermaid>
+<p><strong>What follows from it:</strong> a reader that opens a session it never watched (one an agent started last night) has only two places to get the past from. Either the Router asks the agent to replay it, or the Router has saved it. A reader cannot get it any other way, because the Router holds the only connection to the agent. That is the real reason history passes through the Router at all.</p>
+
+<h2 id="first-decision">The first design decision: where the saved copy lives</h2>
+<p>This is the choice the rest hangs on. I am showing it so we can discuss it; it is not a ruling, and option A needs a new table, which is yours to approve.</p>
+<ex-callout title="Answered, 26 November" tone="decision">
+<p>Your words: "yes journal is good but I want to design the system". So the direction is A, a journal the Router saves, and its design is ours to do together, starting at <a href="session-persistence-design.html">session persistence, step 1</a>. The new table still comes to you for approval when its shape is known.</p>
+</ex-callout>
+<ex-choice id="H1" title="Direction to discuss · Where a session's saved history lives">
+<ex-option id="H1-journal" title="**A · The Router saves a journal** (the Lead leans here)">
+<template slot="summary">
+- **What it is:** every event the Router sees for a session is appended to a table in the Router's database on the Mac, numbered per session. It is committed first, then applied in memory, then published. Readers get pages and a live tail from a cursor. A cold open reads the journal. The agent's replay is used only to catch up on what happened outside the Router, where the agent's ids make that safe.
+- **Gain:** ids that stay the same; a reader keeps its place across a reload and a restart; a load is cheap; history can be read while the agent is stopped; "an answer is true before it is sent" has a natural home (commit, then answer).
+- **Cost:** a new table and a retention rule (yours to approve). Conversation text sits in the Router's database on the Mac. Catching up with history made outside the Router is real work per agent kind; Orca carries that work and T3 Code refuses it.
+- **What would change my mind:** you do not want conversation text at rest in the Router; or the Phase 2 client is to keep its own copy.
+</template>
+</ex-option>
+<ex-option id="H1-stream" title="**B · No saved copy; make the replay a real stream**">
+<template slot="summary">
+- **What it is:** the agent stays the only store. The Router passes the replay to readers as it arrives, with a bounded buffer, never drops an update, and gives past items ids worked out from their place in the replay so they come out the same each time.
+- **Gain:** no conversation text at rest in the Router; no table; no retention rule.
+- **Cost:** every cold open still costs a full replay; nothing can be read while the agent cannot start; an agent that only offers resume has no past; the ids are only as stable as the agent's replay.
+</template>
+</ex-option>
+<ex-option id="H1-client" title="**C · The reader keeps the copy, as T3 Code and Orca do**">
+<template slot="summary">
+- **What it is:** the Phase 2 terminal client saves what it has shown. The Router only streams live events and, on request, the agent's replay.
+- **Gain:** the Router stays small; this is the shape of the prior art.
+- **Cost:** every reader has its own copy and they can disagree; agents reading through tools have no saved history; a session an agent started while no client was watching still needs the replay.
+</template>
+</ex-option>
+</ex-choice>
+<p><strong>If this waits:</strong> nothing in flight is blocked. The question I put to you this morning about a hole in restored history is withdrawn. Case 2 on the D60 page (a load answering before its history is published) is repaired inside whichever shape is chosen, not separately.</p>
+
+<h3 id="next-questions">The questions that follow it</h3>
+<ex-markdown id="questions" label="What a design has to settle after the first decision"><script type="text/markdown">
+| Question | Where I lean | Already decided somewhere? |
+| --- | --- | --- |
+| What a reader's position is | Session, Host run, history, sequence | Yes: the read slice design of 22 November says a position names its session, the Host run and the history it came from |
+| What a reader is told when its position is too old | "Start again", with a reason | Yes, same design |
+| An update the Router cannot decode | Kept as an "unknown" item, never dropped | No. Today it is dropped |
+| Ids of past turns and items | Stable. Under A they are saved; under B they are worked out | No |
+| Retention | By age or size, since the agent keeps the original | No |
+| Codex | Stays on its own path, as the September design chose, unless one model across agents is wanted | September: yes, deliberately separate. Worth asking again once there is a client |
+| Which agents can resume without a replay | Use resume wherever a saved copy makes the replay unnecessary | Not checked per agent |
+</script></ex-markdown>
+
+<h2 id="proof">What I checked, and what I did not</h2>
+<ex-markdown id="proof-table" label="Each claim beside what was actually opened"><script type="text/markdown">
+| Claim | Opened by | What it does not show |
+| --- | --- | --- |
+| Your September words and the three rules built from them | Me: the requirements and specification files | What was said in the conversation beyond the quoted lines |
+| The replay is collected, rebuilt in one pass, published once | Me: `owner_session_replay.rs`, `owner_session_stream.rs`, `session_owner_execution.rs` | Timings on a long real session; nothing was run |
+| Two maps in memory, no cap, a full copy per reader, 256-event feed | Me: `provider_session_event_hub.rs` | Real memory use |
+| The history is emptied at each load and each resume | Me: `publication_effects.rs`, `provider_session_event_hub_inbox.rs` | Every other path that empties it (helper's reading lists them) |
+| State changes | Me: `provider_session_event_hub.rs` 103–176 | — |
+| No table holds a transcript | Helper's reading of every migration; I searched the SQL for turn and input ids and found none | Text inside saved JSON payloads |
+| Codex is outside this structure | Me: the crate's own description and `history_projection.rs`; helper traced the rest | — |
+| The terminal programs we keep do not read it | Me: zero uses in both | Whether the sessions list launches Codex onto the retired façade |
+| T3 Code and Orca | Helpers' readings; I opened two anchors in each | Anything at run time; retention |
+</script></ex-markdown>
+<p>The three reports are kept beside their briefs under <code>projects/2026-11-sessions/evidence/</code> in this tree.</p>
+</ex-document>
+</body>
+</html>

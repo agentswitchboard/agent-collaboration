@@ -1,0 +1,6 @@
+# Predictions before the Round 3 measurements
+
+1. **INFERRED.** An independently writable new stream can beat Quinn's already queued lower rank after a focus change. Resetting old work should help only while bytes are still eligible to be suppressed. Quiche's existing-stream promotion should often tie or win because it avoids resending overlapping bytes and opening a stream.
+2. **INFERRED.** Keeping the abandoned stream should raise outstanding stream pressure and wire work. The benefit of a fresh stream will reverse at the peer's stream limit unless cancellation and receiver retirement have returned credit. Neither policy can reorder an already serialized packet.
+3. **INFERRED.** Two copies will reduce upper-tail action completion under isolated losses. A 10 ms repeat will often share a burst with the first, a 30 ms repeat will help on the phone trace, and 100 ms will help under longer fades at a latency and byte cost. A common FIFO or an outage covering both deliveries will erase the benefit.
+4. **INFERRED.** A useful lateral control is to send the second copy only while the first lacks an application receipt. This should avoid some clean-link repeats and retain the unconditional-repeat result when the fallback clock fires before any receipt could return.

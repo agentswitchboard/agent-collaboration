@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Schedules: the design and your decisions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>Schedules: the design and your decisions</h1>
+    <p>One feature on this page: a schedule, a repeating job that prompts an agent session with a fixed instruction, for example "every weekday at 9:00, summarise yesterday's merges". It shows what a schedule and a run are, and what you decided on 19 November. Nothing on this page is waiting for you. Written by hand on 19 November 2026.</p>
+
+    <ex-callout title="The feature in one paragraph" tone="tldr">
+      <p>Central holds every schedule and fires it on 5-minute clock marks. Each firing is a <strong>run</strong>: central records it, sends the instruction to the session's Mac, and that Mac's Router prompts the session and reports back when the turn is accepted and when it ends. The run log in central says what ran, on which Mac, in which session, when, and how it ended. If a run cannot start, central retries on the next 5-minute marks and then records it as missed.</p>
+    </ex-callout>
+
+    <h2 id="run">One run, start to finish</h2>
+    <ex-mermaid id="run-sequence" label="A schedule fires"><script type="text/plain">
+sequenceDiagram
+  participant C as Central
+  participant R as Router on the session's Mac
+  participant S as Agent session
+  Note over C: 5-minute mark, the schedule is due
+  C->>C: record a run, freeze the instruction text onto it
+  C->>R: start this run
+  R->>S: prompt with the instruction
+  S-->>R: turn accepted
+  R-->>C: started
+  Note over S: the session works
+  S-->>R: turn finished
+  R-->>C: finished, with how it ended
+  Note over C: run log row is complete
+</script></ex-mermaid>
+
+    <h2 id="agreed">What we agreed on 19 November</h2>
+    <ex-markdown id="agreed-table" label="Agreed"><script type="text/markdown">
+| What | Your words |
+| --- | --- |
+| Central holds the run; the Mac executes it and reports | You selected "A. Central holds the run; the Mac executes and reports" |
+| Cut the design down to what is worth keeping | "what in the design needs to be changed or is unnecessary machinery. whats truly worth it to keep lets be intentional" |
+| The keep and drop list below, with the bindings table dropped | "yes drop otherwise i mostly fully agree" |
+| DECIDED 23 November 2026, replacing the Central Lead's wrong "one schedule per session": a schedule that defines its own thread owns that thread exclusively; any other session can have many schedules. As written down by the Central Lead for you to check: (1) a schedule says when it is created whether it runs in its own thread or sends to an existing session; (2) its own thread belongs to that schedule alone: no other schedule may run in it or send to it, people and agents can still message it, disabling does not release it, and a schedule that needs its context forks it; (3) an ordinary session can have any number of schedules. In the database: which case, the session, and a separate unique index over the own-thread case only | "ok here's the confusion: a schedule that defines a thread is owned by a thread exclusively. Any other thread should be able to have many schedules." (23 November). Earlier: "By owning you mean a way to link the ownership? I meant in terms of database so we don't have multiple schedules sending stuff to the same schedule." (19 November); U6 of 15 November, "A schedule owns its thread exclusively" |
+| A firing that cannot start is retried on 5-minute marks, then recorded as missed, like a wake | "when schedule fires we can retry within a certain bounds 5 min? then record and miss like wakes" |
+| Schedules do not end unless the agent sets an end; the end is a required input that may be "none" | "they do not expire by default the agent can set it ... there should be required value here that agent should pass in be none or value" (16 Nov) |
+| The run log says what ran where | "i need to know where the automation logs are gonna be stored ... what ran where and what run logs we store" (15 Nov) |
+</script></ex-markdown>
+
+    <h2 id="keep">What is kept from today's design, and what is not</h2>
+    <p>Today the Mac has twelve tables for wakes and schedules. Central gets three for schedules.</p>
+    <ex-markdown id="keep-table" label="Keep, drop, later"><script type="text/markdown">
+| Piece of today's Mac design | In central |
+| --- | --- |
+| Schedule definition and timing | Kept |
+| Instruction text | Kept, on the schedule |
+| Run record: due, machine, session, started, finished, result | Kept |
+| The instruction text frozen onto each run | Kept, so the log shows what was actually sent |
+| One run at a time per schedule | Kept |
+| A timeout per run | Kept, simple: the run is marked timed out; the session is not force-stopped |
+| A history of instruction revisions | Dropped: each run already carries the text it used |
+| Thread bindings (a schedule claiming a session) | Dropped as a table; the rule it enforced becomes a uniqueness index |
+| Import and export, a settings file, a separate event history, operation receipts | Dropped: the run log and central's request log cover them |
+| Detailed delivery evidence and "uncertain" states | Simplified to started, finished, failed, timed out, missed |
+| A fresh session for every run | Later, when starting a session on another Mac exists |
+| A summary carried from one run to the next | Later, with fresh-session runs; it only serves them |
+</script></ex-markdown>
+
+    <h2 id="tables">The three tables</h2>
+    <p>Every row is keyed by our own UUIDv7 and carries its dates. Names start with <code>automation_</code>.</p>
+    <ex-markdown id="tables-table" label="Tables"><script type="text/markdown">
+| Table | Key (UUIDv7) | What it holds | Dates |
+| --- | --- | --- | --- |
+| `automation_schedules` | Schedule id, minted by central | Target session (machine id and session id), timing rule, instruction text, run timeout, state (active, disabled, finished), who created it | Created; anchor; next due; ends at (may be empty); last changed |
+| `automation_schedule_runs` | Run id, minted by central | Schedule id, the frozen instruction text, machine id and session id it ran in, state, how it ended, retry count | Due; started; finished; last changed |
+| (uniqueness index on `automation_schedules`) | none | A unique index over schedules that run in their OWN thread only (one owning schedule per thread); no constraint on schedules that send to an existing session (owner, 23 November) | none |
+</script></ex-markdown>
+    <p>The third row is an index, not a table: it is the database rule you asked for. A second schedule for a session that already has an active one is refused, and the refusal names the schedule that holds it.</p>
+
+    <h2 id="states">The state machine for a run</h2>
+    <p>Each run has a state machine: a fixed list of the states it can be in and the only moves allowed between them. It is written the same way as the ones in central's engine: a single function is given the run's current state and what just happened, and answers with the new state and what should be done. The function touches no database or network itself, so every move can be tested. What the session is doing is handed to it as part of "what just happened".</p>
+    <ex-mermaid id="run-machine" label="A run"><script type="text/plain">
+stateDiagram-v2
+  [*] --> Due: the schedule fires on its mark
+  Due --> Starting: Mac connected, instruction sent to its Router
+  Due --> Retrying: Mac not connected
+  Starting --> Running: Router reports the turn was accepted
+  Starting --> Retrying: Router reports the session is busy, blocked or cannot be reached
+  Retrying --> Starting: next 5-minute mark, try again
+  Retrying --> Missed: retries used up
+  Running --> Finished: Router reports the turn ended
+  Running --> TimedOut: run timeout reached with no end reported
+  Running --> Failed: Router reports the turn failed
+  Finished --> [*]
+  TimedOut --> [*]
+  Failed --> [*]
+  Missed --> [*]
+</script></ex-mermaid>
+    <ul>
+      <li><strong>A missed run is a row in the run log</strong> with its reason: Mac offline, session busy, session blocked, or session gone. It also shows on central's health page. The schedule carries on to its next firing.</li>
+      <li><strong>One run at a time.</strong> If the previous run of a schedule is still Running when the next mark comes, the new firing is recorded as missed with the reason "previous run still running".</li>
+      <li><strong>A run is not a message.</strong> A message never starts a session (your decision on the messages page). A schedule run may: that is what a schedule is for. See decision 2.</li>
+    </ul>
+
+    <h2 id="decisions">What needs you: nothing</h2>
+    <h3 id="decision-1">How many retries before a run is recorded as missed: you decided</h3>
+    <p>On 18 November you said "automation should be tried 3 times". On 19 November you said "retry within a certain bounds 5 min? then record and miss like wakes". A wake gets one retry.</p>
+    <ex-callout title="You decided on 19 November: three" tone="decision">
+      <p>You selected "A. Three, at the next three 5-minute marks". A run is tried at its mark and at the three marks after it, then recorded as missed. Fifteen minutes in all.</p>
+    </ex-callout>
+
+    <h3 id="decision-2">A schedule fires and its session is not open: you decided</h3>
+    <p>The session exists but is not open in its provider. This is the "Unloaded" state on the <a href="../05-06-messages-across-the-link/messages.html#session-states">messages page</a>.</p>
+    <ex-callout title="You decided on 19 November: yes" tone="decision">
+      <p>You selected "A. Yes" and wrote "Yes". When a schedule fires and its session is not open, the Router opens the session, prompts it with the instruction, and the run starts. This needs one contract with the Mac Lead, who owns opening sessions: "open this session and prompt it, and tell me when the turn is accepted and when it ends".</p>
+    </ex-callout>
+
+    <h2 id="lead-calls">Smaller choices the Lead made (overturn any)</h2>
+    <ex-markdown id="lead-table" label="Lead choices"><script type="text/markdown">
+| Choice | Why |
+| --- | --- |
+| A run in an open but idle session begins a turn; a run for a session that is in the middle of a turn, or stopped on an approval, is retried | A run needs the session's attention from its start |
+| The run timeout is set on the schedule, with a default of one hour | One hour is today's default on the Mac |
+| Schedules and their runs follow the 60-day cleanup: a finished run's row is removed 60 days after it finished; a schedule is never removed while active | Your 60-day rule for the inbox and outbox |
+| Only the schedule's creator, its target session or a signed-in person with owner rights may change or disable it | Today's rule for wakes on the Mac |
+| Timing reuses the existing rule type: once, after a delay, every N minutes, or a cron pattern with a time zone, all on 5-minute marks | Already built and tested for central's timer |
+</script></ex-markdown>
+
+    <h2 id="today">Where the code is today</h2>
+    <ul>
+      <li><strong>Central:</strong> a schedule table and a timer exist on a branch. A firing stores a text message and nothing more: no run, no log, and the message is never passed to the Mac.</li>
+      <li><strong>The Mac:</strong> the full old design, in the store the Mac cleanup deletes.</li>
+      <li><strong>Reporting a run's start and end from the Mac to central:</strong> not built.</li>
+    </ul>
+    <p>This is deliverable C6 on the <a href="../../superseded/plan.html">Plan page</a>. Its detailed design set is written by hand after you answer the two decisions.</p>
+  </ex-document>
+</body>
+</html>

@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Decisions Waiting on You — 6 Dec 2026 Evening</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.generated.json"></ex-nav>
+  <ex-document id="content">
+    <aside aria-label="Current initiative reader">
+      <p><strong>Historical reference.</strong> This page remains at its original address so existing citations still resolve.</p>
+      <p><a href="index.html">Initiative Overview</a> · <a href="projects-directory.html">Projects Directory</a> · <a href="milestones-directory.html">Milestones Directory</a> · <a href="decisions-directory.html">Decisions Directory</a> · <a href="work-log-directory.html">Work Log Directory</a> · <a href="archive/index.html">Archive</a></p>
+    </aside>
+    <p><a href="index.html">Initiative Overview</a> &middot; <a href="milestones.html">Milestones (M0&ndash;M7)</a> &middot; <a href="decisions.html">All Decisions</a> &middot; <a href="decisions-2026-12-06-non-m3-owner-review.html">Earlier 6 Dec Review</a></p>
+
+    <h1>Decisions Waiting on You &mdash; 6 December Evening</h1>
+    <p><strong>Answer first:</strong> Five bounded decisions need your pick tonight or tomorrow morning: <strong>Q1</strong> clears Switchboard PR <code>#63</code> merge &amp; the Sign-in people-picker endpoint, <strong>Q2</strong> approves the post-<code>D127</code> milestone map diff (5 proposed homes + <code>messages/DEL-10</code>), <strong>Q3</strong> settles where M3&rsquo;s daemon &amp; shared link code live (<code>daemon-gateway-tui/D12</code>), <strong>Q4</strong> sets our coordination plan on the two-repository verification &amp; review report (<code>#528</code>, <code>#61</code>, test-gap mapping), and <strong>Q5</strong> clears removing 28 tracked-clean merged <code>codex-router</code> worktrees.</p>
+
+    <ex-callout title="How to answer (3 minutes)" tone="note" icon="chat-circle">
+      <p>Click one option on each of the 5 choices below (nothing is preselected). Press <code>C</code> to open Comments, add any notes, and click <strong>Copy</strong> to paste your answers back into chat. Active safe lanes (Router <code>DEL-04</code>, Web UI stacked B2e proof, Fable M3 design closure) continue overnight while these wait.</p>
+    </ex-callout>
+
+    <h2 id="summary">Decision Summary &amp; What Waits</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Choice</th>
+            <th scope="col">Scope</th>
+            <th scope="col">Status</th>
+            <th scope="col">What waits if deferred</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="#q1"><strong>Q1 &middot; Switchboard PR <code>#63</code> &amp; <code>AddMember</code> picker</strong></a></td>
+            <td>M2b Web UI &amp; Sign-in</td>
+            <td><ex-badge tone="question">Not decided</ex-badge></td>
+            <td>PR <code>#63</code> (5/5 GREEN) stays held after Router <code>DEL-04</code> merges; follow-up picker stays unbuilt.</td>
+          </tr>
+          <tr>
+            <td><a href="#q2"><strong>Q2 &middot; Post-<code>D127</code> map diff + <code>messages/DEL-10</code></strong></a></td>
+            <td>M2, M3, M4, later</td>
+            <td><ex-badge tone="question">Not decided</ex-badge></td>
+            <td><code>approvals/DEL-16</code> lacks M3 home; <code>messages/DEL-10</code> map diff stays unratified.</td>
+          </tr>
+          <tr>
+            <td><a href="#q3"><strong>Q3 &middot; <code>daemon-gateway-tui/D12</code> repo home</strong></a></td>
+            <td>M3 Gateway &amp; Daemon</td>
+            <td><ex-badge tone="question">Not decided</ex-badge></td>
+            <td>Design-blocks <code>gw/DEL-03</code> &amp; <code>gw/DEL-02</code> placement before M3 coding starts.</td>
+          </tr>
+          <tr>
+            <td><a href="#q4"><strong>Q4 &middot; Verification &amp; review report plan</strong></a></td>
+            <td>Router <code>#528</code> &amp; Sign-in <code>#61</code></td>
+            <td><ex-badge tone="question">Not decided</ex-badge></td>
+            <td>Both docs PRs stay unmerged and retired-selector test-gap mapping stays parked.</td>
+          </tr>
+          <tr>
+            <td><a href="#q5"><strong>Q5 &middot; 28 merged <code>codex-router</code> worktrees</strong></a></td>
+            <td>Local Mac hygiene</td>
+            <td><ex-badge tone="question">Not decided</ex-badge></td>
+            <td>All 146 worktrees remain on disk (~145 GiB free currently).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- ==================== Q1 ==================== -->
+
+    <h2 id="q1">Q1 &middot; Switchboard PR <code>#63</code> Merge Boundary &amp; <code>AddMember</code> Candidate Picker</h2>
+    <p><strong>The decision in one sentence:</strong> Merge Switchboard PR <code>#63</code> (<code>d997809</code>, 5/5 GREEN CI) right after Router <code>DEL-04</code> with the production <code>AddMember</code> candidate picker landing in a follow-up PR, and choose which Sign-in endpoint supplies <code>targetPersonId</code> for both Org Owners and non-Owner Workspace Managers?</p>
+    <p><strong>Why it is genuinely open:</strong> <code>GET /api/auth/organization/people-list</code> strictly omits <code>user.id</code> (guarded by <code>V5</code> test <code>people-organization-list.host.e2e.test.ts:92-123</code> and mutation patch <code>15-v5-native-member-object-released.patch</code>) and is Org-Owner-only. Adding a new Sign-in endpoint or widening member disclosure is a cross-project security/contract one-way door, and merging PR <code>#63</code> with <code>addMemberCandidates</code> deferred to a follow-up requires your explicit boundary nod.</p>
+
+    <ex-mermaid id="q1-model" data-width="canvas" label="Current Sign-in V5 boundary vs Options A, B, and C for AddMember candidate lookup"><script type="text/plain">
+flowchart LR
+  subgraph today["Today (PR #63 · 5/5 GREEN)"]
+    sheet["WorkspaceMembersSheet<br/>needs targetPersonId"]
+    plist["GET /organization/people-list<br/>Owner-only · NO personId (V5)"]
+    sheet -.->|"blocked: no personId<br/>& misses non-Owner Managers"| plist
+  end
+  subgraph optA["Option A (Recommended · Follow-up PR)"]
+    a1["Merge #63 after DEL-04"] --> a2["POST /organization/workspace-member-candidate<br/>exact email -> {personId, name, email}<br/>any active org member · 0 roster enum"]
+  end
+  subgraph optB["Option B (Follow-up PR)"]
+    b1["Merge #63 after DEL-04"] --> b2["GET /organization/workspace-member-candidates<br/>paginated full org directory<br/>any active org member (widens disclosure)"]
+  end
+  subgraph optC["Option C (Hold #63)"]
+    c1["Hold PR #63"] --> c2["Sign-in calls Central to verify<br/>WorkspaceManager before returning directory"]
+  end
+  class plist slot5
+  class a2 slot6
+  class b2,c2 slot2
+</script></ex-mermaid>
+
+    <ex-compare label="Q1 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Merge #63 + exact-email lookup follow-up (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Ships all M2b Web UI surfaces right after <code>DEL-04</code>; serves both Org Owners and non-Owner Workspace Managers; zero org-roster enumeration; zero Sign-in &rarr; Central read coupling; leaves <code>/people-list</code> <code>V5</code> boundary untouched.</li>
+          <li><strong>Costs:</strong> Workspace Managers type/paste a colleague&rsquo;s exact email instead of browsing a full org dropdown; requires one small follow-up PR.</li>
+          <li><strong>Who pays:</strong> Workspace Managers adding a member (typing email), plus Web UI Lead (1 small follow-up PR).</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Merge #63 + paginated org directory picker">
+        <ul>
+          <li><strong>Gains:</strong> Dropdown autocomplete for every Workspace Manager without typing full emails.</li>
+          <li><strong>Costs:</strong> One-way disclosure widening: every active Org Member can enumerate the entire org&rsquo;s member list and <code>personId</code>s even if they manage zero workspaces.</li>
+          <li><strong>Who pays:</strong> Organization security/privacy boundary (permanent widening of member disclosure).</li>
+        </ul>
+      </div>
+      <div slot="c" data-label="Option C · Hold #63 for Sign-in -> Central manager-checked directory">
+        <ul>
+          <li><strong>Gains:</strong> Dropdown autocomplete restricted strictly to active Workspace Managers.</li>
+          <li><strong>Costs:</strong> Adds synchronous Sign-in &rarr; Central runtime dependency on a browser read path, requires neutral refusal to prevent workspace-existence probing, and holds PR <code>#63</code> merge.</li>
+          <li><strong>Who pays:</strong> Browser read latency, Sign-in availability coupling to Central, and M2b merge timeline.</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> Switchboard Web UI Lead (<code>f680c58d</code>) and Initiative Lead both recommend <strong>Option A</strong>. <em>Load-bearing assumption &amp; falsifier:</em> Managers know or can copy the teammate&rsquo;s email when adding them to a workspace; revisit only if real multi-person org usage shows email entry is too slow. <em>If deferred:</em> PR <code>#63</code> stays held even after Router <code>DEL-04</code> merges.</p>
+
+    <ex-choice id="choice-q1" title="Q1: Approve PR #63 merge boundary and Sign-in AddMember candidate lookup shape?">
+      <ex-option id="q1-opt-a-exact-email" title="Option A (Recommended) · Merge PR #63 after DEL-04 + follow-up POST /organization/workspace-member-candidate (exact email)">
+        <template slot="summary">Preserves V5 disclosure boundary, supports non-Owner Workspace Managers, zero cross-service coupling.</template>
+      </ex-option>
+      <ex-option id="q1-opt-b-paginated-dir" title="Option B · Merge PR #63 after DEL-04 + follow-up paginated org directory picker">
+        <template slot="summary">Adds dropdown autocomplete at the cost of org-wide member enumeration for all active Org Members.</template>
+      </ex-option>
+      <ex-option id="q1-opt-c-hold-central-check" title="Option C · Hold PR #63 until Sign-in -> Central workspace-manager-checked directory lands">
+        <template slot="summary">Least-privilege dropdown, but delays M2b merge and couples Sign-in browser reads to Central.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== Q2 ==================== -->
+
+    <h2 id="q2">Q2 &middot; Post-<code>D127</code> Milestone Map Diff (5 Proposed Homes + <code>messages/DEL-10</code> in M2)</h2>
+    <p><strong>The decision in one sentence:</strong> Approve adding the 5 post-<code>D127</code> proposed homes (<code>approvals/DEL-16</code> in M3, <code>mac-cutover/DEL-16</code> in M4, deferred <code>daemon-gateway-tui/DEL-12..13</code> and <code>session-stream/DEL-18</code>) plus <code>messages/DEL-10</code> (3-way fallback delivery: Managed ACP &rarr; Codex App-Server &rarr; Claude TUI) in M2?</p>
+    <p><strong>Why it is genuinely open:</strong> Under <code>role-initiative-lead</code>, milestone membership changes require an owner-approved diff. Since <code>D127</code> passed Sol&rsquo;s map-batch review, <code>session-stream/D33</code> retired conditional <code>sessions/DEL-25</code> (receipts live in the session log), leaving 5 proposed homes plus <code>messages/DEL-10</code> which you asked us to slot right behind M2b <code>DEL-04</code>.</p>
+
+    <ex-mermaid id="q2-model" data-width="canvas" label="Current D127 map (99/99 core) plus proposed post-D127 additions"><script type="text/plain">
+flowchart LR
+  subgraph current["Approved D127 Map (99/99 core)"]
+    m2["M2 · 23 core"]
+    m3["M3 · 12 core"]
+    m4["M4 · 4 core"]
+    later["Later stubs"]
+  end
+  subgraph additions["Proposed Post-D127 Additions"]
+    del10["messages/DEL-10 (M2)<br/>3-way fallback:<br/>ACP -> Codex App-Server -> Claude TUI"]
+    app16["approvals/DEL-16 (M3)<br/>per-session waiting approvals"]
+    mc16["mac-cutover/DEL-16 (M4)<br/>serve driving commands"]
+    def["Deferred stubs:<br/>gw/DEL-12, gw/DEL-13, ss/DEL-18"]
+  end
+  del10 --> m2
+  app16 --> m3
+  mc16 --> m4
+  def --> later
+  class del10,app16 slot6
+  class mc16,def slot2
+</script></ex-mermaid>
+
+    <ex-compare label="Q2 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Approve all 5 proposed homes + messages/DEL-10 in M2 (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Closes every remaining M3/M4 stub gap (<code>approvals/DEL-16</code> unblocks <code>gw/DEL-02</code>&rsquo;s waiting-approval line) and gives <code>messages/DEL-10</code> its official M2 slot in one clean map-batch review pass.</li>
+          <li><strong>Costs:</strong> Adds 1 active M2 deliverable, 1 M3 stub, 1 M4 stub, and 3 deferred stubs to <code>milestones.ts</code>.</li>
+          <li><strong>Who pays:</strong> M2 Lead (<code>DEL-10</code> build in Slot #2) and Initiative Lead (1 fresh Sol map-batch check after cutover).</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Approve messages/DEL-10 (M2) + approvals/DEL-16 (M3) only; defer M4/later stubs">
+        <ul>
+          <li><strong>Gains:</strong> Keeps M4 and later tables smaller until M3 closes.</li>
+          <li><strong>Costs:</strong> Requires a second map-batch review pass before M4 starts and leaves <code>mc/DEL-16</code> and deferred TUI/storage stubs outside the typed map.</li>
+          <li><strong>Who pays:</strong> M3/M4 Lead and Initiative Lead (extra map-batch review round later).</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> M3/M4 Design Lead Fable (<code>5e86b0c6</code>), Sol Design Reviewer (round 5), and Initiative Lead all recommend <strong>Option A</strong> (noting <code>sessions/DEL-25</code> is already retired by <code>D33</code>). <em>If deferred:</em> <code>approvals/DEL-16</code> holds <code>gw/DEL-02</code>&rsquo;s assumption <code>A26</code> open and <code>messages/DEL-10</code> waits for ratified M2 registration.</p>
+
+    <ex-choice id="choice-q2" title="Q2: Approve the post-D127 milestone map diff?">
+      <ex-option id="q2-opt-a-all" title="Option A (Recommended) · Approve all 5 proposed homes + messages/DEL-10 in M2">
+        <template slot="summary">One clean map-batch update covering M2 DEL-10, M3 approvals/DEL-16, M4 mc/DEL-16, and 3 deferred stubs.</template>
+      </ex-option>
+      <ex-option id="q2-opt-b-m2-m3-only" title="Option B · Approve messages/DEL-10 (M2) and approvals/DEL-16 (M3) now; defer M4/later stubs">
+        <template slot="summary">Unblocks M2 and M3 immediately while deferring M4/later map rows to a later pass.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== Q3 ==================== -->
+
+    <h2 id="q3">Q3 &middot; <code>daemon-gateway-tui/D12</code>: Where Do the Daemon &amp; Shared Link Code Live?</h2>
+    <p><strong>The decision in one sentence:</strong> Which repository owns the Rust source code for <code>agentstudio-daemon</code>, the local TUI gateway, and their shared QUIC/link protocol crate?</p>
+    <p><strong>Why it is genuinely open:</strong> Repository placement is a structural one-way door (crate layout, CI, code signing, Homebrew distribution, and protocol lockstep). In Fable&rsquo;s checked <code>OPEN-AND-UNVERIFIED.md</code>, <code>gw/D12</code> is the sole open owner decision currently design-blocking <code>gw/DEL-03</code> (stock link) and <code>gw/DEL-02</code> (live link) before M3 implementation starts.</p>
+
+    <ex-mermaid id="q3-model" data-width="canvas" label="Repository placement options for daemon, gateway, and shared link crate (gw/D12)"><script type="text/plain">
+flowchart LR
+  subgraph optA["Option A (Recommended · codex-router repo)"]
+    r1["codex-router workspace<br/>Router + session-stream +<br/>daemon + gateway + shared link"] -->|"generated TS/JSON<br/>or binary"| t1["agentswitchboard-tui<br/>OpenCode TUI + shim"]
+  end
+  subgraph optB["Option B (agentswitchboard-tui repo)"]
+    r2["codex-router workspace<br/>Router + session-stream"] <-->|"pinned versioned<br/>protocol boundary"| t2["agentswitchboard-tui<br/>TUI + shim + daemon + gateway"]
+  end
+  subgraph optC["Option C (New 3rd repo)"]
+    r3["codex-router"] <--> d3["new daemon-gateway repo"] <--> t3["agentswitchboard-tui"]
+  end
+  class r1 slot6
+  class t2,d3 slot2
+</script></ex-mermaid>
+
+    <ex-compare label="Q3 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · codex-router repository (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Direct Cargo workspace sharing with <code>session-stream</code>, <code>mac-cutover/DEL-11</code> read-call types, and <code>central-link-protocol</code>; reuses existing macOS Developer ID signing, CI, and Homebrew release pipeline.</li>
+          <li><strong>Costs:</strong> Adds daemon &amp; gateway crates to an already large Rust workspace (more workspace crates to build/check when running workspace-wide CI).</li>
+          <li><strong>Who pays:</strong> <code>codex-router</code> CI build time (mitigated by package-scoped dev commands).</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · agentswitchboard-tui repository">
+        <ul>
+          <li><strong>Gains:</strong> Co-locates gateway/shim/TUI in one repository.</li>
+          <li><strong>Costs:</strong> Must duplicate Rust Developer ID signing + Homebrew distribution and synchronize Rust protocol crates across two repositories on every M3/M4 wire change.</li>
+          <li><strong>Who pays:</strong> M3/M4 Implementers &amp; release engineering on every cross-repo protocol bump.</li>
+        </ul>
+      </div>
+      <div slot="c" data-label="Option C · Dedicated third repository">
+        <ul>
+          <li><strong>Gains:</strong> Strictest repository isolation for the daemon/link codebase.</li>
+          <li><strong>Costs:</strong> Three-way version pinning, separate CI/signing/tap pipeline, and slower cross-cutting changes across Router &harr; Daemon &harr; TUI.</li>
+          <li><strong>Who pays:</strong> Every M3/M4/M5 contributor and release cycle.</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> M3/M4 Design Lead Fable (<code>5e86b0c6</code>) and Initiative Lead both recommend <strong>Option A</strong> (<code>codex-router</code> workspace). <em>Load-bearing assumption &amp; falsifier:</em> M3/M4 protocol types evolve quickly alongside <code>session-stream</code> and <code>mac-cutover</code>; revisit only if daemon release cadence diverges sharply from Router releases. <em>If deferred:</em> <code>gw/DEL-03</code> and <code>gw/DEL-02</code> remain design-blocked when M3 Lead (<code>518b952e</code>) begins planning.</p>
+
+    <ex-choice id="choice-q3" title="Q3 (daemon-gateway-tui/D12): Where should the daemon and shared link code live?">
+      <ex-option id="q3-opt-a-router-repo" title="Option A (Recommended) · In the codex-router repository">
+        <template slot="summary">Shares Rust protocol crates, signing, CI, and Homebrew release pipeline with zero cross-repo skew.</template>
+      </ex-option>
+      <ex-option id="q3-opt-b-tui-repo" title="Option B · In the agentswitchboard-tui repository">
+        <template slot="summary">Co-locates with the TUI/shim, at the cost of cross-repo Rust protocol pinning and duplicated signing/CI.</template>
+      </ex-option>
+      <ex-option id="q3-opt-c-third-repo" title="Option C · In a dedicated third repository">
+        <template slot="summary">Full repo isolation, with three-way protocol pinning and a third CI/release pipeline.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== Q4 ==================== -->
+
+    <h2 id="q4">Q4 &middot; Verification &amp; Review Hygiene Plan (<code>two-repositories-report.html</code>)</h2>
+    <p><strong>The decision in one sentence:</strong> How should we sequence the open verification &amp; review work from <a href="file:///Users/shravansunder/dev/ai-tools/docs/wip/2026-12-04-verification-and-review-pages/two-repositories-report.html">two-repositories-report.html</a> (Sign-in PR <code>#61</code>, Router PR <code>#528</code> with 4 policy/selection changes, and mapping retired Board/Fleet/Host &amp; Sign-in test gaps) across our milestone Leads?</p>
+    <p><strong>Why it is genuinely open:</strong> Sign-in PR <code>#61</code> is behind <code>main</code> and needs re-running CI; Router PR <code>#528</code> includes 4 changes beyond plain corrections (debug-feature exception, broader Host crate manual read, swapped test selector, added D0/callback prerequisites) plus an unchecked final commit <code>d0b3f7ff</code>; and the report explicitly withholds starting the read-only test-gap mapping until you give a go.</p>
+
+    <ex-mermaid id="q4-model" data-width="canvas" label="Two-repository verification &amp; review report items and proposed milestone coordination"><script type="text/plain">
+flowchart LR
+  rep["two-repositories-report.html<br/>(penciled into milestones)"] --> s61["Sign-in PR #61<br/>behind main -> update + CI"]
+  rep --> r528["Router PR #528<br/>4 policy changes + unchecked d0b3f7ff"]
+  rep --> map["Read-only test-gap map<br/>SW-F01, B3 token, retired Board/Fleet/Host<br/>(investigation only, 0 new tests yet)"]
+  s61 --> m2["Coordinate via<br/>Switchboard &amp; M2 Leads"]
+  r528 --> m2
+  map --> m2
+  class rep slot4
+  class s61,r528,map slot2
+  class m2 slot6
+</script></ex-mermaid>
+
+    <ex-compare label="Q4 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Update #61, independently check #528, &amp; run read-only test-gap map (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Gets Sign-in <code>#61</code> CI green, gets an independent Sol check on Router <code>#528</code>&rsquo;s <code>d0b3f7ff</code> + explicit summary of its 4 changes, and produces the read-only test-gap map (<code>SW-F01</code>, B3 revoked token, retired Board/Fleet/Host selectors) before any new tests are written.</li>
+          <li><strong>Costs:</strong> ~1 bounded read-only survey per repo (no product code or tests mutated; merges still wait on your confirmation of <code>#528</code>&rsquo;s 4 changes).</li>
+          <li><strong>Who pays:</strong> M2 &amp; Switchboard Leads (small coordination slice right behind M2b).</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Rebase/check #61 and #528 only; defer test-gap mapping until after Slot #2">
+        <ul>
+          <li><strong>Gains:</strong> Zero extra investigation load while M2b + Slot #2 finish.</li>
+          <li><strong>Costs:</strong> Leaves retired Board/Fleet/Host test coverage and broken <code>SW-F01</code> passkey mutation check unmapped until later in M2/M3.</li>
+          <li><strong>Who pays:</strong> M2/M3 verification confidence (unknown coverage gaps stay invisible longer).</li>
+        </ul>
+      </div>
+      <div slot="c" data-label="Option C · Hold everything until you review #528&rsquo;s 4 changes personally first">
+        <ul>
+          <li><strong>Gains:</strong> Zero agent action before your direct line-by-line review of <code>#528</code>.</li>
+          <li><strong>Costs:</strong> Keeps <code>#61</code> drifting further behind <code>main</code> and leaves all audit findings parked.</li>
+          <li><strong>Who pays:</strong> Your review time and future rebase effort on <code>#61</code> / <code>#528</code>.</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> Initiative Lead recommends <strong>Option A</strong> (matches the report&rsquo;s own recommended order: update <code>#61</code>, independently check <code>#528</code>&rsquo;s final commit while flagging its 4 changes for your confirmation before merge, and run read-only mapping before writing any tests). <em>If deferred:</em> both docs PRs and all test-gap mappings remain parked.</p>
+
+    <ex-choice id="choice-q4" title="Q4: How should our Leads act on two-repositories-report.html?">
+      <ex-option id="q4-opt-a-prep-and-map" title="Option A (Recommended) · Update #61 + independent check on #528 + run read-only test-gap mapping (hold #528 merge for your 4-change confirmation)">
+        <template slot="summary">Prepares both PRs cleanly and maps retired test coverage without mutating product tests yet.</template>
+      </ex-option>
+      <ex-option id="q4-opt-b-prs-only" title="Option B · Prep #61 and #528 only; defer test-gap mapping until after Slot #2">
+        <template slot="summary">Focuses strictly on M2b/Slot #2 now and defers the test-gap investigation.</template>
+      </ex-option>
+      <ex-option id="q4-opt-c-hold-all" title="Option C · Hold #61, #528, and test-gap mapping until you review #528 first">
+        <template slot="summary">Zero agent changes until you inspect #528&rsquo;s four policy changes directly.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== Q5 ==================== -->
+
+    <h2 id="q5">Q5 &middot; Remove 28 Tracked-Clean Merged <code>codex-router</code> Worktrees?</h2>
+    <p><strong>The decision in one sentence:</strong> Authorize removing the 28 tracked-clean, merge-proven <code>codex-router</code> worktrees from Sol&rsquo;s audit (<a href="file:///Users/shravansunder/code/projects/codex-router.feat-acp-cli-actions/tmp/2026-12-06-codex-router-worktree-cleanup-report.md">cleanup report</a>) by treating Agent Studio&rsquo;s PID 1230 background directory-watcher handles (0 open panes, 0 active Router sessions) as safe?</p>
+    <p><strong>Why it is genuinely open:</strong> Sol (<code>01a24e0f</code>) audited all 146 <code>codex-router</code> worktrees and found 37 merge-proven (26 exact merged-PR HEAD matches + 11 strict <code>origin/main</code> ancestors; 28 tracked-clean, 9 dirty), with 0 open panes and 0 active sessions &mdash; but held all 28 under <code>practices-cleanup</code> because Agent Studio (PID 1230) keeps open directory-watcher handles on every worktree root and the sandboxed helper returned <code>readFailed</code>.</p>
+
+    <ex-mermaid id="q5-model" data-width="canvas" label="Sol's 146-worktree audit breakdown and the 28 safe removal candidates"><script type="text/plain">
+flowchart LR
+  all["146 codex-router worktrees<br/>(audited by Sol 01a24e0f)"] --> keep["118 KEPT UNTOUCHED<br/>12 protected (main, design, M2b, M3, proxy-expeirments)<br/>10 open PR · 9 dirty · 10 HEAD mismatch · 75 unmerged · 2 other"]
+  all --> clean28["28 TRACKED-CLEAN MERGED<br/>exact PR match or ancestor of main<br/>0 open panes · 0 active sessions<br/>only Agent Studio PID 1230 watcher FD"]
+  clean28 -->|"Option A"| rm["Archive tmp/ + remove 28 worktrees<br/>(keep local branch refs intact)"]
+  clean28 -->|"Option B"| hold["Hold all 146 until manual prune"]
+  class keep slot4
+  class rm slot6
+  class hold slot2
+</script></ex-mermaid>
+
+    <ex-compare label="Q5 options compared" data-width="canvas">
+      <div slot="a" data-label="Option A · Remove the 28 tracked-clean merged worktrees (Recommended)">
+        <ul>
+          <li><strong>Gains:</strong> Immediately clears 28 obsolete merged checkouts and reclaims their build/wrangler disk space while archiving any <code>tmp/</code> files first and keeping all 118 protected/active/dirty/unmerged trees untouched.</li>
+          <li><strong>Costs:</strong> Agent Studio&rsquo;s background directory watcher drops 28 deleted folders; local squashed branch refs remain untouched (no <code>git branch -D</code>).</li>
+          <li><strong>Who pays:</strong> Zero risk to active work (all 12 protected trees including <code>proxy-expeirments</code> and <code>session-m3</code> stay strictly excluded).</li>
+        </ul>
+      </div>
+      <div slot="b" data-label="Option B · Leave all 146 worktrees untouched for now">
+        <ul>
+          <li><strong>Gains:</strong> Zero filesystem removals while Agent Studio is running.</li>
+          <li><strong>Costs:</strong> Keeps 28 known-obsolete merged worktrees cluttering Agent Studio and occupying disk.</li>
+          <li><strong>Who pays:</strong> Local disk headroom and Agent Studio sidebar clutter.</li>
+        </ul>
+      </div>
+    </ex-compare>
+
+    <p><strong>Where agents stand &amp; recommendation:</strong> Initiative Lead recommends <strong>Option A</strong> (every single one of the 28 has Sol-verified merge proof, clean tracked git status, 0 open panes, and 0 active Router sessions). <em>If deferred:</em> all 146 worktrees remain as-is (volume currently has 145 GiB free).</p>
+
+    <ex-choice id="choice-q5" title="Q5: Remove the 28 tracked-clean merge-proven codex-router worktrees?">
+      <ex-option id="q5-opt-a-remove-28" title="Option A (Recommended) · Remove the 28 tracked-clean merged worktrees (archive tmp/, keep 118 other trees untouched)">
+        <template slot="summary">Reclaims disk and clears merged clutter while protecting every active, dirty, unmerged, and open-PR tree.</template>
+      </ex-option>
+      <ex-option id="q5-opt-b-keep-all" title="Option B · Keep all 146 worktrees untouched until manual cleanup">
+        <template slot="summary">Leaves all directories in place until you close Agent Studio or prune manually.</template>
+      </ex-option>
+    </ex-choice>
+
+    <!-- ==================== MARKERS ==================== -->
+
+    <h2 id="markers">Parked Markers &amp; Quick Reminder (No Choice Needed Here)</h2>
+    <div class="ex-table-scroll" data-width="canvas">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Item</th>
+            <th scope="col">Where it is preserved</th>
+            <th scope="col">Next step</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Cloudflare Container WebSocket Proxy (later milestone)</strong></td>
+            <td><a href="evidence/2026-12-06-cloud-proxy/comparison.html"><code>evidence/2026-12-06-cloud-proxy/comparison.html</code></a> (SHA-256 <code>6912138f&hellip;</code>; live worktree <code>codex-router.proxy-expeirments</code> protected)</td>
+            <td>Add as a later-milestone project stub once you scope it out.</td>
+          </tr>
+          <tr>
+            <td><strong>Verification &amp; Review Report (penciled into milestones)</strong></td>
+            <td><a href="file:///Users/shravansunder/dev/ai-tools/docs/wip/2026-12-04-verification-and-review-pages/two-repositories-report.html"><code>two-repositories-report.html</code></a> (linked in initiative trace &amp; milestone notes)</td>
+            <td>Coordinated with M2 &amp; Switchboard Leads per your Q4 pick above.</td>
+          </tr>
+          <tr>
+            <td><strong>M3 Lead (<code>518b952e</code>) Switchboard admission</strong></td>
+            <td>Shared board thread <code>01a24e10-d990-78c1-b31d-b3cd392773f2</code></td>
+            <td>Run <code>codex-router session admit --workspace 01a22cbe-5137-73dd-920f-768512de55a1 --session 518b952e-98d8-4315-a58c-a22841f9525e --harness antigravity --json</code> when convenient.</td>
+          </tr>
+          <tr>
+            <td><strong>M4 TUI daily-use choices (<code>gw/D22&ndash;D28</code>) &amp; M3 <code>gw/A2, A3</code></strong></td>
+            <td><a href="handoffs/m3-milestone-lead/OPEN-AND-UNVERIFIED.md"><code>handoffs/m3-milestone-lead/OPEN-AND-UNVERIFIED.md</code></a></td>
+            <td>Handled on Fable&rsquo;s M3/M4 pages once its overnight 7-page update &amp; 7th review close.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </ex-document>
+</body>
+</html>

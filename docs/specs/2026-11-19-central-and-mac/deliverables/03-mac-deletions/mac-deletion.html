@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Deleting the Mac's old storage</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <p><a href="../../overview.html">Back to the overview</a></p>
+    <h1>Deleting the Mac's old storage</h1>
+    <p>One job on this page: removing from the Router the old databases and the code around them, so that the only stores left on a Mac are the ones you approved. It shows what is there today, the order it comes out in, what stops working on main while it is out, how each step is proven, and two decisions that need you. Written by hand on 19 November 2026 from a source survey of main taken the same afternoon, and revised after a Sol review.</p>
+
+    <ex-callout title="The job in one paragraph" tone="tldr">
+      <p>The Router on main still carries four old stores: local wakes and schedules, boards and their replication, the old message and delivery store, and the session journal with two identity files. The first two can be deleted outright, and so can the journal. The other two have something the Router cannot run without: approval prompts from provider sessions are answered through the old message store, and the Router reads the identity files to know who it is. Those two pieces go when their replacements exist, and not before. None of this is released; production stays on 0.1.125.</p>
+    </ex-callout>
+
+    <h2 id="today">What the Router on main stores today</h2>
+    <ex-mermaid id="today-stores" label="Today: the stores on a Mac, and what happens to each"><script type="text/plain">
+flowchart LR
+  subgraph keep[KEPT]
+    k1[Model proxy database]
+    k2[Provider sessions database]
+    k3[UI preference databases]
+    k4[Router discovery file]
+  end
+  subgraph simple[DELETED OUTRIGHT]
+    d1[Wakes and schedules]
+    d2[Boards and replication]
+    d3[Session journal]
+  end
+  subgraph replace[DELETED WHEN REPLACED]
+    r1[Old message store]
+    r2[Two identity files]
+  end
+  class k1,k2,k3,k4 slot6
+  class d1,d2,d3 slot2
+  class r1,r2 slot1
+</script></ex-mermaid>
+    <p>The old message store is the one the Router refuses to start without today, and the one approvals are answered through. The two identity files are read before the Router starts, to know who it is. The discovery file is the small file local clients read to find the Router.</p>
+    <ex-markdown id="today-table" label="What goes, by deliverable"><script type="text/markdown">
+| Deliverable | Code removed | Tools and commands that go | On disk, no longer used |
+| --- | --- | --- | --- |
+| M2 Wakes and schedules | 1 whole crate (124 files), the local timing and run workers, the bridge that turned a wake into a message | 36 tools, 35 commands | `automation.sqlite`, `automation-settings.json` |
+| M1 Boards and replication | 3 whole crates (489 files), project storage, background replication, board views, the old enrolment and reset steps the Router runs on start; a fourth shared crate once nothing uses it | 96 tools, 91 commands | Per-project databases, read copies, `fleet.sqlite`, `fleet-outbox.sqlite`, `board-cursors.sqlite` |
+| M4a Session journal | 1 whole crate (42 files), the journal readers, an old check in the session picker | 3 tools, 3 commands | `session-registry.sqlite` |
+| M3 Old message and delivery store | 1 whole crate (169 files), the old mail handlers, held-mail retry loops, push history | 5 message tools and 5 commands; 4 approval and question tools and 4 commands move to their new home | `interaction.sqlite` |
+| Identity files (inside M5) | The old identity readers and writers | `whoami` and "show installation" change shape | `service-identity.json`, `installation-peer.json` |
+</script></ex-markdown>
+
+    <h2 id="order">The order, and why</h2>
+    <ex-mermaid id="order-flow" label="The order, after your decision B. Staging central (C9) runs alongside and is needed only for the two-Mac proof"><script type="text/plain">
+flowchart TB
+  w[WAITS for pull request 291] --> m2[M2 Delete wakes, schedules]
+  m2 --> m1[M1 Delete boards]
+  m1 --> m3m[M3 Delete old message store]
+  m3m --> m4a[M4a Delete the journal]
+  m4a --> m5[M5 New Mac database, one id]
+  m5 --> m6[M6 Message tools]
+  m6 --> proof[PROOF: two-Mac message]
+  proof --> appr[C7, T3 Central approvals]
+  class w slot1
+  class m2,m1,m4a,m3m slot2
+  class m5,m6,appr slot6
+  class proof slot3
+</script></ex-mermaid>
+    <p>In the picture: pull request 291 is the MCP Lead's sessions work; the first deletion is being built on top of its branch so it does not wait. M3 deletes the whole old message store, approvals included. In M5 the Router's one id replaces the two identity files. Approvals come back with C7 and T3.</p>
+    <ul>
+      <li><strong>It waits for pull request 291.</strong> The MCP Lead's sessions work changes 379 files and is in its final checks today. Each deletion edits or removes between 19 and 44 of the same files. Deleting first would force that work to be redone.</li>
+      <li><strong>Wakes and schedules go first.</strong> It is the smallest whole store. Three things are untangled as part of it. Today the Router builds its message delivery only if the wake store opened. The job that trims old approval history and old notices runs inside the wake store's worker. And one approval test opens the wake store as its setup. All three are kept working without the wake store.</li>
+      <li><strong>Boards go second.</strong> The largest deletion. On start the Router today resumes an old enrolment reset and reads the old enrolment, and stops if either fails; those two steps are removed with it. Sending a message from one local session to another keeps working. Sending to another Mac through the old replication stops here, and comes back with the new link.</li>
+      <li><strong>The old message store goes in one step.</strong> You decided B: old mail and the approval and question answering on it are deleted together. Three things have to be changed in that step so the Router still starts and sessions still run: the Router no longer opens the store on start; creating or reopening a Codex session no longer records its approver in the store; and a session that asks for permission or asks a question gets a clear refusal, "approvals are not available on this build", instead of waiting for ever.</li>
+      <li><strong>The journal goes after old mail, not before.</strong> The Router already starts without the journal. But old mail that is waiting for a closed Codex session is released by a signal that comes from the journal's watcher, so the journal cannot go while old mail is still there. What must be kept when it goes is the Router announcing a ready backend and watching live sessions, which today sit beside the journal.</li>
+      <li><strong>The identity files go inside M5, not as their own step.</strong> The Router's id must change everywhere at once: what it tells central, what it writes in the file local clients read, and what <code>whoami</code> shows. Two half-steps would leave central and local clients disagreeing about where a session lives.</li>
+      <li><strong>Staging central is not a gate for these deletions.</strong> It is needed for the two-Mac proof at the end. It runs alongside, when the Sign-in Lead's staging login is ready.</li>
+    </ul>
+
+    <h2 id="dark">What does not work on main while this is out</h2>
+    <p>Main is not released, so none of this reaches your installed Router. It matters only for what can be tried on a debug Router built from main.</p>
+    <ex-markdown id="dark-table" label="Dark on main, and until when"><script type="text/markdown">
+| After | Stops working on main | Comes back with |
+| --- | --- | --- |
+| M2 | Setting, listing and firing wakes and schedules on the Mac | Central wakes and schedules (C5, C6) and their tools (T2) |
+| M1 | Projects, boards, threads, roles, subscriptions, the board inbox; messages to another Mac | Board tools on central (T1); the link (M5, M6) |
+| M3 | Sending and reading messages between local sessions | The link's Mac half and message tools (M5, M6) |
+| M3 | Answering a session's permission prompts and questions. A session that asks is refused with a reason; sessions run only in modes that do not ask | Central approvals and their Mac side (C7, T3) |
+| M4a | Reading the session journal; listing addresses | Not rebuilt. The central session list on the Sessions page is the new way to find a session, and it is a different thing |
+| Kept working through every step | Starting, prompting and listing provider sessions on this Mac; the model proxy; the session picker | |
+</script></ex-markdown>
+
+    <h2 id="decisions">What needs you: nothing</h2>
+    <h3 id="decision-1">Approvals while the old store comes out: you decided</h3>
+    <ex-callout title="You decided on 19 November" tone="decision">
+      <p>"B. Delete all of it now. Sessions on main can't get a permission prompt answered until central approvals exist", and "I told you I'm gonna use 125 until it's all ready". So the whole old message store is deleted in one step (M3), and on main a session that asks for permission is refused with a stated reason until central approvals are built.</p>
+    </ex-callout>
+
+    <h3 id="decision-2">A removed tool: decided by the Lead</h3>
+    <p>About 140 tools and 134 commands are removed over these steps. They leave the tool list. A removed tool's old name gives the ordinary "unknown tool" answer. A removed command prints "not available in this build" and exits with an error, so it cannot fall through to the session picker.</p>
+
+    <h2 id="steps">Each step: what is done and how it is proven</h2>
+    <p>Every step is checked the same way by a Sol verifier, with a second Sol reviewing the diff. First the whole workspace builds and every kept test passes. Then a real debug Router built from that commit is started twice: from an empty folder, and from a folder that still holds the old files. "Started" means a client connects through the file the Router publishes, not that a process appeared. Then: a provider session is created and appears in the session list; it is prompted and answers; before M3, it is made to ask for approval, the approval is listed and answered, and the session carries on (from M3 on, the check is that the request is refused at once with its reason); the picker lists sessions; the proxy answers. Where a step says a file is no longer used, the verifier watches that path and sees it neither opened nor created.</p>
+    <ex-markdown id="steps-table" label="Steps and their own proof, beyond the common checks"><script type="text/markdown">
+| Step | Done | Proven by |
+| --- | --- | --- |
+| M2 | Wake store, workers and the wake-to-message bridge removed. Message delivery, approval notices and the trimming of old history are built without the wake store. The approval test that opened a wake store gets a new setup | With both old files present, neither is opened. A message sent through the real message tool from one local session is received by another, matched by its id. A retired wake tool answers as decision 2 says |
+| M1 | Board storage, replication, the enrolment steps on start, and every caller removed, including the board half of message delivery and the old cross-Mac send. The two stale board verifiers go with it | A fresh start creates no project, read-copy or fleet database and runs no enrolment step. A local message still arrives. The session assertions that lived in board test files are kept, moved to a session test file |
+| M3 | The whole old message store removed: mail handlers, retry loops, history, the message tools, and approval and question answering. The Router no longer opens the store on start. Creating or reopening a Codex session no longer records its approver there. A permission prompt or question is refused with a stated reason | The old database file is never created. The old database driver is gone from the lock file. A real session that asks for permission gets the refusal at once and its turn ends cleanly; it does not hang. A Codex session can still be created, reopened and prompted in a mode that does not ask. The old message, approval and question tools answer as decision 2 says |
+| M4a | Journal store and readers removed; the picker's old-file check removed. The ready announcement and the watching of live sessions are kept | The journal file is never created. A session started after the Router is running still shows up live in the list and the picker |
+| M5 | On the Messages and Sessions pages. Includes: the Router's id comes from the new Mac database; the two identity files are no longer read or written; the file local clients read, `whoami` and "show installation" all show that one id. Provider sessions and waiting approvals are recorded today under the old id; what happens to them at the change is designed on the M5 page, and the exact shape of the local file and `whoami` is agreed there | A fresh start writes neither identity file. Local clients still find the Router. The id central sees, the id in the published file and the id `whoami` prints are the same. A provider session created before the change is still listed and can be prompted after it |
+</script></ex-markdown>
+    <p><strong>Three checks carried from the old central removal (CO1 to CO3 on the plan)</strong> tested how the verification tools clean up the wakes and schedules they create. With local wakes gone there is nothing local to clean up, so they are not proven at M2. They are proven again when central wakes and schedules and their tools exist (C5, C6, T2), against central. The plan page is changed to say so.</p>
+
+    <h2 id="lead-calls">Proposals from the Lead (overturn any)</h2>
+    <ex-markdown id="lead-table" label="Lead proposals"><script type="text/markdown">
+| Proposal | Why |
+| --- | --- |
+| The code stops opening the old database files; it does not erase them. Which files are erased from your Macs, what is backed up first and who does it are decided at the final switch (X1 on the plan), by you | A code change on unreleased main should not decide what happens to your data |
+| The identity change is one step inside M5 | Every reader of the Router's id must change together |
+| One pull request per step, each merged before the next starts | Each is checked on a real Router alone; a fault is then in one step |
+| Builds and test runs for these steps go to Sunclaw through its Chief where that is possible | Your rule of 29 October that test runs belong on Sunclaw. Today's central work ran its suites on this Mac, which I should have routed there |
+</script></ex-markdown>
+
+    <h2 id="lanes">Where this touches other Leads</h2>
+    <ex-markdown id="lanes-table" label="What this job needs from other lanes"><script type="text/markdown">
+| With | What | Needed for |
+| --- | --- | --- |
+| Mac Lead | Pull request 291 on main | The start |
+| Mac Lead | Contract 3: how session control hands an approval prompt or a question to the approval service, how the answer returns to the exact waiting turn, and what happens to a waiting request when the turn or the Router stops | C7 and T3 |
+| Mac Lead | For M3: creating and reopening a Codex session must work without recording its approver in the old store, and a permission prompt must end the turn with a clear refusal. This touches session-control code and is agreed with them before M3 is built | M3 |
+| Mac Lead | The session-control contract on the Sessions page; how a notice is handed to a session (Messages page) | M5 |
+| Schema Lead | The `SessionInteractions` port: the doorway from the tool layer to the Interaction service | C7 and T3 |
+| Sign-in Lead | The Router's one id is agreed (contract 1). The shape of the local file and of `whoami` is this lane's to write down in M5 | M5 |
+</script></ex-markdown>
+    <p>The link's Mac half that an earlier builder wrote (pull request 307) is not merged as it stands. Like the central half, it is cut again from main after these deletions, keeping its inbox and identity work.</p>
+  </ex-document>
+</body>
+</html>

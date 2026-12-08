@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>3d · Session registry deletion: specification</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>3d · Session registry deletion: specification</h1>
+    <p>What must be observably true once this deliverable is in, written so it can be checked from outside the Router. The reasons and the boundary are on the <a href="requirements.html">requirements</a> page. How the code is changed is the program design's job and isn't written yet. Written by the Mac Lead on 20 November 2026 against main <code>d9440d91f</code>.</p>
+
+    <ex-callout title="The contract in four lines" tone="tldr">
+      <ul>
+        <li>The Router never touches <code>session-registry.sqlite</code> again: not on a Mac that has one, not on a Mac that doesn't.</li>
+        <li>The six journal tools answer as any tool or command that isn't there.</li>
+        <li>The Router opens no background connection to Codex to follow thread events.</li>
+        <li>Every other way of seeing and reaching a Codex session answers exactly as it does today.</li>
+      </ul>
+    </ex-callout>
+
+    <h2 id="entities">The things this specification is about</h2>
+    <ex-mermaid id="spec-entities" label="The five things, and how they relate" data-width="canvas"><script type="text/plain">
+flowchart LR
+  E3["E3 Codex watcher<br/>one per Codex backend run"] -->|"wrote into"| E1[("E1 Registry file<br/>one per Router data folder")]
+  E2["E2 Journal tool<br/>six names"] -->|"read"| E1
+  E4["E4 Retained Codex read<br/>list, pick, inspect, send, observe"] -->|"asks"| C["Codex"]
+  E5["E5 Codex backend announcement<br/>one per backend run"] -->|"lets through"| E4
+  E3 -. "started after" .-> E5
+  class E1,E2,E3 slot4
+  class E4,E5 slot1
+</script></ex-mermaid>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">Thing</th><th scope="col">What makes two the same</th><th scope="col">Relationships</th><th scope="col">Always true</th><th scope="col">States a caller can see</th><th scope="col">Basis</th></tr></thead>
+        <tbody>
+          <tr id="E1"><td><strong>E1 Registry file.</strong> The file named <code>session-registry.sqlite</code> in a Router data folder's <code>agent-communication</code> folder, together with SQLite's two side files beside it (names ending <code>-wal</code> and <code>-shm</code>). Also called the journal.</td><td>The same Router data folder. The debug Router's folder and the installed Router's folder hold different registry files.</td><td>At most one per Router data folder.</td><td>After this deliverable no Router process opens, creates, writes, renames or removes it.</td><td>Absent · present and unchanged. There is no third state.</td><td><a href="requirements.html#U1">U1</a>, <a href="requirements.html#U5">U5</a></td></tr>
+          <tr id="E2"><td><strong>E2 Journal tool.</strong> One of six names: MCP <code>journal_status</code>, <code>journal_read</code>, <code>addresses_list</code>; CLI <code>journal status</code>, <code>journal read</code>, <code>addresses list</code>.</td><td>The same name on the same surface (MCP or CLI).</td><td>Each read only E1.</td><td>None is offered or carried out.</td><td>Retired.</td><td><a href="requirements.html#U4">U4</a></td></tr>
+          <tr id="E3"><td><strong>E3 Codex watcher.</strong> A connection the Host opened to a Codex backend only to follow thread and turn events and record them in E1.</td><td>The same Host run and the same Codex backend run.</td><td>Followed exactly one Codex backend run; wrote only to E1.</td><td>Doesn't exist.</td><td>None.</td><td><a href="requirements.html#U6">U6</a></td></tr>
+          <tr id="E4"><td><strong>E4 Retained Codex read.</strong> A request that gets its answer from Codex itself: session list (stored, loaded or active view), the session picker's rows, session inspect, a message handed to a Codex session, and observing a Codex session's events.</td><td>The same request kind with the same inputs against the same Codex state.</td><td>Needs E5 for the views that ask the running backend. Never read E1.</td><td>Its answer is the one it gives at main <code>d9440d91f</code> for the same inputs and Codex state.</td><td>The answers it has today, unchanged.</td><td><a href="requirements.html#U3">U3</a></td></tr>
+          <tr id="E5"><td><strong>E5 Codex backend announcement.</strong> The Host's statement, for one run of the Codex backend, that the backend is ready for requests.</td><td>The same Host run and the same Codex backend run.</td><td>One per backend run.</td><td>Made when the backend is ready, whether or not any registry file exists.</td><td>Not ready · ready · retired, as today.</td><td><a href="requirements.html#U3">U3</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>These names carry no code meaning. Which crate, type or table each one is in today is on the inventory and will be on the program design page.</p>
+
+    <h2 id="obligations">Obligations</h2>
+    <ex-mermaid id="spec-coverage" label="From each need to what must hold" data-width="canvas"><script type="text/plain">
+flowchart LR
+  U1["U1 registry retired"] --> R1["R1 never touched"]
+  U5["U5 old files left alone"] --> R1
+  U2["U2 only useful state"] --> R2["R2 nothing kept elsewhere"]
+  U4["U4 tools retired"] --> R3["R3 MCP: tool not found"]
+  U4 --> R4["R4 CLI: not available in this build"]
+  U6["U6 watcher deleted"] --> R5["R5 no watcher connection"]
+  U3["U3 nothing else changes"] --> R6["R6 backend still announced"]
+  U3 --> R7["R7 retained reads unchanged"]
+  U3 --> R8["R8 start and stop unaffected"]
+  class R1,R2,R3,R4,R5 slot4
+  class R6,R7,R8 slot1
+</script></ex-mermaid>
+
+    <h3 id="R1">R1 · The registry file is never touched</h3>
+    <p>From the moment a Host starts until it has stopped, no Router process opens, creates, reads, writes, renames, truncates or removes E1 or either side file. This holds for every Router executable, and whichever state E1 starts in.</p>
+    <ul>
+      <li><strong>Absent before:</strong> absent after. Nothing with that name exists in the folder.</li>
+      <li><strong>Present before</strong> (a valid journal, a damaged file, or a directory with that name): present and byte-for-byte unchanged after, with its timestamps unchanged, and the Host starts, serves and stops normally.</li>
+    </ul>
+    <p><strong>Fails if</strong> any open of those three paths is seen during a run, even a read that changes nothing. Entities: E1. Needs: U1, U5.</p>
+    <p><strong>Proof obligation V1.</strong> Reference: this rule. The check must observe file access for the whole run, because an unchanged file can't show it was never read. Both starting states; the seeded state includes side files and the directory case.</p>
+
+    <h3 id="R2">R2 · No journal fact is kept anywhere else</h3>
+    <p>The provider database's schema after this deliverable is its schema at main <code>d9440d91f</code>: no table, column or index is added. No new file appears in the Router data folder. The Router keeps no record of Codex thread events, discoveries or statuses after the request that asked for them has been answered.</p>
+    <p><strong>Fails if</strong> a schema comparison shows an addition, or a run leaves a file that a run at <code>d9440d91f</code> wouldn't, other than E1's absence. Entities: E1. Need: U2.</p>
+    <p><strong>Proof obligation V2.</strong> Reference: the provider database's migrations at <code>d9440d91f</code>, and a listing of the data folder from a run at that commit with E1 removed from it.</p>
+
+    <h3 id="R3">R3 · On MCP, a journal tool is a tool that isn't there</h3>
+    <p>The MCP tool list contains none of <code>journal_status</code>, <code>journal_read</code>, <code>addresses_list</code>. It contains every other tool it contains at <code>d9440d91f</code>, with unchanged schemas: 21 names where there are 24 today. Calling one of the three by name gets the ordinary answer for an unknown tool: JSON-RPC error <code>-32602</code>, "tool not found", with no error data.</p>
+    <p><strong>Fails if</strong> any of the three is listed or carried out, the answer differs from what an invented tool name gets, or any other tool's name or schema changed. Entities: E2. Need: U4.</p>
+    <p><strong>Proof obligation V3.</strong> Reference: the answer the same server gives for a name that never existed, and the tool list at <code>d9440d91f</code>.</p>
+
+    <h3 id="R4">R4 · On the CLI, a journal command is a retired command group</h3>
+    <p><code>agent-collaboration journal</code> and <code>agent-collaboration addresses</code>, with any arguments, get the answer every retired command group already gets:</p>
+    <ul>
+      <li>exit status 2;</li>
+      <li>as text: <code>agent-collaboration journal: not available in this build</code> (or <code>addresses</code>);</li>
+      <li>with JSON output asked for: the existing invalid-usage answer saying "not available in this build".</li>
+    </ul>
+    <p>This is decided before anything else is done with the arguments: no Router is contacted, no picker opens, and <code>--help</code> or a quoted first argument gets the same answer. The <code>sessions list</code> command isn't a journal command and is covered by R7.</p>
+    <p><strong>Fails if</strong> either group reaches a handler, prints usage for a sub-command, contacts a Router, or exits with anything but 2. Entities: E2. Need: U4.</p>
+    <p><strong>Proof obligation V4.</strong> Reference: what a group already retired at <code>d9440d91f</code> (for example <code>wake</code>) answers for the same shapes of invocation.</p>
+    <aside class="design-item" id="A4" data-design-item="assumption" data-authority="author" data-reads="D4">
+      <p>The 15 November specification left the CLI answer loose ("launcher"). I'm choosing the existing retirement refusal, because main already has that path for every other retired group and a second kind of "gone" answer would be a new thing to explain. The MCP answer was a Lead decision of 19 November that pull request 314 already follows for its retired tools.</p>
+    </aside>
+
+    <h3 id="R5">R5 · The Host opens no watcher connection</h3>
+    <p>For the whole of a Host run, the only connections the Host makes to a Codex backend are ones that carry a request someone made (an E4) or that the backend's own start-up needs. It opens none whose purpose is to follow thread or turn events, with or without a registry file present, and it doesn't retry or back off toward one.</p>
+    <p><strong>Fails if</strong> a run with no E4 request shows the Host subscribing to Codex thread or turn notifications, or listing loaded threads on its own. Entities: E3. Need: U6.</p>
+    <p><strong>Proof obligation V5.</strong> Reference: this rule. The check observes what the Host sends to a Codex backend over a run in which no session request is made.</p>
+
+    <h3 id="R6">R6 · The Codex backend is still announced ready</h3>
+    <p>When a Codex backend run becomes ready, the Host announces it (E5) as it does at <code>d9440d91f</code>: same conditions, same visible result for callers. The announcement doesn't wait for, or depend on, anything this deliverable removes. When the backend run ends, the announcement is withdrawn as today.</p>
+    <p><strong>Fails if</strong> a loaded or active session list is refused as "backend not ready" in a state where it's answered at <code>d9440d91f</code>, or the announcement arrives later because something was removed out of order. Entities: E5. Need: U3.</p>
+    <p><strong>Proof obligation V6.</strong> Reference: the same sequence observed at <code>d9440d91f</code>.</p>
+
+    <h3 id="R7">R7 · Every retained Codex read answers as today</h3>
+    <p>For the same inputs and the same Codex state, each E4 gives the answer it gives at <code>d9440d91f</code>:</p>
+    <div class="ex-table-scroll">
+      <table>
+        <thead><tr><th scope="col">Request</th><th scope="col">What must be the same</th></tr></thead>
+        <tbody>
+          <tr><td>Session list, stored view (MCP <code>sessions_list</code>, CLI <code>sessions list</code>)</td><td>The rows, their order, the cursor and paging, the filters, and the refusal when the answer would be too large. The only difference is that nothing is written anywhere as a side effect.</td></tr>
+          <tr><td>Session list, loaded and active views</td><td>The rows and the refusals, including the one for a backend that isn't ready.</td></tr>
+          <tr><td>The session picker</td><td>The rows and the live status shown over them.</td></tr>
+          <tr><td>Session inspect</td><td>The fields and their values for a Codex session.</td></tr>
+          <tr><td>A message handed to a Codex session</td><td>Which route is chosen, and the outcome reported.</td></tr>
+          <tr><td>Observing a Codex session's events</td><td>The events delivered and their order.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The message shapes these requests use don't change, including any status or active-flag type that the journal's code happens to define today.</p>
+    <p><strong>Fails if</strong> any of these answers differs for the same inputs, or a retained message shape loses or renames a field. Entities: E4, E5. Need: U3.</p>
+    <p><strong>Proof obligation V7.</strong> Reference: the answers at <code>d9440d91f</code>, taken through the same entry points.</p>
+
+    <h3 id="R8">R8 · Starting and stopping are unaffected by what was removed</h3>
+    <ul>
+      <li>A Host start logs no warning or error about a journal, in either starting state of E1.</li>
+      <li>A Host stop completes within the time it takes at <code>d9440d91f</code>; it waits on nothing that was removed.</li>
+      <li>If something that looks like a registry file can't be read (wrong permissions, a directory in its place), nothing the Router does is affected, because the Router doesn't look.</li>
+    </ul>
+    <p><strong>Fails if</strong> a start or stop reports a journal problem, or a damaged E1 changes any behaviour. Entities: E1. Needs: U1, U3.</p>
+    <p><strong>Proof obligation V8.</strong> Reference: this rule, and the stop time at <code>d9440d91f</code> as an upper bound.</p>
+
+    <h2 id="not">What this specification leaves undefined, on purpose</h2>
+    <ul>
+      <li><strong>No replacement.</strong> There's no new way to read thread history, an address book or observation coverage. A caller that needs a Codex session's state asks for it (R7).</li>
+      <li><strong>No standing Codex status.</strong> After this deliverable the Router doesn't know a Codex thread's status unless a request just asked. Whether a later deliverable needs to know continuously is that deliverable's decision.</li>
+      <li><strong>Old files.</strong> When and how an old registry file is moved to a backup folder isn't defined here (U5).</li>
+      <li><strong>Other retired tools and groups.</strong> Their answers are whatever they are at <code>d9440d91f</code>; this page only adds six names to them.</li>
+    </ul>
+
+    <h2 id="coverage">Coverage</h2>
+    <ex-markdown id="spec-coverage-table" label="Need to obligation to proof"><script type="text/markdown">
+| Need | Things | Obligations | Proof obligations |
+| --- | --- | --- | --- |
+| [U1](requirements.html#U1) registry retired | E1 | R1, R8 | V1, V8 |
+| [U2](requirements.html#U2) only useful state | E1 | R2 | V2 |
+| [U3](requirements.html#U3) nothing else changes | E4, E5 | R6, R7, R8 | V6, V7, V8 |
+| [U4](requirements.html#U4) tools retired | E2 | R3, R4 | V3, V4 |
+| [U5](requirements.html#U5) old files left alone | E1 | R1 | V1 |
+| [U6](requirements.html#U6) watcher deleted | E3 | R5 | V5 |
+</script></ex-markdown>
+    <p>The 15 November specification's obligations for held mail, the scheduler and the watcher's back-off (its R3 to R7) have no counterpart here: the things they governed are gone or, for the watcher, deleted by U6.</p>
+  </ex-document>
+</body>
+</html>

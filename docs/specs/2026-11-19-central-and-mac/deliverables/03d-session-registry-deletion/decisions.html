@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>3d · Session registry decisions</title>
+  <link rel="stylesheet" href="https://demistify.getagentstudio.dev/v1/theme.css">
+  <script type="module" src="https://demistify.getagentstudio.dev/v1/runtime.js"></script>
+</head>
+<body>
+  <ex-nav for="content" src="./navigation.json"></ex-nav>
+  <ex-document id="content">
+    <h1>3d · Session registry decisions</h1>
+    <h2 id="decided">Decided</h2>
+    <h3 id="watcher">The Codex watcher is deleted with the journal · 20 November 2026</h3>
+    <p><strong>Decided:</strong> deliverable 3d deletes the Codex watcher together with the session registry, the three journal tools and the stored-list write-through. The watcher is the background connection that follows Codex thread status and turn ends and writes them into the journal.</p>
+    <blockquote><p>yes delete 3d</p></blockquote>
+    <p>You said this in the Mac Lead's session on 20 November, in answer to the question on the <a href="../11-mac-lane/work-log.html#decide-3d">work log</a>: does deleting the registry also delete the watcher.</p>
+    <p><strong>Why.</strong> At main <code>d9440d91f</code> the watcher writes only into the journal and doesn't start without it. Pull request 314 removed its last other reader, held mail. Inspect, the picker, delivery and event observation each read Codex directly. The 15 November design kept the watcher because held mail read it then.</p>
+    <p><strong>What it leaves for later.</strong> There's no standing Codex status feed on the Mac after 3d. The answer to "can this Codex session take a message now" is designed with the Mac core, part two, from what that needs.</p>
+    <h3 id="old-files">Old Mac files · 20 November 2026</h3>
+    <blockquote><p>we gonna mvoe them into backfodler we dont need to migrate them to be clear</p></blockquote>
+    <h3 id="databases">Which databases stay · 15 November 2026</h3>
+    <blockquote><p>ok only keep provider-operations and then the second one only keep usefusl stuff an dmvoe it dont make it a chigan cache of stuff. we have ui tabases for that</p></blockquote>
+    <blockquote><p>no providers database is diffrent from our core database</p></blockquote>
+    <p>The <a href="../../map.html#t4-design">map</a> records the 15 November registry retirement design this way:</p>
+    <blockquote><p>The journal's readers need live signals, not stored rows, so no journal data moves anywhere; the provider database gains no table or column from it; the Router keeps no copy of Codex's catalogue or history.</p></blockquote>
+    <h2 id="lead">Decided by the Lead</h2>
+    <h3 id="reference-commit">The reference commit is the one the change is built on · 24 November 2026</h3>
+    <p><strong>Decided by the Lead, not by you.</strong> The specification and the verification design compare against main at <code>d9440d91f</code>, the commit they were written on. Main has moved since. Wherever those two pages say "at <code>d9440d91f</code>", read "at the commit this change is built on", which is main at <code>42df58220</code> or later.</p>
+    <ul>
+      <li><strong>Tools.</strong> The list after the change is the list at that commit with exactly three names removed: <code>journal_status</code>, <code>journal_read</code>, <code>addresses_list</code>. That is 24 names where there are 27 today. The specification says 21 of 24 because the three message tools did not exist when it was written.</li>
+      <li><strong>The provider database.</strong> Its schema after the change equals its schema at that commit, which has five migrations. The fifth, for resuming a session, was merged after the design and has nothing to do with the registry.</li>
+      <li><strong>Before and after.</strong> Every "same as before" comparison is made between that commit and the change, with the same fixture and the same settings.</li>
+    </ul>
+    <p><strong>Why.</strong> A builder read main on 24 November and found that the deletion still fits: nothing that stays reads the registry. Only these reference points had gone stale. Your decision is about the registry, its watcher and its three tools; it does not fix a count of tools or roll back later work.</p>
+    <p><strong>Still yours.</strong> The verification design leaves open how to show that the Router never opens the registry file, and says that accepting a weaker proof is your decision. That has not changed.</p>
+    <p>The reading: <code>codex-router.feat-message-custody/tmp/2026-11-24-registry-deletion-step-zero.md</code>, copied beside this page as <a href="step-zero-2026-11-24.md">step zero, 24 November</a>.</p>
+  </ex-document>
+</body>
+</html>
